@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/hubclient"
 )
 
 const (
@@ -64,6 +65,38 @@ func formatAttachmentSize(size int64) string {
 	default:
 		return ""
 	}
+}
+
+// attachmentDisplayLabel formats compact human-readable labels ("Image #1" /
+// "File #1: basename") using 1-based per-kind indices across the list.
+func attachmentDisplayLabel(atts []AttachmentItem, idx int) string {
+	if idx < 0 || idx >= len(atts) {
+		return ""
+	}
+	if atts[idx].Kind == "image" {
+		n := 0
+		for i := 0; i <= idx; i++ {
+			if atts[i].Kind == "image" {
+				n++
+			}
+		}
+		return fmt.Sprintf("Image #%d", n)
+	}
+	n := 0
+	for i := 0; i <= idx; i++ {
+		if atts[i].Kind != "image" {
+			n++
+		}
+	}
+	name := strings.TrimSpace(hubclient.SanitizeTerminalText(atts[idx].Name))
+	if name == "" {
+		name = filepath.Base(atts[idx].Path)
+	}
+	r := []rune(name)
+	if len(r) > 28 {
+		name = string(r[:27]) + "…"
+	}
+	return fmt.Sprintf("File #%d: %s", n, name)
 }
 
 func inspectAttachmentPath(rawPath, workspace string, imagesOnly bool) (AttachmentItem, error) {

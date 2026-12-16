@@ -3,13 +3,18 @@ package tui
 import (
 	"encoding/base64"
 	"fmt"
+	"os"
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/warmdev/modex/internal/hubclient"
 )
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // DESIGN.md Catppuccin Mocha palette (pink strictly reserved for Plan mode).
 var (
@@ -73,8 +78,69 @@ func statusColor(status string) lipgloss.Color {
 	}
 }
 
-// renderMarkdown renders lightweight OpenCode-style markdown (fenced code blocks,
-// headings, bullets, inline code, bold) constrained to width visual cells.
+// shortenHome replaces a leading user home directory prefix with "~".
+func shortenHome(p string) string {
+	clean := strings.TrimSpace(p)
+	if clean == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		if clean == home {
+			return "~"
+		}
+		sep := string(os.PathSeparator)
+		if strings.HasPrefix(clean, home+sep) {
+			return "~" + clean[len(home):]
+		}
+	}
+	return clean
+}
+
+// formatRelativeTime renders a compact recency age ("now", "4m", "3h", "2d", "Dec 12").
+func formatRelativeTime(ms int64, now time.Time) string {
+	if ms <= 0 {
+		return ""
+	}
+	t := time.UnixMilli(ms)
+	diff := now.Sub(t)
+	if diff < 0 {
+		diff = 0
+	}
+	switch {
+	case diff < time.Minute:
+		return "now"
+	case diff < time.Hour:
+		return fmt.Sprintf("%dm", int(diff.Minutes()))
+	case diff < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(diff.Hours()))
+	case diff < 7*24*time.Hour:
+		return fmt.Sprintf("%dd", int(diff.Hours()/24))
+	default:
+		return t.Format("Jan 2")
+	}
+}
+
+// modexWordmark renders a crisp geometric 4-line Modex wordmark centered cleanly on Home.
+func modexWordmark(accent lipgloss.Color) string {
+	leftStyle := lipgloss.NewStyle().Foreground(colorText).Bold(true)
+	rightStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
+	rows := [][2]string{
+		{"█▀▄▀█  ▄▀▀▀▄  █▀▀▀▄", "  ▄▀▀▀▄  █   █"},
+		{"█ ▀ █  █   █  █   █", "  █▀▀▀█   ▀▄▀ "},
+		{"█   █  █   █  █   █", "  █       ▄▀▄ "},
+		{"█   █  ▀▄▄▄▀  █▄▄▄▀", "  ▀▄▄▄▀  █   █"},
+	}
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = leftStyle.Render(r[0]) + rightStyle.Render(r[1])
+	}
+	return strings.Join(out, "\n")
+}
+
+// renderMarkdown renders structured terminal markdown (fenced code slabs, headings,
+// horizontal rules, blockquotes, ordered/bullet lists with hanging indents, inline
+// bold with nested code/links, italic, and crisp links) constrained to width visual cells.
 func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 	if width <= 8 {
 		width = 8
@@ -89,11 +155,18 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		codeBuf  []string
 	)
 
-	headingStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
+	h1Style := lipgloss.NewStyle().Foreground(accent).Bold(true)
+	h3Style := lipgloss.NewStyle().Foreground(colorText).Bold(true)
 	codeHeaderStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorCrust).Padding(0, 1)
 	codeLineStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorCrust)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
-	textStyle := lipgloss.NewStyle().Foreground(colorText)
+	quoteBar := lipgloss.NewStyle().Foreground(colorSurface1).Render("┃ ")
+	quoteText := lipgloss.NewStyle().Foreground(colorSubtext)
+	hrW := width
+	if hrW > 48 {
+		hrW = 48
+	}
+	hrLine := lipgloss.NewStyle().Foreground(colorSurface1).Render(strings.Repeat("─", hrW))
 
 	flushCode := func() {
 		if codeLang != "" {
@@ -130,23 +203,81 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, "### ") || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "# ") {
-			h := strings.TrimLeft(trimmed, "# ")
-			wrapped := ansi.Wordwrap(h, width, "")
+		if isHorizontalRule(trimmed) {
+			out = append(out, hrLine)
+			continue
+		}
+
+		if level, heading := parseHeadingLine(trimmed); level > 0 {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			styledHeading := renderInlineMarkdown(heading, accent, true, level <= 2)
+			wrapped := ansi.Wordwrap(styledHeading, width, "")
+			hStyle := h1Style
+			if level >= 3 {
+				hStyle = h3Style
+			}
 			for _, part := range strings.Split(wrapped, "\n") {
-				out = append(out, headingStyle.Render(part))
+				if !strings.Contains(part, "\x1b[") {
+					out = append(out, hStyle.Render(part))
+				} else {
+					out = append(out, part)
+				}
 			}
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
-			body := styleInlineSegments(strings.TrimSpace(trimmed[2:]), accent)
-			wrapped := ansi.Wordwrap("• "+body, width, " ")
-			for i, part := range strings.Split(wrapped, "\n") {
+		if strings.HasPrefix(trimmed, "> ") || trimmed == ">" {
+			body := strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+			if body == "" {
+				out = append(out, quoteBar)
+				continue
+			}
+			styled := renderInlineMarkdown(body, accent, false, false)
+			bodyW := width - 2
+			if bodyW < 8 {
+				bodyW = 8
+			}
+			for _, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
+				out = append(out, quoteBar+quoteText.Render(part))
+			}
+			continue
+		}
+
+		if indent, body, ok := parseBulletItem(line); ok {
+			styled := renderInlineMarkdown(body, accent, false, false)
+			prefixW := indent + 2
+			bodyW := width - prefixW
+			if bodyW < 8 {
+				bodyW = 8
+			}
+			leadPad := strings.Repeat(" ", indent)
+			contPad := strings.Repeat(" ", prefixW)
+			for i, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
 				if i == 0 {
-					out = append(out, bulletStyle.Render("• ")+strings.TrimPrefix(part, "• "))
+					out = append(out, leadPad+bulletStyle.Render("• ")+part)
 				} else {
-					out = append(out, "  "+part)
+					out = append(out, contPad+part)
+				}
+			}
+			continue
+		}
+
+		if indent, marker, body, ok := parseOrderedItem(line); ok {
+			styled := renderInlineMarkdown(body, accent, false, false)
+			prefixW := indent + len(marker) + 1
+			bodyW := width - prefixW
+			if bodyW < 8 {
+				bodyW = 8
+			}
+			leadPad := strings.Repeat(" ", indent)
+			contPad := strings.Repeat(" ", prefixW)
+			for i, part := range strings.Split(ansi.Wordwrap(styled, bodyW, ""), "\n") {
+				if i == 0 {
+					out = append(out, leadPad+bulletStyle.Render(marker+" ")+part)
+				} else {
+					out = append(out, contPad+part)
 				}
 			}
 			continue
@@ -157,10 +288,9 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			continue
 		}
 
-		styled := styleInlineSegments(line, accent)
-		wrapped := ansi.Wordwrap(styled, width, "")
-		for _, part := range strings.Split(wrapped, "\n") {
-			out = append(out, textStyle.Render(part))
+		styled := renderInlineMarkdown(line, accent, false, false)
+		for _, part := range strings.Split(ansi.Wordwrap(styled, width, ""), "\n") {
+			out = append(out, part)
 		}
 	}
 	if inCode && len(codeBuf) > 0 {
@@ -169,53 +299,253 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 	return strings.Join(out, "\n")
 }
 
-func styleInlineSegments(s string, accent lipgloss.Color) string {
-	codeStyle := lipgloss.NewStyle().Foreground(colorPeach).Background(colorSurface0)
-	boldStyle := lipgloss.NewStyle().Bold(true).Foreground(colorText)
-
-	// Highlight backtick spans first without nested rewrites.
-	var b strings.Builder
-	for len(s) > 0 {
-		idx := strings.IndexByte(s, '`')
-		if idx < 0 {
-			b.WriteString(highlightBold(s, boldStyle))
-			break
-		}
-		b.WriteString(highlightBold(s[:idx], boldStyle))
-		rest := s[idx+1:]
-		end := strings.IndexByte(rest, '`')
-		if end < 0 {
-			b.WriteByte('`')
-			b.WriteString(rest)
-			break
-		}
-		b.WriteString(codeStyle.Render(" " + rest[:end] + " "))
-		s = rest[end+1:]
+func isHorizontalRule(trimmed string) bool {
+	if len(trimmed) < 3 {
+		return false
 	}
-	_ = accent
+	var marker byte
+	count := 0
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if ch == ' ' || ch == '\t' {
+			continue
+		}
+		if ch != '-' && ch != '*' && ch != '_' {
+			return false
+		}
+		if marker == 0 {
+			marker = ch
+		} else if ch != marker {
+			return false
+		}
+		count++
+	}
+	return count >= 3
+}
+
+func parseHeadingLine(trimmed string) (int, string) {
+	level := 0
+	for level < len(trimmed) && trimmed[level] == '#' {
+		level++
+	}
+	if level == 0 || level > 4 || level >= len(trimmed) || trimmed[level] != ' ' {
+		return 0, ""
+	}
+	return level, strings.TrimSpace(trimmed[level+1:])
+}
+
+func parseBulletItem(line string) (indent int, body string, ok bool) {
+	spaces := 0
+	for _, r := range line {
+		if r == ' ' {
+			spaces++
+		} else if r == '\t' {
+			spaces += 2
+		} else {
+			break
+		}
+	}
+	rest := strings.TrimLeft(line, " \t")
+	if strings.HasPrefix(rest, "- ") || strings.HasPrefix(rest, "* ") {
+		if spaces > 8 {
+			spaces = 8
+		}
+		return spaces, strings.TrimSpace(rest[2:]), true
+	}
+	return 0, "", false
+}
+
+func parseOrderedItem(line string) (indent int, marker, body string, ok bool) {
+	spaces := 0
+	for _, r := range line {
+		if r == ' ' {
+			spaces++
+		} else if r == '\t' {
+			spaces += 2
+		} else {
+			break
+		}
+	}
+	rest := strings.TrimLeft(line, " \t")
+	i := 0
+	for i < len(rest) && i < 4 && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 || i+1 >= len(rest) || rest[i] != '.' || rest[i+1] != ' ' {
+		return 0, "", "", false
+	}
+	if spaces > 8 {
+		spaces = 8
+	}
+	return spaces, rest[:i+1], strings.TrimSpace(rest[i+2:]), true
+}
+
+func renderInlineMarkdown(s string, accent lipgloss.Color, bold, headingAccent bool) string {
+	fg := colorText
+	if headingAccent {
+		fg = accent
+	}
+	baseStyle := lipgloss.NewStyle().Foreground(fg)
+	if bold {
+		baseStyle = baseStyle.Bold(true)
+	}
+	codeStyle := lipgloss.NewStyle().Foreground(colorPeach).Background(colorSurface0)
+	if bold {
+		codeStyle = codeStyle.Bold(true)
+	}
+	linkStyle := lipgloss.NewStyle().Foreground(accent).Underline(true)
+	if bold {
+		linkStyle = linkStyle.Bold(true)
+	}
+	italicStyle := lipgloss.NewStyle().Foreground(colorSubtext).Italic(true)
+	if bold {
+		italicStyle = italicStyle.Bold(true)
+	}
+
+	var b strings.Builder
+	i := 0
+	emitPlain := func(from, to int) {
+		if to > from {
+			b.WriteString(baseStyle.Render(s[from:to]))
+		}
+	}
+
+	for i < len(s) {
+		// 1. Inline code span (`code`) without fat padding spaces.
+		if s[i] == '`' {
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				content := s[i+1 : i+1+end]
+				if content != "" {
+					b.WriteString(codeStyle.Render(content))
+					i += 1 + end + 1
+					continue
+				}
+			}
+		}
+
+		// 2. Bold (**...**) supporting nested `code` and [links](url).
+		if !bold && i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
+			if end := findClosingDoubleStar(s[i+2:]); end > 0 {
+				inner := s[i+2 : i+2+end]
+				b.WriteString(renderInlineMarkdown(inner, accent, true, headingAccent))
+				i += 2 + end + 2
+				continue
+			}
+		}
+
+		// 3. Markdown link [label](url) -> styled underlined label without raw URL noise.
+		if s[i] == '[' {
+			if label, consumed, ok := parseMarkdownLink(s[i:]); ok {
+				b.WriteString(linkStyle.Render(label))
+				i += consumed
+				continue
+			}
+		}
+
+		// 4. Single-asterisk *italic* (non-bold, non-whitespace boundary).
+		if s[i] == '*' && (i+1 < len(s) && s[i+1] != '*' && !unicode.IsSpace(rune(s[i+1]))) {
+			if end := findClosingSingleStar(s[i+1:]); end > 0 {
+				inner := s[i+1 : i+1+end]
+				b.WriteString(italicStyle.Render(inner))
+				i += 1 + end + 1
+				continue
+			}
+		}
+
+		next := i + 1
+		for next < len(s) {
+			ch := s[next]
+			if ch == '`' || ch == '*' || ch == '[' {
+				break
+			}
+			next++
+		}
+		emitPlain(i, next)
+		i = next
+	}
 	return b.String()
 }
 
-func highlightBold(s string, style lipgloss.Style) string {
-	var b strings.Builder
-	for len(s) > 0 {
-		start := strings.Index(s, "**")
-		if start < 0 {
-			b.WriteString(s)
-			break
+func findClosingDoubleStar(s string) int {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == '`' {
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				i += 1 + end
+				continue
+			}
 		}
-		b.WriteString(s[:start])
-		rest := s[start+2:]
-		end := strings.Index(rest, "**")
-		if end < 0 {
-			b.WriteString("**")
-			b.WriteString(rest)
-			break
+		if s[i] == '*' && s[i+1] == '*' {
+			return i
 		}
-		b.WriteString(style.Render(rest[:end]))
-		s = rest[end+2:]
 	}
-	return b.String()
+	return -1
+}
+
+func findClosingSingleStar(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				i += 1 + end
+				continue
+			}
+		}
+		if s[i] == '*' {
+			if i+1 < len(s) && s[i+1] == '*' {
+				i++
+				continue
+			}
+			if i > 0 && !unicode.IsSpace(rune(s[i-1])) {
+				return i
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+func parseMarkdownLink(s string) (label string, consumed int, ok bool) {
+	if len(s) < 5 || s[0] != '[' {
+		return "", 0, false
+	}
+	closeBracket := strings.IndexByte(s[1:], ']')
+	if closeBracket <= 0 {
+		return "", 0, false
+	}
+	rawLabel := s[1 : 1+closeBracket]
+	if strings.ContainsAny(rawLabel, "[\r\n") {
+		return "", 0, false
+	}
+	openParen := 1 + closeBracket + 1
+	if openParen >= len(s) || s[openParen] != '(' {
+		return "", 0, false
+	}
+	rest := s[openParen+1:]
+	depth := 1
+	closeIdx := -1
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				closeIdx = i
+			}
+		case ' ', '\t', '\n', '\r':
+			return "", 0, false
+		}
+		if closeIdx >= 0 {
+			break
+		}
+	}
+	if closeIdx <= 0 {
+		return "", 0, false
+	}
+	cleanLabel := strings.TrimSpace(strings.ReplaceAll(rawLabel, "`", ""))
+	if cleanLabel == "" {
+		cleanLabel = rest[:closeIdx]
+	}
+	return cleanLabel, openParen + 1 + closeIdx + 1, true
 }
 
 func clampLines(lines []string, offsetFromBottom, height int) ([]string, int) {

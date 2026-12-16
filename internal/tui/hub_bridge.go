@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/hubclient"
-	"github.com/warmdev/modex/internal/ptybroker"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -32,6 +31,7 @@ func defaultDialer(clientID string) HubDialer {
 func builtinSlashCommands() []SlashItem {
 	return []SlashItem{
 		{Name: "new", Description: "Start a new chat with any ready runtime", Kind: "builtin", Builtin: true},
+		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
 		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
@@ -40,7 +40,6 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "clear-attachments", Description: "Clear queued attachments from composer", Kind: "builtin", Builtin: true},
 		{Name: "detail", Description: "Toggle Vibe summary vs Tech tool details", Kind: "builtin", Builtin: true},
 		{Name: "sidebar", Description: "Show or hide right cockpit sidebar", Kind: "builtin", Builtin: true},
-		{Name: "term", Description: "Toggle embedded host PTY terminal drawer", Kind: "builtin", Builtin: true},
 		{Name: "stop", Description: "Interrupt active turn", Kind: "builtin", Builtin: true},
 		{Name: "copy", Description: "Copy last assistant reply via OSC 52", Kind: "builtin", Builtin: true},
 		{Name: "help", Description: "Show keyboard shortcuts and commands", Kind: "builtin", Builtin: true},
@@ -64,6 +63,9 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 			msg.sessions = append(msg.sessions, parseThreadsList(raw, ag.ID, workspace)...)
 		}
 	}
+	sort.SliceStable(msg.sessions, func(i, j int) bool {
+		return msg.sessions[i].UpdatedAt > msg.sessions[j].UpdatedAt
+	})
 
 	if raw, err := hub.Call(ctx, "workers/list", map[string]any{"workspace": workspace}); err == nil {
 		var w struct {
@@ -77,14 +79,6 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 		var wt worktree.ListResult
 		if json.Unmarshal(raw, &wt) == nil {
 			msg.worktrees = wt.Worktrees
-		}
-	}
-	if raw, err := hub.Call(ctx, "term/list", map[string]any{"workspace": workspace}); err == nil {
-		var tl struct {
-			Terms []ptybroker.SessionInfo `json:"terms"`
-		}
-		if json.Unmarshal(raw, &tl) == nil {
-			msg.terms = tl.Terms
 		}
 	}
 	return msg
@@ -118,15 +112,35 @@ func parseAgentsList(raw json.RawMessage) []AgentInfo {
 	return out
 }
 
+func normalizeTimestampMs(vals ...float64) int64 {
+	for _, v := range vals {
+		if v <= 0 {
+			continue
+		}
+		n := int64(v)
+		if n <= 0 {
+			continue
+		}
+		if n < 1_000_000_000_000 {
+			return n * 1000
+		}
+		return n
+	}
+	return 0
+}
+
 func parseThreadsList(raw json.RawMessage, agentID, fallbackWS string) []SessionItem {
 	var payload struct {
 		Data []struct {
-			ID        string `json:"id"`
-			Agent     string `json:"agent"`
-			Name      string `json:"name"`
-			Preview   string `json:"preview"`
-			Workspace string `json:"workspace"`
-			CWD       string `json:"cwd"`
+			ID          string  `json:"id"`
+			Agent       string  `json:"agent"`
+			Name        string  `json:"name"`
+			Preview     string  `json:"preview"`
+			Workspace   string  `json:"workspace"`
+			CWD         string  `json:"cwd"`
+			UpdatedAtMs float64 `json:"updated_at_ms"`
+			UpdatedAt   float64 `json:"updated_at"`
+			UpdatedAtCC float64 `json:"updatedAt"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
@@ -157,6 +171,7 @@ func parseThreadsList(raw json.RawMessage, agentID, fallbackWS string) []Session
 			Agent:     ag,
 			Title:     hubclient.SanitizeTerminalText(title),
 			Workspace: ws,
+			UpdatedAt: normalizeTimestampMs(item.UpdatedAtMs, item.UpdatedAt, item.UpdatedAtCC),
 		})
 	}
 	return out
@@ -166,6 +181,7 @@ func parseModelsList(raw json.RawMessage) []ModelInfo {
 	var payload struct {
 		Data []struct {
 			ID          string `json:"id"`
+			Model       string `json:"model"`
 			DisplayName string `json:"displayName"`
 			Name        string `json:"name"`
 			IsDefault   bool   `json:"isDefault"`
@@ -176,20 +192,67 @@ func parseModelsList(raw json.RawMessage) []ModelInfo {
 	}
 	out := make([]ModelInfo, 0, len(payload.Data))
 	for _, m := range payload.Data {
-		label := m.DisplayName
-		if label == "" {
-			label = m.Name
+		id := strings.TrimSpace(firstNonEmpty(m.Model, m.ID))
+		if id == "" {
+			continue
 		}
-		if label == "" {
-			label = m.ID
-		}
+		label := strings.TrimSpace(firstNonEmpty(m.DisplayName, m.Name, id))
 		out = append(out, ModelInfo{
-			ID:          m.ID,
+			ID:          id,
 			DisplayName: hubclient.SanitizeTerminalText(label),
 			IsDefault:   m.IsDefault,
 		})
 	}
 	return out
+}
+
+func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []ModelInfo) {
+	var payload struct {
+		Options []struct {
+			ID           string `json:"id"`
+			CurrentValue string `json:"currentValue"`
+			Options      []struct {
+				Value string `json:"value"`
+				Name  string `json:"name"`
+			} `json:"options"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return "", "", nil
+	}
+	for _, opt := range payload.Options {
+		switch opt.ID {
+		case "model":
+			modelID = strings.TrimSpace(opt.CurrentValue)
+			for _, v := range opt.Options {
+				val := strings.TrimSpace(v.Value)
+				if val == "" {
+					continue
+				}
+				models = append(models, ModelInfo{
+					ID:          val,
+					DisplayName: hubclient.SanitizeTerminalText(firstNonEmpty(strings.TrimSpace(v.Name), val)),
+					IsDefault:   val == modelID,
+				})
+			}
+		case "mode":
+			mode = strings.TrimSpace(opt.CurrentValue)
+		}
+	}
+	return modelID, mode, models
+}
+
+func modelDisplayName(id string, models []ModelInfo) string {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return ""
+	}
+	for _, m := range models {
+		if m.ID == cleanID && strings.TrimSpace(m.DisplayName) != "" {
+			return hubclient.SanitizeTerminalText(m.DisplayName)
+		}
+	}
+	return hubclient.SanitizeTerminalText(cleanID)
 }
 
 func parseSlashCommands(raw json.RawMessage) []SlashItem {
@@ -278,6 +341,10 @@ func parseDecisionEvent(raw json.RawMessage) (DecisionItem, bool) {
 }
 
 func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, snapshots []supervisor.HubEvent) threadOpenedMsg {
+	return openThreadWithOptions(ctx, hub, agent, threadID, workspace, startNew, "", "", snapshots)
+}
+
+func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, reqModel, reqMode string, snapshots []supervisor.HubEvent) threadOpenedMsg {
 	msg := threadOpenedMsg{agent: agent.ID, workspace: workspace}
 	var preloadedModels []ModelInfo
 	loadModels := func() []ModelInfo {
@@ -291,10 +358,15 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 	}
 	if startNew {
 		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
-		if agent.HasCapability("requires_start_model") {
-			if picked := defaultModelID(loadModels()); picked != "" {
-				startParams["model"] = picked
+		if picked := strings.TrimSpace(reqModel); picked != "" {
+			startParams["model"] = picked
+		} else if agent.HasCapability("requires_start_model") {
+			if def := defaultModelID(loadModels()); def != "" {
+				startParams["model"] = def
 			}
+		}
+		if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" && agent.HasCapability("session_options") {
+			startParams["mode"] = mMode
 		}
 		startRes, err := hub.Call(ctx, "threads/start", startParams)
 		if err != nil {
@@ -315,6 +387,17 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		threadID = started.Thread.ID
 		msg.model = started.Thread.Model
 		msg.mode = started.Thread.Mode
+		if msg.model == "" && strings.TrimSpace(reqModel) != "" {
+			msg.model = strings.TrimSpace(reqModel)
+		}
+		if strings.TrimSpace(reqMode) == "plan" && !agent.HasCapability("session_options") {
+			modeParams := map[string]any{"thread_id": threadID, "workspace": workspace, "mode": "plan"}
+			if modeModel := firstNonEmpty(msg.model, reqModel, defaultModelID(loadModels())); modeModel != "" {
+				modeParams["model"] = modeModel
+			}
+			_, _ = hub.Call(ctx, "threads/mode", modeParams)
+			msg.mode = "plan"
+		}
 	}
 	msg.threadID = threadID
 
@@ -393,7 +476,45 @@ func openThreadSnapshot(ctx context.Context, hub HubTransport, agent AgentInfo, 
 		})
 	}
 
-	msg.models = loadModels()
+	var optModels []ModelInfo
+	if agent.HasCapability("session_options") {
+		if rawOpts, oerr := hub.Call(ctx, "threads/options", map[string]any{"thread_id": threadID, "workspace": workspace}); oerr == nil {
+			optModel, optMode, parsedModels := parseSessionOptions(rawOpts)
+			if optModel != "" {
+				msg.model = optModel
+			}
+			if optMode != "" {
+				msg.mode = optMode
+			}
+			optModels = parsedModels
+		}
+	} else if msg.model == "" || msg.mode == "" {
+		if rawStatus, serr := hub.Call(ctx, "threads/status", map[string]any{"thread_id": threadID, "workspace": workspace}); serr == nil {
+			var st struct {
+				Session struct {
+					Model  string `json:"model"`
+					Mode   string `json:"collaboration_mode"`
+					Thread struct {
+						Model string `json:"model"`
+					} `json:"thread"`
+				} `json:"session"`
+			}
+			if json.Unmarshal(rawStatus, &st) == nil {
+				if msg.model == "" {
+					msg.model = strings.TrimSpace(firstNonEmpty(st.Session.Model, st.Session.Thread.Model))
+				}
+				if msg.mode == "" {
+					msg.mode = strings.TrimSpace(st.Session.Mode)
+				}
+			}
+		}
+	}
+
+	if len(optModels) > 0 {
+		msg.models = optModels
+	} else {
+		msg.models = loadModels()
+	}
 	if msg.model == "" {
 		msg.model = defaultModelID(msg.models)
 	}

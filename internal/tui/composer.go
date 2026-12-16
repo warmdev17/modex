@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"unicode"
 
@@ -140,20 +139,34 @@ func (c *composer) ReplaceRange(start, end int, replacement string) {
 	c.cursor = start + len(rep)
 }
 
-func (c *composer) View(width int, focused, planMode bool, placeholder string, attachments []AttachmentItem) string {
+type composerMeta struct {
+	AgentLabel string
+	ModelLabel string
+	ModeLabel  string
+	PlanMode   bool
+	RightHint  string
+}
+
+func (c *composer) View(width int, focused, planMode bool, placeholder string, attachments []AttachmentItem, meta composerMeta) string {
+	if width < 20 {
+		width = 20
+	}
 	accent := activeAccent(planMode)
 	barColor := accent
 	if !focused {
 		barColor = colorSurface1
 	}
 	bar := lipgloss.NewStyle().Foreground(barColor).Background(colorMantle).Render("┃ ")
-	innerW := width - 3
-	if innerW < 10 {
-		innerW = 10
+	bodyW := width - 2
+	innerW := bodyW - 2
+	if innerW < 8 {
+		innerW = 8
 	}
 
-	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(width - 2)
-	var rows []string
+	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(bodyW).Padding(0, 1)
+	blankRow := bar + lineStyle.Render("")
+	rows := []string{blankRow}
+
 	if len(attachments) > 0 {
 		rows = append(rows, bar+lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
 	}
@@ -161,10 +174,15 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 	var renderedContent string
 	if len(c.runes) == 0 {
 		cur := ""
+		phMax := innerW
 		if focused {
 			cur = lipgloss.NewStyle().Background(accent).Foreground(colorCrust).Render(" ")
+			phMax = innerW - 1
 		}
-		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, innerW-1, "…"))
+		if phMax < 1 {
+			phMax = 1
+		}
+		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, phMax, "…"))
 		renderedContent = cur + ph
 	} else {
 		before := string(c.runes[:c.cursor])
@@ -189,13 +207,71 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 	}
 
 	rawLines := strings.Split(renderedContent, "\n")
-	if len(rawLines) > 5 {
-		rawLines = rawLines[len(rawLines)-5:]
+	if len(rawLines) > 6 {
+		rawLines = rawLines[len(rawLines)-6:]
 	}
 	for _, rl := range rawLines {
 		rows = append(rows, bar+lineStyle.Render(rl))
 	}
+
+	if metaRow := renderComposerMetaRow(innerW, accent, meta); metaRow != "" {
+		rows = append(rows, bar+lineStyle.Render(metaRow))
+	}
+
+	rows = append(rows, blankRow)
 	return strings.Join(rows, "\n")
+}
+
+func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta) string {
+	agentText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.AgentLabel))
+	modelText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModelLabel))
+	modeText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModeLabel))
+	rightText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.RightHint))
+	if agentText == "" && modelText == "" && modeText == "" && rightText == "" {
+		return ""
+	}
+
+	sep := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(" · ")
+	var leftParts []string
+	if agentText != "" {
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render(agentText))
+	}
+	if modelText != "" {
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Render(modelText))
+	}
+	if modeText != "" {
+		mColor := colorOverlay0
+		mStyle := lipgloss.NewStyle().Foreground(mColor).Background(colorMantle)
+		if meta.PlanMode {
+			mStyle = lipgloss.NewStyle().Foreground(colorPink).Background(colorMantle).Bold(true)
+		}
+		leftParts = append(leftParts, mStyle.Render(modeText))
+	}
+	left := strings.Join(leftParts, sep)
+	right := ""
+	if rightText != "" {
+		right = lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(rightText)
+	}
+
+	leftW := lipgloss.Width(left)
+	rightW := lipgloss.Width(right)
+	if right == "" {
+		return ansi.Truncate(left, innerW, "…")
+	}
+	if leftW+2+rightW > innerW {
+		availLeft := innerW - rightW - 2
+		if availLeft < 8 {
+			return ansi.Truncate(left, innerW, "…")
+		}
+		left = ansi.Truncate(left, availLeft, "…")
+		leftW = lipgloss.Width(left)
+	}
+	gap := innerW - leftW - rightW
+	if gap < 1 {
+		gap = 1
+	}
+	spacer := lipgloss.NewStyle().Background(colorMantle).Render(strings.Repeat(" ", gap))
+	return left + spacer + right
 }
 
 func renderAttachmentStrip(attachments []AttachmentItem, innerW int, accent lipgloss.Color) string {
@@ -203,17 +279,9 @@ func renderAttachmentStrip(attachments []AttachmentItem, innerW int, accent lipg
 	chipStyle := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true)
 	hintStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle)
 
-	var parts []string
-	for i, a := range attachments {
-		tag := "file"
-		if a.Kind == "image" {
-			tag = "img"
-		}
-		name := hubclient.SanitizeTerminalText(a.Name)
-		if sizeStr := formatAttachmentSize(a.Size); sizeStr != "" {
-			name += " · " + sizeStr
-		}
-		parts = append(parts, chipStyle.Render(fmt.Sprintf(" %s %d: %s ", tag, i+1, ansi.Truncate(name, 26, "…"))))
+	parts := make([]string, 0, len(attachments))
+	for i := range attachments {
+		parts = append(parts, chipStyle.Render("["+attachmentDisplayLabel(attachments, i)+"]"))
 	}
 	strip := strings.Join(parts, space) + space + hintStyle.Render("· Backspace removes")
 	return ansi.Truncate(strip, innerW, "…")

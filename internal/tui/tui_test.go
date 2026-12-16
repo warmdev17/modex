@@ -6,14 +6,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/warmdev/modex/internal/ptybroker"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 	"github.com/warmdev/modex/internal/supervisor"
+	"github.com/warmdev/modex/internal/worktree"
 )
 
 type recordedCall struct {
@@ -152,13 +155,28 @@ func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
 	})
 	defer m.closeHub()
 
-	// Connect + bootstrap + auto-open latest thread.
+	// Connect + bootstrap + explicit open via Session Picker (bare launch stays on Home).
 	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
 	m.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-tui-1"}})
 	boot := fetchBootstrap(context.Background(), fake, "/repo/modex")
-	_, cmd := m.Update(boot)
-	if cmd != nil {
-		if msg := cmd(); msg != nil {
+	_, bootCmd := m.Update(boot)
+	if bootCmd != nil {
+		if bmsg := bootCmd(); bmsg != nil {
+			m.Update(bmsg)
+		}
+	}
+	if m.threadID != "" || m.sidebarOpen {
+		t.Fatalf("expected bare launch on Home screen with Vibe sidebar hidden, got tid=%q sidebarOpen=%v", m.threadID, m.sidebarOpen)
+	}
+	// Switch Session via Ctrl+P -> /sessions -> Enter opens cc:t1.
+	m.comp.SetText("/sessions")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlaySessionPicker {
+		t.Fatalf("expected OverlaySessionPicker, got %v", m.overlay)
+	}
+	_, openCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if openCmd != nil {
+		if msg := openCmd(); msg != nil {
 			m.Update(msg)
 		}
 	}
@@ -180,15 +198,15 @@ func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cc:t1","turn":{"id":"turn-9","status":"completed"}}`)}})
 
 	vibeView := m.View()
-	if !strings.Contains(vibeView, "1 tool call(s)") || strings.Contains(vibeView, "go test ./...") {
-		t.Fatalf("Vibe mode should summarize tool call without verbose command; got:\n%s", vibeView)
+	if !strings.Contains(vibeView, "1 step completed") || strings.Contains(vibeView, "go test ./...") {
+		t.Fatalf("Vibe mode should summarize completed step cleanly without verbose command; got:\n%s", vibeView)
 	}
 
-	// Ctrl+D switches to Tech detail showing full tool command.
+	// Ctrl+D switches to Tech detail showing clean ✓ $ tool command without bracket clutter.
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 	techView := m.View()
-	if !strings.Contains(techView, "go test ./...") {
-		t.Fatalf("Tech mode should show full command execution details; got:\n%s", techView)
+	if !strings.Contains(techView, "✓ $ go test ./...") || strings.Contains(techView, "[command]") {
+		t.Fatalf("Tech mode should show clean '✓ $ go test ./...' details; got:\n%s", techView)
 	}
 
 	// Narrow width adapts smoothly (hides sidebar automatically).
@@ -257,30 +275,11 @@ func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
 	}
 }
 
-func TestTUIEmbeddedPTYAndHubReconnectAfterReload(t *testing.T) {
+func TestTUIHubReconnectAfterReloadAndInstanceChangeReset(t *testing.T) {
 	fake1 := newFakeHubTransport("inst-old")
 	fake2 := newFakeHubTransport("inst-reloaded")
 	defer fake1.Close()
 	defer fake2.Close()
-
-	var termWrites []string
-	fake1.handler = func(method string, params map[string]any) (json.RawMessage, error) {
-		switch method {
-		case "term/create":
-			b, _ := json.Marshal(map[string]any{"term": ptybroker.SessionInfo{TermID: "tm_embedded1", Title: "Host Shell", Status: "running", Cols: 90, Rows: 10}})
-			return b, nil
-		case "term/read":
-			b, _ := json.Marshal(ptybroker.ReadResult{TermID: "tm_embedded1", Offset: 0, NextOffset: 4, DataB64: base64.StdEncoding.EncodeToString([]byte("hi\r\n")), Status: "running"})
-			return b, nil
-		case "term/write":
-			b64, _ := params["data_b64"].(string)
-			dec, _ := base64.StdEncoding.DecodeString(b64)
-			termWrites = append(termWrites, string(dec))
-			return json.RawMessage(`{"written":1}`), nil
-		default:
-			return json.RawMessage(`{"ok":true}`), nil
-		}
-	}
 
 	dials := 0
 	m := NewModel(context.Background(), Options{
@@ -298,48 +297,18 @@ func TestTUIEmbeddedPTYAndHubReconnectAfterReload(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
 	m.Update(hubConnectedMsg{client: fake1, ep: supervisor.Endpoint{Instance: "inst-old"}})
 
-	// Open PTY drawer with Ctrl+T, stream output, send keystroke, switch focus back with Tab.
-	_, openCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
-	if openCmd != nil {
-		if tmsg := openCmd(); tmsg != nil {
-			m.Update(tmsg)
-		}
-	}
-	if !m.term.Open || m.focus != FocusTerminal || m.term.ActiveID != "tm_embedded1" {
-		t.Fatalf("expected open focused PTY drawer, got open=%v focus=%v id=%s", m.term.Open, m.focus, m.term.ActiveID)
-	}
-	m.Update(hubEventMsg{ev: supervisor.HubEvent{
-		Ephemeral: true,
-		Event:     "term/output",
-		Params:    json.RawMessage(`{"term_id":"tm_embedded1","offset":4,"next_offset":10,"data_b64":"b3V0cHV0"}`),
-	}})
-	if !strings.Contains(m.View(), "output") {
-		t.Fatalf("expected live PTY output inside drawer view:\n%s", m.View())
-	}
-
-	_, writeCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
-	if writeCmd != nil {
-		writeCmd()
-	}
-	if len(termWrites) != 1 || termWrites[0] != "p" {
-		t.Fatalf("expected 'p' written to PTY, got %v", termWrites)
-	}
-
 	// Simulate supervisor disconnect (e.g. reload execve) -> reconnect tick -> new instance resets cursor/activeTurn.
 	m.activeTurn = "turn-stale"
+	m.pendingTurn = true
 	m.cursor = 42
 	m.Update(hubDisconnectedMsg{err: errors.New("eof")})
-	if m.connected {
-		t.Fatal("expected connected=false after hubDisconnectedMsg")
+	if m.connected || m.activeTurn != "" || m.pendingTurn {
+		t.Fatalf("expected clean disconnect state, got connected=%v turn=%q pending=%v", m.connected, m.activeTurn, m.pendingTurn)
 	}
 	reconnected := m.dialHubCmd()()
 	m.Update(reconnected)
 	m.Update(reconnectTickMsg{})
-	if !m.connected || m.instance != "inst-old" && m.instance != "inst-reloaded" {
-		// Note first dial inside dialHubCmd returns fake1 if Init didn't dial before; second returns inst-reloaded.
-		_ = m.connected
-	}
-	// Trigger explicit second instance msg to verify instance-change cursor reset.
+
 	fake2.ready.Cursor = 3
 	m.instance = "inst-old"
 	m.cursor = 99
@@ -349,9 +318,6 @@ func TestTUIEmbeddedPTYAndHubReconnectAfterReload(t *testing.T) {
 		t.Fatalf("expected clean instance-change resync, got connected=%v inst=%s cursor=%d activeTurn=%q",
 			m.connected, m.instance, m.cursor, m.activeTurn)
 	}
-
-	// Keep net import used cleanly for future socket helpers.
-	var _ net.Conn
 }
 
 func TestOpenThreadAutoSelectsStartModelWhenRequired(t *testing.T) {
@@ -399,12 +365,8 @@ func TestTUIDisconnectedCommandsDoNotPanic(t *testing.T) {
 	}
 	m.Update(cmd())
 
-	// Toggle PTY drawer while disconnected -> clean PTY error notice, zero panic.
-	_, termCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
-	if termCmd == nil {
-		t.Fatal("expected non-nil PTY error command when disconnected")
-	}
-	m.Update(termCmd())
+	// Ctrl+B sidebar toggle works cleanly while disconnected -> zero panic.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
 
 	// Switch /mode plan while disconnected -> mode error notice, zero panic.
 	m.comp.SetText("/mode plan")
@@ -572,7 +534,7 @@ func TestTUIWelcomeEventIsolationHistoryDedupeAndReconnectReset(t *testing.T) {
 	fake := newFakeHubTransport("inst-new")
 	defer fake.Close()
 
-	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", Detail: DetailTech})
 	defer m.closeHub()
 
 	// 1. Welcome screen (threadID == "") must ignore deltas/items for other sessions.
@@ -635,15 +597,40 @@ func TestTUIWelcomeEventIsolationHistoryDedupeAndReconnectReset(t *testing.T) {
 	}
 }
 
-func TestTUICtrlTAndTermClosedConcurrentNoRace(t *testing.T) {
-	fake := newFakeHubTransport("inst-pty")
+func TestTUIRedesignHomeScreenShiftTabAndAutoStartTurn(t *testing.T) {
+	fake := newFakeHubTransport("inst-home")
 	defer fake.Close()
+
+	var startedAgent, startedModel, sentThread, sentText string
 	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
 		switch method {
-		case "term/create":
-			return json.RawMessage(`{"term":{"term_id":"tm_fresh","title":"Host Shell","status":"running"}}`), nil
-		case "term/read":
-			return json.RawMessage(`{"term_id":"tm_fresh","offset":0,"next_offset":0,"data_b64":"","status":"running"}`), nil
+		case "agents/list":
+			return json.RawMessage(`{"data":[
+				{"id":"codex","label":"Codex","ready":true},
+				{"id":"antigravity","label":"Antigravity","ready":true,"capabilities":["session_options"]}
+			]}`), nil
+		case "threads/list":
+			if params["agent"] == "codex" {
+				return json.RawMessage(`{"data":[{"id":"cx-old","name":"Old Codex","updatedAt":1700000010}]}`), nil
+			}
+			return json.RawMessage(`{"data":[{"id":"agy:new","name":"Recent AGY","updated_at_ms":1700000090000}]}`), nil
+		case "worktrees/list":
+			return json.RawMessage(`{"worktrees":[{"worktree_id":"main","path":"/repo/modex","branch":"feat/tui-redesign"}]}`), nil
+		case "models/list":
+			if params["agent"] == "antigravity" {
+				return json.RawMessage(`{"data":[{"model":"gemini-pro-orchestrator","displayName":"Orchestrator","isDefault":true}]}`), nil
+			}
+			return json.RawMessage(`{"data":[{"id":"gpt-5-codex","displayName":"GPT-5 Codex","isDefault":true}]}`), nil
+		case "threads/start":
+			startedAgent, _ = params["agent"].(string)
+			startedModel, _ = params["model"].(string)
+			return json.RawMessage(`{"thread":{"id":"cx-fresh","model":"gpt-5-codex"}}`), nil
+		case "turn/start":
+			sentThread, _ = params["thread_id"].(string)
+			sentText, _ = params["text"].(string)
+			return json.RawMessage(`{"turn":{"id":"turn-1","status":"inProgress"}}`), nil
+		case "threads/read":
+			return json.RawMessage(`{"active_turn":true,"active_turn_id":"turn-1","messages":[{"id":"u1","role":"user","text":"hello home"}]}`), nil
 		default:
 			return json.RawMessage(`{"ok":true}`), nil
 		}
@@ -651,44 +638,320 @@ func TestTUICtrlTAndTermClosedConcurrentNoRace(t *testing.T) {
 
 	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
 	defer m.closeHub()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-home"}})
+	boot := fetchBootstrap(context.Background(), fake, "/repo/modex")
+	_, cmd := m.Update(boot)
+	if cmd == nil {
+		t.Fatal("expected loadModelsCmd on Home bootstrap")
+	}
+	m.Update(cmd())
+
+	// Global recency sorts agy:new ahead of cx-old, and bare launch stays on Home preselecting antigravity + Orchestrator.
+	if m.threadID != "" || len(m.sessions) != 2 || m.sessions[0].ID != "agy:new" {
+		t.Fatalf("expected Home screen with agy:new first, got tid=%q sessions=%+v", m.threadID, m.sessions)
+	}
+	if m.agentID != "antigravity" || m.modelID != "gemini-pro-orchestrator" {
+		t.Fatalf("expected preselected agent/model antigravity/gemini-pro-orchestrator, got %q/%q", m.agentID, m.modelID)
+	}
+	homeView := m.View()
+	if !strings.Contains(homeView, "█▀▄▀█") || !strings.Contains(homeView, "Orchestrator") || !strings.Contains(homeView, "/repo/modex:feat/tui-redesign") || !strings.Contains(homeView, "/sessions (2)") {
+		t.Fatalf("unexpected Home screen view:\n%s", homeView)
+	}
+	// Transparent terminal glass preserved on Home canvas (never painted with full-screen #1E1E2E colorBase).
+	if strings.Contains(homeView, "48;2;30;30;46") {
+		t.Fatal("Home screen must not paint opaque colorBase background over terminal transparency")
+	}
+
+	// Shift+Tab cycles from antigravity to codex and loads GPT-5 Codex.
+	_, cycCmd := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if cycCmd != nil {
+		m.Update(cycCmd())
+	}
+	if m.agentID != "codex" || m.modelID != "gpt-5-codex" {
+		t.Fatalf("expected Shift+Tab cycle to codex/gpt-5-codex, got %q/%q", m.agentID, m.modelID)
+	}
+
+	// Submitting prompt from Home creates thread, sends turn/start, and opens active chat cleanly.
+	m.comp.SetText("hello home")
+	_, startCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if startCmd == nil {
+		t.Fatal("expected startThreadAndSendCmd on Home Enter")
+	}
+	res := runTeaBatchAndCollect(startCmd)
+	for _, rmsg := range res {
+		m.Update(rmsg)
+	}
+	if startedAgent != "codex" || startedModel != "gpt-5-codex" || sentThread != "cx-fresh" || sentText != "hello home" {
+		t.Fatalf("unexpected Home launch RPCs: agent=%q model=%q thread=%q text=%q", startedAgent, startedModel, sentThread, sentText)
+	}
+	if m.threadID != "cx-fresh" {
+		t.Fatalf("expected transition to thread cx-fresh, got %q", m.threadID)
+	}
+}
+
+func runTeaBatchAndCollect(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range batch {
+			if c != nil {
+				out = append(out, runTeaBatchAndCollect(c)...)
+			}
+		}
+		return out
+	}
+	if msg == nil {
+		return nil
+	}
+	return []tea.Msg{msg}
+}
+
+func TestTUIStrictTwoColumnSplitWithSidebarAndNonJumpingPicker(t *testing.T) {
+	m := NewModel(context.Background(), Options{Workspace: "/home/tester/work/modex", Detail: DetailVibe})
+	defer m.closeHub()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.threadID = "cc:1"
+	m.agentID = "claude"
+	m.agents = []AgentInfo{{ID: "claude", Label: "Claude Code", Ready: true}}
+	nowMs := time.Now().Add(-3 * time.Minute).UnixMilli()
+	m.sessions = []SessionItem{
+		{ID: "cc:1", Agent: "claude", Title: "Refactor Auth", Workspace: "/home/tester/work/modex", UpdatedAt: nowMs},
+		{ID: "agy:1", Agent: "antigravity", Title: "Fix Layout", Workspace: "/home/tester/work/modex", UpdatedAt: nowMs - 60_000},
+	}
+	m.worktrees = []worktree.WorktreeInfo{{WorktreeID: "main", Path: "/home/tester/work/modex", Branch: "feat/tui-redesign"}}
+	m.messages = []ChatMessage{
+		{ID: "u1", Role: "user", Text: "Ensure prompt stays strictly inside left column"},
+		{ID: "a1", Role: "assistant", Text: "Done."},
+	}
+	m.comp.SetText("draft prompt text while sidebar open")
+
+	if m.sidebarOpen {
+		t.Fatal("expected Vibe mode to hide sidebar by default")
+	}
+
+	// Open sidebar with Ctrl+B -> verify right sidebar spans every row at exact mainW column.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	if !m.sidebarOpen || m.sidebarWidth() == 0 {
+		t.Fatal("expected sidebar opened after Ctrl+B")
+	}
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	if len(lines) < 30 {
+		t.Fatalf("expected full height >= 30 lines, got %d", len(lines))
+	}
+	sideW := m.sidebarWidth()
+	mainW := 120 - sideW
+	for i, line := range lines {
+		plain := ansi.Strip(line)
+		runes := []rune(plain)
+		if len(runes) <= mainW || runes[mainW] != '│' {
+			t.Fatalf("row %d lost sidebar column boundary at col %d: %q", i, mainW, plain)
+		}
+		if strings.Contains(string(runes[mainW+1:]), "draft prompt") {
+			t.Fatalf("row %d leaked composer text into sidebar: %q", i, plain)
+		}
+	}
+
+	// Verify Session Picker keeps single-line rows (zero vertical height bounce on cursor move).
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m.comp.SetText("/sessions")
+	m.overlay = OverlaySessionPicker
+	m.ovSelected = 0
+	view0 := ansi.Strip(m.View())
+	h0 := lipglossLinesCount(view0)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	view1 := ansi.Strip(m.View())
+	h1 := lipglossLinesCount(view1)
+	if h0 != h1 {
+		t.Fatalf("expected non-jumping single-line session picker height across cursor move, got %d vs %d", h0, h1)
+	}
+	if !strings.Contains(view0, "Switch Conversation") || strings.Contains(view0, "\n    /home/tester/work/modex") {
+		t.Fatalf("expected workspace shown once in header without per-row expansion, got:\n%s", view0)
+	}
+}
+
+func lipglossLinesCount(s string) int {
+	nonEmpty := 0
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			nonEmpty++
+		}
+	}
+	return nonEmpty
+}
+
+func TestTUIAntigravityModelOptionsLiveSyncAndRollback(t *testing.T) {
+	fake := newFakeHubTransport("inst-agy-opt")
+	defer fake.Close()
+
+	failSet := false
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/options":
+			return json.RawMessage(`{
+				"thread_id":"agy:opt1",
+				"options":[
+					{"id":"model","currentValue":"gemini-pro-orchestrator","options":[
+						{"value":"gemini-pro-orchestrator","name":"Orchestrator"},
+						{"value":"claude-4-sonnet","name":"Claude 4 Sonnet"}
+					]},
+					{"id":"mode","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}
+				]
+			}`), nil
+		case "threads/read":
+			return json.RawMessage(`{"active_turn":false,"messages":[]}`), nil
+		case "models/list":
+			return json.RawMessage(`{"data":[
+				{"model":"gemini-pro-orchestrator","displayName":"Orchestrator"},
+				{"model":"claude-4-sonnet","displayName":"Claude 4 Sonnet"}
+			]}`), nil
+		case "threads/options/set":
+			if failSet {
+				return nil, errors.New("invalid Antigravity option")
+			}
+			return json.RawMessage(`{"ok":true}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	// Verify parseModelsList reads "model" key when "id" is absent (Antigravity wire format).
+	rawList, _ := fake.Call(context.Background(), "models/list", nil)
+	parsedModels := parseModelsList(rawList)
+	if len(parsedModels) != 2 || parsedModels[0].ID != "gemini-pro-orchestrator" || parsedModels[0].DisplayName != "Orchestrator" {
+		t.Fatalf("unexpected parseModelsList result for Antigravity: %+v", parsedModels)
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
 	m.hub = fake
 	m.connected = true
-	m.term.Terms = []ptybroker.SessionInfo{
-		{TermID: "tm_old", Status: "running"},
-		{TermID: "tm_extra", Status: "running"},
+	agy := AgentInfo{ID: "antigravity", Label: "Antigravity", Ready: true, Capabilities: []string{"session_options"}}
+	m.agents = []AgentInfo{agy}
+
+	opened := openThreadSnapshot(context.Background(), fake, agy, "agy:opt1", "/repo/modex", false, nil)
+	m.Update(opened)
+	if m.modelID != "gemini-pro-orchestrator" || !strings.Contains(m.View(), "Orchestrator") {
+		t.Fatalf("expected Orchestrator resolved & visible from threads/options, got modelID=%q view:\n%s", m.modelID, m.View())
 	}
 
-	// Trigger openOrCreateTermCmd concurrently while Update mutates m.term.Terms via term/closed under -race.
-	cmd := m.openOrCreateTermCmd(80, 12)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = cmd()
-	}()
-	m.Update(hubEventMsg{ev: supervisor.HubEvent{
-		Event:  "term/closed",
-		Params: json.RawMessage(`{"term_id":"tm_old"}`),
-	}})
-	<-done
+	// Pick Claude 4 Sonnet via OverlayModelPicker -> sends non-empty "claude-4-sonnet" value.
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 1
+	_, pickCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if pickCmd == nil {
+		t.Fatal("expected setOptionCmd when selecting model in OverlayModelPicker")
+	}
+	m.Update(pickCmd())
 
-	// Verify exited PTY forces fresh term/create when Ctrl+T opens the drawer.
-	m.term.Open = false
-	m.term.ActiveID = "tm_exited1"
-	m.term.Status = "running"
-	m.term.Terms = []ptybroker.SessionInfo{{TermID: "tm_exited1", Status: "running"}}
+	// Next selection fails -> reverts m.modelID cleanly back to claude-4-sonnet.
+	failSet = true
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 0
+	_, failCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(failCmd())
+	if m.modelID != "claude-4-sonnet" {
+		t.Fatalf("expected failed threads/options/set to revert modelID back to claude-4-sonnet, got %q", m.modelID)
+	}
+
+	// Live thread/options/updated event switches active model back to Orchestrator.
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{
-		Event:  "term/exited",
-		Params: json.RawMessage(`{"term_id":"tm_exited1"}`),
+		Event: "thread/options/updated",
+		Params: json.RawMessage(`{
+			"thread_id":"agy:opt1",
+			"options":[{"id":"model","currentValue":"gemini-pro-orchestrator","options":[{"value":"gemini-pro-orchestrator","name":"Orchestrator"}]}]
+		}`),
 	}})
-	if m.term.Status != "exited" || m.term.Terms[0].Status != "exited" {
-		t.Fatalf("expected term/exited to update both ActiveID status and Terms entry, got status=%q terms=%+v", m.term.Status, m.term.Terms)
+	if m.modelID != "gemini-pro-orchestrator" {
+		t.Fatalf("expected live thread/options/updated to set gemini-pro-orchestrator, got %q", m.modelID)
 	}
-	_, reopenCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
-	if reopenCmd == nil {
-		t.Fatal("expected non-nil command on Ctrl+T reopen after exit")
+}
+
+func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() {
+		lipgloss.SetColorProfile(prevProfile)
+	})
+
+	mdInput := strings.Join([]string{
+		"**Bộ test local (`a5d6f9a`):**",
+		"Vòng 3 chốt **`APPROVED`** trên [WORKPLAN.json](file:///home/warmdev/Workspace/modex/WORKPLAN.json) cùng [Image #1] và [PROJECT_STATE.md](file:///home/warmdev/Workspace/modex/PROJECT_STATE.md).",
+		"",
+		"---",
+		"",
+		"1. First item with `inline_code` and a very long continuation segment that wraps cleanly inside width",
+		"  - Nested bullet with *italic* note",
+	}, "\n")
+	rendered := renderMarkdown(mdInput, 56, colorBlue)
+	plain := ansi.Strip(rendered)
+
+	if strings.Contains(plain, "**") {
+		t.Fatalf("Markdown leaked raw '**' markers:\n%s", plain)
 	}
-	m.Update(reopenCmd())
-	if m.term.ActiveID != "tm_fresh" {
-		t.Fatalf("expected Ctrl+T after exit to create fresh PTY 'tm_fresh', got %q", m.term.ActiveID)
+	if strings.Contains(plain, "file:///") {
+		t.Fatalf("Markdown leaked raw file:// URL:\n%s", plain)
+	}
+	if strings.Contains(rendered, "48;2;48;50;68m a5d6f9a") || strings.Contains(rendered, "48;2;48;50;68m inline_code") {
+		t.Fatalf("Inline code added unwanted padding spaces inside ANSI pill:\n%q", rendered)
+	}
+	if !strings.Contains(rendered, "48;2;48;50;68ma5d6f9a") || !strings.Contains(rendered, "48;2;48;50;68minline_code") {
+		t.Fatalf("Expected tight Surface0 ANSI pill around inline code, got:\n%q", rendered)
+	}
+	if !strings.Contains(plain, "WORKPLAN.json") || !strings.Contains(plain, "────────") || !strings.Contains(plain, "[Image #1]") {
+		t.Fatalf("Missing styled link, HR, or preserved literal bracket text:\n%s", plain)
+	}
+	for i, line := range strings.Split(plain, "\n") {
+		if w := ansi.StringWidth(line); w > 56 {
+			t.Fatalf("markdown line %d exceeded width 56 (%d): %q", i, w, line)
+		}
+	}
+
+	// Verify animated spinner ticks ONLY while busy and stops cleanly when idle, plus solid user card surface & [Image #1] / [File #1] chips.
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.threadID = "cc:spin"
+	m.pendingTurn = true
+	m.turnStartedAt = time.Now().Add(-2 * time.Second)
+	m.messages = []ChatMessage{{
+		ID:   "u1",
+		Role: "user",
+		Text: "Check pasted shot with a deliberately longer second sentence exceeding one hundred and ten characters so wrapping onto the second card line is verified",
+		Attachments: []AttachmentItem{
+			{Path: "/tmp/clip-999.png", Kind: "image", Name: "clip-999.png"},
+			{Path: "/repo/modex/main.go", Kind: "file", Name: "main.go"},
+		},
+	}}
+	if spinCmd := m.ensureSpinnerCmd(); spinCmd == nil {
+		t.Fatal("expected non-nil spinner tick command while busy")
+	}
+	_, nextCmd := m.Update(spinnerTickMsg{})
+	if nextCmd == nil || m.spinnerIdx != 1 {
+		t.Fatalf("expected spinner to advance and continue ticking while busy, idx=%d cmd=%v", m.spinnerIdx, nextCmd)
+	}
+	busyView := m.View()
+	if !strings.Contains(ansi.Strip(busyView), spinnerFrames[1]) {
+		t.Fatal("expected animated spinner frame rendered above composer while busy")
+	}
+	if !strings.Contains(busyView, "48;2;48;50;68mCheck pasted shot") || !strings.Contains(busyView, "48;2;48;50;68mwrapping onto") || !strings.Contains(busyView, "[Image #1]") || !strings.Contains(busyView, "[File #1: main.go]") || strings.Contains(busyView, "clip-999.png") {
+		t.Fatalf("expected roomy solid user card + compact [Image #1]/[File #1] chips without raw clip hash, got:\n%q", busyView)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Event:  "turn/completed",
+		Params: json.RawMessage(`{"threadId":"cc:spin","turn":{"status":"completed"}}`),
+	}})
+	_, stopCmd := m.Update(spinnerTickMsg{})
+	if stopCmd != nil || m.spinnerOn {
+		t.Fatalf("expected spinner ticks to halt cleanly when idle, spinOn=%v stopCmd=%v", m.spinnerOn, stopCmd)
+	}
+	// Slash /home returns cleanly to Modex Home screen.
+	m.comp.SetText("/home")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.threadID != "" || len(m.messages) != 0 {
+		t.Fatalf("expected /home to return to launch screen, got tid=%q msgs=%d", m.threadID, len(m.messages))
 	}
 }
