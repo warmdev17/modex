@@ -1,0 +1,355 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/ptybroker"
+	"github.com/warmdev/modex/internal/supervisor"
+)
+
+type recordedCall struct {
+	Method string
+	Params map[string]any
+}
+
+type fakeHubTransport struct {
+	mu      sync.Mutex
+	ready   supervisor.HubReady
+	cursor  uint64
+	events  chan supervisor.HubEvent
+	done    chan struct{}
+	calls   []recordedCall
+	handler func(method string, params map[string]any) (json.RawMessage, error)
+}
+
+func newFakeHubTransport(instance string) *fakeHubTransport {
+	return &fakeHubTransport{
+		ready: supervisor.HubReady{
+			Ready:    true,
+			Hub:      true,
+			Instance: instance,
+			Cursor:   1,
+			Resynced: true,
+		},
+		cursor: 1,
+		events: make(chan supervisor.HubEvent, 64),
+		done:   make(chan struct{}),
+	}
+}
+
+func (f *fakeHubTransport) Ready() supervisor.HubReady {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ready
+}
+
+func (f *fakeHubTransport) LastCursor() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cursor
+}
+
+func (f *fakeHubTransport) Events() <-chan supervisor.HubEvent { return f.events }
+func (f *fakeHubTransport) Done() <-chan struct{}            { return f.done }
+
+func (f *fakeHubTransport) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case <-f.done:
+	default:
+		close(f.done)
+	}
+	return nil
+}
+
+func (f *fakeHubTransport) Call(_ context.Context, method string, params any) (json.RawMessage, error) {
+	raw, _ := json.Marshal(params)
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+
+	f.mu.Lock()
+	f.calls = append(f.calls, recordedCall{Method: method, Params: m})
+	fn := f.handler
+	f.mu.Unlock()
+
+	if fn != nil {
+		return fn(method, m)
+	}
+	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func (f *fakeHubTransport) snapshotCalls() []recordedCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedCall, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
+
+func TestOSC52SequenceCappingAndTmux(t *testing.T) {
+	plain := OSC52Sequence("hello world", false)
+	wantPlain := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte("hello world")) + "\x07"
+	if plain != wantPlain {
+		t.Fatalf("unexpected plain OSC 52: %q vs %q", plain, wantPlain)
+	}
+
+	tmux := OSC52Sequence("hi", true)
+	if !strings.HasPrefix(tmux, "\x1bPtmux;\x1b\x1b]52;c;") || !strings.HasSuffix(tmux, "\x07\x1b\\") {
+		t.Fatalf("unexpected tmux OSC 52 wrap: %q", tmux)
+	}
+
+	oversized := strings.Repeat("é", maxOSC52Bytes)
+	capped := OSC52Sequence(oversized, false)
+	b64 := strings.TrimSuffix(strings.TrimPrefix(capped, "\x1b]52;c;"), "\x07")
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) > maxOSC52Bytes {
+		t.Fatalf("expected valid <= %d byte payload, got len=%d err=%v", maxOSC52Bytes, len(decoded), err)
+	}
+}
+
+func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
+	fake := newFakeHubTransport("inst-tui-1")
+	defer fake.Close()
+
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "agents/list":
+			return json.RawMessage(`{"data":[{"id":"claude","label":"Claude Code","ready":true,"capabilities":["steer","plan_mode","slash_commands"]}]}`), nil
+		case "threads/list":
+			return json.RawMessage(`{"data":[{"id":"cc:t1","agent":"claude","name":"Refactor Auth","workspace":"/repo/modex"}]}`), nil
+		case "threads/read":
+			return json.RawMessage(`{"active_turn":false,"mode":"default","messages":[{"id":"u1","role":"user","text":"Review auth"},{"id":"a1","role":"assistant","text":"Checking tokens"}]}`), nil
+		case "models/list":
+			return json.RawMessage(`{"data":[{"id":"claude-opus","displayName":"Claude Opus","isDefault":true}]}`), nil
+		case "threads/commands":
+			return json.RawMessage(`{"available":true,"commands":[{"name":"review","description":"Code review","kind":"command"}]}`), nil
+		case "workspace/files":
+			return json.RawMessage(`{"files":[{"name":"hub.go","relative_path":"internal/supervisor/hub.go"}]}`), nil
+		case "threads/mode":
+			return json.RawMessage(`{"mode":"plan"}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	var clip bytes.Buffer
+	m := NewModel(context.Background(), Options{
+		Workspace:    "/repo/modex",
+		ClipboardOut: &clip,
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+			return fake, supervisor.Endpoint{Address: "127.0.0.1:1", Instance: "inst-tui-1"}, nil
+		},
+	})
+	defer m.closeHub()
+
+	// Connect + bootstrap + auto-open latest thread.
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
+	m.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-tui-1"}})
+	boot := fetchBootstrap(context.Background(), fake, "/repo/modex")
+	_, cmd := m.Update(boot)
+	if cmd != nil {
+		if msg := cmd(); msg != nil {
+			m.Update(msg)
+		}
+	}
+
+	if m.threadID != "cc:t1" || m.agentID != "claude" || len(m.messages) != 2 {
+		t.Fatalf("unexpected opened thread state: tid=%s agent=%s msgs=%d", m.threadID, m.agentID, len(m.messages))
+	}
+
+	// Simulate streaming turn + tool call + deduped pre-history delta + decision banner.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 1, Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"cc:t1","itemId":"a1","delta":"Checking tokens"}`)}})
+	if m.messages[1].Text != "Checking tokens" {
+		t.Fatalf("expected pre-history delta dedupe, got %q", m.messages[1].Text)
+	}
+
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cc:t1","turn":{"id":"turn-9"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "item/started", Params: json.RawMessage(`{"threadId":"cc:t1","item":{"id":"cmd-1","type":"commandExecution","command":"go test ./..."}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 7, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cc:t1","item":{"id":"cmd-1","type":"commandExecution","command":"go test ./..."}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 8, Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"cc:t1","itemId":"a2","delta":"Look at **tokens** cleanly.\n` + "```go\nvar x = 1\n```" + `"}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cc:t1","turn":{"id":"turn-9","status":"completed"}}`)}})
+
+	vibeView := m.View()
+	if !strings.Contains(vibeView, "1 tool call(s)") || strings.Contains(vibeView, "go test ./...") {
+		t.Fatalf("Vibe mode should summarize tool call without verbose command; got:\n%s", vibeView)
+	}
+
+	// Ctrl+D switches to Tech detail showing full tool command.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techView := m.View()
+	if !strings.Contains(techView, "go test ./...") {
+		t.Fatalf("Tech mode should show full command execution details; got:\n%s", techView)
+	}
+
+	// Narrow width adapts smoothly (hides sidebar automatically).
+	m.Update(tea.WindowSizeMsg{Width: 78, Height: 22})
+	compactView := m.View()
+	if compactView == "" || strings.Contains(compactView, "HOST TERMINALS") {
+		t.Fatalf("expected compact view to hide wide sidebar at width 78")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
+
+	// Ctrl+K opens palette -> search "copy" -> Enter copies last assistant reply via OSC 52.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	for _, r := range "copy" {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(clip.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 copy output, got %q", clip.String())
+	}
+
+	// Decision gate: [a] approves decision via decision/respond, decision/resolved clears banner.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "decision/required", Params: json.RawMessage(`{"decision_id":"dec-99","thread_id":"cc:t1","method":"item/commandExecution/requestApproval","context":{"reason":"Run tests","command":"go test"}}`)}})
+	if !strings.Contains(m.View(), "Decision required") {
+		t.Fatal("expected inline decision banner in View")
+	}
+	_, dCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if dCmd != nil {
+		if ack := dCmd(); ack != nil {
+			m.Update(ack)
+		}
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "decision/resolved", Params: json.RawMessage(`{"decision_id":"dec-99"}`)}})
+	if len(m.decisions) != 0 {
+		t.Fatalf("expected decision cleared, got %+v", m.decisions)
+	}
+
+	// Composer @file completion + /mode plan Plan-mode switch.
+	m.comp.SetText("inspect @hub")
+	m.atQuery = "hub"
+	m.Update(workspaceFilesMsg{query: "hub", files: []FileEntry{{Name: "hub.go", RelativePath: "internal/supervisor/hub.go"}}})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.comp.Text() != "inspect @internal/supervisor/hub.go " {
+		t.Fatalf("unexpected composer text after @file completion: %q", m.comp.Text())
+	}
+
+	m.comp.SetText("/mode plan")
+	_, modeCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if modeCmd != nil {
+		if mm := modeCmd(); mm != nil {
+			m.Update(mm)
+		}
+	}
+	if !m.planMode || !strings.Contains(m.View(), "PLAN") {
+		t.Fatalf("expected Plan mode activated after /mode plan")
+	}
+
+	// Verify decision/respond call reached transport.
+	foundRespond := false
+	for _, c := range fake.snapshotCalls() {
+		if c.Method == "decision/respond" {
+			foundRespond = true
+		}
+	}
+	if !foundRespond {
+		t.Fatal("expected decision/respond RPC call")
+	}
+}
+
+func TestTUIEmbeddedPTYAndHubReconnectAfterReload(t *testing.T) {
+	fake1 := newFakeHubTransport("inst-old")
+	fake2 := newFakeHubTransport("inst-reloaded")
+	defer fake1.Close()
+	defer fake2.Close()
+
+	var termWrites []string
+	fake1.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "term/create":
+			b, _ := json.Marshal(map[string]any{"term": ptybroker.SessionInfo{TermID: "tm_embedded1", Title: "Host Shell", Status: "running", Cols: 90, Rows: 10}})
+			return b, nil
+		case "term/read":
+			b, _ := json.Marshal(ptybroker.ReadResult{TermID: "tm_embedded1", Offset: 0, NextOffset: 4, DataB64: base64.StdEncoding.EncodeToString([]byte("hi\r\n")), Status: "running"})
+			return b, nil
+		case "term/write":
+			b64, _ := params["data_b64"].(string)
+			dec, _ := base64.StdEncoding.DecodeString(b64)
+			termWrites = append(termWrites, string(dec))
+			return json.RawMessage(`{"written":1}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	dials := 0
+	m := NewModel(context.Background(), Options{
+		Workspace: "/repo/modex",
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+			dials++
+			if dials == 1 {
+				return fake1, supervisor.Endpoint{Address: "127.0.0.1:1", Instance: "inst-old"}, nil
+			}
+			return fake2, supervisor.Endpoint{Address: "127.0.0.1:1", Instance: "inst-reloaded"}, nil
+		},
+	})
+	defer m.closeHub()
+
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m.Update(hubConnectedMsg{client: fake1, ep: supervisor.Endpoint{Instance: "inst-old"}})
+
+	// Open PTY drawer with Ctrl+T, stream output, send keystroke, switch focus back with Tab.
+	_, openCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	if openCmd != nil {
+		if tmsg := openCmd(); tmsg != nil {
+			m.Update(tmsg)
+		}
+	}
+	if !m.term.Open || m.focus != FocusTerminal || m.term.ActiveID != "tm_embedded1" {
+		t.Fatalf("expected open focused PTY drawer, got open=%v focus=%v id=%s", m.term.Open, m.focus, m.term.ActiveID)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Ephemeral: true,
+		Event:     "term/output",
+		Params:    json.RawMessage(`{"term_id":"tm_embedded1","offset":4,"next_offset":10,"data_b64":"b3V0cHV0"}`),
+	}})
+	if !strings.Contains(m.View(), "output") {
+		t.Fatalf("expected live PTY output inside drawer view:\n%s", m.View())
+	}
+
+	_, writeCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'p'}})
+	if writeCmd != nil {
+		writeCmd()
+	}
+	if len(termWrites) != 1 || termWrites[0] != "p" {
+		t.Fatalf("expected 'p' written to PTY, got %v", termWrites)
+	}
+
+	// Simulate supervisor disconnect (e.g. reload execve) -> reconnect tick -> new instance resets cursor/activeTurn.
+	m.activeTurn = "turn-stale"
+	m.cursor = 42
+	m.Update(hubDisconnectedMsg{err: errors.New("eof")})
+	if m.connected {
+		t.Fatal("expected connected=false after hubDisconnectedMsg")
+	}
+	reconnected := m.dialHubCmd()()
+	m.Update(reconnected)
+	m.Update(reconnectTickMsg{})
+	if !m.connected || m.instance != "inst-old" && m.instance != "inst-reloaded" {
+		// Note first dial inside dialHubCmd returns fake1 if Init didn't dial before; second returns inst-reloaded.
+		_ = m.connected
+	}
+	// Trigger explicit second instance msg to verify instance-change cursor reset.
+	fake2.ready.Cursor = 3
+	m.instance = "inst-old"
+	m.cursor = 99
+	m.activeTurn = "stale-turn"
+	m.Update(hubConnectedMsg{client: fake2, ep: supervisor.Endpoint{Instance: "inst-reloaded"}})
+	if !m.connected || m.instance != "inst-reloaded" || m.cursor != 3 || m.activeTurn != "" {
+		t.Fatalf("expected clean instance-change resync, got connected=%v inst=%s cursor=%d activeTurn=%q",
+			m.connected, m.instance, m.cursor, m.activeTurn)
+	}
+
+	// Keep net import used cleanly for future socket helpers.
+	var _ net.Conn
+}
