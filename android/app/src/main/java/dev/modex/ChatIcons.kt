@@ -23,7 +23,7 @@ internal enum class ChatIcon {
     New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
-    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo,
+    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode,
 }
 
 @Composable
@@ -190,6 +190,20 @@ internal fun ChatGlyph(
                 drawPath(path, color, style = stroke)
                 line(9f, 9f, 12.5f, 5.5f)
                 line(9f, 9f, 12.5f, 12.5f)
+            }
+            ChatIcon.QrCode -> {
+                val stroke = Stroke(width = 1.6f * u, join = StrokeJoin.Round)
+                drawRoundRect(color, Offset(4f * u, 4f * u), Size(6.5f * u, 6.5f * u), CornerRadius(1f * u, 1f * u), style = stroke)
+                drawRect(color, Offset(6.5f * u, 6.5f * u), Size(1.6f * u, 1.6f * u))
+                drawRoundRect(color, Offset(13.5f * u, 4f * u), Size(6.5f * u, 6.5f * u), CornerRadius(1f * u, 1f * u), style = stroke)
+                drawRect(color, Offset(16f * u, 6.5f * u), Size(1.6f * u, 1.6f * u))
+                drawRoundRect(color, Offset(4f * u, 13.5f * u), Size(6.5f * u, 6.5f * u), CornerRadius(1f * u, 1f * u), style = stroke)
+                drawRect(color, Offset(6.5f * u, 16f * u), Size(1.6f * u, 1.6f * u))
+                line(13.8f, 14f, 16.5f, 14f)
+                line(19.2f, 14f, 19.2f, 16.5f)
+                line(14f, 17.2f, 14f, 20f)
+                line(16.8f, 17.2f, 19.8f, 17.2f)
+                line(17f, 20f, 19.8f, 20f)
             }
         }
     }
