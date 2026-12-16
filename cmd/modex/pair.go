@@ -339,46 +339,52 @@ func formatPairBanner(uri string, p pair.Payload, listenAddr string, expiresAt t
 	}
 
 	var b strings.Builder
-	if !asciiQR && len(qrRows) > 0 && termCols >= qrCols+46 {
-		info := []string{
-			"Modex Direct SSH Pairing",
-			"========================",
-			"Open Modex on Android -> Add host -> Scan QR",
-			"",
-			fmt.Sprintf("Host:        %s", p.Host),
-		}
-		if len(p.Alternates) > 0 {
-			info = append(info, fmt.Sprintf("Alternates:  %s", strings.Join(p.Alternates, ", ")))
-		}
+	info := []string{
+		"Modex Direct SSH Pairing",
+		"========================",
+		"Open Modex on Android -> Add host -> Scan QR",
+		"",
+		fmt.Sprintf("Host:        %s", p.Host),
+	}
+	if len(p.Alternates) > 0 {
+		info = append(info, fmt.Sprintf("Alternates:  %s", strings.Join(p.Alternates, ", ")))
+	}
+	info = append(info,
+		fmt.Sprintf("SSH target:  %s@%s:%d (%s)", p.SSHUser, p.Host, p.SSHPort, p.Platform),
+		fmt.Sprintf("SSH pin:     %s", p.SSHPin),
+	)
+	if p.SupportsExchange() {
 		info = append(info,
-			fmt.Sprintf("SSH target:  %s@%s:%d (%s)", p.SSHUser, p.Host, p.SSHPort, p.Platform),
-			fmt.Sprintf("SSH pin:     %s", p.SSHPin),
+			fmt.Sprintf("Pair HTTPS:  %s", listenAddr),
+			fmt.Sprintf("TLS pin:     %s", p.TLSPin),
+			fmt.Sprintf("Expires at:  %s", expiresAt.Local().Format("15:04:05")),
 		)
-		if p.SupportsExchange() {
-			info = append(info,
-				fmt.Sprintf("Pair HTTPS:  %s", listenAddr),
-				fmt.Sprintf("TLS pin:     %s", p.TLSPin),
-				fmt.Sprintf("Expires at:  %s", expiresAt.Local().Format("15:04:05")),
-			)
-		} else {
-			info = append(info,
-				"Mode:        Connection details only (--no-exchange)",
-				"             Add Android's SSH key manually",
-			)
-		}
+	} else {
+		info = append(info,
+			"Mode:        Connection details only (--no-exchange)",
+			"             Add Android's SSH key manually",
+		)
+	}
+	info = append(info,
+		"",
+		"No private key is included in this QR code;",
+		"Android generates its own keypair locally.",
+	)
+	if p.SupportsExchange() {
 		info = append(info,
 			"",
-			"No private key is included in this QR code;",
-			"Android generates its own keypair locally.",
+			"Waiting for Android scan & TLS-pinned key",
+			"registration (Ctrl+C to cancel)...",
 		)
-		if p.SupportsExchange() {
-			info = append(info,
-				"",
-				"Waiting for Android scan & TLS-pinned key",
-				"registration (Ctrl+C to cancel)...",
-			)
+	}
+	maxInfoCols := 0
+	for _, line := range info {
+		if cols := visibleColumns(line); cols > maxInfoCols {
+			maxInfoCols = cols
 		}
+	}
 
+	if !asciiQR && len(qrRows) > 0 && maxInfoCols > 0 && termCols >= qrCols+3+maxInfoCols {
 		topPad := 0
 		if len(info) < len(qrRows) {
 			topPad = (len(qrRows) - len(info)) / 2

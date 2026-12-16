@@ -142,7 +142,7 @@ func SelectHostCandidates(override string, ifaces []InterfaceAddr) (string, []st
 		if item.tier <= 3 {
 			hasV4 = true
 		}
-		if item.tier <= 1 {
+		if item.tier == 0 {
 			hasTailscaleV4 = true
 		}
 	}

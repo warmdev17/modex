@@ -238,6 +238,51 @@ func TestFormatPairBannerWideAndStackedLayouts(t *testing.T) {
 			t.Fatalf("wide banner missing %q:\n%s", want, wide)
 		}
 	}
+	// Verify every combined QR+info row strictly fits within termCols=160 so no wrapping splits the QR.
+	for i := 0; i < qrLines && i < len(wideLines); i++ {
+		if cols := visibleColumns(wideLines[i]); cols > 160 {
+			t.Fatalf("wide QR row %d exceeds 160 visible cols (%d): %q", i, cols, wideLines[i])
+		}
+	}
+
+	// 120 cols: SSH pin (63 cols) + 3 gutter + qrCols (~61+) > 120, so must fall back to stacked (no QR bisection).
+	mid120, err := formatPairBanner(uri, payload, "0.0.0.0:41234", expiresAt, false, false, 120)
+	if err != nil {
+		t.Fatalf("formatPairBanner 120 cols: %v", err)
+	}
+	mid120Lines := strings.Split(strings.TrimSuffix(mid120, "\n"), "\n")
+	if len(mid120Lines) <= qrLines+8 {
+		t.Fatalf("expected 120-col terminal to fall back to stacked when pin line would wrap, got %d lines:\n%s", len(mid120Lines), mid120)
+	}
+
+	// Wide --no-exchange and --no-color also render side-by-side cleanly, while --ascii stays stacked.
+	noExWide, err := formatPairBanner(uri, pair.Payload{
+		Host:        "100.74.16.128",
+		SSHPort:     22,
+		SSHUser:     "warmdev",
+		SSHPin:      payload.SSHPin,
+		Platform:    pair.PlatformPOSIX,
+		DisplayName: "arch",
+	}, "", expiresAt, false, true, 160)
+	if err != nil {
+		t.Fatalf("formatPairBanner no-exchange wide: %v", err)
+	}
+	noExLines := strings.Split(strings.TrimSuffix(noExWide, "\n"), "\n")
+	if len(noExLines) > qrLines+4 || !strings.Contains(noExWide, "Connection details only (--no-exchange)") {
+		t.Fatalf("unexpected no-exchange wide output:\n%s", noExWide)
+	}
+
+	asciiWide, err := formatPairBanner(uri, payload, "0.0.0.0:41234", expiresAt, true, false, 200)
+	if err != nil {
+		t.Fatalf("formatPairBanner ascii wide: %v", err)
+	}
+	if len(strings.Split(strings.TrimSuffix(asciiWide, "\n"), "\n")) <= qrLines+8 {
+		t.Fatalf("expected --ascii to stay stacked even at 200 cols:\n%s", asciiWide)
+	}
+
+	if w := terminalWidth(&bytes.Buffer{}); w != 0 {
+		t.Fatalf("expected terminalWidth == 0 for non-TTY bytes.Buffer, got %d", w)
+	}
 
 	stacked, err := formatPairBanner(uri, payload, "0.0.0.0:41234", expiresAt, false, false, 80)
 	if err != nil {

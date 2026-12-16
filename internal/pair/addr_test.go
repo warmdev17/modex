@@ -57,6 +57,18 @@ func TestSelectHostCandidatesIPv6FallbackWhenNoIPv4(t *testing.T) {
 	if primary != "192.168.1.20" || !reflect.DeepEqual(alts, []string{"fd7a:115c:a1e0::1234"}) {
 		t.Fatalf("unexpected IPv4+TailscaleV6 result: primary=%q alts=%#v", primary, alts)
 	}
+
+	// Carrier CGNAT (100.64.0.0/10 on eth0, tier 1) must not suppress named tailscale0 IPv6 (tier 4).
+	primary, alts, err = SelectHostCandidates("", []InterfaceAddr{
+		{Name: "eth0", Up: true, IP: netip.MustParseAddr("100.64.5.10")},
+		{Name: "tailscale0", Up: true, IP: netip.MustParseAddr("fd7a:115c:a1e0::1234")},
+	})
+	if err != nil {
+		t.Fatalf("SelectHostCandidates CGNAT+TailscaleV6: %v", err)
+	}
+	if primary != "100.64.5.10" || !reflect.DeepEqual(alts, []string{"fd7a:115c:a1e0::1234"}) {
+		t.Fatalf("unexpected CGNAT+TailscaleV6 result: primary=%q alts=%#v", primary, alts)
+	}
 }
 
 func TestSelectHostCandidatesOverrideAndEmpty(t *testing.T) {
