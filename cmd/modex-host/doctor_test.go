@@ -122,8 +122,17 @@ func TestHostDoctorParamsDrainAndGate(t *testing.T) {
 	}
 }
 
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(dir)
+}
+
 func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
-	binDir := t.TempDir()
+	binDir := canonicalTempDir(t)
 	hostBin := filepath.Join(binDir, "modex-host")
 	cliBin := filepath.Join(binDir, "modex")
 	for _, p := range []string{hostBin, cliBin} {
@@ -148,7 +157,9 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 		Method: "host/doctor",
 		Params: json.RawMessage(`{"no_network":true}`),
 	}, hostDoctorDeps{
+		GOOS:       "linux",
 		Executable: func() (string, error) { return hostBin + " (deleted)", nil },
+		LookPath:   func(string) (string, error) { return "", errors.New("not found") },
 		RunCommand: func(_ context.Context, binary string, args []string, _ []string, _ string, _ int) ([]byte, []byte, int, error) {
 			if binary != cliBin || len(args) != 1 || args[0] != "--version" {
 				t.Fatalf("unexpected version probe call: bin=%s args=%v", binary, args)
@@ -188,7 +199,7 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 	}
 
 	// Fallback when sibling modex CLI does not exist and LookPath misses.
-	onlyHostDir := t.TempDir()
+	onlyHostDir := canonicalTempDir(t)
 	onlyHost := filepath.Join(onlyHostDir, "modex-host")
 	if err := os.WriteFile(onlyHost, []byte("stub"), 0700); err != nil {
 		t.Fatalf("write stub: %v", err)
@@ -200,6 +211,7 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 		Method: "host/doctor",
 		Params: json.RawMessage(`{}`),
 	}, hostDoctorDeps{
+		GOOS:       "linux",
 		Executable: func() (string, error) { return onlyHost, nil },
 		LookPath:   func(string) (string, error) { return "", errors.New("not found") },
 		Run: func(_ context.Context, opts doctor.Options, dDeps doctor.Deps) doctor.Report {
@@ -221,7 +233,7 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 	}
 
 	// Broken sibling (fails --version) and Windows GOOS=windows LookPath("modex.exe") fallback.
-	winDir := t.TempDir()
+	winDir := canonicalTempDir(t)
 	winHost := filepath.Join(winDir, "modex-host.exe")
 	brokenSibling := filepath.Join(winDir, "modex.exe")
 	for _, p := range []string{winHost, brokenSibling} {
@@ -229,7 +241,7 @@ func TestHandleHostDoctorCommandConfigAndBinaryResolution(t *testing.T) {
 			t.Fatalf("write stub %s: %v", p, err)
 		}
 	}
-	winFallbackPath := filepath.Join(t.TempDir(), "modex.exe")
+	winFallbackPath := filepath.Join(canonicalTempDir(t), "modex.exe")
 	var lookedUpName string
 	var winGotExe string
 	var winGotVer string
