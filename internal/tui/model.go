@@ -1467,6 +1467,8 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	m.agentID = next.ID
 	m.modelID = ""
 	m.models = nil
+	m.usageLoading = false
+	m.usageErr = ""
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[next.ID])
 	if cached := m.modelsCache[next.ID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
@@ -1582,7 +1584,7 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	if isHome {
 		rightHint = "shift+tab agent · /model"
 	}
-	minLines, maxLines := 2, 8
+	minLines, maxLines := 1, 8
 	if m.height > 0 && m.height <= 24 {
 		minLines, maxLines = 1, 4
 	}
