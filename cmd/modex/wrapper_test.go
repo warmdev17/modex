@@ -138,4 +138,16 @@ func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
 			t.Fatalf("expected valid JSON output for %v, got %q", cmdArgs, out.String())
 		}
 	}
+
+	// 5. modex ui --help and non-loopback validation work through runArgs.
+	out.Reset()
+	if err := runArgs(ctx, []string{"ui", "--help"}, deps); err != nil {
+		t.Fatalf("modex ui --help failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "-headless") || !strings.Contains(out.String(), "-exit-on-stdin-eof") {
+		t.Fatalf("expected modex ui help text, got %q", out.String())
+	}
+	if err := runArgs(ctx, []string{"ui", "--listen", "0.0.0.0:9999"}, deps); err == nil {
+		t.Fatal("expected non-loopback --listen rejected")
+	}
 }
