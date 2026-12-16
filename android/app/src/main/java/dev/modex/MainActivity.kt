@@ -663,6 +663,8 @@ internal fun HostWorkspace(
             hostUpdateState = vm.hostUpdateState,
             onCheckHostUpdate = { vm.checkHostUpdate() },
             onApplyHostUpdate = vm::applyHostUpdate,
+            hostDoctorState = vm.hostDoctorState,
+            onRunHostDoctor = vm::runHostDoctor,
         )
     }
 }

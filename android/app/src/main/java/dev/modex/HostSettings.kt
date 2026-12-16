@@ -62,6 +62,8 @@ internal fun HostSettings(
     hostUpdateState: HostUpdateUiState = HostUpdateUiState(),
     onCheckHostUpdate: (() -> Unit)? = null,
     onApplyHostUpdate: ((String, Boolean) -> Unit)? = null,
+    hostDoctorState: HostDoctorUiState = HostDoctorUiState(),
+    onRunHostDoctor: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
@@ -316,6 +318,12 @@ internal fun HostSettings(
                     onPreviewCleanup = onPreviewHostStorageCleanup,
                     onRunCleanup = onRunHostStorageCleanup,
                     onClearPreview = onClearHostStoragePreview ?: {},
+                )
+            }
+            if (!newHost && connected && onRunHostDoctor != null) {
+                HostDoctorCard(
+                    state = hostDoctorState,
+                    onRun = onRunHostDoctor,
                 )
             }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },
