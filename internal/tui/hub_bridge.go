@@ -598,6 +598,18 @@ func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, t
 	return res
 }
 
+type historyCommandAction struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Query string `json:"query"`
+}
+
+type historyActivityTarget struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 type historyWireMsg struct {
 	ID          string  `json:"id"`
 	Role        string  `json:"role"`
@@ -611,21 +623,13 @@ type historyWireMsg struct {
 		Path string `json:"path"`
 	} `json:"changes"`
 	ActivityItem struct {
-		Query          string          `json:"query"`
-		Action         json.RawMessage `json:"action"`
-		CommandActions []struct {
-			Type  string `json:"type"`
-			Name  string `json:"name"`
-			Path  string `json:"path"`
-			Query string `json:"query"`
-		} `json:"commandActions"`
-		Changes []struct {
+		Query          string                  `json:"query"`
+		Action         json.RawMessage         `json:"action"`
+		CommandActions []historyCommandAction  `json:"commandActions"`
+		Changes        []struct {
 			Path string `json:"path"`
 		} `json:"changes"`
-		Targets []struct {
-			ID    string `json:"id"`
-			Label string `json:"label"`
-		} `json:"targets"`
+		Targets []historyActivityTarget `json:"targets"`
 	} `json:"activity_item"`
 	Attachments []struct {
 		Path string `json:"path"`
@@ -671,15 +675,10 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 		}
 		switch role {
 		case "command":
-			title := strings.TrimSpace(m.Command)
-			if title == "" && len(m.ActivityItem.CommandActions) > 0 {
-				act := m.ActivityItem.CommandActions[0]
-				title = firstNonEmpty(act.Query, act.Path, act.Name, act.Type)
-			}
-			title = firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "shell command")
+			kind, title := classifyCommandTool(m.Command, m.ActivityItem.CommandActions)
 			appendTool(ToolEvent{
 				ID:       m.ID,
-				Kind:     "command",
+				Kind:     kind,
 				Title:    title,
 				Status:   normalizeToolStatus(m.Status, m.ExitCode),
 				ExitCode: m.ExitCode,
@@ -699,27 +698,12 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 			title := parseWebActivityTitle(m.ActivityItem.Action, fallback)
 			appendTool(ToolEvent{
 				ID:     m.ID,
-				Kind:   "tool",
+				Kind:   "search",
 				Title:  singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
 				Status: normalizeToolStatus(m.Status, m.ExitCode),
 			})
 		case "agent_activity":
-			var actionName string
-			_ = json.Unmarshal(m.ActivityItem.Action, &actionName)
-			var labels []string
-			for _, tg := range m.ActivityItem.Targets {
-				if lbl := firstNonEmpty(tg.Label, tg.ID); lbl != "" {
-					labels = append(labels, lbl)
-				}
-			}
-			title := strings.TrimSpace(actionName)
-			if len(labels) > 0 {
-				if title != "" {
-					title += ": " + strings.Join(labels, ", ")
-				} else {
-					title = strings.Join(labels, ", ")
-				}
-			}
+			title := parseAgentActivityTitle(m.ActivityItem.Action, m.ActivityItem.Targets)
 			appendTool(ToolEvent{
 				ID:     m.ID,
 				Kind:   "tool",
@@ -733,8 +717,9 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 			}
 			appendTool(ToolEvent{
 				ID:     m.ID,
-				Kind:   "tool",
-				Title:  "thinking: " + singleLineTruncate(clean, 72),
+				Kind:   "thought",
+				Title:  singleLineTruncate(clean, 96),
+				Detail: truncateUTF8(clean, 2048),
 				Status: "completed",
 			})
 		case "assistant", "plan":
@@ -840,6 +825,61 @@ func parseWebActivityTitle(actionRaw json.RawMessage, fallbackQuery string) stri
 		}
 	}
 	return firstNonEmpty(fallbackQuery, "web search")
+}
+
+func classifyCommandTool(command string, actions []historyCommandAction) (string, string) {
+	cmd := strings.TrimSpace(command)
+	if len(actions) > 0 {
+		act := actions[0]
+		switch act.Type {
+		case "read":
+			title := firstNonEmpty(act.Path, act.Name, cmd, "file")
+			return "read", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "file")
+		case "search":
+			title := firstNonEmpty(act.Query, act.Path, act.Name, cmd, "search")
+			return "search", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "search")
+		case "listFiles":
+			title := firstNonEmpty("list "+strings.TrimSpace(act.Path), cmd, "list files")
+			return "search", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "list files")
+		default:
+			fallback := firstNonEmpty(cmd, act.Query, act.Path, act.Name, act.Type, "shell command")
+			return "command", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(fallback), 120), "shell command")
+		}
+	}
+	return "command", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(cmd), 120), "shell command")
+}
+
+func parseAgentActivityTitle(actionRaw json.RawMessage, targets []historyActivityTarget) string {
+	var actionName string
+	if len(actionRaw) > 0 {
+		_ = json.Unmarshal(actionRaw, &actionName)
+	}
+	var labels []string
+	for _, tg := range targets {
+		if lbl := firstNonEmpty(tg.Label, tg.ID); lbl != "" {
+			labels = append(labels, lbl)
+		}
+	}
+	title := strings.TrimSpace(actionName)
+	if len(labels) > 0 {
+		if title != "" {
+			title += ": " + strings.Join(labels, ", ")
+		} else {
+			title = strings.Join(labels, ", ")
+		}
+	}
+	return title
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func normalizeToolStatus(raw string, exitCode *int) string {

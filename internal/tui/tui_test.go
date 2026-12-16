@@ -1156,13 +1156,13 @@ func TestTUITranscriptCacheAndHistoryToolFolding(t *testing.T) {
 		t.Fatalf("expected ZERO transcript message re-renders during typing, got %d -> %d", initialRenders, m.txCache.renderCount)
 	}
 
-	// Active turn tool running in Vibe stays calm in bottom activity line (no duplicate transcript spinner bounce),
-	// and streaming delta re-renders only 1 message.
+	// Active turn tool running in Vibe stays calm inside transcript (no above-composer activity bar),
+	// renders animated pulse + esc interrupt below the composer, and deltas re-render only 1 message.
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cx:heavy","turn":{"id":"t-stream"}}`)}})
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 11, Event: "item/started", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
 	liveView := ansi.Strip(m.View())
-	if !strings.Contains(liveView, "Working · 1 step · golangci-lint run") {
-		t.Fatalf("expected steady bottom activity line with step count and running command, got:\n%s", liveView)
+	if !strings.Contains(liveView, "Working · 1 step") || !strings.Contains(liveView, "golangci-lint run") || !strings.Contains(liveView, "esc interrupt") {
+		t.Fatalf("expected calm in-transcript working step and below-composer esc interrupt, got:\n%s", liveView)
 	}
 	rendersBeforeDelta := m.txCache.renderCount
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 12, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
@@ -1740,6 +1740,263 @@ func TestTUIReviewGapUsageIsolationInterruptResumeWebPlanAndNarrowModal(t *testi
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.threadID != "" || m.loadingThread != "" {
 		t.Fatalf("expected cancelling initial --thread launch to reset to Home, got tid=%q loading=%q", m.threadID, m.loadingThread)
+	}
+}
+
+func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testing.T) {
+	fake := newFakeHubTransport("inst-ux2")
+	defer fake.Close()
+
+	var modeSetCalls, optSetCalls int
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/mode":
+			modeSetCalls++
+			return json.RawMessage(`{"mode":"plan"}`), nil
+		case "threads/options/set":
+			optSetCalls++
+			return json.RawMessage(`{"ok":true}`), nil
+		case "turn/interrupt":
+			return json.RawMessage(`{"ok":true}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.agents = []AgentInfo{{
+		ID:           "antigravity",
+		Label:        "Antigravity",
+		Ready:        true,
+		Capabilities: []string{"plan_mode", "session_options"},
+	}}
+	m.agentID = "antigravity"
+	m.threadID = "agy:ux2"
+	m.models = []ModelInfo{
+		{ID: "gemini-pro-orchestrator", DisplayName: "Orchestrator", IsDefault: true},
+		{ID: "claude-sonnet-4-6", DisplayName: "Claude Sonnet 4.6"},
+	}
+	m.modelID = "gemini-pro-orchestrator"
+	m.mode = "default"
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m.messages = []ChatMessage{
+		{ID: "u0", Role: "user", Text: "First prompt"},
+		{ID: "a0", Role: "assistant", Text: "Toolless **reply** that stays cached on Ctrl+D."},
+	}
+
+	// 1. Check composer baseline row while idle.
+	idleLines := strings.Split(ansi.Strip(m.View()), "\n")
+	findComposerBounds := func(lines []string) (first, last int) {
+		first, last = -1, -1
+		for i, l := range lines {
+			if strings.Contains(l, "┃") {
+				if first < 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		return first, last
+	}
+	idleFirst, idleLast := findComposerBounds(idleLines)
+	if idleFirst < 0 {
+		t.Fatalf("expected composer borders in idle view:\n%s", strings.Join(idleLines, "\n"))
+	}
+
+	// 2. Start turn -> animated pulse & esc interrupt appear STRICTLY BELOW composer with invariant composer position,
+	//    and live reasoning + structured tools render inside transcript.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 1, Event: "turn/started", Params: json.RawMessage(`{"threadId":"agy:ux2","turn":{"id":"turn-1"}}`)}})
+	busyIdleView := ansi.Strip(m.View())
+	busyLines := strings.Split(busyIdleView, "\n")
+	busyFirst, busyLast := findComposerBounds(busyLines)
+	if busyFirst != idleFirst || busyLast != idleLast {
+		t.Fatalf("expected invariant composer vertical bounds idle=(%d,%d) vs busy=(%d,%d)", idleFirst, idleLast, busyFirst, busyLast)
+	}
+	if !strings.Contains(busyIdleView, "Thinking…") {
+		t.Fatalf("expected calm in-transcript Thinking indicator before tool events, got:\n%s", busyIdleView)
+	}
+	interruptRow := -1
+	for i, l := range busyLines {
+		if strings.Contains(l, "esc interrupt") {
+			interruptRow = i
+		}
+	}
+	if interruptRow <= busyLast {
+		t.Fatalf("expected esc interrupt pulse BELOW composer (row > %d), found at row %d:\n%s", busyLast, interruptRow, busyIdleView)
+	}
+	m.stoppingTurn = true
+	stopLines := strings.Split(ansi.Strip(m.View()), "\n")
+	stopRow := -1
+	for i, l := range stopLines {
+		if strings.Contains(l, "Stopping turn…") {
+			stopRow = i
+		}
+	}
+	if stopRow <= busyLast {
+		t.Fatalf("expected Stopping turn pulse BELOW composer (row > %d), found at row %d", busyLast, stopRow)
+	}
+	m.stoppingTurn = false
+
+	// 3. Mid-turn mode/option changes MUST block RPC, NOT append errors to m.messages, and show floating warning notice.
+	msgCountBefore := len(m.messages)
+	_, stCmd := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if stCmd == nil {
+		t.Fatal("expected notice expire timer cmd on blocked Shift+Tab")
+	}
+	m.comp.SetText("/mode plan")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.overlay = OverlayModePicker
+	m.ovSelected = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 1
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if modeSetCalls != 0 || optSetCalls != 0 {
+		t.Fatalf("expected ZERO mode/option RPC calls while turn active, got mode=%d opt=%d", modeSetCalls, optSetCalls)
+	}
+	if len(m.messages) != msgCountBefore {
+		t.Fatalf("expected ZERO error messages appended into transcript during active turn, got %d -> %d", msgCountBefore, len(m.messages))
+	}
+	noticeView := ansi.Strip(m.View())
+	if !strings.Contains(noticeView, "Cannot change") || !strings.Contains(noticeView, "press Esc to stop first") {
+		t.Fatalf("expected floating warning banner above composer, got:\n%s", noticeView)
+	}
+
+	// Stale RPC failures route to floating banner (never transcript error spam) and auto-expire via noticeExpireMsg.
+	staleSeq := m.noticeSeq
+	m.Update(modeUpdatedMsg{threadID: "agy:ux2", mode: "plan", err: errors.New("session is unavailable for changing options")})
+	if len(m.messages) != msgCountBefore || !strings.Contains(ansi.Strip(m.View()), "Mode update failed") {
+		t.Fatalf("expected modeUpdatedMsg error routed to single floating banner, msgs=%d", len(m.messages))
+	}
+	m.Update(noticeExpireMsg{seq: staleSeq})
+	if m.noticeText == "" {
+		t.Fatal("stale noticeExpireMsg sequence must not dismiss newer notice")
+	}
+	m.Update(noticeExpireMsg{seq: m.noticeSeq})
+	if m.noticeText != "" {
+		t.Fatalf("matching noticeExpireMsg should clear floating notice, got %q", m.noticeText)
+	}
+
+	// 4. Structured live reasoning, read, search, shell command, completed-only fileChange, and Markdown zero-reparse check.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 2, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"r1","type":"reasoning"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 3, Event: "item/reasoning/summaryTextDelta", Params: json.RawMessage(`{"threadId":"agy:ux2","itemId":"r1","delta":"Checking modal alignment in overlays.go"}`)}})
+	thinkRailView := ansi.Strip(m.View())
+	if !strings.Contains(thinkRailView, "│ Checking modal alignment") {
+		t.Fatalf("expected live reasoning rail preview in transcript, got:\n%s", thinkRailView)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 4, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"r1","type":"reasoning"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-read","type":"commandExecution","command":"cat internal/tui/overlays.go","commandActions":[{"type":"read","path":"internal/tui/overlays.go"}]}}`)}})
+	if !strings.Contains(ansi.Strip(m.View()), "│ → Read internal/tui/overlays.go") {
+		t.Fatalf("expected live Read preview in transcript rail")
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-read","type":"commandExecution","command":"cat internal/tui/overlays.go","commandActions":[{"type":"read","path":"internal/tui/overlays.go"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 7, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-sh","type":"commandExecution","command":"go test ./internal/tui/..."}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 8, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-sh","type":"commandExecution","command":"go test ./internal/tui/..."}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"w1","type":"webSearch","query":"bubbletea lipgloss"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"f1","type":"fileChange","changes":[{"path":"internal/tui/overlays.go"}]}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 11, Event: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"agy:ux2","itemId":"a1","delta":"All **checked** with ` + "`clean`" + ` code."}`)}})
+
+	// While a running command spins on 90ms ticks, existing markdown must NOT be re-parsed.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 12, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-spin","type":"commandExecution","command":"sleep 1"}}`)}})
+	m.View()
+	mdBeforeSpin := m.txCache.mdRenderCount
+	for s := 0; s < 4; s++ {
+		m.Update(spinnerTickMsg{})
+		m.View()
+	}
+	if m.txCache.mdRenderCount != mdBeforeSpin {
+		t.Fatalf("expected 0 markdown reparses on spinner ticks, got %d -> %d", mdBeforeSpin, m.txCache.mdRenderCount)
+	}
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 13, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-spin","type":"commandExecution","command":"sleep 1"}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 14, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","turn":{"id":"turn-1","status":"completed"}}`)}})
+
+	vibeDone := ansi.Strip(m.View())
+	if !strings.Contains(vibeDone, "▸ 6 steps completed (1 thought, 1 read, 1 search, 2 commands, 1 edit) · ctrl+d expand") ||
+		strings.Contains(vibeDone, "go test ./internal/tui/...") {
+		t.Fatalf("expected structured Vibe summary hiding verbose tool rows, got:\n%s", vibeDone)
+	}
+
+	// Toggle Ctrl+D to Tech: ONLY messages with tools re-render, markdown is NOT reparsed!
+	rendersBeforeToggle := m.txCache.renderCount
+	mdBeforeToggle := m.txCache.mdRenderCount
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techDone := ansi.Strip(m.View())
+	if m.txCache.mdRenderCount != mdBeforeToggle {
+		t.Fatalf("expected ZERO markdown reparses on Ctrl+D Vibe->Tech toggle, got %d -> %d", mdBeforeToggle, m.txCache.mdRenderCount)
+	}
+	if m.txCache.renderCount != rendersBeforeToggle+1 {
+		t.Fatalf("expected only 1 tool-bearing message re-rendered on Ctrl+D (skipping toolless messages), got %d -> %d", rendersBeforeToggle, m.txCache.renderCount)
+	}
+	for _, want := range []string{
+		"▾ 6 steps (1 thought, 1 read, 1 search, 2 commands, 1 edit) · ctrl+d collapse",
+		"│ Thought",
+		"│ Checking modal alignment in overlays.go",
+		"✓ → Read internal/tui/overlays.go",
+		"✓ $ go test ./internal/tui/...",
+		"✓ * bubbletea lipgloss",
+		"✓ edit internal/tui/overlays.go",
+	} {
+		if !strings.Contains(techDone, want) {
+			t.Fatalf("expected Tech view to contain %q, got:\n%s", want, techDone)
+		}
+	}
+
+	// Proportional scroll offset preservation on Ctrl+D round-trip when transcript exceeds viewport height.
+	// m is currently in DetailTech (taller). Set scrollOffset = 8, toggle to Vibe (shorter), then back to Tech.
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 16})
+	m.View()
+	m.scrollOffset = 8
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD}) // Tech -> Vibe (shorter)
+	m.View()
+	if m.scrollOffset <= 0 || m.scrollOffset >= 8 {
+		t.Fatalf("expected proportional scroll offset scaled down cleanly within (0, 8), got %d", m.scrollOffset)
+	}
+	vibeScroll := m.scrollOffset
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD}) // Vibe -> Tech (taller)
+	m.View()
+	if m.scrollOffset <= vibeScroll {
+		t.Fatalf("expected proportional scroll offset scaled back up from %d, got %d", vibeScroll, m.scrollOffset)
+	}
+	m.scrollOffset = 0
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+
+	// 5. Wider uniform-height non-jumping Command Palette & Mode Picker across ALL cursor steps & scroll bounds.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	if m.overlay != OverlayPalette {
+		t.Fatalf("expected OverlayPalette, got %v", m.overlay)
+	}
+	paletteOpts := m.activeOverlayOptions()
+	baselineModal := ansi.Strip(renderModalOverlay(m.overlayTitle(), "", paletteOpts, 0, 120, 20, activeAccent(false)))
+	baselineH := lipglossLinesCount(baselineModal)
+	if !strings.Contains(baselineModal, "Return to welcome screen") {
+		t.Fatalf("expected unselected item inline description visible on wider modal, got:\n%s", baselineModal)
+	}
+	for idx, opt := range paletteOpts {
+		stepModal := ansi.Strip(renderModalOverlay(m.overlayTitle(), "", paletteOpts, idx, 120, 20, activeAccent(false)))
+		if h := lipglossLinesCount(stepModal); h != baselineH {
+			t.Fatalf("Command Palette modal height jumped at item %d (%q): got %d vs %d\n%s", idx, opt.Title, h, baselineH, stepModal)
+		}
+		if !strings.Contains(stepModal, ansi.Truncate(opt.Subtitle, 30, "")) {
+			t.Fatalf("expected fixed description footer to show item %d subtitle prefix, got:\n%s", idx, stepModal)
+		}
+	}
+	// Width of modal exceeds old 80-col cap (now up to 96 + border = 98 at 120 termWidth).
+	if mw := lipgloss.Width(baselineModal); mw <= 84 {
+		t.Fatalf("expected widened Command Palette (> 84 cols), got %d", mw)
+	}
+
+	m.overlay = OverlayModePicker
+	modeOpts := m.activeOverlayOptions()
+	mode0 := ansi.Strip(renderModalOverlay("Select Mode", "", modeOpts, 0, 120, 34, activeAccent(false)))
+	mode1 := ansi.Strip(renderModalOverlay("Select Mode", "", modeOpts, 1, 120, 34, activeAccent(false)))
+	if lipglossLinesCount(mode0) != lipglossLinesCount(mode1) {
+		t.Fatalf("expected identical height across OverlayModePicker cursor moves (%d vs %d)", lipglossLinesCount(mode0), lipglossLinesCount(mode1))
+	}
+	if !strings.Contains(mode0, "Read-only planning & architecture mode") {
+		t.Fatalf("expected unselected mode inline description visible, got:\n%s", mode0)
 	}
 }
 

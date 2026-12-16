@@ -49,11 +49,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyCtrlD:
 		if m.detail == DetailVibe {
-			m.detail = DetailTech
-			m.toast = "Detail mode: Tech (full tools & paths)"
+			m.setDetailLevel(DetailTech)
 		} else {
-			m.detail = DetailVibe
-			m.toast = "Detail mode: Vibe (clean summary)"
+			m.setDetailLevel(DetailVibe)
 		}
 		return m, nil
 	case tea.KeyCtrlB:
@@ -76,6 +74,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyShiftTab:
 		if m.threadID == "" {
+			if m.pendingTurn {
+				return m, m.showNotice("Starting session — wait a moment before switching agent", true)
+			}
 			ag, cmd := m.cycleHomeAgent()
 			if ag.ID != "" {
 				m.toast = "Agent: " + firstNonEmpty(ag.Label, ag.ID)
@@ -84,8 +85,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		ag := m.findAgent(m.agentID)
 		if !ag.HasCapability("plan_mode") && !ag.HasCapability("session_options") {
-			m.toast = "Mode switching is unavailable for this runtime"
-			return m, nil
+			return m, m.showNotice("Mode switching is unavailable for this runtime", true)
+		}
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
 		}
 		nextMode := "plan"
 		if m.planMode {
@@ -154,6 +157,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.Type {
 	case tea.KeyEsc:
+		if !m.isBusy() && m.noticeText != "" {
+			m.clearNotice()
+			return m, nil
+		}
 		return m, m.requestStopTurn()
 	case tea.KeyEnter:
 		if msg.Alt {
@@ -454,6 +461,9 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		m.beginThreadLoading(ag.ID, chosen.ID, chosen.Title)
 		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, chosen.ID, ws, false))
 	case OverlayModelPicker:
+		if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
+			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
+		}
 		prev := m.modelID
 		m.modelID = chosen.ID
 		m.userSetModel = true
@@ -463,6 +473,9 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case OverlayModePicker:
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
+		}
 		m.userSetMode = true
 		return m, m.setModeCmd(chosen.ID)
 	}
@@ -478,8 +491,14 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	case "switch_session":
 		m.overlay = OverlaySessionPicker
 	case "switch_model":
+		if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
+			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
+		}
 		m.overlay = OverlayModelPicker
 	case "switch_mode":
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
+		}
 		m.overlay = OverlayModePicker
 	case "show_usage":
 		m.overlay = OverlayUsage
@@ -490,9 +509,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.pasteClipboardCmd()
 	case "toggle_detail":
 		if m.detail == DetailVibe {
-			m.detail = DetailTech
+			m.setDetailLevel(DetailTech)
 		} else {
-			m.detail = DetailVibe
+			m.setDetailLevel(DetailVibe)
 		}
 	case "toggle_sidebar":
 		m.sidebarOpen = !m.sidebarOpen
@@ -531,6 +550,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.overlay = OverlaySessionPicker
 			return m, nil
 		case "model":
+			if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
+				return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
+			}
 			if arg == "" {
 				m.overlay = OverlayModelPicker
 				return m, nil
@@ -544,6 +566,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.toast = "Model set to " + modelDisplayName(arg, m.models)
 			return m, nil
 		case "mode":
+			if m.turnBlocksOptionChange() {
+				return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
+			}
 			if arg == "" {
 				m.overlay = OverlayModePicker
 				return m, nil
@@ -581,13 +606,13 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, nil
 		case "detail":
 			if arg == "tech" {
-				m.detail = DetailTech
+				m.setDetailLevel(DetailTech)
 			} else if arg == "vibe" {
-				m.detail = DetailVibe
+				m.setDetailLevel(DetailVibe)
 			} else if m.detail == DetailVibe {
-				m.detail = DetailTech
+				m.setDetailLevel(DetailTech)
 			} else {
-				m.detail = DetailVibe
+				m.setDetailLevel(DetailVibe)
 			}
 			return m, nil
 		case "sidebar":
@@ -696,6 +721,10 @@ func (m *Model) copyLastAssistantReply() {
 		}
 	}
 	m.toast = "No assistant reply yet to copy"
+}
+
+func (m *Model) turnBlocksOptionChange() bool {
+	return m.threadID != "" && (m.activeTurn != "" || m.pendingTurn || m.loadingThread != "")
 }
 
 func (m *Model) requestStopTurn() tea.Cmd {

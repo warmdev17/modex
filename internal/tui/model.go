@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -102,11 +103,15 @@ type Model struct {
 	qInput       string
 	qAnswers     map[string]any
 
-	spinnerIdx    int
-	spinnerOn     bool
-	turnStartedAt time.Time
-	toast         string
-	quitting      bool
+	spinnerIdx     int
+	spinnerOn      bool
+	turnStartedAt  time.Time
+	toast          string
+	noticeText     string
+	noticeIsErr    bool
+	noticeSeq      uint64
+	prevTotalLines int
+	quitting       bool
 }
 
 // NewModel builds a Bubble Tea cockpit model wired to opts.
@@ -230,6 +235,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
 		return m, m.scheduleSpinnerTickCmd()
+
+	case noticeExpireMsg:
+		if msg.seq == m.noticeSeq {
+			m.noticeText = ""
+			m.noticeIsErr = false
+		}
+		return m, nil
 
 	case hubConnectedMsg:
 		if msg.err != nil {
@@ -499,8 +511,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
 				m.modelID = msg.prevValue
 			}
-			m.appendSystemMsg(fmt.Sprintf("Failed setting %s: %v", msg.optionID, msg.err), true)
-			return m, nil
+			return m, m.showNotice(fmt.Sprintf("Failed setting %s: %v", msg.optionID, msg.err), true)
 		}
 		if msg.threadID == m.threadID && msg.optionID == "model" && msg.value != "" {
 			m.modelID = msg.value
@@ -521,8 +532,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.appendSystemMsg("Mode update failed: "+msg.err.Error(), true)
-			return m, nil
+			return m, m.showNotice("Mode update failed: "+msg.err.Error(), true)
 		}
 		m.mode = msg.mode
 		m.planMode = strings.EqualFold(msg.mode, "plan")
@@ -628,8 +638,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.clearThreadLoading()
+	m.clearNotice()
 	m.hasOpenedThread = true
 	m.txCache.reset()
+	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false
 	m.qIdx = 0
@@ -803,9 +815,6 @@ func (m *Model) View() string {
 	}
 
 	var bottomParts []string
-	if activity := m.renderActivityLine(cardW, accent); activity != "" {
-		bottomParts = append(bottomParts, leftMargin+activity)
-	}
 	if len(m.decisions) > 0 {
 		bottomParts = append(bottomParts, indentBlock(renderDecisionBanner(&m.decisions[0], m.qIdx, m.qInput, cardW, accent)))
 	} else if q, _, _, ok := m.comp.activeAtQuery(); ok && len(m.atFiles) > 0 && q == m.atQuery {
@@ -821,6 +830,9 @@ func (m *Model) View() string {
 		}
 		bottomParts = append(bottomParts, indentBlock(renderInlinePopup("Commands", opts, m.slashSel, cardW, accent)))
 	}
+	if m.noticeText != "" {
+		bottomParts = append(bottomParts, indentBlock(renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW)))
+	}
 
 	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command · Ctrl+P palette"
 	if m.stoppingTurn {
@@ -835,28 +847,61 @@ func (m *Model) View() string {
 	if br := m.activeBranch(); br != "" {
 		wsFooter += ":" + br
 	}
-	hintRight := "ctrl+p palette · ctrl+b sidebar · ctrl+d vibe/tech · ctrl+v paste"
-	if m.toast != "" {
-		hintRight = hubclient.SanitizeTerminalText(m.toast)
-	} else if m.connErr != "" && !m.connected {
-		hintRight = hubclient.SanitizeTerminalText(m.connErr)
-	}
-	footInnerW := mainW - 4
-	if footInnerW < 12 {
-		footInnerW = 12
-	}
-	footLeftSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, footInnerW/2, "…"))
-	availRight := footInnerW - lipgloss.Width(footLeftSpan) - 2
+	footInnerW := max(12, mainW-4)
 	var footerText string
-	if availRight >= 12 {
-		footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
-		gap := footInnerW - lipgloss.Width(footLeftSpan) - lipgloss.Width(footRightSpan)
-		if gap < 1 {
-			gap = 1
+	if m.isBusy() {
+		var statusParts []string
+		if m.stoppingTurn {
+			statusParts = append(statusParts, lipgloss.NewStyle().Foreground(colorYellow).Bold(true).Render("Stopping turn…"))
+		} else if m.pendingTurn && m.activeTurn == "" {
+			statusParts = append(statusParts,
+				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("Sending prompt…"),
+				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("esc")+
+					lipgloss.NewStyle().Foreground(colorOverlay0).Render(" interrupt"),
+			)
+		} else {
+			statusParts = append(statusParts,
+				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("esc")+
+					lipgloss.NewStyle().Foreground(colorOverlay0).Render(" interrupt"),
+			)
+			if !m.turnStartedAt.IsZero() {
+				statusParts = append(statusParts, lipgloss.NewStyle().Foreground(colorOverlay0).Render("· "+formatElapsedShort(time.Since(m.turnStartedAt))))
+			}
 		}
-		footerText = footLeftSpan + strings.Repeat(" ", gap) + footRightSpan
+		pulseLeft := renderBusyPulse(m.spinnerIdx, accent) + "  " + strings.Join(statusParts, "  ")
+		availRight := footInnerW - lipgloss.Width(pulseLeft) - 2
+		if availRight >= 12 {
+			hintRight := wsFooter
+			if m.toast != "" {
+				hintRight = hubclient.SanitizeTerminalText(m.toast)
+			} else if m.connErr != "" && !m.connected {
+				hintRight = hubclient.SanitizeTerminalText(m.connErr)
+			}
+			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
+			gap := max(1, footInnerW-lipgloss.Width(pulseLeft)-lipgloss.Width(footRightSpan))
+			footerText = pulseLeft + strings.Repeat(" ", gap) + footRightSpan
+		} else {
+			footerText = ansi.Truncate(pulseLeft, footInnerW, "…")
+		}
 	} else {
-		footerText = lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, footInnerW, "…"))
+		hintRight := "ctrl+p palette · ctrl+b sidebar · ctrl+d vibe/tech · ctrl+v paste"
+		if m.toast != "" {
+			hintRight = hubclient.SanitizeTerminalText(m.toast)
+		} else if m.connErr != "" && !m.connected {
+			hintRight = hubclient.SanitizeTerminalText(m.connErr)
+		}
+		footLeftSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, footInnerW/2, "…"))
+		availRight := footInnerW - lipgloss.Width(footLeftSpan) - 2
+		if availRight >= 12 {
+			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
+			gap := footInnerW - lipgloss.Width(footLeftSpan) - lipgloss.Width(footRightSpan)
+			if gap < 1 {
+				gap = 1
+			}
+			footerText = footLeftSpan + strings.Repeat(" ", gap) + footRightSpan
+		} else {
+			footerText = lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, footInnerW, "…"))
+		}
 	}
 	footer := lipgloss.NewStyle().Width(mainW).Padding(0, 2).Render(footerText)
 
@@ -915,6 +960,9 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 			opts = append(opts, PickerOption{Title: "/" + s.Name, Subtitle: s.Description})
 		}
 		stack = append(stack, renderInlinePopup("Commands", opts, m.slashSel, cardW, accent))
+	}
+	if m.noticeText != "" {
+		stack = append(stack, renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW))
 	}
 
 	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command"
@@ -1033,50 +1081,95 @@ func (m *Model) renderLoadingView(w, h int, accent lipgloss.Color) string {
 	return lipgloss.JoinVertical(lipgloss.Left, centerBody, footer)
 }
 
-func (m *Model) renderActivityLine(width int, accent lipgloss.Color) string {
-	if !m.isBusy() {
-		return ""
+func (m *Model) showNotice(text string, isErr bool) tea.Cmd {
+	clean := strings.TrimSpace(hubclient.SanitizeTerminalText(text))
+	if clean == "" {
+		return nil
 	}
-	frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-	steps := m.streamingToolCount()
-	tl := m.runningToolTitle()
+	m.noticeText = clean
+	m.noticeIsErr = isErr
+	m.noticeSeq++
+	m.toast = ""
+	seq := m.noticeSeq
+	return tea.Tick(3500*time.Millisecond, func(time.Time) tea.Msg {
+		return noticeExpireMsg{seq: seq}
+	})
+}
 
-	var status string
-	switch {
-	case m.stoppingTurn:
-		status = "Stopping turn…"
-	case m.pendingTurn && m.activeTurn == "":
-		status = "Sending prompt…"
-	case tl != "" && m.detail == DetailVibe:
-		if steps > 0 {
-			status = fmt.Sprintf("Working · %d %s · %s", steps, pluralStep(steps), tl)
-		} else {
-			status = "Running: " + tl
+func (m *Model) clearNotice() {
+	m.noticeText = ""
+	m.noticeIsErr = false
+	m.noticeSeq++
+}
+
+func (m *Model) setDetailLevel(next DetailLevel) {
+	if m.detail == next {
+		return
+	}
+	if m.prevTotalLines == 0 && m.scrollOffset > 0 && len(m.txCache.allLines) > 0 {
+		m.prevTotalLines = len(m.txCache.allLines)
+	}
+	m.detail = next
+	if next == DetailTech {
+		m.toast = "Detail mode: Tech (full tools & paths)"
+	} else {
+		m.toast = "Detail mode: Vibe (clean summary)"
+	}
+}
+
+func renderBusyPulse(spinnerIdx int, accent lipgloss.Color) string {
+	const blockCount = 6
+	const period = (blockCount - 1) * 2
+	step := spinnerIdx % period
+	if step < 0 {
+		step += period
+	}
+	head := step
+	if head >= blockCount {
+		head = period - head
+	}
+	trail := colorSubtext
+	if accent == colorPink {
+		trail = colorMauve
+	}
+	dotStyle := lipgloss.NewStyle().Foreground(colorSurface1)
+	var b strings.Builder
+	b.WriteString(dotStyle.Render("·"))
+	for i := 0; i < blockCount; i++ {
+		dist := head - i
+		if dist < 0 {
+			dist = -dist
 		}
-	case steps > 0:
-		status = fmt.Sprintf("Working · %d %s", steps, pluralStep(steps))
-	default:
-		status = "Thinking…"
+		var fg lipgloss.Color
+		glyph := "■"
+		switch {
+		case dist == 0:
+			fg = accent
+		case dist == 1:
+			fg = trail
+		case dist == 2:
+			fg = colorOverlay0
+		case dist == 3:
+			fg = colorSurface1
+			glyph = "▪"
+		default:
+			fg = colorSurface0
+			glyph = "▪"
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(fg).Render(glyph))
 	}
-
-	elapsed := ""
-	if !m.turnStartedAt.IsZero() {
-		elapsed = "  " + formatElapsedShort(time.Since(m.turnStartedAt))
-	}
-	stopHint := "  ·  esc stop"
-	maxStatus := max(12, width-len(elapsed)-len(stopHint)-4)
-	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(frame) + " " +
-		lipgloss.NewStyle().Foreground(colorText).Render(ansi.Truncate(status, maxStatus, "…")) +
-		lipgloss.NewStyle().Foreground(colorOverlay0).Render(elapsed+stopHint)
-	return ansi.Truncate(left, width, "…")
+	b.WriteString(dotStyle.Render("·"))
+	return b.String()
 }
 
 type toolRenderKey struct {
-	kind     string
-	title    string
-	status   string
-	hasExit  bool
-	exitCode int
+	kind      string
+	title     string
+	status    string
+	hasExit   bool
+	exitCode  int
+	detailLen int
+	duration  time.Duration
 }
 
 type cachedMsgRender struct {
@@ -1085,20 +1178,23 @@ type cachedMsgRender struct {
 	rev        uint64
 	attCount   int
 	streaming  bool
-	hideTools  bool
+	streamLive bool
+	detail     DetailLevel
 	tools      []toolRenderKey
 	hasRunning bool
 	spinnerIdx int
+	mdText     string
+	mdLines    []string
 	lines      []string
 }
 
 type transcriptCache struct {
-	width       int
-	detail      DetailLevel
-	planMode    bool
-	entries     []cachedMsgRender
-	allLines    []string
-	renderCount int
+	width         int
+	planMode      bool
+	entries       []cachedMsgRender
+	allLines      []string
+	renderCount   int
+	mdRenderCount int
 }
 
 func (c *transcriptCache) reset() {
@@ -1113,7 +1209,13 @@ func buildToolKeys(tools []ToolEvent) []toolRenderKey {
 	}
 	keys := make([]toolRenderKey, len(tools))
 	for i, tl := range tools {
-		k := toolRenderKey{kind: tl.Kind, title: tl.Title, status: tl.Status}
+		k := toolRenderKey{
+			kind:      tl.Kind,
+			title:     tl.Title,
+			status:    tl.Status,
+			detailLen: len(tl.Detail),
+			duration:  tl.Duration,
+		}
 		if tl.ExitCode != nil {
 			k.hasExit = true
 			k.exitCode = *tl.ExitCode
@@ -1123,19 +1225,24 @@ func buildToolKeys(tools []ToolEvent) []toolRenderKey {
 	return keys
 }
 
-func (e *cachedMsgRender) matches(cm ChatMessage, hideTools bool, spinnerIdx int) bool {
-	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming || e.hideTools != hideTools {
+func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, streamLive bool, spinnerIdx int) bool {
+	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming {
 		return false
 	}
 	if len(e.tools) != len(cm.Tools) {
 		return false
 	}
-	if e.hasRunning && e.spinnerIdx != spinnerIdx {
-		return false
+	if len(cm.Tools) > 0 {
+		if e.detail != detail || e.streamLive != streamLive {
+			return false
+		}
+		if e.hasRunning && e.spinnerIdx != spinnerIdx {
+			return false
+		}
 	}
 	for i, tl := range cm.Tools {
 		k := e.tools[i]
-		if k.kind != tl.Kind || k.title != tl.Title || k.status != tl.Status {
+		if k.kind != tl.Kind || k.title != tl.Title || k.status != tl.Status || k.detailLen != len(tl.Detail) || k.duration != tl.Duration {
 			return false
 		}
 		if (tl.ExitCode != nil) != k.hasExit || (tl.ExitCode != nil && *tl.ExitCode != k.exitCode) {
@@ -1149,17 +1256,16 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	if width < 12 {
 		width = 12
 	}
-	if len(m.messages) == 0 {
+	if len(m.messages) == 0 && !m.isBusy() {
 		welcome := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Ready to collaborate") + "\n\n" +
 			lipgloss.NewStyle().Foreground(colorSubtext).Render("Type a prompt below to start this thread.\nUse Ctrl+P for commands, Shift+Tab for Plan mode, Ctrl+V to paste images.")
 		return lipgloss.Place(width, height, lipgloss.Left, lipgloss.Center, ansi.Wordwrap(welcome, width, ""))
 	}
 
 	c := &m.txCache
-	layoutChanged := c.width != width || c.detail != m.detail || c.planMode != m.planMode
+	layoutChanged := c.width != width || c.planMode != m.planMode
 	if layoutChanged {
 		c.width = width
-		c.detail = m.detail
 		c.planMode = m.planMode
 		clear(c.entries)
 		c.entries = c.entries[:0]
@@ -1173,22 +1279,33 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		c.entries = c.entries[:len(m.messages)]
 	}
 
+	activeTurnOn := m.activeTurn != ""
 	for i, cm := range m.messages {
-		hideTools := m.detail == DetailVibe && cm.Streaming && m.activeTurn != ""
-		if c.entries[i].lines != nil && c.entries[i].matches(cm, hideTools, m.spinnerIdx) {
+		streamLive := cm.Streaming && activeTurnOn
+		if c.entries[i].lines != nil && c.entries[i].matches(cm, m.detail, streamLive, m.spinnerIdx) {
 			continue
 		}
-		lines, hasRunning := renderMessageLines(cm, width, accent, m.detail, m.spinnerIdx, hideTools)
+		var reuseMD []string
+		if !layoutChanged && c.entries[i].mdLines != nil && c.entries[i].mdText == cm.Text {
+			reuseMD = c.entries[i].mdLines
+		}
+		lines, mdLines, mdRendered, hasRunning := renderMessageLines(cm, width, accent, m.detail, m.spinnerIdx, streamLive, reuseMD)
+		if mdRendered {
+			c.mdRenderCount++
+		}
 		c.entries[i] = cachedMsgRender{
 			role:       cm.Role,
 			text:       cm.Text,
 			rev:        cm.Rev,
 			attCount:   len(cm.Attachments),
 			streaming:  cm.Streaming,
-			hideTools:  hideTools,
+			streamLive: streamLive,
+			detail:     m.detail,
 			tools:      buildToolKeys(cm.Tools),
 			hasRunning: hasRunning,
 			spinnerIdx: m.spinnerIdx,
+			mdText:     cm.Text,
+			mdLines:    mdLines,
 			lines:      lines,
 		}
 		c.renderCount++
@@ -1206,13 +1323,101 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		}
 	}
 
-	visible, clamped := clampLines(c.allLines, m.scrollOffset, height)
+	if m.prevTotalLines > 0 && len(c.allLines) > 0 {
+		m.scrollOffset = int(math.Round(float64(m.scrollOffset) * float64(len(c.allLines)) / float64(m.prevTotalLines)))
+		m.prevTotalLines = 0
+	} else {
+		m.prevTotalLines = 0
+	}
+
+	displayLines := c.allLines
+	hasStreamingAsst := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && m.messages[len(m.messages)-1].Streaming
+	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
+		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+		label := "Thinking…"
+		if m.pendingTurn && m.activeTurn == "" {
+			label = "Sending prompt…"
+		}
+		liveRow := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+			lipgloss.NewStyle().Foreground(colorSubtext).Render(label)
+		withLive := make([]string, 0, len(displayLines)+2)
+		withLive = append(withLive, displayLines...)
+		withLive = append(withLive, liveRow, "")
+		displayLines = withLive
+	}
+
+	visible, clamped := clampLines(displayLines, m.scrollOffset, height)
 	m.scrollOffset = clamped
 	return strings.Join(visible, "\n")
 }
 
-func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, spinnerIdx int, hideTools bool) ([]string, bool) {
+func formatToolBreakdown(tools []ToolEvent) string {
+	var thoughts, reads, searches, cmds, edits, other int
+	for _, tl := range tools {
+		switch tl.Kind {
+		case "thought":
+			thoughts++
+		case "read":
+			reads++
+		case "search":
+			searches++
+		case "command":
+			cmds++
+		case "file":
+			edits++
+		default:
+			other++
+		}
+	}
+	var parts []string
+	addPart := func(n int, singular, plural string) {
+		if n == 0 {
+			return
+		}
+		if n == 1 {
+			parts = append(parts, "1 "+singular)
+		} else {
+			parts = append(parts, fmt.Sprintf("%d %s", n, plural))
+		}
+	}
+	addPart(thoughts, "thought", "thoughts")
+	addPart(reads, "read", "reads")
+	addPart(searches, "search", "searches")
+	addPart(cmds, "command", "commands")
+	addPart(edits, "edit", "edits")
+	addPart(other, "tool", "tools")
+	return strings.Join(parts, ", ")
+}
+
+func formatToolDuration(d time.Duration) string {
+	if d < 100*time.Millisecond {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return formatElapsedShort(d)
+}
+
+func formatVibeRailStep(tl ToolEvent) string {
+	switch tl.Kind {
+	case "thought":
+		return firstNonEmpty(tl.Detail, tl.Title, "Thinking…")
+	case "command":
+		return "$ " + tl.Title
+	case "read":
+		return "Read " + tl.Title
+	case "file":
+		return "edit " + tl.Title
+	default:
+		return tl.Title
+	}
+}
+
+func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, spinnerIdx int, streamLive bool, reuseMD []string) ([]string, []string, bool, bool) {
 	var allLines []string
+	var mdLines []string
+	mdRendered := false
 	hasRunning := false
 
 	switch cm.Role {
@@ -1251,35 +1456,125 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 		allLines = append(allLines, blankRow)
 
 	case "assistant":
-		if len(cm.Tools) > 0 && !hideTools {
+		if len(cm.Tools) > 0 {
+			breakdown := formatToolBreakdown(cm.Tools)
+			breakdownSuffix := ""
+			if breakdown != "" {
+				breakdownSuffix = " (" + breakdown + ")"
+			}
+			noun := pluralStep(len(cm.Tools))
 			if detail == DetailVibe {
-				runningTitle := ""
 				failedCount := 0
-				for _, tl := range cm.Tools {
+				hasAnyRunning := false
+				latestIdx := len(cm.Tools) - 1
+				runningIdx := -1
+				for i, tl := range cm.Tools {
 					if tl.Status == "running" {
-						runningTitle = tl.Title
-						hasRunning = true
+						hasAnyRunning = true
+						runningIdx = i
 					} else if tl.Status == "failed" {
 						failedCount++
 					}
 				}
-				noun := pluralStep(len(cm.Tools))
-				var summary string
-				if runningTitle != "" {
+				if streamLive || hasAnyRunning {
+					hasRunning = true
+					focusIdx := latestIdx
+					if runningIdx >= 0 {
+						focusIdx = runningIdx
+					}
+					focusTool := cm.Tools[focusIdx]
 					frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
-					summary = lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
-						lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(runningTitle, width-16, "…")) +
-						lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf(" · %d %s", len(cm.Tools), noun))
-				} else if failedCount > 0 {
-					summary = lipgloss.NewStyle().Foreground(colorRed).Render("✗") + " " +
-						lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf("%d %s · %d failed", len(cm.Tools), noun, failedCount))
+					headText := fmt.Sprintf("Working · %d %s%s", len(cm.Tools), noun, breakdownSuffix)
+					if focusTool.Kind == "thought" && focusTool.Status == "running" && len(cm.Tools) == 1 {
+						headText = "Thinking…"
+					}
+					head := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+						lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(headText, max(12, width-4), "…"))
+					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+
+					rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
+					previewMax := max(12, width-6)
+					if focusTool.Kind == "thought" {
+						preview := hubclient.SanitizeTerminalText(strings.TrimSpace(firstNonEmpty(focusTool.Detail, focusTool.Title)))
+						if preview != "" {
+							pLines := wrapLinesStrict(preview, previewMax)
+							if len(pLines) > 2 {
+								pLines = append(pLines[:1], ansi.Truncate(strings.Join(pLines[1:], " "), previewMax, "…"))
+							}
+							for _, pl := range pLines {
+								allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(pl))
+							}
+						}
+					} else {
+						stepLabel := formatVibeRailStep(focusTool)
+						if stepLabel != "" {
+							allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render("→ "+ansi.Truncate(stepLabel, max(8, previewMax-2), "…")))
+						}
+					}
 				} else {
-					summary = lipgloss.NewStyle().Foreground(colorGreen).Render("✓") + " " +
-						lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("%d %s completed", len(cm.Tools), noun))
+					var summary string
+					if failedCount > 0 {
+						summary = lipgloss.NewStyle().Foreground(colorRed).Render("✗") + " " +
+							lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf("%d %s · %d failed%s", len(cm.Tools), noun, failedCount, breakdownSuffix)) +
+							lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · ctrl+d expand")
+					} else {
+						summary = lipgloss.NewStyle().Foreground(colorGreen).Render("▸") + " " +
+							lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("%d %s completed%s · ctrl+d expand", len(cm.Tools), noun, breakdownSuffix))
+					}
+					allLines = append(allLines, ansi.Truncate(summary, width, "…"))
 				}
-				allLines = append(allLines, ansi.Truncate(summary, width, "…"))
 			} else {
+				anyRunning := false
 				for _, tl := range cm.Tools {
+					if tl.Status == "running" {
+						anyRunning = true
+						break
+					}
+				}
+				if anyRunning || streamLive {
+					hasRunning = true
+					frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
+					head := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+						lipgloss.NewStyle().Foreground(colorSubtext).Render(fmt.Sprintf("Working · %d %s%s · ctrl+d collapse", len(cm.Tools), noun, breakdownSuffix))
+					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+				} else {
+					head := lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("▾ %d %s%s · ctrl+d collapse", len(cm.Tools), noun, breakdownSuffix))
+					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+				}
+
+				for _, tl := range cm.Tools {
+					if tl.Kind == "thought" {
+						rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
+						var tHead string
+						if tl.Status == "running" {
+							hasRunning = true
+							frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
+							tHead = lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+								lipgloss.NewStyle().Foreground(colorYellow).Render("Thinking…")
+						} else {
+							dur := formatToolDuration(tl.Duration)
+							if dur != "" {
+								tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought") +
+									lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · "+dur)
+							} else {
+								tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought")
+							}
+						}
+						allLines = append(allLines, ansi.Truncate(rail+tHead, width, "…"))
+						body := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(tl.Detail, tl.Title)))
+						if body != "" {
+							bodyW := max(12, width-6)
+							wrapped := wrapLinesStrict(body, bodyW)
+							if len(wrapped) > 6 {
+								wrapped = append(wrapped[:5], ansi.Truncate(wrapped[5], max(4, bodyW-1), "…")+"…")
+							}
+							for _, bl := range wrapped {
+								allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
+							}
+						}
+						continue
+					}
+
 					var glyph string
 					titleFg := colorSubtext
 					switch tl.Status {
@@ -1293,18 +1588,22 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 					default:
 						glyph = lipgloss.NewStyle().Foreground(colorGreen).Render("✓")
 					}
-					prefix := ""
+					prefix := "* "
 					switch tl.Kind {
 					case "command":
 						prefix = "$ "
+					case "read":
+						prefix = "→ Read "
 					case "file":
 						prefix = "edit "
+					case "search":
+						prefix = "* "
 					}
 					exitSuffix := ""
 					if tl.ExitCode != nil && *tl.ExitCode != 0 {
 						exitSuffix = lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf(" (exit %d)", *tl.ExitCode))
 					}
-					titleMax := width - 6 - len(prefix)
+					titleMax := width - 6 - ansi.StringWidth(prefix)
 					if exitSuffix != "" {
 						titleMax -= 10
 					}
@@ -1320,8 +1619,19 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 			}
 		}
 		if strings.TrimSpace(cm.Text) != "" {
-			rendered := renderMarkdown(cm.Text, width, accent)
-			allLines = append(allLines, strings.Split(rendered, "\n")...)
+			if reuseMD != nil {
+				mdLines = reuseMD
+			} else {
+				rendered := renderMarkdown(cm.Text, width, accent)
+				mdLines = strings.Split(rendered, "\n")
+				mdRendered = true
+			}
+			allLines = append(allLines, mdLines...)
+		} else if streamLive && len(cm.Tools) == 0 {
+			hasRunning = true
+			frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
+			allLines = append(allLines, lipgloss.NewStyle().Foreground(accent).Render(frame)+" "+
+				lipgloss.NewStyle().Foreground(colorSubtext).Render("Thinking…"))
 		}
 
 	case "error":
@@ -1335,7 +1645,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 		}
 	}
 
-	return allLines, hasRunning
+	return allLines, mdLines, mdRendered, hasRunning
 }
 
 func (m *Model) isBusy() bool {
@@ -1481,8 +1791,10 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 func (m *Model) resetToHome() tea.Cmd {
 	m.openGen++
 	m.clearThreadLoading()
+	m.clearNotice()
 	m.hasOpenedThread = false
 	m.txCache.reset()
+	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false
 	m.threadID = ""
