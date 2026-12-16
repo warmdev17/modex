@@ -598,6 +598,19 @@ func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, t
 	return res
 }
 
+type historyCommandAction struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Query string `json:"query"`
+}
+
+type historyActivityTarget struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Status string `json:"status"`
+}
+
 type historyWireMsg struct {
 	ID          string  `json:"id"`
 	Role        string  `json:"role"`
@@ -611,21 +624,13 @@ type historyWireMsg struct {
 		Path string `json:"path"`
 	} `json:"changes"`
 	ActivityItem struct {
-		Query          string          `json:"query"`
-		Action         json.RawMessage `json:"action"`
-		CommandActions []struct {
-			Type  string `json:"type"`
-			Name  string `json:"name"`
-			Path  string `json:"path"`
-			Query string `json:"query"`
-		} `json:"commandActions"`
-		Changes []struct {
+		Query          string                  `json:"query"`
+		Action         json.RawMessage         `json:"action"`
+		CommandActions []historyCommandAction  `json:"commandActions"`
+		Changes        []struct {
 			Path string `json:"path"`
 		} `json:"changes"`
-		Targets []struct {
-			ID    string `json:"id"`
-			Label string `json:"label"`
-		} `json:"targets"`
+		Targets []historyActivityTarget `json:"targets"`
 	} `json:"activity_item"`
 	Attachments []struct {
 		Path string `json:"path"`
@@ -652,6 +657,26 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 	now := time.Now()
 	appendTool := func(te ToolEvent) {
 		if n := len(out); n > 0 && out[n-1].Role == "assistant" && strings.TrimSpace(out[n-1].Text) == "" && len(out[n-1].Attachments) == 0 {
+			if te.ID != "" {
+				for i := range out[n-1].Tools {
+					if out[n-1].Tools[i].ID == te.ID {
+						if te.Title != "" {
+							out[n-1].Tools[i].Title = te.Title
+						}
+						if te.Detail != "" {
+							out[n-1].Tools[i].Detail = te.Detail
+						}
+						if te.Status != "" {
+							out[n-1].Tools[i].Status = te.Status
+						}
+						if te.ExitCode != nil {
+							out[n-1].Tools[i].ExitCode = te.ExitCode
+						}
+						out[n-1].Rev++
+						return
+					}
+				}
+			}
 			out[n-1].Tools = append(out[n-1].Tools, te)
 			out[n-1].Rev++
 			return
@@ -671,15 +696,10 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 		}
 		switch role {
 		case "command":
-			title := strings.TrimSpace(m.Command)
-			if title == "" && len(m.ActivityItem.CommandActions) > 0 {
-				act := m.ActivityItem.CommandActions[0]
-				title = firstNonEmpty(act.Query, act.Path, act.Name, act.Type)
-			}
-			title = firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "shell command")
+			kind, title := classifyCommandTool(m.Command, m.ActivityItem.CommandActions)
 			appendTool(ToolEvent{
 				ID:       m.ID,
-				Kind:     "command",
+				Kind:     kind,
 				Title:    title,
 				Status:   normalizeToolStatus(m.Status, m.ExitCode),
 				ExitCode: m.ExitCode,
@@ -699,43 +719,33 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 			title := parseWebActivityTitle(m.ActivityItem.Action, fallback)
 			appendTool(ToolEvent{
 				ID:     m.ID,
-				Kind:   "tool",
+				Kind:   "search",
 				Title:  singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
 				Status: normalizeToolStatus(m.Status, m.ExitCode),
 			})
 		case "agent_activity":
-			var actionName string
-			_ = json.Unmarshal(m.ActivityItem.Action, &actionName)
-			var labels []string
-			for _, tg := range m.ActivityItem.Targets {
-				if lbl := firstNonEmpty(tg.Label, tg.ID); lbl != "" {
-					labels = append(labels, lbl)
-				}
-			}
-			title := strings.TrimSpace(actionName)
-			if len(labels) > 0 {
-				if title != "" {
-					title += ": " + strings.Join(labels, ", ")
-				} else {
-					title = strings.Join(labels, ", ")
-				}
-			}
+			title := parseAgentActivityTitle(m.ActivityItem.Action, m.ActivityItem.Targets)
 			appendTool(ToolEvent{
-				ID:     m.ID,
+				ID:     normalizeAgentActivityID(m.ID, m.ActivityItem.Targets),
 				Kind:   "tool",
 				Title:  firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "agent activity"),
-				Status: normalizeToolStatus(m.Status, m.ExitCode),
+				Status: agentActivityStatus(m.Status, m.ActivityItem.Action, m.ActivityItem.Targets),
 			})
 		case "reasoning":
 			clean := strings.TrimSpace(hubclient.SanitizeTerminalText(bodyText))
 			if clean == "" {
 				continue
 			}
+			status := "completed"
+			if strings.TrimSpace(m.Status) != "" {
+				status = normalizeToolStatus(m.Status, m.ExitCode)
+			}
 			appendTool(ToolEvent{
 				ID:     m.ID,
-				Kind:   "tool",
-				Title:  "thinking: " + singleLineTruncate(clean, 72),
-				Status: "completed",
+				Kind:   "thought",
+				Title:  singleLineTruncate(clean, 96),
+				Detail: truncateUTF8(clean, 2048),
+				Status: status,
 			})
 		case "assistant", "plan":
 			if strings.TrimSpace(bodyText) == "" && len(m.Attachments) == 0 {
@@ -842,19 +852,126 @@ func parseWebActivityTitle(actionRaw json.RawMessage, fallbackQuery string) stri
 	return firstNonEmpty(fallbackQuery, "web search")
 }
 
+func classifyCommandTool(command string, actions []historyCommandAction) (string, string) {
+	cmd := strings.TrimSpace(command)
+	if len(actions) > 0 {
+		act := actions[0]
+		switch act.Type {
+		case "read":
+			title := firstNonEmpty(act.Path, act.Name, cmd, "file")
+			return "read", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "file")
+		case "search":
+			title := firstNonEmpty(act.Query, act.Path, act.Name, cmd, "search")
+			return "search", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "search")
+		case "listFiles":
+			listTarget := strings.TrimSpace(act.Path)
+			if listTarget != "" {
+				listTarget = "list " + listTarget
+			}
+			title := firstNonEmpty(listTarget, cmd, "list files")
+			return "search", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "list files")
+		default:
+			fallback := firstNonEmpty(cmd, act.Query, act.Path, act.Name, act.Type, "shell command")
+			return "command", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(fallback), 120), "shell command")
+		}
+	}
+	return "command", firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(cmd), 120), "shell command")
+}
+
+func parseAgentActivityTitle(actionRaw json.RawMessage, targets []historyActivityTarget) string {
+	var actionName string
+	if len(actionRaw) > 0 {
+		_ = json.Unmarshal(actionRaw, &actionName)
+	}
+	var labels []string
+	for _, tg := range targets {
+		if lbl := firstNonEmpty(tg.Label, tg.ID); lbl != "" {
+			labels = append(labels, lbl)
+		}
+	}
+	title := strings.TrimSpace(actionName)
+	if len(labels) > 0 {
+		if title != "" {
+			title += ": " + strings.Join(labels, ", ")
+		} else {
+			title = strings.Join(labels, ", ")
+		}
+	}
+	return title
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func normalizeToolStatus(raw string, exitCode *int) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if exitCode != nil && *exitCode != 0 {
 		return "failed"
 	}
 	switch s {
-	case "failed", "error":
+	case "failed", "error", "errored":
 		return "failed"
 	case "running", "inprogress", "in_progress", "pending", "started":
 		return "running"
 	default:
 		return "completed"
 	}
+}
+
+func normalizeAgentActivityID(rawID string, targets []historyActivityTarget) string {
+	id := strings.TrimSpace(rawID)
+	for _, suf := range []string{":activity", ":running", ":pendingInit", ":completed", ":invocationCompleted", ":errored", ":interrupted", ":failed", ":cancelled"} {
+		if strings.HasSuffix(id, suf) {
+			id = strings.TrimSuffix(id, suf)
+			break
+		}
+	}
+	if id == "" && len(targets) == 1 {
+		id = strings.TrimSpace(targets[0].ID)
+	}
+	return id
+}
+
+func agentActivityStatus(itemStatus string, actionRaw json.RawMessage, targets []historyActivityTarget) string {
+	if strings.TrimSpace(itemStatus) != "" {
+		return normalizeToolStatus(itemStatus, nil)
+	}
+	var action string
+	if len(actionRaw) > 0 {
+		_ = json.Unmarshal(actionRaw, &action)
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "failed" || action == "errored" {
+		return "failed"
+	}
+	hasRunning := false
+	hasTerminal := false
+	for _, tg := range targets {
+		st := strings.ToLower(strings.TrimSpace(tg.Status))
+		switch st {
+		case "failed", "error", "errored":
+			return "failed"
+		case "running", "pendinginit", "inprogress", "in_progress", "started":
+			hasRunning = true
+		case "completed", "invocationcompleted", "interrupted", "cancelled":
+			hasTerminal = true
+		}
+	}
+	if hasTerminal && !hasRunning {
+		return "completed"
+	}
+	if action == "started" || hasRunning {
+		return "running"
+	}
+	return "completed"
 }
 
 func singleLineTruncate(s string, maxRunes int) string {

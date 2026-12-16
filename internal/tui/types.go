@@ -88,14 +88,16 @@ type ChatMessage struct {
 	Rev         uint64
 }
 
-// ToolEvent tracks tool/command/file progress attached to an assistant turn.
+// ToolEvent tracks tool/command/file/reasoning progress attached to an assistant turn.
 type ToolEvent struct {
-	ID       string
-	Kind     string // "command", "file", "tool"
-	Title    string
-	Detail   string
-	Status   string // "running", "completed", "failed"
-	ExitCode *int
+	ID        string
+	Kind      string // "thought", "read", "search", "command", "file", "tool"
+	Title     string
+	Detail    string
+	Status    string // "running", "completed", "failed"
+	ExitCode  *int
+	StartedAt time.Time
+	Duration  time.Duration
 }
 
 // AgentInfo represents a host runtime discovered via agents/list.
@@ -241,6 +243,10 @@ type hubDisconnectedMsg struct {
 type reconnectTickMsg struct{}
 
 type spinnerTickMsg struct{}
+
+type noticeExpireMsg struct {
+	seq uint64
+}
 
 type bootstrapDataMsg struct {
 	agents    []AgentInfo

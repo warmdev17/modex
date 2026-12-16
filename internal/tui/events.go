@@ -109,12 +109,18 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			Status string `json:"status"`
 		} `json:"turn"`
 		Item struct {
-			ID       string `json:"id"`
-			Text     string `json:"text"`
-			Type     string `json:"type"`
-			Command  string `json:"command"`
-			ExitCode *int   `json:"exitCode"`
-			Changes  []struct {
+			ID             string                  `json:"id"`
+			Text           string                  `json:"text"`
+			Type           string                  `json:"type"`
+			Status         string                  `json:"status"`
+			Command        string                  `json:"command"`
+			Query          string                  `json:"query"`
+			Action         json.RawMessage         `json:"action"`
+			Summary        []string                `json:"summary"`
+			ExitCode       *int                    `json:"exitCode"`
+			CommandActions []historyCommandAction  `json:"commandActions"`
+			Targets        []historyActivityTarget `json:"targets"`
+			Changes        []struct {
 				Path string `json:"path"`
 			} `json:"changes"`
 			Content []struct {
@@ -206,39 +212,116 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 			m.appendAssistantDelta(p.ItemID, delta)
 		}
+	case "item/reasoning/summaryTextDelta":
+		isReplay := ev.Seq > 0 && ev.Seq <= m.historySeq
+		if isReplay && p.ItemID != "" && m.historyTools[p.ItemID] {
+			return nil
+		}
+		if p.Delta != "" {
+			m.appendReasoningDelta(p.ItemID, p.Delta)
+			return m.ensureSpinnerCmd()
+		}
 	case "item/started":
+		now := time.Now()
+		isReplay := ev.Seq > 0 && ev.Seq <= m.historySeq
+		normID := p.Item.ID
+		if p.Item.Type == "agentActivity" {
+			normID = normalizeAgentActivityID(p.Item.ID, p.Item.Targets)
+		}
+		if isReplay && normID != "" && m.historyTools[normID] {
+			return nil
+		}
 		switch p.Item.Type {
-		case "commandExecution":
+		case "reasoning":
 			m.appendToolEvent(ToolEvent{
-				ID:     p.Item.ID,
-				Kind:   "command",
-				Title:  hubclient.SanitizeTerminalText(strings.TrimSpace(p.Item.Command)),
-				Status: "running",
+				ID:        normID,
+				Kind:      "thought",
+				Status:    "running",
+				StartedAt: now,
+			})
+			return m.ensureSpinnerCmd()
+		case "commandExecution":
+			kind, title := classifyCommandTool(p.Item.Command, p.Item.CommandActions)
+			m.appendToolEvent(ToolEvent{
+				ID:        normID,
+				Kind:      kind,
+				Title:     title,
+				Status:    "running",
+				StartedAt: now,
 			})
 			return m.ensureSpinnerCmd()
 		case "fileChange":
-			var paths []string
-			for _, ch := range p.Item.Changes {
-				if ch.Path != "" {
-					paths = append(paths, ch.Path)
-				}
-			}
+			title := firstNonEmpty(joinUniqueHistoryPaths(p.Item.Changes, nil), "file change")
 			m.appendToolEvent(ToolEvent{
-				ID:     p.Item.ID,
-				Kind:   "file",
-				Title:  hubclient.SanitizeTerminalText(strings.Join(paths, ", ")),
-				Status: "running",
+				ID:        normID,
+				Kind:      "file",
+				Title:     singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
+				Status:    "running",
+				StartedAt: now,
+			})
+			return m.ensureSpinnerCmd()
+		case "webSearch":
+			title := parseWebActivityTitle(p.Item.Action, p.Item.Query)
+			m.appendToolEvent(ToolEvent{
+				ID:        normID,
+				Kind:      "search",
+				Title:     singleLineTruncate(hubclient.SanitizeTerminalText(title), 120),
+				Status:    "running",
+				StartedAt: now,
+			})
+			return m.ensureSpinnerCmd()
+		case "agentActivity":
+			title := parseAgentActivityTitle(p.Item.Action, p.Item.Targets)
+			m.appendToolEvent(ToolEvent{
+				ID:        normID,
+				Kind:      "tool",
+				Title:     firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "agent activity"),
+				Status:    "running",
+				StartedAt: now,
 			})
 			return m.ensureSpinnerCmd()
 		}
 	case "item/completed":
+		isReplay := ev.Seq > 0 && ev.Seq <= m.historySeq
 		switch p.Item.Type {
-		case "commandExecution", "fileChange":
-			status := "completed"
-			if p.Item.ExitCode != nil && *p.Item.ExitCode != 0 {
-				status = "failed"
+		case "reasoning":
+			fallback := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(strings.Join(p.Item.Summary, "\n"), p.Item.Text)))
+			if isReplay && p.Item.ID != "" && m.historyTools[p.Item.ID] {
+				fallback = ""
 			}
-			m.completeToolEvent(p.Item.ID, status, p.Item.ExitCode)
+			m.completeReasoningEvent(p.Item.ID, fallback)
+		case "commandExecution", "fileChange", "webSearch", "agentActivity":
+			normID := p.Item.ID
+			status := normalizeToolStatus(p.Item.Status, p.Item.ExitCode)
+			newTitle := ""
+			if p.Item.Type == "agentActivity" {
+				normID = normalizeAgentActivityID(p.Item.ID, p.Item.Targets)
+				status = agentActivityStatus(p.Item.Status, p.Item.Action, p.Item.Targets)
+				newTitle = firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(parseAgentActivityTitle(p.Item.Action, p.Item.Targets)), 120), "agent activity")
+			}
+			if status == "running" {
+				status = "completed"
+			}
+			if !m.completeToolEvent(normID, status, newTitle, p.Item.ExitCode) {
+				if isReplay && normID != "" && m.historyTools[normID] {
+					return nil
+				}
+				switch p.Item.Type {
+				case "commandExecution":
+					kind, title := classifyCommandTool(p.Item.Command, p.Item.CommandActions)
+					m.appendToolEvent(ToolEvent{ID: normID, Kind: kind, Title: title, Status: status, ExitCode: p.Item.ExitCode})
+				case "fileChange":
+					title := firstNonEmpty(joinUniqueHistoryPaths(p.Item.Changes, nil), "file change")
+					m.appendToolEvent(ToolEvent{ID: normID, Kind: "file", Title: singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), Status: status, ExitCode: p.Item.ExitCode})
+				case "webSearch":
+					title := parseWebActivityTitle(p.Item.Action, p.Item.Query)
+					m.appendToolEvent(ToolEvent{ID: normID, Kind: "search", Title: singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), Status: status})
+				case "agentActivity":
+					if newTitle != "" {
+						m.appendToolEvent(ToolEvent{ID: normID, Kind: "tool", Title: newTitle, Status: status})
+					}
+				}
+			}
 		case "agentMessage":
 			if p.Item.Text != "" {
 				prev := ""
@@ -320,9 +403,26 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		m.stoppingTurn = false
 		m.turnStartedAt = time.Time{}
 		clear(m.streamed)
+		settleStatus := "completed"
+		if p.Turn.Status == "failed" {
+			settleStatus = "failed"
+		}
 		for i := len(m.messages) - 1; i >= 0; i-- {
-			if m.messages[i].Role == "assistant" && m.messages[i].Streaming {
-				m.messages[i].Streaming = false
+			if m.messages[i].Role != "assistant" {
+				continue
+			}
+			changed := m.messages[i].Streaming
+			m.messages[i].Streaming = false
+			for j := range m.messages[i].Tools {
+				if m.messages[i].Tools[j].Status == "running" {
+					m.messages[i].Tools[j].Status = settleStatus
+					if !m.messages[i].Tools[j].StartedAt.IsZero() && m.messages[i].Tools[j].Duration == 0 {
+						m.messages[i].Tools[j].Duration = time.Since(m.messages[i].Tools[j].StartedAt)
+					}
+					changed = true
+				}
+			}
+			if changed {
 				m.messages[i].Rev++
 			}
 		}
@@ -356,6 +456,29 @@ func (m *Model) appendAssistantDelta(itemID, delta string) {
 }
 
 func (m *Model) appendToolEvent(te ToolEvent) {
+	if te.ID != "" {
+		for i := len(m.messages) - 1; i >= 0; i-- {
+			for j := range m.messages[i].Tools {
+				if m.messages[i].Tools[j].ID == te.ID {
+					tl := &m.messages[i].Tools[j]
+					if tl.Status == "running" && te.Status != "" && te.Status != "running" {
+						tl.Status = te.Status
+						if te.Title != "" {
+							tl.Title = te.Title
+						}
+						if te.ExitCode != nil {
+							tl.ExitCode = te.ExitCode
+						}
+						if !tl.StartedAt.IsZero() && tl.Duration == 0 {
+							tl.Duration = time.Since(tl.StartedAt)
+						}
+						m.messages[i].Rev++
+					}
+					return
+				}
+			}
+		}
+	}
 	if n := len(m.messages); n > 0 && m.messages[n-1].Role == "assistant" && m.messages[n-1].Streaming {
 		m.messages[n-1].Tools = append(m.messages[n-1].Tools, te)
 		m.messages[n-1].Rev++
@@ -369,17 +492,109 @@ func (m *Model) appendToolEvent(te ToolEvent) {
 	})
 }
 
-func (m *Model) completeToolEvent(itemID, status string, exitCode *int) {
+func (m *Model) appendReasoningDelta(itemID, delta string) {
+	clean := hubclient.SanitizeTerminalText(delta)
+	if clean == "" {
+		return
+	}
+	if itemID != "" {
+		for i := len(m.messages) - 1; i >= 0; i-- {
+			for j := len(m.messages[i].Tools) - 1; j >= 0; j-- {
+				tl := &m.messages[i].Tools[j]
+				if tl.Kind == "thought" && tl.ID == itemID {
+					if len(tl.Detail) < 2048 {
+						tl.Detail = truncateUTF8(tl.Detail+clean, 2048)
+						tl.Title = singleLineTruncate(tl.Detail, 96)
+					}
+					m.messages[i].Rev++
+					return
+				}
+			}
+		}
+	}
+	if n := len(m.messages); n == 0 || m.messages[n-1].Role != "assistant" || !m.messages[n-1].Streaming {
+		m.messages = append(m.messages, ChatMessage{
+			Role:      "assistant",
+			Streaming: true,
+			CreatedAt: time.Now(),
+		})
+	}
+	msg := &m.messages[len(m.messages)-1]
+	idx := -1
+	for i := len(msg.Tools) - 1; i >= 0; i-- {
+		if msg.Tools[i].Kind == "thought" && msg.Tools[i].Status == "running" && (itemID == "" || msg.Tools[i].ID == "" || msg.Tools[i].ID == itemID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		msg.Tools = append(msg.Tools, ToolEvent{
+			ID:        itemID,
+			Kind:      "thought",
+			Status:    "running",
+			StartedAt: time.Now(),
+		})
+		idx = len(msg.Tools) - 1
+	}
+	tl := &msg.Tools[idx]
+	if len(tl.Detail) < 2048 {
+		tl.Detail = truncateUTF8(tl.Detail+clean, 2048)
+		tl.Title = singleLineTruncate(tl.Detail, 96)
+	}
+	msg.Rev++
+}
+
+func (m *Model) completeReasoningEvent(itemID, fallbackText string) {
 	for i := len(m.messages) - 1; i >= 0; i-- {
-		for j := range m.messages[i].Tools {
-			if m.messages[i].Tools[j].ID == itemID || (itemID == "" && m.messages[i].Tools[j].Status == "running") {
-				m.messages[i].Tools[j].Status = status
-				m.messages[i].Tools[j].ExitCode = exitCode
+		for j := len(m.messages[i].Tools) - 1; j >= 0; j-- {
+			tl := &m.messages[i].Tools[j]
+			if tl.Kind != "thought" {
+				continue
+			}
+			if (itemID != "" && tl.ID == itemID) || (itemID == "" && tl.Status == "running") {
+				tl.Status = "completed"
+				if !tl.StartedAt.IsZero() && tl.Duration == 0 {
+					tl.Duration = time.Since(tl.StartedAt)
+				}
+				if strings.TrimSpace(tl.Detail) == "" && fallbackText != "" {
+					tl.Detail = truncateUTF8(fallbackText, 2048)
+					tl.Title = singleLineTruncate(fallbackText, 96)
+				}
 				m.messages[i].Rev++
 				return
 			}
 		}
 	}
+	if fallbackText != "" {
+		m.appendToolEvent(ToolEvent{
+			ID:     itemID,
+			Kind:   "thought",
+			Title:  singleLineTruncate(fallbackText, 96),
+			Detail: truncateUTF8(fallbackText, 2048),
+			Status: "completed",
+		})
+	}
+}
+
+func (m *Model) completeToolEvent(itemID, status, newTitle string, exitCode *int) bool {
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		for j := len(m.messages[i].Tools) - 1; j >= 0; j-- {
+			tl := &m.messages[i].Tools[j]
+			if (itemID != "" && tl.ID == itemID) || (itemID == "" && tl.Status == "running") {
+				tl.Status = status
+				tl.ExitCode = exitCode
+				if newTitle != "" {
+					tl.Title = newTitle
+				}
+				if !tl.StartedAt.IsZero() && tl.Duration == 0 {
+					tl.Duration = time.Since(tl.StartedAt)
+				}
+				m.messages[i].Rev++
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Model) appendSystemMsg(text string, isErr bool) {
