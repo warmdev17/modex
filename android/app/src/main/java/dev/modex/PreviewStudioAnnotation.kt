@@ -102,7 +102,6 @@ internal fun PreviewAnnotationOverlay(
     }
     var selectedColor by remember(palette) { mutableStateOf(palette.danger) }
     val strokes = remember { mutableStateListOf<PreviewAnnotationStroke>() }
-    var activeStrokePoints by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
     var comment by remember { mutableStateOf("") }
     var voiceTranscript by remember { mutableStateOf("") }
     var voiceNotice by remember { mutableStateOf("") }
@@ -124,7 +123,6 @@ internal fun PreviewAnnotationOverlay(
         }
     }
 
-    val latestColor by rememberUpdatedState(selectedColor)
     val annotationOverlayDesc = tr("Preview annotation overlay", "Lớp khoanh sửa bản xem trước")
     Column(
         Modifier
@@ -197,11 +195,9 @@ internal fun PreviewAnnotationOverlay(
                 PreviewAnnotationCanvas(
                     bitmap = bitmap,
                     sending = sending,
-                    selectedColor = latestColor,
+                    selectedColor = selectedColor,
                     attachedElement = attachedElement,
                     strokes = strokes,
-                    activeStrokePoints = activeStrokePoints,
-                    onActiveStrokePointsChange = { activeStrokePoints = it },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
 
@@ -512,12 +508,11 @@ private fun PreviewAnnotationCanvas(
     selectedColor: Color,
     attachedElement: PreviewInspectedElement?,
     strokes: MutableList<PreviewAnnotationStroke>,
-    activeStrokePoints: List<NormalizedPoint>,
-    onActiveStrokePointsChange: (List<NormalizedPoint>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var activeStrokePoints by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
     // Compute exact ContentScale.Fit display rectangle inside canvasSize so strokes map 1:1.
     val imageRect = remember(canvasSize, bitmap.width, bitmap.height) {
@@ -538,7 +533,6 @@ private fun PreviewAnnotationCanvas(
     }
     val latestRect by rememberUpdatedState(imageRect)
     val latestColor by rememberUpdatedState(selectedColor)
-    val latestActivePoints by rememberUpdatedState(activeStrokePoints)
 
     // Interactive screenshot + freehand circle canvas.
     Box(
@@ -566,29 +560,29 @@ private fun PreviewAnnotationCanvas(
                     onDragStart = { offset ->
                         val r = latestRect
                         val pt = mapPointToNormalizedImage(offset.x, offset.y, r[0], r[1], r[2], r[3], clamp = true)
-                        onActiveStrokePointsChange(if (pt != null) listOf(pt) else emptyList())
+                        activeStrokePoints = if (pt != null) listOf(pt) else emptyList()
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         val r = latestRect
                         val pt = mapPointToNormalizedImage(change.position.x, change.position.y, r[0], r[1], r[2], r[3], clamp = true)
                         if (pt != null) {
-                            onActiveStrokePointsChange(latestActivePoints + pt)
+                            activeStrokePoints = activeStrokePoints + pt
                         }
                     },
                     onDragEnd = {
-                        if (latestActivePoints.isNotEmpty()) {
+                        if (activeStrokePoints.isNotEmpty()) {
                             strokes.add(
                                 PreviewAnnotationStroke(
-                                    points = latestActivePoints,
+                                    points = activeStrokePoints,
                                     colorArgb = latestColor.toArgb().toLong() and 0xFFFFFFFFL,
                                 ),
                             )
                         }
-                        onActiveStrokePointsChange(emptyList())
+                        activeStrokePoints = emptyList()
                     },
                     onDragCancel = {
-                        onActiveStrokePointsChange(emptyList())
+                        activeStrokePoints = emptyList()
                     },
                 )
             },

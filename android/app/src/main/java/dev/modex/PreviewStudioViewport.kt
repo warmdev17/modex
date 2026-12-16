@@ -430,6 +430,14 @@ internal fun PreviewStudioWebViewSurface(
                                 tunnelState.canGoForward = view?.canGoForward() == true
                             }
 
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                if (url != null && isAllowedPreviewNavigation(url, activePort)) {
+                                    tunnelState.currentLocalUrl = url
+                                }
+                                tunnelState.canGoBack = view?.canGoBack() == true
+                                tunnelState.canGoForward = view?.canGoForward() == true
+                            }
+
                             override fun onPageCommitVisible(view: WebView?, url: String?) {
                                 if (isAllowedPreviewNavigation(url, activePort)) {
                                     tunnelState.pageCommitted = true

@@ -116,6 +116,14 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             </script></body></html>
         """.trimIndent().toByteArray(Charsets.UTF_8)
         val errBody = """{"error":"checkout unavailable"}""".toByteArray(Charsets.UTF_8)
+        val spaHtml = """
+            <!doctype html>
+            <html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+            <body style="margin:0;padding:24px;background:#1e1e2e;color:#cdd6f4;font-family:sans-serif">
+            <h1>SPA Route</h1>
+            <button id="spa-btn" style="padding:16px 24px;font-size:18px" onclick="history.pushState({}, '', '/spa/step2')">Next SPA step</button>
+            </body></html>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
         val notFoundBody = "not found".toByteArray(Charsets.UTF_8)
 
         fun httpReply(status: String, contentType: String, body: ByteArray, extraHeaders: String = ""): ByteArray = (
@@ -169,6 +177,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                             }
                             path.startsWith("/api/checkout") -> httpReply("500 Internal Server Error", "application/json", errBody)
                             path.startsWith("/favicon.ico") -> httpReply("404 Not Found", "text/plain", notFoundBody)
+                            path.startsWith("/spa") -> httpReply("200 OK", "text/html; charset=utf-8", spaHtml)
                             path.startsWith("/about") -> {
                                 aboutServed.incrementAndGet()
                                 httpReply("200 OK", "text/html; charset=utf-8", aboutHtml)
@@ -215,6 +224,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         var capturedNetworkErrors = emptyList<String>()
         var capturedElementComponent = ""
         var capturedElementSource = ""
+        var capturedStrokePoints = 0
         var openedChatLinkPort = 0
         var openedChatLinkPath = ""
         var askAgentTriggered = false
@@ -308,6 +318,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
                                     capturedNetworkErrors = sub.networkErrors
                                     capturedElementComponent = sub.inspectedElement?.component.orEmpty()
                                     capturedElementSource = sub.inspectedElement?.source.orEmpty()
+                                    capturedStrokePoints = sub.strokes.sumOf { it.points.size }
                                     sentNonce.intValue += 1
                                 },
                             ),
@@ -372,6 +383,33 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
             SystemClock.sleep(45)
             uiAutomation.injectInputEvent(up, true)
             down.recycle()
+            up.recycle()
+        }
+
+        fun dragScreen(startX: Float, startY: Float, endX: Float, endY: Float, steps: Int = 6) {
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            uiAutomation.injectInputEvent(down, true)
+            down.recycle()
+            for (i in 1..steps) {
+                SystemClock.sleep(10)
+                val t = downTime + i * 10L
+                val x = startX + (endX - startX) * (i / steps.toFloat())
+                val y = startY + (endY - startY) * (i / steps.toFloat())
+                val move = MotionEvent.obtain(downTime, t, MotionEvent.ACTION_MOVE, x, y, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                uiAutomation.injectInputEvent(move, true)
+                move.recycle()
+            }
+            SystemClock.sleep(10)
+            val upTime = downTime + (steps + 1) * 10L
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, endX, endY, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            uiAutomation.injectInputEvent(up, true)
             up.recycle()
         }
 
@@ -451,13 +489,43 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         SystemClock.sleep(350)
         saveShot("preview_mobile")
 
-        // 3. Test Back / Forward route navigation briefly.
+        // 3. Test Back / Forward route navigation & SPA history.pushState sync.
         stage = "navigate-back-and-forward"
         clickTextOrDesc("Toggle route bar")
         clickTextOrDesc("Preview back")
         waitNode("Header back at :5173/about") { it.text?.toString()?.contains(":5173/about") == true }
         clickTextOrDesc("Preview forward")
         waitNode("Header forward to :5173") { it.text?.toString() == ":5173" }
+        stage = "spa-history-pushstate"
+        val spaRouteField = waitNode("Preview route input (SPA)") { n ->
+            n.contentDescription?.toString() == "Preview route input" || n.isEditable
+        }
+        val editableSpaRoute = if (spaRouteField.isEditable) spaRouteField else waitNode("Editable SPA route field") { it.isEditable }
+        require(
+            editableSpaRoute.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "/spa") },
+            ),
+        ) { "Failed to type /spa into route input" }
+        clickTextOrDesc("Go")
+        waitNode("Header navigated to :5173/spa") { it.text?.toString()?.endsWith(":5173/spa") == true }
+        clickTextOrDesc("Toggle route bar")
+        val spaBtn = waitNode("Next SPA step button") {
+            it.text?.toString() == "Next SPA step" || it.contentDescription?.toString() == "Next SPA step"
+        }
+        val spaBtnRect = Rect().also { spaBtn.getBoundsInScreen(it) }
+        tapScreen(spaBtnRect.centerX().toFloat(), spaBtnRect.centerY().toFloat())
+        waitNode("Header updated via pushState to :5173/spa/step2") { it.text?.toString()?.contains(":5173/spa/step2") == true }
+        clickTextOrDesc("Toggle route bar")
+        clickTextOrDesc("Preview back")
+        waitNode("Header back to :5173/spa") { it.text?.toString()?.endsWith(":5173/spa") == true }
+        clickTextOrDesc("Preview forward")
+        waitNode("Header forward to :5173/spa/step2") { it.text?.toString()?.contains(":5173/spa/step2") == true }
+        clickTextOrDesc("Preview back")
+        waitNode("Header back again to :5173/spa") { it.text?.toString()?.endsWith(":5173/spa") == true }
+        clickTextOrDesc("Preview back")
+        waitNode("Header back from SPA to :5173") { it.text?.toString() == ":5173" }
+        SystemClock.sleep(400)
         clickTextOrDesc("Toggle route bar")
 
         // 4. Tap-to-Inspect in Mobile mode.
@@ -519,6 +587,18 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         waitNode("Annotation overlay") { it.contentDescription?.toString() == "Preview annotation overlay" }
         waitNode("Attached inspected element chip") { it.contentDescription?.toString() == "Attached inspected element" }
 
+        stage = "drag-annotation-stroke"
+        val frameNode = waitNode("Captured preview frame") { it.contentDescription?.toString() == "Captured preview frame" }
+        val frameRect = Rect().also { frameNode.getBoundsInScreen(it) }
+        dragScreen(
+            startX = frameRect.left + frameRect.width() * 0.30f,
+            startY = frameRect.top + frameRect.height() * 0.40f,
+            endX = frameRect.left + frameRect.width() * 0.70f,
+            endY = frameRect.top + frameRect.height() * 0.55f,
+            steps = 6,
+        )
+        SystemClock.sleep(150)
+
         stage = "type-feedback"
         val feedbackNode = waitNode("Annotation feedback input") { n ->
             n.contentDescription?.toString() == "Annotation feedback" || n.isEditable
@@ -557,6 +637,9 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         }
         require(capturedElementSource.contains("ProductCard.tsx:42")) {
             "Expected inspected source ProductCard.tsx:42, got $capturedElementSource"
+        }
+        require(capturedStrokePoints >= 3) {
+            "Expected freehand drag stroke with >= 3 points, got $capturedStrokePoints"
         }
 
         stage = "verify-code-updated-banner"
@@ -632,6 +715,7 @@ internal fun Instrumentation.previewStudioSmoke(smokeArgs: Bundle = Bundle()) {
         result.putInt("console_errors", capturedConsoleCount)
         result.putInt("network_errors", capturedNetworkErrors.size)
         result.putString("inspected_component", capturedElementComponent)
+        result.putInt("stroke_points", capturedStrokePoints)
         finish(Activity.RESULT_OK, result)
     } catch (failure: Throwable) {
         saveShot("failure_$stage")
