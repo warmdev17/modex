@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+
+	"github.com/charmbracelet/x/term"
+	"github.com/warmdev/modex/internal/cli"
+	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/tui"
+)
+
+type wrapperDeps struct {
+	cliDeps    cli.Deps
+	isTTY      func() bool
+	runTUI     func(ctx context.Context, opts tui.Options) error
+	launchCLI  func(args []string) error
+	stdout     io.Writer
+	stateDirFn func(flagStateDir string) (string, error)
+}
+
+func defaultWrapperDeps() wrapperDeps {
+	return wrapperDeps{
+		cliDeps: cli.Deps{},
+		isTTY: func() bool {
+			return os.Getenv("TERM") != "dumb" && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+		},
+		runTUI:     tui.Run,
+		launchCLI:  launchCLI,
+		stdout:     os.Stdout,
+		stateDirFn: hubclient.ResolveStateDir,
+	}
+}
+
+func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
+	fs := flag.NewFlagSet("modex tui", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cwd, _ := os.Getwd()
+	ws := fs.String("workspace", cwd, "Workspace directory")
+	stateDir := fs.String("state-dir", "", "Supervisor state directory")
+	threadID := fs.String("thread", "", "Open existing conversation ID directly")
+	agentID := fs.String("agent", "", "Start or filter by runtime ID")
+	detail := fs.String("detail", string(tui.DetailVibe), "Detail level: vibe or tech")
+	nativeCLI := fs.Bool("native", false, "Open native CLI runtime flow (--native)")
+	codexBin := fs.String("codex", "codex", "Codex executable when --native is set")
+	codexHome := fs.String("codex-home", "", "Override CODEX_HOME when --native is set")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprintln(deps.stdout, "Usage: modex tui [--workspace dir] [--state-dir dir] [--thread id] [--agent id] [--detail vibe|tech] [--native]")
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+
+	if *nativeCLI {
+		forward := []string{"--workspace", *ws, "--codex", *codexBin, "--native"}
+		if strings.TrimSpace(*stateDir) != "" {
+			forward = append(forward, "--state-dir", strings.TrimSpace(*stateDir))
+		}
+		if strings.TrimSpace(*codexHome) != "" {
+			forward = append(forward, "--codex-home", strings.TrimSpace(*codexHome))
+		}
+		if strings.TrimSpace(*threadID) != "" {
+			forward = append(forward, "--thread", strings.TrimSpace(*threadID))
+		}
+		return deps.launchCLI(forward)
+	}
+
+	if !deps.isTTY() {
+		return errors.New("modex tui requires an interactive terminal (TTY); use 'modex agents|sessions|workers|worktrees|term --json' for non-interactive scripting")
+	}
+
+	var lvl tui.DetailLevel
+	switch strings.ToLower(strings.TrimSpace(*detail)) {
+	case "", "vibe":
+		lvl = tui.DetailVibe
+	case "tech":
+		lvl = tui.DetailTech
+	default:
+		return fmt.Errorf("invalid --detail %q; expected vibe or tech", *detail)
+	}
+
+	resolvedState, err := deps.stateDirFn(strings.TrimSpace(*stateDir))
+	if err != nil {
+		return err
+	}
+
+	tuiCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+
+	return deps.runTUI(tuiCtx, tui.Options{
+		Workspace: *ws,
+		StateDir:  resolvedState,
+		ThreadID:  strings.TrimSpace(*threadID),
+		AgentID:   strings.TrimSpace(*agentID),
+		Detail:    lvl,
+		InTmux:    strings.TrimSpace(os.Getenv("TMUX")) != "",
+	})
+}
