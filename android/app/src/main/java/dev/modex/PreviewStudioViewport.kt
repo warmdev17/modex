@@ -1,0 +1,821 @@
+package dev.modex
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Rect as AndroidRect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
+
+private const val DESKTOP_PREVIEW_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+internal fun captureWebViewBitmap(webView: WebView, onCaptured: (Bitmap?) -> Unit) {
+    val width = webView.width
+    val height = webView.height
+    if (width <= 0 || height <= 0) {
+        onCaptured(null)
+        return
+    }
+    fun fallbackDraw(): Bitmap? = runCatching {
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp ->
+            val canvas = AndroidCanvas(bmp)
+            webView.draw(canvas)
+        }
+    }.getOrNull()
+
+    val window = webView.context.findActivity()?.window
+    if (window == null || !webView.isAttachedToWindow) {
+        onCaptured(fallbackDraw())
+        return
+    }
+    val location = IntArray(2)
+    webView.getLocationInWindow(location)
+    val rect = AndroidRect(location[0], location[1], location[0] + width, location[1] + height)
+    val bitmap = runCatching { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }.getOrNull()
+    if (bitmap == null) {
+        onCaptured(null)
+        return
+    }
+    try {
+        PixelCopy.request(
+            window,
+            rect,
+            bitmap,
+            { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    onCaptured(bitmap)
+                } else {
+                    bitmap.recycle()
+                    onCaptured(fallbackDraw())
+                }
+            },
+            Handler(Looper.getMainLooper()),
+        )
+    } catch (_: Exception) {
+        bitmap.recycle()
+        onCaptured(fallbackDraw())
+    }
+}
+
+internal fun reloadFreshPreview(view: WebView?) {
+    view?.apply {
+        clearCache(true)
+        reload()
+    }
+}
+
+internal fun applyViewportPreset(view: WebView, preset: PreviewViewportPreset, defaultUserAgent: String) {
+    when (preset) {
+        PreviewViewportPreset.MOBILE -> {
+            view.settings.useWideViewPort = false
+            view.settings.loadWithOverviewMode = false
+            view.setInitialScale(0)
+            if (defaultUserAgent.isNotBlank()) view.settings.userAgentString = defaultUserAgent
+        }
+        PreviewViewportPreset.DESKTOP -> {
+            view.settings.useWideViewPort = true
+            view.settings.loadWithOverviewMode = true
+            view.setInitialScale(0)
+            view.settings.userAgentString = DESKTOP_PREVIEW_USER_AGENT
+        }
+    }
+}
+
+@Stable
+internal class PreviewWebViewHostState {
+    var webViewRef by mutableStateOf<WebView?>(null)
+    var defaultUserAgent by mutableStateOf("")
+    var webViewportSize by mutableStateOf(IntSize.Zero)
+    var paneDisposed by mutableStateOf(false)
+}
+
+@Stable
+internal class PreviewTunnelUiState(
+    initialUrl: String,
+    initialPath: String,
+    initialNavNonce: Int,
+) {
+    var currentLocalUrl by mutableStateOf(initialUrl)
+    var loadProgress by mutableIntStateOf(0)
+    var pageCommitted by mutableStateOf(false)
+    var pageTimedOut by mutableStateOf(false)
+    var loadAttemptGen by mutableIntStateOf(0)
+    var webViewRecreateNonce by mutableIntStateOf(0)
+    var consecutiveRenderCrashes by mutableIntStateOf(0)
+    var pageError by mutableStateOf("")
+    var blockedNotice by mutableStateOf("")
+    var consoleErrors by mutableStateOf(emptyList<PreviewConsoleError>())
+    var networkErrors by mutableStateOf(emptyList<PreviewNetworkError>())
+    var showIssuesDialog by mutableStateOf(false)
+    var showRouteBar by mutableStateOf(false)
+    var routeInput by mutableStateOf(initialPath)
+    var routeError by mutableStateOf("")
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    var inspectMode by mutableStateOf(false)
+    var inspectedElement by mutableStateOf<PreviewInspectedElement?>(null)
+    var inspectNotice by mutableStateOf("")
+    var capturing by mutableStateOf(false)
+    var captureGen by mutableIntStateOf(0)
+    var capturedBitmap by mutableStateOf<Bitmap?>(null)
+    var capturedPageUrl by mutableStateOf("")
+    var capturedViewport by mutableStateOf("")
+    var capturedInspectedElement by mutableStateOf<PreviewInspectedElement?>(null)
+    var lastHandledNavNonce by mutableIntStateOf(initialNavNonce)
+    var startAppError by mutableStateOf("")
+}
+
+@Composable
+internal fun PreviewStudioConnectingCard(tunnelConnecting: Boolean) {
+    val palette = LocalModexPalette.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+            Text(
+                if (tunnelConnecting) tr("Opening encrypted preview tunnel…", "Đang mở đường hầm xem trước mã hóa…")
+                else tr("Checking local preview servers…", "Đang kiểm tra máy chủ xem trước cục bộ…"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.subtext,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PreviewStudioTunnelErrorCard(
+    tunnelError: String,
+    onChooseServer: () -> Unit,
+    onBackToChat: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            modifier = Modifier.padding(20.dp).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(tr("Preview tunnel error", "Lỗi đường hầm xem trước"), style = MaterialTheme.typography.titleSmall, color = palette.danger)
+                Text(tunnelError, style = MaterialTheme.typography.bodySmall, color = palette.text)
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onChooseServer,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Choose server", "Chọn máy chủ"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onBackToChat,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Back to chat", "Quay lại chat"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PreviewStudioEmptyCard(
+    connected: Boolean,
+    canAskAgentToStart: Boolean,
+    startAppError: String,
+    onAskAgentToStart: () -> Unit,
+    onChooseServer: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val askStartAppDesc = tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng")
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+            modifier = Modifier.padding(20.dp).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ChatGlyph(ChatIcon.Preview, color = palette.accent, glyphSize = 22.dp)
+                    Text(
+                        tr("No live app running yet", "Chưa có ứng dụng nào đang chạy"),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.text,
+                    )
+                }
+                Text(
+                    tr(
+                        "Ask your agent to start this project's dev server, or choose an existing localhost server. Traffic stays inside your encrypted SSH tunnel.",
+                        "Nhờ agent khởi chạy dev server của dự án này, hoặc chọn máy chủ localhost đang chạy. Lưu lượng được giữ trong đường hầm SSH mã hóa.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                if (startAppError.isNotBlank()) {
+                    Text(
+                        startAppError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                }
+                Button(
+                    onClick = onAskAgentToStart,
+                    enabled = connected && canAskAgentToStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = askStartAppDesc },
+                ) {
+                    Text(tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng"))
+                }
+                OutlinedButton(
+                    onClick = onChooseServer,
+                    enabled = connected,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Choose server / port", "Chọn máy chủ / cổng"))
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun PreviewStudioWebViewSurface(
+    activeTunnel: PreviewTunnel,
+    tunnelState: PreviewTunnelUiState,
+    hostState: PreviewWebViewHostState,
+    viewportPreset: PreviewViewportPreset,
+) {
+    val palette = LocalModexPalette.current
+    val latestViewportPreset by rememberUpdatedState(viewportPreset)
+    val latestLang by rememberUpdatedState(LocalAppLanguage.current)
+    val activePort = activeTunnel.localPort
+    val initialUrl = activeTunnel.initialUrl
+    val crustArgb = palette.crust.toArgb()
+
+    Box(Modifier.fillMaxSize()) {
+        key(activePort, tunnelState.webViewRecreateNonce) {
+            val holder = remember(activePort, tunnelState.webViewRecreateNonce) { arrayOfNulls<WebView>(1) }
+            var appliedPreset by remember(activePort, tunnelState.webViewRecreateNonce) { mutableStateOf(viewportPreset) }
+            DisposableEffect(activePort, tunnelState.webViewRecreateNonce) {
+                onDispose {
+                    val view = holder[0]
+                    holder[0] = null
+                    if (hostState.webViewRef === view) hostState.webViewRef = null
+                    view?.apply {
+                        stopLoading()
+                        loadUrl("about:blank")
+                        clearHistory()
+                        removeAllViews()
+                        destroy()
+                    }
+                }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(crustArgb)
+                        hostState.defaultUserAgent = settings.userAgentString
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.setSupportMultipleWindows(false)
+                        settings.safeBrowsingEnabled = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        applyViewportPreset(this, latestViewportPreset, hostState.defaultUserAgent)
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val targetUrl = request?.url?.toString()
+                                if (isAllowedPreviewNavigation(targetUrl, activePort)) {
+                                    tunnelState.blockedNotice = ""
+                                    return false
+                                }
+                                tunnelState.blockedNotice = formatBlockedNavigationNotice(targetUrl, latestLang)
+                                return true
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                val url = request?.url?.toString()
+                                if (!isAllowedPreviewSubresource(url, request?.isForMainFrame == true, activePort)) {
+                                    return WebResourceResponse(
+                                        "text/plain",
+                                        "utf-8",
+                                        403,
+                                        "Forbidden",
+                                        emptyMap(),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                if (url != null && isAllowedPreviewNavigation(url, activePort)) {
+                                    tunnelState.currentLocalUrl = url
+                                }
+                                tunnelState.pageError = ""
+                                tunnelState.pageTimedOut = false
+                                tunnelState.inspectedElement = null
+                                tunnelState.inspectNotice = ""
+                                if (!tunnelState.pageCommitted) tunnelState.loadAttemptGen++
+                                tunnelState.canGoBack = view?.canGoBack() == true
+                                tunnelState.canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                if (url != null && isAllowedPreviewNavigation(url, activePort)) {
+                                    tunnelState.currentLocalUrl = url
+                                }
+                                tunnelState.canGoBack = view?.canGoBack() == true
+                                tunnelState.canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                if (isAllowedPreviewNavigation(url, activePort)) {
+                                    tunnelState.pageCommitted = true
+                                    tunnelState.consecutiveRenderCrashes = 0
+                                    if (tunnelState.pageTimedOut) {
+                                        tunnelState.pageTimedOut = false
+                                        tunnelState.pageError = ""
+                                    }
+                                }
+                                if (latestViewportPreset == PreviewViewportPreset.DESKTOP &&
+                                    view != null &&
+                                    isAllowedPreviewNavigation(url, activePort)
+                                ) {
+                                    val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                    val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
+                                    view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (url != null && isAllowedPreviewNavigation(url, activePort)) {
+                                    tunnelState.currentLocalUrl = url
+                                    tunnelState.pageCommitted = true
+                                    tunnelState.consecutiveRenderCrashes = 0
+                                    if (tunnelState.pageTimedOut) {
+                                        tunnelState.pageTimedOut = false
+                                        tunnelState.pageError = ""
+                                    }
+                                    if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
+                                        val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                        val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
+                                        view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                    }
+                                }
+                                tunnelState.canGoBack = view?.canGoBack() == true
+                                tunnelState.canGoForward = view?.canGoForward() == true
+                                tunnelState.loadProgress = 100
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                val status = errorResponse?.statusCode ?: return
+                                if (status < 400) return
+                                tunnelState.networkErrors = appendNetworkError(
+                                    existing = tunnelState.networkErrors,
+                                    method = request?.method.orEmpty(),
+                                    rawUrl = request?.url?.toString(),
+                                    activeLocalPort = activePort,
+                                    statusCode = status,
+                                    reason = errorResponse.reasonPhrase.orEmpty(),
+                                )
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                val desc = error?.description?.toString().orEmpty()
+                                if (request?.isForMainFrame == true) {
+                                    tunnelState.pageTimedOut = false
+                                    tunnelState.pageCommitted = true
+                                    tunnelState.pageError = if (desc.isNotBlank()) {
+                                        trNow(
+                                            "Could not load preview ($desc). Check that the dev server is running on ${activeTunnel.target.shortPort}.",
+                                            "Không thể tải bản xem trước ($desc). Kiểm tra xem dev server có đang chạy trên ${activeTunnel.target.shortPort} không.",
+                                            latestLang,
+                                        )
+                                    } else {
+                                        trNow(
+                                            "Could not load preview on ${activeTunnel.target.shortPort}.",
+                                            "Không thể tải bản xem trước trên ${activeTunnel.target.shortPort}.",
+                                            latestLang,
+                                        )
+                                    }
+                                } else if (request != null) {
+                                    tunnelState.networkErrors = appendNetworkError(
+                                        existing = tunnelState.networkErrors,
+                                        method = request.method.orEmpty(),
+                                        rawUrl = request.url?.toString(),
+                                        activeLocalPort = activePort,
+                                        statusCode = 0,
+                                        reason = desc,
+                                    )
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                if (view != null && holder[0] === view) {
+                                    holder[0] = null
+                                    if (hostState.webViewRef === view) hostState.webViewRef = null
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    view.destroy()
+                                }
+                                tunnelState.captureGen++
+                                tunnelState.capturing = false
+                                tunnelState.inspectMode = false
+                                tunnelState.inspectedElement = null
+                                tunnelState.inspectNotice = ""
+                                tunnelState.canGoBack = false
+                                tunnelState.canGoForward = false
+                                tunnelState.pageTimedOut = false
+                                tunnelState.loadProgress = 0
+                                tunnelState.consecutiveRenderCrashes++
+                                if (tunnelState.consecutiveRenderCrashes <= 2) {
+                                    tunnelState.pageCommitted = false
+                                    tunnelState.pageError = ""
+                                    tunnelState.loadAttemptGen++
+                                    tunnelState.webViewRecreateNonce++
+                                } else {
+                                    tunnelState.pageCommitted = true
+                                    tunnelState.pageError = trNow(
+                                        "Preview renderer crashed repeatedly on ${activeTunnel.target.shortPort}. Tap Retry or choose another server.",
+                                        "Trình hiển thị bản xem trước liên tục gặp lỗi trên ${activeTunnel.target.shortPort}. Chạm Thử lại hoặc chọn máy chủ khác.",
+                                        latestLang,
+                                    )
+                                }
+                                return true
+                            }
+                        }
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                tunnelState.loadProgress = newProgress
+                            }
+
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    tunnelState.consoleErrors = appendConsoleError(
+                                        existing = tunnelState.consoleErrors,
+                                        message = consoleMessage.message().orEmpty(),
+                                        source = consoleMessage.sourceId().orEmpty(),
+                                        line = consoleMessage.lineNumber(),
+                                    )
+                                }
+                                return false
+                            }
+                        }
+
+                        holder[0] = this
+                        hostState.webViewRef = this
+                        loadUrl(initialUrl)
+                    }
+                },
+                update = { view ->
+                    val desiredVisibility = if (tunnelState.capturedBitmap != null) View.INVISIBLE else View.VISIBLE
+                    if (view.visibility != desiredVisibility) {
+                        view.visibility = desiredVisibility
+                    }
+                    if (appliedPreset != viewportPreset) {
+                        appliedPreset = viewportPreset
+                        tunnelState.inspectedElement = null
+                        tunnelState.inspectNotice = ""
+                        applyViewportPreset(view, viewportPreset, hostState.defaultUserAgent)
+                        view.reload()
+                    }
+                },
+            )
+        }
+
+        if (!tunnelState.pageCommitted && tunnelState.pageError.isBlank() && tunnelState.capturedBitmap == null) {
+            val loadingPreviewDesc = tr("Loading preview", "Đang tải bản xem trước")
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(palette.crust)
+                    .semantics { contentDescription = loadingPreviewDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                    Text(
+                        tr("Loading preview…", "Đang tải bản xem trước…"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.subtext,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PreviewElementInspectOverlay(
+    activePort: Int,
+    viewportPreset: PreviewViewportPreset,
+    workspace: String,
+    connected: Boolean,
+    tunnelState: PreviewTunnelUiState,
+    hostState: PreviewWebViewHostState,
+    annotationSending: Boolean,
+    onAnnotateElement: (PreviewInspectedElement) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val latestViewportSize by rememberUpdatedState(hostState.webViewportSize)
+    val latestLang by rememberUpdatedState(LocalAppLanguage.current)
+    val inspectOverlayDesc = tr("Element inspect overlay", "Lớp soi phần tử")
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(activePort, viewportPreset) {
+                detectTapGestures { offset ->
+                    val view = hostState.webViewRef ?: return@detectTapGestures
+                    val sz = latestViewportSize
+                    if (sz.width <= 0 || sz.height <= 0) return@detectTapGestures
+                    val nx = (offset.x / sz.width.toFloat()).coerceIn(0f, 1f)
+                    val ny = (offset.y / sz.height.toFloat()).coerceIn(0f, 1f)
+                    view.evaluateJavascript(buildElementInspectScript(nx, ny)) { raw ->
+                        if (hostState.paneDisposed) return@evaluateJavascript
+                        val parsed = parseInspectedElementJson(raw)
+                        if (parsed != null) {
+                            tunnelState.inspectedElement = parsed
+                            tunnelState.inspectNotice = ""
+                        } else {
+                            tunnelState.inspectedElement = null
+                            tunnelState.inspectNotice = trNow(
+                                "No UI element found there. Tap directly on a component or control.",
+                                "Không tìm thấy phần tử giao diện ở vị trí đó. Hãy chạm trực tiếp vào thành phần cần soi.",
+                                latestLang,
+                            )
+                        }
+                    }
+                }
+            }
+            .semantics { contentDescription = inspectOverlayDesc },
+    ) {
+        val currentEl = tunnelState.inspectedElement
+        currentEl?.let { el ->
+            Canvas(Modifier.fillMaxSize()) {
+                val bx = el.bounds.x * size.width
+                val by = el.bounds.y * size.height
+                val bw = el.bounds.w * size.width
+                val bh = el.bounds.h * size.height
+                val radius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                drawRoundRect(
+                    color = palette.accent.copy(alpha = 0.16f),
+                    topLeft = Offset(bx, by),
+                    size = Size(bw, bh),
+                    cornerRadius = radius,
+                )
+                drawRoundRect(
+                    color = palette.accent,
+                    topLeft = Offset(bx, by),
+                    size = Size(bw, bh),
+                    cornerRadius = radius,
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+
+        if (currentEl == null) {
+            Surface(
+                color = palette.base.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp, start = 12.dp, end = 12.dp),
+            ) {
+                Text(
+                    tunnelState.inspectNotice.ifBlank { tr("Tap any element to inspect its component & source", "Chạm phần tử bất kỳ để xem thành phần và mã nguồn") },
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.text,
+                )
+            }
+        } else {
+            val shortSource = shortenInspectSource(currentEl.source, workspace)
+            val detailSubtitle = listOfNotNull(
+                shortSource.takeIf { it.isNotEmpty() },
+                currentEl.selector.takeIf { it.isNotEmpty() && it != currentEl.displayTitle },
+            ).joinToString(" · ")
+            val inspectedBarDesc = tr("Inspected element bar", "Thanh phần tử đang soi")
+            val annotateInspectedDesc = tr("Annotate inspected element", "Khoanh sửa phần tử đã soi")
+            Surface(
+                color = palette.base.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.5.dp, palette.accent),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .semantics { contentDescription = inspectedBarDesc },
+            ) {
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val stackInspectActions = maxWidth < 380.dp || fontScale > 1.15f
+                    @Composable
+                    fun elementInfo(infoModifier: Modifier) {
+                        Column(infoModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                currentEl.displayTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (detailSubtitle.isNotEmpty()) {
+                                Text(
+                                    detailSubtitle,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.subtext,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    @Composable
+                    fun annotateElBtn(btnModifier: Modifier) {
+                        Button(
+                            onClick = { onAnnotateElement(currentEl) },
+                            enabled = connected && !tunnelState.capturing && !annotationSending,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = btnModifier
+                                .heightIn(min = 48.dp)
+                                .semantics { contentDescription = annotateInspectedDesc },
+                        ) {
+                            Text(
+                                tr("Annotate", "Khoanh sửa"),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    @Composable
+                    fun clearElBtn() {
+                        IconButton(
+                            onClick = { tunnelState.inspectedElement = null },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(
+                                ChatIcon.Close,
+                                description = tr("Clear inspected element", "Bỏ chọn phần tử đang soi"),
+                                color = palette.subtext,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                    }
+                    if (stackInspectActions) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                elementInfo(Modifier.weight(1f))
+                                clearElBtn()
+                            }
+                            annotateElBtn(Modifier.fillMaxWidth().padding(end = 6.dp))
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            elementInfo(Modifier.weight(1f))
+                            annotateElBtn(Modifier)
+                            clearElBtn()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

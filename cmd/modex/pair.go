@@ -10,11 +10,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/warmdev/modex/internal/pair"
 	"github.com/warmdev/modex/internal/relayclient"
 )
@@ -291,42 +294,151 @@ func runPairWithDeps(args []string, out io.Writer, deps pairDeps) error {
 	return nil
 }
 
+var ansiCSIRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func terminalWidth(out io.Writer) int {
+	f, ok := out.(*os.File)
+	if !ok || !term.IsTerminal(f.Fd()) {
+		return 0
+	}
+	if w, _, err := term.GetSize(f.Fd()); err == nil && w > 0 {
+		return w
+	}
+	if cols, err := strconv.Atoi(strings.TrimSpace(os.Getenv("COLUMNS"))); err == nil && cols > 0 {
+		return cols
+	}
+	return 0
+}
+
+func visibleColumns(s string) int {
+	return utf8.RuneCountInString(ansiCSIRegex.ReplaceAllString(s, ""))
+}
+
 func printPairBanner(out io.Writer, uri string, p pair.Payload, listenAddr string, expiresAt time.Time, asciiQR, noColor bool) error {
+	banner, err := formatPairBanner(uri, p, listenAddr, expiresAt, asciiQR, noColor, terminalWidth(out))
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, banner)
+	return err
+}
+
+func formatPairBanner(uri string, p pair.Payload, listenAddr string, expiresAt time.Time, asciiQR, noColor bool, termCols int) (string, error) {
 	renderedQR, err := pair.RenderTerminal(uri, pair.RenderOptions{
 		ASCII:   asciiQR,
 		NoColor: noColor,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	fmt.Fprintln(out, "Modex Direct SSH Pairing")
-	fmt.Fprintln(out, strings.Repeat("=", 24))
-	fmt.Fprintln(out, "Open Modex on Android -> Add host -> Scan QR code:")
-	fmt.Fprintln(out)
-	fmt.Fprint(out, renderedQR)
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "  Host:        %s\n", p.Host)
+	qrRows := strings.Split(strings.TrimSuffix(renderedQR, "\n"), "\n")
+	qrCols := 0
+	if len(qrRows) > 0 {
+		qrCols = visibleColumns(qrRows[0])
+	}
+
+	var b strings.Builder
+	info := []string{
+		"Modex Direct SSH Pairing",
+		"========================",
+		"Open Modex on Android -> Add host -> Scan QR",
+		"",
+		fmt.Sprintf("Host:        %s", p.Host),
+	}
 	if len(p.Alternates) > 0 {
-		fmt.Fprintf(out, "  Alternates:  %s\n", strings.Join(p.Alternates, ", "))
+		info = append(info, fmt.Sprintf("Alternates:  %s", strings.Join(p.Alternates, ", ")))
 	}
-	fmt.Fprintf(out, "  SSH target:  %s@%s:%d (%s)\n", p.SSHUser, p.Host, p.SSHPort, p.Platform)
-	fmt.Fprintf(out, "  SSH pin:     %s\n", p.SSHPin)
+	info = append(info,
+		fmt.Sprintf("SSH target:  %s@%s:%d (%s)", p.SSHUser, p.Host, p.SSHPort, p.Platform),
+		fmt.Sprintf("SSH pin:     %s", p.SSHPin),
+	)
 	if p.SupportsExchange() {
-		fmt.Fprintf(out, "  Pair HTTPS:  %s (TLS pin %s)\n", listenAddr, p.TLSPin)
-		fmt.Fprintf(out, "  Expires at:  %s\n", expiresAt.Local().Format("15:04:05"))
+		info = append(info,
+			fmt.Sprintf("Pair HTTPS:  %s", listenAddr),
+			fmt.Sprintf("TLS pin:     %s", p.TLSPin),
+			fmt.Sprintf("Expires at:  %s", expiresAt.Local().Format("15:04:05")),
+		)
 	} else {
-		fmt.Fprintln(out, "  Mode:        Connection details only (--no-exchange; add Android's SSH key manually)")
+		info = append(info,
+			"Mode:        Connection details only (--no-exchange)",
+			"             Add Android's SSH key manually",
+		)
 	}
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "No private key is included in this QR code; Android generates its own keypair locally.")
-	fmt.Fprintln(out, "Fallback pairing URI (paste in Android if camera is unavailable):")
-	fmt.Fprintf(out, "  %s\n", uri)
+	info = append(info,
+		"",
+		"No private key is included in this QR code;",
+		"Android generates its own keypair locally.",
+	)
 	if p.SupportsExchange() {
-		fmt.Fprintln(out)
-		fmt.Fprintln(out, "Waiting for Android scan & TLS-pinned key registration (Ctrl+C to cancel)...")
+		info = append(info,
+			"",
+			"Waiting for Android scan & TLS-pinned key",
+			"registration (Ctrl+C to cancel)...",
+		)
 	}
-	return nil
+	maxInfoCols := 0
+	for _, line := range info {
+		if cols := visibleColumns(line); cols > maxInfoCols {
+			maxInfoCols = cols
+		}
+	}
+
+	if !asciiQR && len(qrRows) > 0 && maxInfoCols > 0 && termCols >= qrCols+3+maxInfoCols {
+		topPad := 0
+		if len(info) < len(qrRows) {
+			topPad = (len(qrRows) - len(info)) / 2
+		}
+		totalRows := len(qrRows)
+		if topPad+len(info) > totalRows {
+			totalRows = topPad + len(info)
+		}
+		blankQR := strings.Repeat(" ", qrCols)
+		for rowIdx := 0; rowIdx < totalRows; rowIdx++ {
+			infoIdx := rowIdx - topPad
+			hasInfo := infoIdx >= 0 && infoIdx < len(info) && info[infoIdx] != ""
+			if rowIdx < len(qrRows) {
+				b.WriteString(qrRows[rowIdx])
+			} else if hasInfo {
+				b.WriteString(blankQR)
+			}
+			if hasInfo {
+				b.WriteString("   ")
+				b.WriteString(info[infoIdx])
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteString("\nFallback URI (paste in Android if camera is unavailable):\n")
+		b.WriteString("  ")
+		b.WriteString(uri)
+		b.WriteByte('\n')
+		return b.String(), nil
+	}
+
+	b.WriteString("Modex Direct SSH Pairing\n")
+	b.WriteString(strings.Repeat("=", 24))
+	b.WriteString("\nOpen Modex on Android -> Add host -> Scan QR code:\n\n")
+	b.WriteString(renderedQR)
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "  Host:        %s\n", p.Host)
+	if len(p.Alternates) > 0 {
+		fmt.Fprintf(&b, "  Alternates:  %s\n", strings.Join(p.Alternates, ", "))
+	}
+	fmt.Fprintf(&b, "  SSH target:  %s@%s:%d (%s)\n", p.SSHUser, p.Host, p.SSHPort, p.Platform)
+	fmt.Fprintf(&b, "  SSH pin:     %s\n", p.SSHPin)
+	if p.SupportsExchange() {
+		fmt.Fprintf(&b, "  Pair HTTPS:  %s (TLS pin %s)\n", listenAddr, p.TLSPin)
+		fmt.Fprintf(&b, "  Expires at:  %s\n", expiresAt.Local().Format("15:04:05"))
+	} else {
+		b.WriteString("  Mode:        Connection details only (--no-exchange; add Android's SSH key manually)\n")
+	}
+	b.WriteString("\nNo private key is included in this QR code; Android generates its own keypair locally.\n")
+	b.WriteString("Fallback pairing URI (paste in Android if camera is unavailable):\n")
+	fmt.Fprintf(&b, "  %s\n", uri)
+	if p.SupportsExchange() {
+		b.WriteString("\nWaiting for Android scan & TLS-pinned key registration (Ctrl+C to cancel)...\n")
+	}
+	return b.String(), nil
 }
 
 func writeJSONEvent(out io.Writer, ev pairJSONEvent) error {

@@ -13,8 +13,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -22,10 +25,18 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+internal const val INITIAL_DIFF_VISIBLE_ROWS = 80
+internal const val DIFF_PAGE_INCREMENT = 120
+
+internal fun nextDiffVisibleCount(current: Int, total: Int): Int =
+    minOf(total, current + DIFF_PAGE_INCREMENT)
 
 internal enum class DiffRowKind { CONTEXT, ADD, DEL, HUNK }
 
@@ -114,6 +125,22 @@ internal fun highlightDiffLine(
     syntax: SyntaxPalette = CatppuccinMochaSyntax,
     baseTextColor: Color = Mocha.Text,
     subtextColor: Color = Mocha.Subtext,
+): AnnotatedString = highlightDiffLineResolved(
+    codeContent = codeContent,
+    explicitLang = detectSyntaxLanguage(languageHint),
+    kind = kind,
+    syntax = syntax,
+    baseTextColor = baseTextColor,
+    subtextColor = subtextColor,
+)
+
+private fun highlightDiffLineResolved(
+    codeContent: String,
+    explicitLang: String,
+    kind: DiffRowKind,
+    syntax: SyntaxPalette,
+    baseTextColor: Color,
+    subtextColor: Color,
 ): AnnotatedString {
     if (kind == DiffRowKind.HUNK) {
         val markerClose = codeContent.indexOf(" @@", startIndex = 2)
@@ -127,7 +154,6 @@ internal fun highlightDiffLine(
             }
         }
     }
-    val explicitLang = detectSyntaxLanguage(languageHint)
     if (explicitLang.isEmpty()) {
         val plainColor = when (kind) {
             DiffRowKind.ADD -> syntax.diffAdd
@@ -160,6 +186,45 @@ internal fun highlightDiffLine(
             }
             addStyle(style, span.start, span.end)
         }
+    }
+}
+
+internal fun buildFormattedDiffRowText(
+    row: DiffRow,
+    lineNumWidth: Int,
+    languageHint: String,
+    syntax: SyntaxPalette = CatppuccinMochaSyntax,
+    baseTextColor: Color = Mocha.Text,
+    subtextColor: Color = Mocha.Subtext,
+    resolvedLanguage: String = detectSyntaxLanguage(languageHint),
+): AnnotatedString {
+    val lineNumStr = row.lineNumber?.toString()?.padStart(lineNumWidth, ' ') ?: " ".repeat(lineNumWidth)
+    val (sign, codeContent) = diffRowSignAndContent(row)
+    val highlighted = highlightDiffLineResolved(
+        codeContent = codeContent,
+        explicitLang = resolvedLanguage,
+        kind = row.kind,
+        syntax = syntax,
+        baseTextColor = baseTextColor,
+        subtextColor = subtextColor,
+    )
+    return buildAnnotatedString {
+        withStyle(SpanStyle(color = subtextColor.copy(alpha = 0.65f), fontSize = 11.sp)) {
+            append(lineNumStr)
+        }
+        append(" ")
+        if (row.kind != DiffRowKind.HUNK) {
+            val signColor = when (row.kind) {
+                DiffRowKind.ADD -> syntax.diffAdd
+                DiffRowKind.DEL -> syntax.diffDel
+                DiffRowKind.CONTEXT, DiffRowKind.HUNK -> Color.Transparent
+            }
+            withStyle(SpanStyle(color = signColor, fontWeight = FontWeight.Bold)) {
+                append(sign)
+            }
+            append(" ")
+        }
+        append(highlighted)
     }
 }
 
@@ -222,6 +287,30 @@ private fun splitMultiFileDiff(raw: String, fallbackPaths: List<String>): List<P
     return fallbackPaths.mapIndexed { idx, path -> path to if (idx == 0) raw else "" }
 }
 
+private fun estimateVisualColumns(text: CharSequence): Int {
+    var cols = 0
+    var i = 0
+    while (i < text.length) {
+        val cp = Character.codePointAt(text, i)
+        i += Character.charCount(cp)
+        cols += when {
+            cp == '\t'.code -> 4
+            cp >= 0x1100 && (
+                cp in 0x1100..0x115F ||
+                    cp in 0x2E80..0x9FFF ||
+                    cp in 0xAC00..0xD7AF ||
+                    cp in 0xF900..0xFAFF ||
+                    cp in 0xFE10..0xFE6F ||
+                    cp in 0xFF00..0xFF60 ||
+                    cp >= 0x1F300
+                ) -> 2
+            else -> 1
+        }
+    }
+    return cols
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiffRowsBox(
     rows: List<DiffRow>,
@@ -230,89 +319,168 @@ internal fun DiffRowsBox(
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val diffScroll = rememberScrollState()
-    val styledRows = remember(rows, filePath, syntax, palette.text, palette.subtext) {
-        rows.map { row ->
-            val (sign, codeContent) = diffRowSignAndContent(row)
-            val styled = highlightDiffLine(
-                codeContent = codeContent,
+    val resolvedLang = remember(filePath) { detectSyntaxLanguage(filePath) }
+    val lineNumWidth = remember(rows) {
+        maxOf(3, (rows.maxOfOrNull { it.lineNumber ?: 0 } ?: 0).toString().length)
+    }
+    var visibleCount by remember(rows, filePath) {
+        mutableIntStateOf(minOf(rows.size, INITIAL_DIFF_VISIBLE_ROWS))
+    }
+    val effectiveVisible = visibleCount.coerceAtMost(rows.size)
+    val styledCache = remember(rows, filePath, syntax, palette.text, palette.subtext) {
+        ArrayList<AnnotatedString>(minOf(rows.size, INITIAL_DIFF_VISIBLE_ROWS))
+    }
+    while (styledCache.size < effectiveVisible) {
+        styledCache.add(
+            buildFormattedDiffRowText(
+                row = rows[styledCache.size],
+                lineNumWidth = lineNumWidth,
                 languageHint = filePath,
-                kind = row.kind,
                 syntax = syntax,
                 baseTextColor = palette.text,
                 subtextColor = palette.subtext,
-            )
-            Triple(row, sign, styled)
-        }
+                resolvedLanguage = resolvedLang,
+            ),
+        )
     }
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val viewportWidth = maxWidth
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .yieldSidebarSwipe(diffScroll)
-                .horizontalScroll(diffScroll)
-                .widthIn(min = viewportWidth)
-                .width(IntrinsicSize.Max)
-                .padding(vertical = 6.dp),
-        ) {
-            styledRows.forEach { (row, sign, styledText) ->
-                val bg = when (row.kind) {
-                    DiffRowKind.ADD -> palette.diffAddBg
-                    DiffRowKind.DEL -> palette.diffDelBg
-                    DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.55f)
-                    DiffRowKind.CONTEXT -> palette.mantle
-                }
-                val accentStripe = when (row.kind) {
-                    DiffRowKind.ADD -> syntax.diffAdd
-                    DiffRowKind.DEL -> syntax.diffDel
-                    DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
-                    DiffRowKind.CONTEXT -> Color.Transparent
-                }
-                val signColor = when (row.kind) {
-                    DiffRowKind.ADD -> syntax.diffAdd
-                    DiffRowKind.DEL -> syntax.diffDel
-                    else -> Color.Transparent
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .background(bg)
-                        .padding(end = 12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .background(accentStripe),
-                    )
-                    Text(
-                        row.lineNumber?.toString()?.padStart(3, ' ') ?: "   ",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 18.sp,
-                        color = palette.subtext.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 1.dp, bottom = 1.dp),
-                    )
-                    if (row.kind != DiffRowKind.HUNK) {
-                        Text(
-                            sign,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = signColor,
-                            modifier = Modifier.width(12.dp).padding(vertical = 1.dp),
-                        )
+    val rowTextStyle = MaterialTheme.typography.bodySmall.copy(
+        fontFamily = FontFamily.Monospace,
+        lineHeight = 18.sp,
+    )
+    val maxLineWidthPx = remember(
+        rows,
+        effectiveVisible,
+        styledCache.size,
+        rowTextStyle,
+        textMeasurer,
+        filePath,
+        syntax,
+        palette.text,
+        palette.subtext,
+    ) {
+        var idx1 = -1
+        var idx2 = -1
+        var idx3 = -1
+        var len1 = -1
+        var len2 = -1
+        var len3 = -1
+        for (idx in 0 until effectiveVisible) {
+            val l = estimateVisualColumns(styledCache[idx])
+            if (l > len1) {
+                idx3 = idx2; len3 = len2
+                idx2 = idx1; len2 = len1
+                idx1 = idx; len1 = l
+            } else if (l > len2) {
+                idx3 = idx2; len3 = len2
+                idx2 = idx; len2 = l
+            } else if (l > len3) {
+                idx3 = idx; len3 = l
+            }
+        }
+        var best = 0
+        for (idx in intArrayOf(idx1, idx2, idx3)) {
+            if (idx < 0) continue
+            val measured = textMeasurer.measure(
+                text = styledCache[idx],
+                style = rowTextStyle,
+                softWrap = false,
+                maxLines = 1,
+            ).size.width
+            if (measured > best) best = measured
+        }
+        best
+    }
+    val stripeWidthPx = with(density) { 3.dp.toPx() }
+
+    Column(modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val contentMinWidth = maxOf(maxWidth, with(density) { maxLineWidthPx.toDp() } + 24.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .yieldSidebarSwipe(diffScroll)
+                    .horizontalScroll(diffScroll)
+                    .padding(vertical = 6.dp),
+            ) {
+                for (i in 0 until effectiveVisible) {
+                    val row = rows[i]
+                    val bg = when (row.kind) {
+                        DiffRowKind.ADD -> palette.diffAddBg
+                        DiffRowKind.DEL -> palette.diffDelBg
+                        DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.55f)
+                        DiffRowKind.CONTEXT -> palette.mantle
+                    }
+                    val accentStripe = when (row.kind) {
+                        DiffRowKind.ADD -> syntax.diffAdd
+                        DiffRowKind.DEL -> syntax.diffDel
+                        DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
+                        DiffRowKind.CONTEXT -> Color.Transparent
                     }
                     Text(
-                        styledText,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = styledCache[i],
+                        style = rowTextStyle,
                         softWrap = false,
-                        modifier = Modifier.padding(vertical = 1.dp),
+                        maxLines = 1,
+                        modifier = Modifier
+                            .widthIn(min = contentMinWidth)
+                            .background(bg)
+                            .drawBehind {
+                                if (accentStripe != Color.Transparent) {
+                                    drawRect(accentStripe, size = Size(stripeWidthPx, size.height))
+                                }
+                            }
+                            .padding(start = 11.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
                     )
+                }
+            }
+        }
+        if (effectiveVisible < rows.size) {
+            val remaining = rows.size - effectiveVisible
+            val nextStep = minOf(DIFF_PAGE_INCREMENT, remaining)
+            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(palette.mantle)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    tr("Showing $effectiveVisible of ${rows.size} lines", "Đang hiện $effectiveVisible / ${rows.size} dòng"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.subtext,
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { visibleCount = nextDiffVisibleCount(effectiveVisible, rows.size) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = palette.surface,
+                            contentColor = palette.accent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Show +$nextStep", "Hiện thêm $nextStep"), maxLines = 1, softWrap = false)
+                    }
+                    if (remaining > DIFF_PAGE_INCREMENT) {
+                        OutlinedButton(
+                            onClick = { visibleCount = rows.size },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Show all", "Hiện tất cả"), color = palette.text, maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
             }
         }

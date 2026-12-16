@@ -136,9 +136,27 @@ func SelectHostCandidates(override string, ifaces []InterfaceAddr) (string, []st
 		return pool[i].subRank < pool[j].subRank
 	})
 
+	hasV4 := false
+	hasTailscaleV4 := false
+	for _, item := range pool {
+		if item.tier <= 3 {
+			hasV4 = true
+		}
+		if item.tier == 0 {
+			hasTailscaleV4 = true
+		}
+	}
+
 	var unique []string
 	seen := map[string]struct{}{}
 	for _, item := range pool {
+		// Omit long IPv6 literals from the QR payload when equivalent IPv4 paths exist so the QR stays compact.
+		if item.tier == 5 && hasV4 {
+			continue
+		}
+		if item.tier == 4 && hasTailscaleV4 {
+			continue
+		}
 		if _, dup := seen[item.ip]; dup {
 			continue
 		}
