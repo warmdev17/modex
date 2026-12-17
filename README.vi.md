@@ -116,20 +116,6 @@ Modex hoàn toàn miễn phí và mã nguồn mở theo GNU AGPLv3, không chia 
 - **SSH trực tiếp, Community Relay miễn phí hoặc Tự host:** Kết nối thẳng qua LAN/Tailscale SSH, dùng ngay **Community Relay miễn phí** (`https://relay.modex.io.vn`, đăng nhập GitHub OAuth + sẵn thông báo đẩy FCM), hoặc tự dựng [Modex Cloud Relay](docs/vi/modex-cloud-relay.md) trên VPS riêng và đổi **URL máy chủ** trong app.
 - **Không chạy Cloud giữ hộ tài khoản:** Modex chủ trương không bán VM đám mây giữ hộ OAuth/API key của nhà cung cấp — toàn bộ credential nằm trên phần cứng của chính bạn.
 
-## So sánh các dự án cùng nhóm
-
-Bảng tổng hợp đối chiếu tính năng công khai tại ngày **2026-12-17**:
-
-| Dự án | Điểm nổi bật | Khác biệt với Modex |
-| --- | --- | --- |
-| [Orca](https://orca.dev) | Desktop ADE mã nguồn mở (MIT) chạy nhiều worktree song song kèm **Orca Mobile** (iOS/Android), ghép QR E2E, push báo idle và remote VM. | Orca Mobile chiếu gương trực tiếp màn terminal/PTY kèm hàng phím `Ctrl`/`Alt`/`Ctrl-C`; Modex kết hợp giao diện Jetpack Compose trên điện thoại (có Vibe Code Studio khoanh UI), Bubble Tea TUI không viền, CLI `--json`, Desktop Tauri v2 / Web UI và Cloud Relay multi-POP tự host. |
-| [T3 Code](https://github.com/pingdotgg/t3code) | Control plane trên desktop, web và mobile với worktree, review Git và giao việc chéo agent. | Hệ sinh thái hub đa nền tảng rộng; Modex giữ hướng mobile-first thuần SSH không khóa tài khoản tập trung. |
-| [Happy](https://github.com/slopus/happy) | Client mobile/web/desktop, relay mã hóa, push notification và phiên nhiều người. | Chung hướng relay mã hóa cho mobile; Modex bổ sung tunnel preview `direct-tcpip` & Tap-to-Inspect khoanh sửa giao diện. |
-| [Sesori](https://github.com/sesori-ai/sesori_apps_monorepo) | Điều khiển iOS/Android, relay mã hóa, diff, worktree, xem subagent và cài runtime quản lý. | Hỗ trợ nhiều agent với cài đặt quản lý; Modex giữ mọi credential và bản cài agent thuần cục bộ trên máy chủ của user. |
-| [OpenCode Mobile](https://github.com/alvarolorentedev/opencode-mobile) | Ứng dụng đồng hành iOS/Android kết nối thẳng server OpenCode tự host. | Chỉ phục vụ OpenCode; Modex thống nhất 4 runtime + Orchestrator chéo provider qua một host supervisor có journal. |
-| [AndCode](https://github.com/yuga-hashimoto/and-code) | Chạy agent trực tiếp trên Android bằng PRoot không cần PC, kèm chế độ remote OpenCode. | Tối ưu chạy on-device trên điện thoại; Modex đẩy việc build nặng, trình duyệt và worktree về workstation/server. |
-| [MobileFlow](https://github.com/cwx2/mobile-flow) | Client điện thoại + desktop agent với terminal, Git, local preview và relay tunnel. | Thiên về ACP + terminal; Modex có adapter chuyên sâu cho 4 runtime, shadow-Git Undo và điều phối DAG nhiều agent. |
-
 ## Tài liệu
 
 - [Kiến trúc](docs/vi/architecture.md) · [Hỗ trợ agent](docs/vi/agents.md) · [Modex Cloud Relay](docs/vi/modex-cloud-relay.md)

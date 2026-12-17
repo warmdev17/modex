@@ -116,20 +116,6 @@ Modex is 100% free and open-source under GNU AGPLv3 with no paid tiers or paywal
 - **Direct SSH, Free Community Relay, or Self-Hosted Relay:** Connect directly over LAN/Tailscale SSH, use the zero-setup Free Community Relay (`https://relay.modex.io.vn`, best-effort with GitHub OAuth + native FCM push pre-configured), or switch **Server URL** in Android to your own self-hosted [Modex Cloud Relay](docs/modex-cloud-relay.md) instance.
 - **No Managed Cloud Execution:** Modex intentionally does not offer hosted execution VMs or store third-party provider OAuth credentials in the cloud—your accounts stay strictly under your control.
 
-## Similar projects
-
-Comparison below reflects publicly documented capabilities as of **2026-12-17** across adjacent remote coding-agent projects:
-
-| Project | Highlights | Approach vs Modex |
-| --- | --- | --- |
-| [Orca](https://orca.dev) | Open-source (MIT) multi-worktree Desktop ADE with **Orca Mobile** companion (iOS/Android), QR E2E pairing, idle push alerts, and remote VM boxes. | Orca Mobile mirrors raw terminal/PTY output with soft modifier keys (`Ctrl`/`Alt`/`Ctrl-C`); Modex pairs phone-native Jetpack Compose UX (with Vibe Code Studio visual annotation) alongside a borderless Bubble Tea TUI, scriptable `--json` CLI, Tauri v2 Desktop / Web UI, and self-hosted Multi-POP Cloud Relay. |
-| [T3 Code](https://github.com/pingdotgg/t3code) | Desktop, web, and mobile control plane with worktrees, Git review, remote access, and cross-agent delegation. | Broader multi-surface IDE hub with documented telemetry opt-out controls; Modex stays mobile-first over SSH without managed account lock-in. |
-| [Happy](https://github.com/slopus/happy) | Mobile/web/desktop clients, encrypted relay, push notifications, and multiplayer sessions. | Shared focus on encrypted relay mobile clients; Modex adds live loopback dev-server tunneling & Tap-to-Inspect UI annotations. |
-| [Sesori](https://github.com/sesori-ai/sesori_apps_monorepo) | iOS/Android remote control, encrypted relay, diffs, worktrees, subagents, and managed runtime installs. | Supports wider agent list with managed installs; Modex keeps runtime credentials/installs local on user-owned hosts. |
-| [OpenCode Mobile](https://github.com/alvarolorentedev/opencode-mobile) | Purpose-built iOS/Android companion connecting directly to self-hosted OpenCode servers. | OpenCode-only; Modex abstracts 4 runtimes + cross-provider Orchestrator behind one journaled SSH supervisor. |
-| [AndCode](https://github.com/yuga-hashimoto/and-code) | Runs coding agents directly on Android via PRoot without requiring a remote PC, plus remote OpenCode. | On-device PRoot focus; Modex delegates heavy compilation, browsers, and worktrees to your workstation or server. |
-| [MobileFlow](https://github.com/cwx2/mobile-flow) | Phone client + desktop agent with terminal, Git, local preview, and relay tunnel options. | ACP + terminal orientation; Modex adds Deep 4-runtime native adapters, shadow-Git Undo, and cross-agent DAG orchestration. |
-
 ## Documentation
 
 - [Architecture](docs/architecture.md) · [Agent support](docs/agents.md) · [Cloud Relay](docs/modex-cloud-relay.md)
