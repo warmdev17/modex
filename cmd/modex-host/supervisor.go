@@ -784,6 +784,10 @@ func supervisorControlHello(endpoint supervisorEndpoint, hello supervisor.Hello)
 }
 
 func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait bool, timeout time.Duration, out io.Writer) error {
+	return supervisorReloadClientWithOptions(dir, reload, false, cancelReload, reloadStatus, wait, timeout, out)
+}
+
+func supervisorReloadClientWithOptions(dir string, reload, gatewayOnly, cancelReload, reloadStatus, wait bool, timeout time.Duration, out io.Writer) error {
 	if out == nil {
 		out = os.Stdout
 	}
@@ -795,6 +799,7 @@ func supervisorReloadClient(dir string, reload, cancelReload, reloadStatus, wait
 		Token:        endpoint.Token,
 		Instance:     "reload-control",
 		Reload:       reload,
+		GatewayOnly:  gatewayOnly,
 		CancelReload: cancelReload,
 		ReloadStatus: reloadStatus,
 	})

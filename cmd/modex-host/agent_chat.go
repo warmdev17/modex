@@ -174,8 +174,16 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc), newClaudeProjectProvider(cc))
 	previewReg := preview.NewMemoryRegistry()
 	previewExcludeBase := supervisorExcludedPorts()
+	dynExcludedPorts := oc.ActivePorts
+	if hostOpts != nil && hostOpts.DynamicExcludedPorts != nil {
+		dynExtra := hostOpts.DynamicExcludedPorts
+		dynExcludedPorts = func() []int {
+			out := oc.ActivePorts()
+			return append(out, dynExtra()...)
+		}
+	}
 	previewExcludeFn := func() map[int]bool {
-		return mergeExcludedPorts(previewExcludeBase, oc.ActivePorts)
+		return mergeExcludedPorts(previewExcludeBase, dynExcludedPorts)
 	}
 	handler := runtimeRegistryHandlerWithAccountsOrchestrator(cwd, reg, codex, convs, coord, cpStore, hasPending, pm, previewReg, previewExcludeFn, ao)
 	handler = attachmentContext(func(conn string) {

@@ -46,6 +46,7 @@ type backendFlags struct {
 	serve        bool
 	background   bool
 	supervise    bool
+	engine       bool
 	serviceWatch bool
 	attach       bool
 	stop         bool
@@ -71,7 +72,7 @@ func validateBackendFlags(f backendFlags) error {
 		return fmt.Errorf("open code backend does not support --codex-home")
 	case f.thread != "":
 		return fmt.Errorf("open code backend does not support --thread")
-	case !f.serve && !f.background && !f.supervise && !f.serviceWatch:
+	case !f.serve && !f.background && !f.supervise && !f.engine && !f.serviceWatch:
 		return fmt.Errorf("open code backend requires --serve, --background, or --supervise")
 	}
 	return nil
@@ -105,6 +106,7 @@ func run() error {
 	serve := flag.Bool("serve", false, "Serve Modex commands over stdin/stdout for the lifetime of this connection")
 	background := flag.Bool("background", false, "Start a detached supervisor (Linux/macOS)")
 	supervise := flag.Bool("supervise", false, "Run a persistent foreground supervisor (Linux/macOS)")
+	engine := flag.Bool("engine", false, "Run a persistent background Engine daemon over private loopback IPC (internal)")
 	serviceWatch := flag.Bool("service-watch", false, "Watch a managed foreground supervisor and respawn across zero-downtime reloads (Windows)")
 	attach := flag.Bool("attach", false, "Attach to a running supervisor using stdin/stdout")
 	hub := flag.Bool("hub", false, "Attach using the multi-client Event Hub protocol (requires --attach)")
@@ -112,6 +114,7 @@ func run() error {
 	heartbeat := flag.Bool("heartbeat", false, "Require attach heartbeats to release stale clients")
 	stop := flag.Bool("stop", false, "Stop the authenticated supervisor")
 	reload := flag.Bool("reload", false, "Drain active work cleanly and replace the running supervisor executable in place")
+	gatewayOnly := flag.Bool("gateway-only", false, "Hot-swap only the Gateway process during --reload without draining or restarting the Engine")
 	cancelReload := flag.Bool("cancel-reload", false, "Cancel an active pre-commit host reload drain")
 	reloadStatus := flag.Bool("reload-status", false, "Inspect drain/reload state of the running supervisor")
 	waitReload := flag.Bool("wait", false, "Wait until --reload completes replacement")
@@ -129,7 +132,7 @@ func run() error {
 	clientID := flag.String("client-id", "", "Optional Modex device client ID for immediate reconnect handover")
 	flag.Parse()
 	modes := 0
-	for _, enabled := range []bool{*serve, *background, *supervise, *serviceWatch, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
+	for _, enabled := range []bool{*serve, *background, *supervise, *engine, *serviceWatch, *attach, *stop, *reload, *cancelReload, *reloadStatus, *cli, *probeAntigravity, *relay, *login} {
 		if enabled {
 			modes++
 		}
@@ -182,6 +185,7 @@ func run() error {
 		serve:        *serve,
 		background:   *background,
 		supervise:    *supervise,
+		engine:       *engine,
 		serviceWatch: *serviceWatch,
 		attach:       *attach,
 		stop:         *stop,
@@ -194,9 +198,9 @@ func run() error {
 	if *nativeSocket != "" && (!*serve || !filepath.IsAbs(*nativeSocket)) {
 		return fmt.Errorf("--native-socket requires --serve and an absolute private path")
 	}
-	if *background || *supervise || *serviceWatch || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
+	if *background || *supervise || *engine || *serviceWatch || *attach || *stop || *reload || *cancelReload || *reloadStatus || *cli {
 		defaultStateDir := *cli || *attach || *stop || *reload || *cancelReload || *reloadStatus
-		resolvedStateDir, err := resolveSupervisorStateDir(*stateDir, defaultStateDir, *background || *supervise || *serviceWatch)
+		resolvedStateDir, err := resolveSupervisorStateDir(*stateDir, defaultStateDir, *background || *supervise || *engine || *serviceWatch)
 		if err != nil {
 			return err
 		}
@@ -212,6 +216,9 @@ func run() error {
 	}
 	if err := validateAttachHubOptions(*hub, *clientKind); err != nil {
 		return err
+	}
+	if *gatewayOnly && !*reload {
+		return fmt.Errorf("--gateway-only requires --reload")
 	}
 	if (*waitReload || timeoutExplicit) && !*reload {
 		return fmt.Errorf("--wait and --timeout require --reload")
@@ -235,7 +242,7 @@ func run() error {
 		return fmt.Errorf("named profiles are not supported by this diagnostic; no profile was applied")
 	}
 	if *reload || *cancelReload || *reloadStatus {
-		return supervisorReloadClient(*stateDir, *reload, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
+		return supervisorReloadClientWithOptions(*stateDir, *reload, *gatewayOnly, *cancelReload, *reloadStatus, *waitReload, *reloadTimeout, os.Stdout)
 	}
 	if *attach || *stop {
 		return supervisorClientWithOptions(*stateDir, *cursor, *instance, *stop, *heartbeat, *clientID, *hub, *clientKind)
@@ -283,6 +290,9 @@ func run() error {
 	}
 	if *supervise {
 		return superviseHost(cwd, spec, *stateDir)
+	}
+	if *engine {
+		return runEngineHost(cwd, spec, *stateDir)
 	}
 	if *serve {
 		return serveHostWithSocket(cwd, spec, *nativeSocket)

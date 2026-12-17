@@ -170,6 +170,7 @@ func reloadService(args []string, path string, out io.Writer) error {
 	f := flag.NewFlagSet("modex service reload", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	wait := f.Bool("wait", false, "Wait until zero-downtime reload completes")
+	gateway := f.Bool("gateway", false, "Hot-swap only the Gateway process while keeping the Engine and active turns alive")
 	cancel := f.Bool("cancel", false, "Cancel active pre-commit reload drain")
 	status := f.Bool("status", false, "Inspect drain/reload state of the running supervisor")
 	timeout := f.Duration("timeout", 5*time.Minute, "Maximum wait duration for --wait")
@@ -187,6 +188,9 @@ func reloadService(args []string, path string, out io.Writer) error {
 	}
 	if *cancel && *status {
 		return errors.New("choose at most one of --cancel or --status")
+	}
+	if *gateway && (*cancel || *status) {
+		return errors.New("--gateway cannot be combined with --cancel or --status")
 	}
 	if *wait && (*cancel || *status) {
 		return errors.New("--wait cannot be combined with --cancel or --status")
@@ -224,6 +228,9 @@ func reloadService(args []string, path string, out io.Writer) error {
 		reloadArgs = append(reloadArgs, "--reload-status")
 	default:
 		reloadArgs = append(reloadArgs, "--reload")
+		if *gateway {
+			reloadArgs = append(reloadArgs, "--gateway-only")
+		}
 		if *wait {
 			reloadArgs = append(reloadArgs, "--wait")
 			if timeoutExplicit {
