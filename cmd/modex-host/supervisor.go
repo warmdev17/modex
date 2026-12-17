@@ -514,15 +514,10 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 
 	server.OnReloadStatus = func() (map[string]any, error) {
 		runningVer := version.String("modex-host")
-		reloadStateMu.Lock()
-		c := committing || pendingExec
-		ver := execVersion
-		lastErr := lastReloadErr
-		reloadStateMu.Unlock()
-		if ver == "" {
-			ver = runningVer
-		}
-		if c {
+		commitStatus := func(ver, lastErr string) map[string]any {
+			if ver == "" {
+				ver = runningVer
+			}
 			res := map[string]any{
 				"architecture":    "split",
 				"gateway_pid":     os.Getpid(),
@@ -539,10 +534,29 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			if lastErr != "" {
 				res["last_error"] = lastErr
 			}
-			return res, nil
+			return res
+		}
+		reloadStateMu.Lock()
+		c := committing || pendingExec
+		ver := execVersion
+		lastErr := lastReloadErr
+		reloadStateMu.Unlock()
+		if ver == "" {
+			ver = runningVer
+		}
+		if c {
+			return commitStatus(ver, lastErr), nil
 		}
 		snap, err := callDrain(nil)
 		if err != nil {
+			reloadStateMu.Lock()
+			cNow := committing || pendingExec
+			verNow := execVersion
+			lastErrNow := lastReloadErr
+			reloadStateMu.Unlock()
+			if cNow {
+				return commitStatus(verNow, lastErrNow), nil
+			}
 			return nil, err
 		}
 		res := map[string]any{
@@ -1089,7 +1103,7 @@ func supervisorReloadClientWithOptions(dir string, reload, gatewayOnly, cancelRe
 					return translated
 				}
 				msg := stErr.Error()
-				if isTransientReloadError(stErr) || strings.Contains(msg, "handshake failed") || strings.Contains(msg, "reload in progress") || strings.Contains(msg, "EOF") {
+				if isTransientReloadError(stErr) || strings.Contains(msg, "handshake failed") || strings.Contains(msg, "reload in progress") || strings.Contains(msg, "EOF") || strings.Contains(msg, "context canceled") || strings.Contains(msg, "shutting down") {
 					continue
 				}
 				return stErr
