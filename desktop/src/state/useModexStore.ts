@@ -15,6 +15,7 @@ import {
   parseProjectsList,
   parseRateLimits,
   parseSessionOptions,
+  parseSessionPermissions,
   parseSlashCommands,
   parseThreadsList,
   parseThreadStatus,
@@ -32,12 +33,16 @@ import type {
   ChatMessage,
   DecisionItem,
   DetailLevel,
+  EffortOption,
   InspectorTab,
+  ModeOption,
   ModelInfo,
   PendingPlanItem,
   ProjectItem,
   SessionGoal,
   SessionItem,
+  SessionOption,
+  SessionPermissionState,
   SessionUsage,
   SlashCommand,
   ToastItem,
@@ -174,15 +179,24 @@ export function useModexStore() {
   const [homeWorkspace, setHomeWorkspace] = useState<string>('');
   const [homeProjectId, setHomeProjectId] = useState<string>('');
   const [homeModel, setHomeModel] = useState<string>('');
+  const [homeEffort, setHomeEffort] = useState<string>('');
   const [homeMode, setHomeMode] = useState<string>('default');
+  const [homePermissionMode, setHomePermissionMode] = useState<string>('host-default');
 
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [activeAgent, setActiveAgent] = useState<string>('');
   const [activeWorkspace, setActiveWorkspace] = useState<string>('');
   const [activeModel, setActiveModel] = useState<string>('');
+  const [activeEffort, setActiveEffort] = useState<string>('');
   const [activeMode, setActiveMode] = useState<string>('default');
   const [availableModes, setAvailableModes] = useState<string[]>(['default', 'plan']);
+  const [modeOptions, setModeOptions] = useState<ModeOption[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [thoughtOptions, setThoughtOptions] = useState<EffortOption[]>([]);
+  const [plannerOption, setPlannerOption] = useState<SessionOption | null>(null);
+  const [executorOption, setExecutorOption] = useState<SessionOption | null>(null);
+  const [sessionOptions, setSessionOptions] = useState<SessionOption[]>([]);
+  const [permissionState, setPermissionState] = useState<SessionPermissionState | null>(null);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -219,6 +233,7 @@ export function useModexStore() {
   const pendingInterruptRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const homeAgentRef = useRef('');
+  const homeModelRef = useRef('');
 
   const pushToast = useCallback((text: string, isError = false) => {
     const id = toastSeqRef.current++;
@@ -240,7 +255,25 @@ export function useModexStore() {
   activeTurnIdRef.current = activeTurnId;
   messagesRef.current = messages;
   homeAgentRef.current = homeAgent;
+  homeModelRef.current = homeModel;
   pushToastRef.current = pushToast;
+
+  const applyParsedOptions = useCallback((parsed: ReturnType<typeof parseSessionOptions>) => {
+    if (parsed.model) setActiveModel(parsed.model);
+    if (parsed.mode) setActiveMode(parsed.mode);
+    if (parsed.sessionOptions.length > 0) {
+      setActiveEffort(parsed.thoughtLevel);
+    } else if (parsed.thoughtLevel) {
+      setActiveEffort(parsed.thoughtLevel);
+    }
+    if (parsed.models.length > 0) setModels(parsed.models);
+    if (parsed.modes.length > 0) setAvailableModes(parsed.modes);
+    if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
+    setThoughtOptions(parsed.thoughtOptions);
+    setPlannerOption(parsed.plannerOption);
+    setExecutorOption(parsed.executorOption);
+    setSessionOptions(parsed.sessionOptions);
+  }, []);
 
   const refreshCatalogueAndSessions = useCallback(
     async (wsClient: ModexWSClient, archivedFlag = showArchivedRef.current, includeAgents = false) => {
@@ -326,6 +359,14 @@ export function useModexStore() {
     setPendingPlan(null);
     setGoal(null);
     setUsage(null);
+    setActiveEffort('');
+    setModeOptions([]);
+    setAvailableModes(['default', 'plan']);
+    setThoughtOptions([]);
+    setPlannerOption(null);
+    setExecutorOption(null);
+    setSessionOptions([]);
+    setPermissionState(null);
     setAttachments([]);
   }, []);
 
@@ -354,11 +395,19 @@ export function useModexStore() {
       setUsage(null);
       setSlashCommands([]);
       setModels([]);
+      setActiveEffort('');
+      setModeOptions([]);
+      setThoughtOptions([]);
+      setPlannerOption(null);
+      setExecutorOption(null);
+      setSessionOptions([]);
+      setPermissionState(null);
       setAttachments([]);
 
       const agInfo = agentsRef.current.find((a) => a.id === agent);
       const supportsOptions = agInfo?.capabilities.includes('session_options') ?? false;
       const supportsGoals = agInfo?.capabilities.includes('goals') ?? false;
+      const supportsPermissions = agInfo?.capabilities.includes('permission_profiles') ?? false;
 
       try {
         const readP = c.call<Record<string, unknown>>('threads/read', {
@@ -387,24 +436,34 @@ export function useModexStore() {
 
         let nextModel = (typeof readRes.model === 'string' && readRes.model) || (typeof threadObj.model === 'string' ? threadObj.model : '');
         let nextMode = (typeof readRes.mode === 'string' && readRes.mode) || (typeof threadObj.mode === 'string' ? threadObj.mode : 'default');
+        let nextEffort = typeof readRes.effort === 'string' ? readRes.effort : (typeof threadObj.effort === 'string' ? threadObj.effort : '');
         let nextModels: ModelInfo[] = [];
         let nextModes = ['default', 'plan'];
+        let nextModeOptions: ModeOption[] = [];
 
         if (optsRes) {
           const parsedOpts = parseSessionOptions(optsRes);
           if (parsedOpts.model) nextModel = parsedOpts.model;
           if (parsedOpts.mode) nextMode = parsedOpts.mode;
+          if (parsedOpts.thoughtLevel) nextEffort = parsedOpts.thoughtLevel;
           if (parsedOpts.models.length > 0) nextModels = parsedOpts.models;
           if (parsedOpts.modes.length > 0) nextModes = parsedOpts.modes;
+          if (parsedOpts.modeOptions.length > 0) nextModeOptions = parsedOpts.modeOptions;
+          setThoughtOptions(parsedOpts.thoughtOptions);
+          setPlannerOption(parsedOpts.plannerOption);
+          setExecutorOption(parsedOpts.executorOption);
+          setSessionOptions(parsedOpts.sessionOptions);
         }
         setActiveModel(nextModel);
         setActiveMode(nextMode);
+        setActiveEffort(nextEffort);
         setAvailableModes(nextModes);
+        setModeOptions(nextModeOptions);
         if (nextModels.length > 0) setModels(nextModels);
         loadingThreadRef.current = '';
         setLoadingThread(false);
 
-        // Background Stage 2 hydration (status, models if needed, slash commands, goal)
+        // Background Stage 2 hydration (status, models if needed, slash commands, goal, permissions)
         const stage2: Promise<void>[] = [
           c
             .call<Record<string, unknown>>('threads/status', { thread_id: threadId, workspace: ws })
@@ -413,8 +472,19 @@ export function useModexStore() {
               const parsed = parseThreadStatus(st);
               if (parsed.model) setActiveModel(parsed.model);
               if (parsed.mode) setActiveMode(parsed.mode);
+              if (parsed.effort) setActiveEffort(parsed.effort);
               if (parsed.availableModes.length > 0) setAvailableModes(parsed.availableModes);
+              if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
               if (parsed.usage) setUsage(parsed.usage);
+              if (parsed.permissionProfile || parsed.sandbox || parsed.approvalPolicy || parsed.approvalsReviewer) {
+                setPermissionState((prev) => ({
+                  ...(prev ?? { profiles: [] }),
+                  profile: parsed.permissionProfile || prev?.profile,
+                  sandbox: parsed.sandbox || prev?.sandbox,
+                  approvalPolicy: parsed.approvalPolicy || prev?.approvalPolicy,
+                  approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
+                }));
+              }
             })
             .catch(() => undefined),
           c
@@ -424,6 +494,24 @@ export function useModexStore() {
             })
             .catch(() => undefined),
         ];
+        if (supportsPermissions) {
+          stage2.push(
+            c
+              .call<Record<string, unknown>>('threads/permissions', { thread_id: threadId, workspace: ws })
+              .then((permRes) => {
+                if (gen !== openGenRef.current) return;
+                const parsedPerm = parseSessionPermissions(permRes);
+                setPermissionState((prev) => ({
+                  profile: parsedPerm.profile || prev?.profile,
+                  sandbox: parsedPerm.sandbox || prev?.sandbox,
+                  approvalPolicy: parsedPerm.approvalPolicy || prev?.approvalPolicy,
+                  approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
+                  profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
+                }));
+              })
+              .catch(() => undefined),
+          );
+        }
         if (nextModels.length === 0 && resolvedAgent) {
           stage2.push(
             c
@@ -547,18 +635,28 @@ export function useModexStore() {
 
       switch (ev.event) {
         case 'thread/options/updated': {
-          const parsed = parseSessionOptions(p);
-          if (parsed.model) setActiveModel(parsed.model);
-          if (parsed.mode) setActiveMode(parsed.mode);
-          if (parsed.models.length > 0) setModels(parsed.models);
-          if (parsed.modes.length > 0) setAvailableModes(parsed.modes);
+          applyParsedOptions(parseSessionOptions(p));
           break;
         }
         case 'thread/settings/updated': {
           const ts = (p.threadSettings && typeof p.threadSettings === 'object' ? p.threadSettings : {}) as Record<string, unknown>;
           if (typeof ts.model === 'string' && ts.model) setActiveModel(ts.model);
+          if (typeof ts.effort === 'string') setActiveEffort(ts.effort);
           const cm = (ts.collaborationMode && typeof ts.collaborationMode === 'object' ? ts.collaborationMode : {}) as Record<string, unknown>;
           if (typeof cm.mode === 'string' && cm.mode) setActiveMode(cm.mode);
+          const permProf = typeof ts.permission_profile === 'string' ? ts.permission_profile : '';
+          const permSb = typeof ts.sandbox === 'string' ? ts.sandbox : '';
+          const permPol = typeof ts.approval_policy === 'string' ? ts.approval_policy : '';
+          const permRev = typeof ts.approvals_reviewer === 'string' ? ts.approvals_reviewer : '';
+          if (permProf || permSb || permPol || permRev) {
+            setPermissionState((prev) => ({
+              ...(prev ?? { profiles: [] }),
+              profile: permProf || prev?.profile,
+              sandbox: permSb || prev?.sandbox,
+              approvalPolicy: permPol || prev?.approvalPolicy,
+              approvalsReviewer: permRev || prev?.approvalsReviewer,
+            }));
+          }
           break;
         }
         case 'thread/tokenUsage/updated': {
@@ -838,12 +936,15 @@ export function useModexStore() {
             }
           }
           if (activeThreadRef.current) {
+            const gen = openGenRef.current;
+            const reqThread = activeThreadRef.current;
             void wsClient
               .call<Record<string, unknown>>('threads/status', {
-                thread_id: activeThreadRef.current,
+                thread_id: reqThread,
                 workspace: activeWorkspaceRef.current,
               })
               .then((st) => {
+                if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
                 const parsed = parseThreadStatus(st);
                 if (parsed.usage) setUsage(parsed.usage);
               })
@@ -916,22 +1017,41 @@ export function useModexStore() {
     const c = clientRef.current;
     if (!c || !hubStatus.connected || activeThreadId || !homeAgent) return;
     const ws = homeWorkspace || defaultWorkspace;
+    const ag = agents.find((a) => a.id === homeAgent);
+    setHomeMode((curMode) => {
+      if (ag?.capabilities.includes('start_options')) return curMode || 'default';
+      return curMode === 'plan' ? 'plan' : 'default';
+    });
     let cancelled = false;
     c.call<Record<string, unknown>>('models/list', { agent: homeAgent, ...(ws ? { workspace: ws } : {}) })
       .then((res) => {
         if (cancelled) return;
         const list = parseModelsList(res);
         setModels(list);
-        setHomeModel((cur) => {
-          if (cur && list.some((m) => m.id === cur)) return cur;
-          return list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? '';
+        const curModel = homeModelRef.current;
+        const pickedId =
+          curModel && list.some((m) => m.id === curModel)
+            ? curModel
+            : (list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? '');
+        setHomeModel(pickedId);
+        const pickedModel = list.find((m) => m.id === pickedId);
+        const effList = pickedModel?.supportedEfforts ?? [];
+        setHomeEffort((curEff) => {
+          if (effList.length === 0) return '';
+          if (curEff && effList.some((e) => e.value === curEff)) return curEff;
+          return pickedModel?.defaultEffort || effList[0]?.value || '';
         });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (cancelled) return;
+        setModels([]);
+        setHomeModel('');
+        setHomeEffort('');
+      });
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, defaultWorkspace, homeAgent, homeWorkspace, hubStatus.connected]);
+  }, [activeThreadId, agents, defaultWorkspace, homeAgent, homeWorkspace, hubStatus.connected]);
 
   const draftKey = activeThreadId || '__home__';
   const draftText = drafts[draftKey] ?? '';
@@ -957,6 +1077,7 @@ export function useModexStore() {
     let targetAgent = activeAgent;
     let targetWs = activeWorkspace;
     let startedModel = '';
+    let startedEffort = '';
 
     if (!targetThread) {
       targetAgent = homeAgent;
@@ -973,8 +1094,15 @@ export function useModexStore() {
       const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
       if (startModel) startParams.model = startModel;
       if (homeProjectId) startParams.project_id = homeProjectId;
-      if (homeMode && homeMode !== 'default' && ag?.capabilities.includes('session_options')) {
-        startParams.mode = homeMode;
+      const supportsStartOptions =
+        Boolean(ag?.capabilities.includes('start_options')) && Boolean(ag?.capabilities.includes('session_options'));
+      if (supportsStartOptions) {
+        if (homeEffort) startParams.effort = homeEffort;
+        if (homeMode) startParams.mode = homeMode;
+      } else {
+        if (homePermissionMode && homePermissionMode !== 'host-default' && ag?.capabilities.includes('permission_profiles')) {
+          startParams.permission_mode = homePermissionMode;
+        }
       }
 
       try {
@@ -987,11 +1115,12 @@ export function useModexStore() {
           (typeof th.model === 'string' && th.model) ||
           startModel;
         startedModel = effModel;
+        startedEffort = (typeof res.effort === 'string' && res.effort) || homeEffort;
         let effMode =
           (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
           (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
           (typeof th.mode === 'string' && th.mode) ||
-          'default';
+          (supportsStartOptions ? homeMode || 'default' : 'default');
         if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
           const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
           const abortBeforeTurn = (errText: string) => {
@@ -1000,6 +1129,7 @@ export function useModexStore() {
             setActiveAgent(targetAgent);
             setActiveWorkspace(targetWs);
             setActiveModel(effModel);
+            setActiveEffort(startedEffort);
             setActiveMode('default');
             setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
             scheduleSessionsRefresh(c);
@@ -1009,7 +1139,13 @@ export function useModexStore() {
             return;
           }
           try {
-            await c.call('threads/mode', { thread_id: newId, workspace: targetWs, mode: 'plan', model: modeModel });
+            await c.call('threads/mode', {
+              thread_id: newId,
+              workspace: targetWs,
+              mode: 'plan',
+              model: modeModel,
+              ...(startedEffort ? { effort: startedEffort } : {}),
+            });
             effMode = 'plan';
           } catch (modeErr) {
             abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
@@ -1023,7 +1159,46 @@ export function useModexStore() {
         setActiveAgent(targetAgent);
         setActiveWorkspace(targetWs);
         setActiveModel(effModel);
+        setActiveEffort(startedEffort);
         setActiveMode(effMode);
+        if (
+          typeof res.permission_profile === 'string' ||
+          typeof res.sandbox === 'string' ||
+          typeof res.approval_policy === 'string' ||
+          typeof res.approvals_reviewer === 'string'
+        ) {
+          setPermissionState({
+            profile: typeof res.permission_profile === 'string' ? res.permission_profile : undefined,
+            sandbox: typeof res.sandbox === 'string' ? res.sandbox : undefined,
+            approvalPolicy: typeof res.approval_policy === 'string' ? res.approval_policy : undefined,
+            approvalsReviewer: typeof res.approvals_reviewer === 'string' ? res.approvals_reviewer : undefined,
+            profiles: [],
+          });
+        }
+        if (ag?.capabilities.includes('session_options')) {
+          void c
+            .call<Record<string, unknown>>('threads/options', { thread_id: newId, workspace: targetWs })
+            .then((optsRes) => {
+              if (activeThreadRef.current === newId) applyParsedOptions(parseSessionOptions(optsRes));
+            })
+            .catch(() => undefined);
+        }
+        if (ag?.capabilities.includes('permission_profiles')) {
+          void c
+            .call<Record<string, unknown>>('threads/permissions', { thread_id: newId, workspace: targetWs })
+            .then((permRes) => {
+              if (activeThreadRef.current !== newId) return;
+              const parsedPerm = parseSessionPermissions(permRes);
+              setPermissionState((prev) => ({
+                profile: parsedPerm.profile || prev?.profile,
+                sandbox: parsedPerm.sandbox || prev?.sandbox,
+                approvalPolicy: parsedPerm.approvalPolicy || prev?.approvalPolicy,
+                approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
+                profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
+              }));
+            })
+            .catch(() => undefined);
+        }
         setDrafts((prev) => ({ ...prev, __home__: '', [newId]: '' }));
         scheduleSessionsRefresh(c);
       } catch (err) {
@@ -1061,8 +1236,12 @@ export function useModexStore() {
     }
 
     const sendModel = activeThreadId ? activeModel : (startedModel || homeModel);
+    const sendEffort = activeThreadId ? activeEffort : (startedEffort || homeEffort);
     if (sendModel && targetAgent !== 'antigravity') {
       params.model = sendModel;
+    }
+    if (sendEffort && targetAgent !== 'antigravity') {
+      params.effort = sendEffort;
     }
 
     const optMsgId = `user-${Date.now()}`;
@@ -1105,17 +1284,21 @@ export function useModexStore() {
     }
   }, [
     activeAgent,
+    activeEffort,
     activeModel,
     activeThreadId,
     activeTurnId,
     activeWorkspace,
     agents,
+    applyParsedOptions,
     attachments,
     defaultWorkspace,
     draftText,
     homeAgent,
+    homeEffort,
     homeMode,
     homeModel,
+    homePermissionMode,
     homeProjectId,
     homeWorkspace,
     models,
@@ -1152,6 +1335,33 @@ export function useModexStore() {
     }
   }, [activeThreadId, activeTurnId, activeWorkspace, pendingTurn, pushToast, stoppingTurn]);
 
+  const selectHomeAgent = useCallback(
+    (nextAgent: string) => {
+      if (nextAgent === homeAgent) return;
+      setHomeAgent(nextAgent);
+      setModels([]);
+      setHomeModel('');
+      setHomeEffort('');
+      const ag = agents.find((a) => a.id === nextAgent);
+      setHomeMode((cur) => (ag?.capabilities.includes('start_options') ? (cur || 'default') : cur === 'plan' ? 'plan' : 'default'));
+    },
+    [agents, homeAgent],
+  );
+
+  const selectHomeModel = useCallback(
+    (nextModel: string) => {
+      setHomeModel(nextModel);
+      const modelObj = models.find((m) => m.id === nextModel);
+      const supp = modelObj?.supportedEfforts ?? [];
+      setHomeEffort((cur) => {
+        if (supp.length === 0) return '';
+        if (cur && supp.some((e) => e.value === cur)) return cur;
+        return modelObj?.defaultEffort || supp[0]?.value || '';
+      });
+    },
+    [models],
+  );
+
   const changeMode = useCallback(
     async (nextMode: string) => {
       if (activeThreadId && (activeTurnId || pendingTurn)) {
@@ -1171,47 +1381,245 @@ export function useModexStore() {
         return;
       }
       const prevMode = activeMode;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
       setActiveMode(nextMode);
       try {
         if (ag?.capabilities.includes('session_options')) {
-          await c.call('threads/options/set', { thread_id: activeThreadId, workspace: activeWorkspace, id: 'mode', value: nextMode });
+          const res = await c.call<Record<string, unknown>>('threads/options/set', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            id: 'mode',
+            value: nextMode,
+          });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+          applyParsedOptions(parseSessionOptions(res));
         } else {
-          await c.call('threads/mode', { thread_id: activeThreadId, workspace: activeWorkspace, mode: nextMode, model: modeModel });
+          await c.call('threads/mode', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            mode: nextMode,
+            model: modeModel,
+            ...(activeEffort ? { effort: activeEffort } : {}),
+          });
         }
       } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
         setActiveMode(prevMode);
         pushToast(err instanceof Error ? err.message : 'Failed changing mode', true);
       }
     },
-    [activeAgent, activeMode, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, models, pendingTurn, pushToast, t.midTurnModeGuard],
+    [
+      activeAgent,
+      activeEffort,
+      activeMode,
+      activeModel,
+      activeThreadId,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      models,
+      pendingTurn,
+      pushToast,
+      t.midTurnModeGuard,
+    ],
   );
 
   const changeModel = useCallback(
     async (nextModel: string) => {
-      if (activeThreadId && (activeTurnId || pendingTurn)) {
-        pushToast(t.midTurnModeGuard, true);
+      if (!activeThreadId) {
+        selectHomeModel(nextModel);
         return;
       }
-      if (!activeThreadId) {
-        setHomeModel(nextModel);
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      if (!supportsSessionOpts && (activeTurnId || pendingTurn) && !ag?.capabilities.includes('turn_model_override')) {
+        pushToast(t.midTurnModeGuard, true);
         return;
       }
       const c = clientRef.current;
       if (!c) return;
-      const ag = agents.find((a) => a.id === activeAgent);
       const prevModel = activeModel;
       setActiveModel(nextModel);
+      if (!supportsSessionOpts) {
+        const modelObj = models.find((m) => m.id === nextModel);
+        const supp = modelObj?.supportedEfforts ?? [];
+        setActiveEffort((cur) => {
+          if (supp.length === 0) return '';
+          if (cur && supp.some((e) => e.value === cur)) return cur;
+          return modelObj?.defaultEffort || supp[0]?.value || '';
+        });
+        return;
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
       try {
-        if (ag?.capabilities.includes('session_options')) {
-          await c.call('threads/options/set', { thread_id: activeThreadId, workspace: activeWorkspace, id: 'model', value: nextModel });
-        }
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'model',
+          value: nextModel,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
       } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
         setActiveModel(prevModel);
         pushToast(err instanceof Error ? err.message : 'Failed changing model', true);
       }
     },
-    [activeAgent, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, pendingTurn, pushToast, t.midTurnModeGuard],
+    [
+      activeAgent,
+      activeModel,
+      activeThreadId,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      models,
+      pendingTurn,
+      pushToast,
+      selectHomeModel,
+      t.midTurnModeGuard,
+    ],
   );
+
+  const changeEffort = useCallback(
+    async (nextEffort: string) => {
+      if (!activeThreadId) {
+        setHomeEffort(nextEffort);
+        return;
+      }
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      const prevEffort = activeEffort;
+      setActiveEffort(nextEffort);
+      if (!supportsSessionOpts) {
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'thought_level',
+          value: nextEffort,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        setActiveEffort(prevEffort);
+        pushToast(err instanceof Error ? err.message : 'Failed changing thinking effort', true);
+      }
+    },
+    [activeAgent, activeEffort, activeThreadId, activeWorkspace, agents, applyParsedOptions, pushToast],
+  );
+
+  const changeOption = useCallback(
+    async (optionId: string, value: string) => {
+      const c = clientRef.current;
+      if (!c || !activeThreadId) return;
+      if ((activeTurnId || pendingTurn) && optionId !== 'model' && optionId !== 'thought_level') {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: optionId,
+          value,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        pushToast(err instanceof Error ? err.message : `Failed setting ${optionId}`, true);
+      }
+    },
+    [activeThreadId, activeTurnId, activeWorkspace, applyParsedOptions, pendingTurn, pushToast, t.midTurnModeGuard],
+  );
+
+  const loadPermissionProfiles = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId) return;
+    const gen = openGenRef.current;
+    const reqThread = activeThreadId;
+    try {
+      const res = await c.call<Record<string, unknown>>('threads/permissions', {
+        thread_id: reqThread,
+        workspace: activeWorkspace,
+      });
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      const parsed = parseSessionPermissions(res);
+      setPermissionState((prev) => ({
+        profile: parsed.profile || prev?.profile,
+        sandbox: parsed.sandbox || prev?.sandbox,
+        approvalPolicy: parsed.approvalPolicy || prev?.approvalPolicy,
+        approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
+        profiles: parsed.profiles.length > 0 ? parsed.profiles : (prev?.profiles ?? []),
+      }));
+    } catch (err) {
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      pushToast(err instanceof Error ? err.message : 'Failed loading permissions', true);
+    }
+  }, [activeThreadId, activeWorkspace, pushToast]);
+
+  const changePermissionProfile = useCallback(
+    async (profileId: string) => {
+      const c = clientRef.current;
+      if (!c || !activeThreadId) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/permissions', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          profile: profileId,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        const parsed = parseSessionPermissions(res);
+        setPermissionState((prev) => ({
+          profile: parsed.profile || profileId,
+          sandbox: parsed.sandbox || prev?.sandbox,
+          approvalPolicy: parsed.approvalPolicy || prev?.approvalPolicy,
+          approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
+          profiles: parsed.profiles.length > 0 ? parsed.profiles : (prev?.profiles ?? []),
+        }));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        pushToast(err instanceof Error ? err.message : 'Failed applying permission profile', true);
+      }
+    },
+    [activeThreadId, activeWorkspace, pushToast],
+  );
+
+  const refreshUsage = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId) return;
+    const gen = openGenRef.current;
+    const reqThread = activeThreadId;
+    try {
+      const st = await c.call<Record<string, unknown>>('threads/status', {
+        thread_id: reqThread,
+        workspace: activeWorkspace,
+      });
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      const parsed = parseThreadStatus(st);
+      if (parsed.usage) setUsage(parsed.usage);
+      if (parsed.effort) setActiveEffort(parsed.effort);
+      if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
+    } catch {
+      // Non-fatal
+    }
+  }, [activeThreadId, activeWorkspace]);
 
   const toggleProjectExpanded = useCallback((projectId: string) => {
     setPrefs((prev) => {
@@ -1277,22 +1685,33 @@ export function useModexStore() {
       }
     },
     homeAgent,
-    setHomeAgent,
+    setHomeAgent: selectHomeAgent,
     homeWorkspace,
     setHomeWorkspace,
     homeProjectId,
     setHomeProjectId: setHomeProjectAndWorkspace,
     homeModel,
-    setHomeModel,
+    setHomeModel: selectHomeModel,
+    homeEffort,
+    setHomeEffort,
     homeMode,
     setHomeMode,
+    homePermissionMode,
+    setHomePermissionMode,
     activeThreadId,
     activeAgent,
     activeWorkspace,
     activeModel,
+    activeEffort,
     activeMode,
     availableModes,
+    modeOptions,
     models,
+    thoughtOptions,
+    plannerOption,
+    executorOption,
+    sessionOptions,
+    permissionState,
     slashCommands,
     messages,
     loadingThread,
@@ -1320,6 +1739,11 @@ export function useModexStore() {
     interruptTurn,
     changeMode,
     changeModel,
+    changeEffort,
+    changeOption,
+    loadPermissionProfiles,
+    changePermissionProfile,
+    refreshUsage,
     toggleProjectExpanded,
     retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),

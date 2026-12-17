@@ -45,6 +45,7 @@ type Model struct {
 	usageErr             string
 	userSetModel         bool
 	userSetMode          bool
+	userSetEffort        bool
 
 	loadingThread    string
 	loadingAgent     string
@@ -54,20 +55,33 @@ type Model struct {
 
 	txCache transcriptCache
 
-	workspace   string
-	agentID        string
-	threadID       string
-	modelID        string
-	mode           string
-	availableModes []string
-	planMode       bool
-	detail      DetailLevel
-	sidebarOpen bool
-	focus       FocusArea
+	workspace          string
+	agentID            string
+	threadID           string
+	modelID            string
+	mode               string
+	effort             string
+	availableModes     []string
+	modeOptions        []ModeOption
+	thoughtOptions     []EffortOption
+	plannerOption      *SessionOption
+	executorOption     *SessionOption
+	permissionMode     string
+	permissionProfile  string
+	permissionSandbox  string
+	approvalPolicy     string
+	approvalsReviewer  string
+	permissionProfiles []PermissionProfile
+	planMode           bool
+	detail             DetailLevel
+	sidebarOpen        bool
+	focus              FocusArea
 
-	width        int
-	height       int
-	scrollOffset int
+	width         int
+	height        int
+	scrollOffset  int
+	historyCursor string
+	loadingOlder  bool
 
 	agents    []AgentInfo
 	sessions  []SessionItem
@@ -456,8 +470,33 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.modelID = defaultModelID(m.models)
 			}
 		}
+		if !m.userSetEffort {
+			if msg.effort != "" {
+				m.effort = msg.effort
+			} else if m.effort == "" && !m.findAgent(m.agentID).HasCapability("session_options") {
+				m.syncEffortForSelectedModel()
+			}
+		}
 		if len(msg.availableModes) > 0 {
 			m.availableModes = slices.Clone(msg.availableModes)
+		}
+		if len(msg.modeOptions) > 0 {
+			m.modeOptions = slices.Clone(msg.modeOptions)
+		}
+		if msg.permissionProfile != "" {
+			m.permissionProfile = msg.permissionProfile
+		}
+		if msg.permissionSandbox != "" {
+			m.permissionSandbox = msg.permissionSandbox
+		}
+		if msg.approvalPolicy != "" {
+			m.approvalPolicy = msg.approvalPolicy
+		}
+		if msg.approvalsReviewer != "" {
+			m.approvalsReviewer = msg.approvalsReviewer
+		}
+		if len(msg.permProfiles) > 0 {
+			m.permissionProfiles = slices.Clone(msg.permProfiles)
 		}
 		if !m.userSetMode && msg.mode != "" {
 			m.mode = msg.mode
@@ -526,6 +565,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.modelID == "" {
 				m.modelID = defaultModelID(msg.models)
 			}
+			if !m.userSetEffort && m.effort == "" && !m.findAgent(m.agentID).HasCapability("session_options") {
+				m.syncEffortForSelectedModel()
+			}
 		}
 		return m, nil
 
@@ -534,13 +576,92 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
 				m.modelID = msg.prevValue
 			}
+			if msg.threadID == m.threadID && msg.optionID == "thought_level" && m.effort == msg.value {
+				m.effort = msg.prevValue
+			}
+			if msg.threadID == m.threadID && msg.optionID == "orchestrator_planner" && m.plannerOption != nil {
+				m.plannerOption.CurrentValue = msg.prevValue
+			}
+			if msg.threadID == m.threadID && msg.optionID == "orchestrator_executor" && m.executorOption != nil {
+				m.executorOption.CurrentValue = msg.prevValue
+			}
 			return m, m.showNotice(fmt.Sprintf("Failed setting %s: %v", msg.optionID, msg.err), true)
+		}
+		if msg.threadID == m.threadID && len(msg.rawOptions) > 0 {
+			parsed := parseSessionOptionsFull(msg.rawOptions)
+			if parsed.HasOptions {
+				if parsed.Model != "" {
+					m.modelID = parsed.Model
+				}
+				if parsed.Mode != "" {
+					m.mode = parsed.Mode
+					m.planMode = strings.EqualFold(parsed.Mode, "plan")
+				}
+				m.effort = parsed.ThoughtLevel
+				if len(parsed.Models) > 0 {
+					m.models = parsed.Models
+				}
+				if len(parsed.Modes) > 0 {
+					m.availableModes = parsed.Modes
+				}
+				if len(parsed.ModeOptions) > 0 {
+					m.modeOptions = parsed.ModeOptions
+				}
+				m.thoughtOptions = parsed.ThoughtOpts
+				m.plannerOption = parsed.Planner
+				m.executorOption = parsed.Executor
+			}
 		}
 		if msg.threadID == m.threadID && msg.optionID == "model" && msg.value != "" {
 			m.modelID = msg.value
 		}
+		if msg.threadID == m.threadID && msg.optionID == "thought_level" {
+			m.effort = msg.value
+		}
 		shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
 		m.toast = fmt.Sprintf("%s set to %s", msg.optionID, shown)
+		return m, nil
+
+	case olderHistoryLoadedMsg:
+		if msg.gen != m.openGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.loadingOlder = false
+		if msg.err != nil {
+			return m, m.showNotice("Older history failed: "+msg.err.Error(), true)
+		}
+		m.historyCursor = msg.nextCursor
+		added := m.prependOlderMessages(msg.messages)
+		if added == 0 && m.historyCursor == "" {
+			m.toast = "Reached start of conversation"
+		}
+		return m, nil
+
+	case permissionsLoadedMsg:
+		if msg.gen != m.openGen || (msg.threadID != "" && msg.threadID != m.threadID) {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Permissions failed: "+msg.err.Error(), true)
+		}
+		if msg.profile != "" {
+			m.permissionProfile = msg.profile
+		}
+		if msg.sandbox != "" {
+			m.permissionSandbox = msg.sandbox
+		}
+		if msg.approvalPolicy != "" {
+			m.approvalPolicy = msg.approvalPolicy
+		}
+		if msg.approvalsReviewer != "" {
+			m.approvalsReviewer = msg.approvalsReviewer
+		}
+		if len(msg.profiles) > 0 {
+			m.permissionProfiles = slices.Clone(msg.profiles)
+		}
+		if msg.profile != "" {
+			m.toast = "Permissions: " + firstNonEmpty(permissionProfileLabel(msg.profile), msg.profile)
+		}
 		return m, nil
 
 	case workspaceFilesMsg:
@@ -645,6 +766,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
 			m.scrollOffset += 3
+			if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+				return m, cmd
+			}
 		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
 			m.scrollOffset -= 3
 			if m.scrollOffset < 0 {
@@ -667,6 +791,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false
+	m.userSetEffort = false
 	m.qIdx = 0
 	m.qInput = ""
 	m.qAnswers = nil
@@ -678,7 +803,19 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.workspace = msg.workspace
 	m.modelID = msg.model
 	m.mode = msg.mode
+	m.effort = msg.effort
 	m.availableModes = slices.Clone(msg.availableModes)
+	m.modeOptions = slices.Clone(msg.modeOptions)
+	m.thoughtOptions = slices.Clone(msg.thoughtOptions)
+	m.plannerOption = msg.plannerOption
+	m.executorOption = msg.executorOption
+	m.permissionProfile = msg.permissionProfile
+	m.permissionSandbox = msg.permissionSandbox
+	m.approvalPolicy = msg.approvalPolicy
+	m.approvalsReviewer = msg.approvalsReviewer
+	m.permissionProfiles = nil
+	m.historyCursor = msg.historyCursor
+	m.loadingOlder = false
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	m.messages = msg.messages
 	m.activeTurn = msg.activeTurn
@@ -744,7 +881,8 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	needStatus := m.threadID != "" && (ag.HasCapability("session_status") || ag.HasCapability("context_usage") || m.modelID == "" || m.mode == "")
 	needModels := len(m.models) == 0 && msg.agent != ""
 	needCommands := m.threadID != "" && ag.HasCapability("slash_commands") && len(m.slashCmds) == 0
-	if needStatus || needModels || needCommands {
+	needPerms := m.threadID != "" && ag.HasCapability("permission_profiles")
+	if needStatus || needModels || needCommands || needPerms {
 		if hcmd := m.hydrateThreadMetaCmd(m.openGen, ag, m.threadID, m.workspace, needStatus, needModels, needCommands); hcmd != nil {
 			cmds = append(cmds, hcmd)
 		}
@@ -818,7 +956,7 @@ func (m *Model) View() string {
 	if spacerW < 1 {
 		spacerW = 1
 	}
-	header := lipgloss.NewStyle().Width(mainW).Padding(0, 2).Render(
+	header := lipgloss.NewStyle().Width(mainW).Padding(0, 2).MaxHeight(1).Render(
 		ansi.Truncate(leftHead+strings.Repeat(" ", spacerW)+rightHead, mainW-4, "…"),
 	)
 
@@ -951,7 +1089,7 @@ func (m *Model) View() string {
 		innerTranscriptW = 12
 	}
 	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
-	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).Padding(0, 2).Render(transcript)
+	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)
 	leftCol := lipgloss.JoinVertical(lipgloss.Left, header, mainPane, bottomBlock)
 
 	if sideW > 0 {
@@ -966,9 +1104,9 @@ func (m *Model) View() string {
 }
 
 func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
-	cardW := w - 6
-	if cardW > 82 {
-		cardW = 82
+	cardW := w - 8
+	if cardW > 100 {
+		cardW = 100
 	}
 	if cardW < 36 {
 		cardW = w - 2
@@ -1069,6 +1207,20 @@ func (m *Model) overlayTitle() string {
 		return "Select Model"
 	case OverlayModePicker:
 		return "Select Mode"
+	case OverlayEffortPicker:
+		if len(m.thoughtOptions) > 0 {
+			return "Select Thinking Level"
+		}
+		return "Select Reasoning Effort"
+	case OverlayPlannerPicker:
+		return "Orchestrator Planner"
+	case OverlayExecutorPicker:
+		return "Orchestrator Executor"
+	case OverlayPermissionsPicker:
+		if m.threadID == "" {
+			return "Start Permissions"
+		}
+		return "Session Permissions"
 	case OverlayUsage:
 		return "Usage & Quota Limits"
 	default:
@@ -1367,6 +1519,17 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 
 	displayLines := c.allLines
+	if m.loadingOlder || m.historyCursor != "" {
+		bannerText := "↑ Scroll up or /older to load earlier messages"
+		if m.loadingOlder {
+			bannerText = spinnerFrames[m.spinnerIdx%len(spinnerFrames)] + " Loading earlier messages…"
+		}
+		bannerRow := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(bannerText, width, "…"))
+		withBanner := make([]string, 0, len(displayLines)+2)
+		withBanner = append(withBanner, bannerRow, "")
+		withBanner = append(withBanner, displayLines...)
+		displayLines = withBanner
+	}
 	hasStreamingAsst := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && m.messages[len(m.messages)-1].Streaming
 	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
 		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
@@ -1387,7 +1550,14 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	visible, clamped := clampLines(displayLines, m.scrollOffset, height)
 	m.scrollOffset = clamped
-	return strings.Join(visible, "\n")
+	padded := make([]string, 0, height)
+	for _, l := range visible {
+		padded = append(padded, ansi.Truncate(l, width, ""))
+	}
+	for len(padded) < height {
+		padded = append(padded, "")
+	}
+	return strings.Join(padded[:height], "\n")
 }
 
 func formatToolBreakdown(tools []ToolEvent) string {
@@ -1816,12 +1986,25 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	m.agentID = next.ID
 	m.modelID = ""
 	m.models = nil
+	m.effort = ""
+	m.userSetEffort = false
+	m.mode = "default"
+	m.planMode = false
+	m.availableModes = nil
+	m.modeOptions = nil
+	m.thoughtOptions = nil
+	m.plannerOption = nil
+	m.executorOption = nil
+	m.permissionProfiles = nil
 	m.usageLoading = false
 	m.usageErr = ""
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[next.ID])
 	if cached := m.modelsCache[next.ID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
 		m.modelID = defaultModelID(m.models)
+		if !next.HasCapability("session_options") {
+			m.syncEffortForSelectedModel()
+		}
 		return next, nil
 	}
 	return next, m.loadModelsCmd(next.ID)
@@ -1834,8 +2017,11 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.hasOpenedThread = false
 	m.txCache.reset()
 	m.prevTotalLines = 0
+	m.historyCursor = ""
+	m.loadingOlder = false
 	m.userSetModel = false
 	m.userSetMode = false
+	m.userSetEffort = false
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false
@@ -1859,8 +2045,18 @@ func (m *Model) resetToHome() tea.Cmd {
 	}
 	m.modelID = ""
 	m.models = nil
+	m.effort = ""
 	m.mode = "default"
 	m.availableModes = nil
+	m.modeOptions = nil
+	m.thoughtOptions = nil
+	m.plannerOption = nil
+	m.executorOption = nil
+	m.permissionProfile = ""
+	m.permissionSandbox = ""
+	m.approvalPolicy = ""
+	m.approvalsReviewer = ""
+	m.permissionProfiles = nil
 	m.planMode = false
 	m.usageLoading = false
 	m.usageErr = ""
@@ -1868,6 +2064,9 @@ func (m *Model) resetToHome() tea.Cmd {
 	if cached := m.modelsCache[m.agentID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
 		m.modelID = defaultModelID(m.models)
+		if !ag.HasCapability("session_options") {
+			m.syncEffortForSelectedModel()
+		}
 		return nil
 	}
 	return m.loadModelsCmd(m.agentID)
@@ -1926,11 +2125,35 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 			modelLabel = modelDisplayName(def, m.models)
 		}
 	}
+	effortLabel := ""
+	if strings.TrimSpace(m.effort) != "" {
+		effortLabel = formatEffortLabel(m.effort)
+	}
+	orchLabel := ""
+	if m.plannerOption != nil && m.plannerOption.CurrentValue != "" {
+		orchLabel = "P:" + ansi.Truncate(m.plannerOption.CurrentValue, 22, "…")
+	}
+	if m.executorOption != nil && m.executorOption.CurrentValue != "" {
+		exPart := "E:" + ansi.Truncate(m.executorOption.CurrentValue, 22, "…")
+		if orchLabel != "" {
+			orchLabel += " " + exPart
+		} else {
+			orchLabel = exPart
+		}
+	}
 	modeLabel := "Default"
 	if m.planMode {
 		modeLabel = "Plan"
-	} else if strings.TrimSpace(m.mode) != "" && !strings.EqualFold(m.mode, "default") {
-		modeLabel = m.mode
+	} else {
+		for _, mo := range m.effectiveModeOptions() {
+			if strings.EqualFold(mo.ID, m.mode) && strings.TrimSpace(mo.Label) != "" {
+				modeLabel = mo.Label
+				break
+			}
+		}
+		if modeLabel == "Default" && strings.TrimSpace(m.mode) != "" && !strings.EqualFold(m.mode, "default") {
+			modeLabel = firstNonEmpty(formatEffortLabel(m.mode), m.mode)
+		}
 	}
 	rightHint := "shift+tab mode · ctrl+p palette"
 	if isHome {
@@ -1943,12 +2166,153 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	return composerMeta{
 		AgentLabel:    agentLabel,
 		ModelLabel:    modelLabel,
+		EffortLabel:   effortLabel,
+		OrchLabel:     orchLabel,
 		ModeLabel:     modeLabel,
 		PlanMode:      m.planMode,
 		RightHint:     rightHint,
 		MinInputLines: minLines,
 		MaxInputLines: maxLines,
 	}
+}
+
+func (m *Model) effectiveModeOptions() []ModeOption {
+	ag := m.findAgent(m.agentID)
+	if m.threadID != "" && len(m.modeOptions) > 0 {
+		return m.modeOptions
+	}
+	if m.threadID == "" && ag.HasCapability("start_options") && ag.HasCapability("session_options") {
+		return antigravityStartModes()
+	}
+	if len(m.availableModes) > 0 {
+		out := make([]ModeOption, 0, len(m.availableModes))
+		for _, id := range m.availableModes {
+			clean := strings.TrimSpace(id)
+			if clean == "" {
+				continue
+			}
+			out = append(out, ModeOption{ID: clean, Label: firstNonEmpty(formatEffortLabel(clean), clean)})
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []ModeOption{
+		{ID: "default", Label: "Default", Description: "Standard coding execution"},
+		{ID: "plan", Label: "Plan", Description: "Read-only planning & architecture mode"},
+	}
+}
+
+func (m *Model) effectiveEffortOptions() []EffortOption {
+	if len(m.thoughtOptions) > 0 {
+		return m.thoughtOptions
+	}
+	targetID := firstNonEmpty(m.modelID, defaultModelID(m.models))
+	for _, md := range m.models {
+		if md.ID == targetID {
+			return md.SupportedEfforts
+		}
+	}
+	return nil
+}
+
+func (m *Model) syncEffortForSelectedModel() {
+	effs := m.effectiveEffortOptions()
+	if len(effs) == 0 {
+		m.effort = ""
+		return
+	}
+	for _, ef := range effs {
+		if ef.Value == m.effort {
+			return
+		}
+	}
+	targetID := firstNonEmpty(m.modelID, defaultModelID(m.models))
+	for _, md := range m.models {
+		if md.ID == targetID && md.DefaultEffort != "" {
+			m.effort = md.DefaultEffort
+			return
+		}
+	}
+	m.effort = effs[0].Value
+}
+
+func (m *Model) openPermissionsOverlay() (tea.Model, tea.Cmd) {
+	ag := m.findAgent(m.agentID)
+	if !ag.HasCapability("permission_profiles") {
+		return m, m.showNotice("Permissions control is unavailable for "+firstNonEmpty(ag.Label, ag.ID, "this runtime"), true)
+	}
+	m.overlay = OverlayPermissionsPicker
+	m.ovFilter = ""
+	m.ovSelected = 0
+	if m.threadID != "" {
+		return m, m.loadPermissionsCmd("")
+	}
+	return m, nil
+}
+
+func (m *Model) triggerLoadOlderCommand() tea.Cmd {
+	if m.threadID == "" {
+		m.toast = "Open a conversation first"
+		return nil
+	}
+	if m.loadingOlder {
+		m.toast = "Already loading earlier messages…"
+		return nil
+	}
+	if m.historyCursor == "" {
+		m.toast = "No earlier messages remaining"
+		return nil
+	}
+	m.loadingOlder = true
+	return m.loadOlderHistoryCmd()
+}
+
+func (m *Model) maybeLoadOlderHistory() tea.Cmd {
+	if m.threadID == "" || m.historyCursor == "" || m.loadingOlder {
+		return nil
+	}
+	bodyH := max(6, m.height-9)
+	maxOff := max(0, len(m.txCache.allLines)-bodyH)
+	if m.scrollOffset >= maxOff {
+		m.loadingOlder = true
+		return m.loadOlderHistoryCmd()
+	}
+	return nil
+}
+
+func (m *Model) prependOlderMessages(older []ChatMessage) int {
+	if len(older) == 0 {
+		return 0
+	}
+	var add []ChatMessage
+	for _, cm := range older {
+		if cm.ID != "" {
+			if _, seenAsst := m.historyAsst[cm.ID]; (cm.Role == "user" && m.historyUsers[cm.ID]) ||
+				(cm.Role == "assistant" && seenAsst) ||
+				slices.ContainsFunc(m.messages, func(e ChatMessage) bool { return e.ID == cm.ID }) {
+				continue
+			}
+		}
+		if cm.ID != "" && cm.Role == "user" {
+			m.historyUsers[cm.ID] = true
+		}
+		if cm.ID != "" && cm.Role == "assistant" {
+			m.historyAsst[cm.ID] = cm.Text
+		}
+		for _, tl := range cm.Tools {
+			if tl.ID != "" {
+				m.historyTools[tl.ID] = true
+			}
+		}
+		add = append(add, cm)
+	}
+	if len(add) == 0 {
+		return 0
+	}
+	m.messages = append(add, m.messages...)
+	m.txCache.entries = nil
+	return len(add)
 }
 
 func (m *Model) findAgent(id string) AgentInfo {

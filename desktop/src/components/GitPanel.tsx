@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ModexSelect } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
 import { parseGitBranches, parseGitStatus } from '../lib/parsers';
 import type { GitBranch as GitBranchItem, GitFileEntry, GitStatus } from '../lib/types';
@@ -252,19 +253,22 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
             <GitBranch size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
             {branches.length > 0 ? (
-              <select
-                className="mx-select mono"
-                style={{ height: 28, fontSize: 12 }}
-                disabled={locked}
-                value={status?.branch || ''}
-                onChange={(e) => checkoutBranch(e.target.value)}
-              >
-                {branches.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <ModexSelect
+                  compact
+                  mono
+                  placement="down"
+                  disabled={locked}
+                  value={status?.branch || ''}
+                  options={branches.map((b) => ({
+                    value: b.name,
+                    label: b.name,
+                    description: b.upstream || undefined,
+                  }))}
+                  ariaLabel={t.gitBranches}
+                  onChange={checkoutBranch}
+                />
+              </div>
             ) : (
               <span className="mono" style={{ fontSize: 12.5 }}>{status?.branch || 'HEAD'}</span>
             )}

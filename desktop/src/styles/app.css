@@ -620,7 +620,7 @@ textarea:focus-visible,
 }
 
 .mx-markdown {
-  max-width: 72ch;
+  width: 100%;
   color: var(--mx-text);
   font-size: 14px;
   line-height: 1.55;

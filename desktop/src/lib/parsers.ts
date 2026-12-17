@@ -5,17 +5,25 @@ import type {
   CheckpointItem,
   CheckpointPreview,
   DecisionItem,
+  EffortOption,
   GitBranch,
   GitFileEntry,
   GitStatus,
+  ModeOption,
   ModelInfo,
+  OrchestratorRoleChoice,
+  OrchestratorRoleGroup,
   OrchestratorRun,
   PendingPlanItem,
+  PermissionProfile,
   ProjectItem,
   QuotaGroup,
   RateLimitWindow,
   SessionGoal,
   SessionItem,
+  SessionOption,
+  SessionOptionChoice,
+  SessionPermissionState,
   SessionUsage,
   SlashCommand,
   ThreadsUpdatedEvent,
@@ -131,6 +139,60 @@ export function parseThreadsList(raw: unknown, fallbackAgent: string, archived =
   return out;
 }
 
+export const PERMISSION_MODE_CHOICES: Array<{ id: string; label: string; description: string }> = [
+  { id: 'host-default', label: 'Host default', description: 'Use host configured sandbox and approvals.' },
+  { id: 'read-only', label: 'Read-only', description: 'Inspect files and answer without edits or commands.' },
+  { id: 'workspace-write', label: 'Workspace write', description: 'Edit files in workspace; ask on sensitive actions.' },
+  { id: 'full-access', label: 'Full access', description: 'Unrestricted commands and workspace writes.' },
+];
+
+export const ANTIGRAVITY_START_MODES: ModeOption[] = [
+  { id: 'default', label: 'Default', description: 'Ask before edits and commands, per your permission settings.' },
+  { id: 'accept-edits', label: 'Accept edits', description: 'Approve file edits in the workspace without asking.' },
+  { id: 'auto', label: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
+  { id: 'plan', label: 'Plan', description: 'Plan carefully before executing a task.' },
+];
+
+export function formatEffortLabel(raw: string): string {
+  const s = sanitizeSingleLine(raw).trim();
+  if (!s) return '';
+  switch (s.toLowerCase()) {
+    case 'none':
+      return 'None';
+    case 'minimal':
+      return 'Minimal';
+    case 'low':
+      return 'Low';
+    case 'medium':
+      return 'Medium';
+    case 'high':
+      return 'High';
+    case 'xhigh':
+      return 'Extra High';
+    case 'max':
+      return 'Max';
+    case 'ultra':
+      return 'Ultra';
+    default:
+      return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+}
+
+export function permissionProfileLabel(id: string): string {
+  switch (id.trim()) {
+    case ':default':
+      return 'Default (ask)';
+    case ':read-only':
+      return 'Read-only';
+    case ':workspace':
+      return 'Workspace write';
+    case ':danger-full-access':
+      return 'Full access';
+    default:
+      return sanitizeSingleLine(id) || 'Unknown profile';
+  }
+}
+
 export function parseModelsList(raw: unknown): ModelInfo[] {
   const data = asObj(raw).data;
   if (!Array.isArray(data)) return [];
@@ -139,11 +201,71 @@ export function parseModelsList(raw: unknown): ModelInfo[] {
     const o = asObj(item);
     const id = (asStr(o.model) || asStr(o.id)).trim();
     if (!id) continue;
+    const defaultEffort = asStr(o.defaultReasoningEffort).trim() || undefined;
+    const rawEfforts = Array.isArray(o.supportedReasoningEfforts) ? o.supportedReasoningEfforts : [];
+    const seenEff = new Set<string>();
+    const supportedEfforts: EffortOption[] = [];
+    for (const e of rawEfforts) {
+      const eo = asObj(e);
+      const val = (asStr(eo.reasoningEffort) || asStr(eo.effort) || asStr(eo.value) || (typeof e === 'string' ? e : '')).trim();
+      if (!val || seenEff.has(val)) continue;
+      seenEff.add(val);
+      supportedEfforts.push({
+        value: val,
+        label: formatEffortLabel(val),
+        description: sanitizeSingleLine(asStr(eo.description)) || undefined,
+      });
+    }
     out.push({
       id,
       displayName: sanitizeSingleLine(asStr(o.displayName) || asStr(o.name) || id),
       isDefault: Boolean(o.isDefault),
+      defaultEffort,
+      supportedEfforts: supportedEfforts.length > 0 ? supportedEfforts : undefined,
     });
+  }
+  return out;
+}
+
+export function parseModeOptions(rawModes: unknown): ModeOption[] {
+  if (!Array.isArray(rawModes)) return [];
+  const out: ModeOption[] = [];
+  const seen = new Set<string>();
+  for (const m of rawModes) {
+    if (typeof m === 'string') {
+      const id = m.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, label: formatEffortLabel(id) || id });
+      continue;
+    }
+    const mo = asObj(m);
+    const id = (asStr(mo.id) || asStr(mo.value)).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = sanitizeSingleLine(asStr(mo.label) || asStr(mo.name) || formatEffortLabel(id) || id);
+    const description = sanitizeSingleLine(asStr(mo.description)) || undefined;
+    out.push({ id, label, description });
+  }
+  return out;
+}
+
+function flattenOptionChoices(rawChoices: unknown, inheritedGroup = ''): SessionOptionChoice[] {
+  if (!Array.isArray(rawChoices)) return [];
+  const out: SessionOptionChoice[] = [];
+  for (const c of rawChoices) {
+    const co = asObj(c);
+    if (Array.isArray(co.options)) {
+      const grp = sanitizeSingleLine(asStr(co.name) || asStr(co.group) || inheritedGroup);
+      out.push(...flattenOptionChoices(co.options, grp));
+      continue;
+    }
+    const val = asStr(co.value).trim();
+    if (!val) continue;
+    const label = sanitizeSingleLine(asStr(co.name) || asStr(co.label) || val);
+    const description = sanitizeSingleLine(asStr(co.description)) || undefined;
+    const group = sanitizeSingleLine(asStr(co.group) || inheritedGroup) || undefined;
+    out.push({ value: val, label, description, group });
   }
   return out;
 }
@@ -153,38 +275,121 @@ export function parseSessionOptions(raw: unknown): {
   mode: string;
   models: ModelInfo[];
   modes: string[];
+  modeOptions: ModeOption[];
+  thoughtLevel: string;
+  thoughtOptions: EffortOption[];
+  plannerOption: SessionOption | null;
+  executorOption: SessionOption | null;
+  sessionOptions: SessionOption[];
 } {
-  const opts = asObj(raw).options;
-  if (!Array.isArray(opts)) return { model: '', mode: '', models: [], modes: [] };
+  const rawObj = asObj(raw);
+  const opts = Array.isArray(rawObj.options) ? rawObj.options : rawObj.configOptions;
+  if (!Array.isArray(opts)) {
+    return {
+      model: '',
+      mode: '',
+      models: [],
+      modes: [],
+      modeOptions: [],
+      thoughtLevel: '',
+      thoughtOptions: [],
+      plannerOption: null,
+      executorOption: null,
+      sessionOptions: [],
+    };
+  }
   let model = '';
   let mode = '';
+  let thoughtLevel = '';
   const models: ModelInfo[] = [];
   const modes: string[] = [];
+  const modeOptions: ModeOption[] = [];
+  const thoughtOptions: EffortOption[] = [];
+  const sessionOptions: SessionOption[] = [];
+  let plannerOption: SessionOption | null = null;
+  let executorOption: SessionOption | null = null;
+
   for (const item of opts) {
     const o = asObj(item);
-    const id = asStr(o.id);
-    const choices = Array.isArray(o.options) ? o.options : [];
-    if (id === 'model') {
-      model = asStr(o.currentValue).trim();
-      for (const c of choices) {
-        const co = asObj(c);
-        const val = asStr(co.value).trim();
-        if (!val) continue;
+    const id = asStr(o.id).trim();
+    if (!id) continue;
+    const name = sanitizeSingleLine(asStr(o.name) || id);
+    const category = asStr(o.category).trim() || undefined;
+    const currentValue = asStr(o.currentValue).trim();
+    const choices = flattenOptionChoices(o.options);
+    const parsedOpt: SessionOption = { id, name, category, currentValue, options: choices };
+    sessionOptions.push(parsedOpt);
+
+    if (id === 'model' || category === 'model') {
+      model = currentValue;
+      for (const ch of choices) {
         models.push({
-          id: val,
-          displayName: sanitizeSingleLine(asStr(co.name) || val),
-          isDefault: val === model,
+          id: ch.value,
+          displayName: ch.label || ch.value,
+          isDefault: ch.value === model,
         });
       }
     } else if (id === 'mode') {
-      mode = asStr(o.currentValue).trim();
-      for (const c of choices) {
-        const val = asStr(asObj(c).value).trim();
-        if (val) modes.push(val);
+      mode = currentValue;
+      for (const ch of choices) {
+        modes.push(ch.value);
+        modeOptions.push({ id: ch.value, label: ch.label || ch.value, description: ch.description });
       }
+    } else if (id === 'thought_level' || category === 'thought_level') {
+      thoughtLevel = currentValue;
+      for (const ch of choices) {
+        thoughtOptions.push({
+          value: ch.value,
+          label: ch.label || formatEffortLabel(ch.value) || ch.value,
+          description: ch.description,
+        });
+      }
+    } else if (id === 'orchestrator_planner') {
+      plannerOption = parsedOpt;
+    } else if (id === 'orchestrator_executor') {
+      executorOption = parsedOpt;
     }
   }
-  return { model, mode, models, modes };
+  return {
+    model,
+    mode,
+    models,
+    modes,
+    modeOptions,
+    thoughtLevel,
+    thoughtOptions,
+    plannerOption,
+    executorOption,
+    sessionOptions,
+  };
+}
+
+export function groupOrchestratorRoleChoices(option: SessionOption | null | undefined): OrchestratorRoleGroup[] {
+  if (!option || option.options.length === 0) return [];
+  const groups = new Map<string, OrchestratorRoleChoice[]>();
+  const order: string[] = [];
+  for (const ch of option.options) {
+    const val = ch.value.trim();
+    if (!val) continue;
+    const m = val.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+    const family = sanitizeSingleLine(ch.group || (m ? m[1] : val) || val);
+    const rawEffort = sanitizeSingleLine(ch.description || (m ? m[2] : '') || '');
+    const effortLabel = rawEffort ? formatEffortLabel(rawEffort) : undefined;
+    if (!groups.has(family)) {
+      groups.set(family, []);
+      order.push(family);
+    }
+    const list = groups.get(family)!;
+    if (!list.some((x) => x.value === val)) {
+      list.push({
+        value: val,
+        label: ch.label || val,
+        effort: rawEffort || undefined,
+        effortLabel,
+      });
+    }
+  }
+  return order.map((family) => ({ family, choices: groups.get(family)! }));
 }
 
 export function normalizeToolStatus(raw: unknown, exitCode?: number | null): 'running' | 'completed' | 'failed' {
@@ -522,21 +727,31 @@ export function parseRateLimits(raw: unknown): SessionUsage | null {
 export function parseThreadStatus(raw: unknown): {
   model: string;
   mode: string;
+  effort: string;
+  permissionProfile: string;
+  sandbox: string;
+  approvalPolicy: string;
+  approvalsReviewer: string;
   availableModes: string[];
+  modeOptions: ModeOption[];
   usage: SessionUsage | null;
 } {
   const o = asObj(raw);
   const sess = asObj(o.session);
   const model = asStr(sess.model).trim() || asStr(asObj(sess.thread).model).trim();
   const mode = asStr(sess.collaboration_mode).trim();
+  const effort = asStr(sess.effort).trim();
+  const permissionProfile = asStr(sess.permission_profile).trim();
+  const sandbox = asStr(sess.sandbox).trim();
+  const approvalPolicy = asStr(sess.approval_policy).trim();
+  const approvalsReviewer = asStr(sess.approvals_reviewer).trim();
   const rawModes = Array.isArray(sess.available_modes)
     ? sess.available_modes
     : Array.isArray(sess.availableModes)
       ? sess.availableModes
       : [];
-  const availableModes = rawModes
-    .map((m) => (typeof m === 'string' ? m.trim() : asStr(asObj(m).id).trim()))
-    .filter(Boolean);
+  const modeOptions = parseModeOptions(rawModes);
+  const availableModes = modeOptions.map((m) => m.id);
 
   let usage = parseRateLimits(o.rate_limits);
   const tu = asObj(o.token_usage);
@@ -551,7 +766,42 @@ export function parseThreadStatus(raw: unknown): {
       totalTokens: total,
     };
   }
-  return { model, mode, availableModes, usage };
+  return {
+    model,
+    mode,
+    effort,
+    permissionProfile,
+    sandbox,
+    approvalPolicy,
+    approvalsReviewer,
+    availableModes,
+    modeOptions,
+    usage,
+  };
+}
+
+export function parseSessionPermissions(raw: unknown): SessionPermissionState {
+  const o = asObj(raw);
+  const rawProfiles = Array.isArray(o.profiles) ? o.profiles : [];
+  const profiles: PermissionProfile[] = [];
+  for (const item of rawProfiles) {
+    const po = asObj(item);
+    const id = asStr(po.id).trim();
+    if (!id) continue;
+    profiles.push({
+      id,
+      label: sanitizeSingleLine(asStr(po.label) || permissionProfileLabel(id)),
+      description: sanitizeSingleLine(asStr(po.description)) || undefined,
+      allowed: Boolean(po.allowed),
+    });
+  }
+  return {
+    profile: (asStr(o.permission_profile) || asStr(o.profile)).trim() || undefined,
+    sandbox: asStr(o.sandbox).trim() || undefined,
+    approvalPolicy: asStr(o.approval_policy).trim() || undefined,
+    approvalsReviewer: asStr(o.approvals_reviewer).trim() || undefined,
+    profiles,
+  };
 }
 
 export function parseThreadsUpdated(params: Record<string, unknown>): ThreadsUpdatedEvent | null {

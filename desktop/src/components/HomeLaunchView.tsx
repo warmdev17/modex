@@ -1,24 +1,23 @@
-import { FolderPlus } from 'lucide-react';
+import { FolderPlus, Shield } from 'lucide-react';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
+import { ModexSelect } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, ModelInfo, ProjectItem } from '../lib/types';
+import { PERMISSION_MODE_CHOICES } from '../lib/parsers';
+import type { AgentInfo, ProjectItem } from '../lib/types';
 
 interface HomeLaunchViewProps {
   t: Dict;
   agents: AgentInfo[];
   projects: ProjectItem[];
-  models: ModelInfo[];
   homeAgent: string;
   homeWorkspace: string;
   homeProjectId: string;
-  homeModel: string;
-  homeMode: string;
+  homePermissionMode: string;
   defaultWorkspace: string;
   onSelectAgent: (id: string) => void;
   onSelectProject: (id: string) => void;
   onChangeWorkspace: (ws: string) => void;
-  onSelectModel: (model: string) => void;
-  onSelectMode: (mode: string) => void;
+  onSelectPermissionMode: (permMode: string) => void;
   onNewProject: () => void;
 }
 
@@ -26,22 +25,30 @@ export function HomeLaunchView({
   t,
   agents,
   projects,
-  models,
   homeAgent,
   homeWorkspace,
   homeProjectId,
-  homeModel,
-  homeMode,
+  homePermissionMode,
   defaultWorkspace,
   onSelectAgent,
   onSelectProject,
   onChangeWorkspace,
-  onSelectModel,
-  onSelectMode,
+  onSelectPermissionMode,
   onNewProject,
 }: HomeLaunchViewProps) {
   const selectedAgentInfo = agents.find((a) => a.id === homeAgent);
-  const supportsPlan = selectedAgentInfo?.capabilities.includes('plan_mode') ?? false;
+  const supportsPermissions = selectedAgentInfo?.capabilities.includes('permission_profiles') ?? false;
+
+  const projectOptions = [
+    { value: '', label: t.standaloneWorkspace },
+    ...projects.map((p) => ({ value: p.id, label: p.name, description: p.root || undefined })),
+  ];
+
+  const permOptions = PERMISSION_MODE_CHOICES.map((p) => ({
+    value: p.id,
+    label: p.label,
+    description: p.description,
+  }));
 
   return (
     <div className="mx-home-wrap">
@@ -64,19 +71,13 @@ export function HomeLaunchView({
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 1fr) minmax(220px, 1.4fr)', gap: 8 }}>
-            <select
-              className="mx-select"
+            <ModexSelect
               value={homeProjectId}
-              onChange={(e) => onSelectProject(e.target.value)}
-              aria-label={t.workspaceLabel}
-            >
-              <option value="">{t.standaloneWorkspace}</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+              options={projectOptions}
+              ariaLabel={t.workspaceLabel}
+              placement="down"
+              onChange={onSelectProject}
+            />
             <input
               type="text"
               className="mx-input mono"
@@ -129,43 +130,22 @@ export function HomeLaunchView({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {models.length > 0 && (
-            <div style={{ flex: '1 1 240px', maxWidth: 340 }}>
-              <select
-                className="mx-select"
-                value={homeModel}
-                onChange={(e) => onSelectModel(e.target.value)}
-                aria-label={t.modelLabel}
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName || m.id}
-                  </option>
-                ))}
-              </select>
+        {supportsPermissions && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.permissionModeLabel}</span>
+            <div style={{ flex: '0 1 240px', minWidth: 185 }}>
+              <ModexSelect
+                value={homePermissionMode}
+                options={permOptions}
+                ariaLabel={t.permissionModeLabel}
+                placement="down"
+                icon={<Shield size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                minMenuWidth={290}
+                onChange={onSelectPermissionMode}
+              />
             </div>
-          )}
-
-          {supportsPlan && (
-            <div className="mx-seg" role="group" aria-label={t.modeLabel}>
-              <button
-                type="button"
-                className={`mx-seg-item ${homeMode !== 'plan' ? 'active' : ''}`}
-                onClick={() => onSelectMode('default')}
-              >
-                {t.defaultMode}
-              </button>
-              <button
-                type="button"
-                className={`mx-seg-item ${homeMode === 'plan' ? 'active-plan' : ''}`}
-                onClick={() => onSelectMode('plan')}
-              >
-                {t.plan}
-              </button>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

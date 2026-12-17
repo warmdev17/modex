@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Paperclip, Send, Square, X } from 'lucide-react';
+import { ArrowUp, Check, Image as ImageIcon, Loader2, Paperclip, Shield, ShieldAlert, Square, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ModexSelect, type ModexSelectOption } from './ModexSelect';
+import { ModelEffortPopover } from './ModelEffortPopover';
 import type { Dict } from '../i18n/strings';
-import { parseWorkspaceFiles } from '../lib/parsers';
+import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import type {
   AgentInfo,
   AttachmentItem,
   DetailLevel,
+  EffortOption,
+  ModeOption,
   ModelInfo,
+  SessionOption,
+  SessionPermissionState,
   SlashCommand,
   WorkspaceFile,
 } from '../lib/types';
@@ -22,8 +28,14 @@ interface ComposerProps {
   workspace: string;
   models: ModelInfo[];
   activeModel: string;
+  activeEffort: string;
   activeMode: string;
   availableModes: string[];
+  modeOptions: ModeOption[];
+  thoughtOptions: EffortOption[];
+  plannerOption: SessionOption | null;
+  executorOption: SessionOption | null;
+  permissionState: SessionPermissionState | null;
   activeTurnId: string;
   turnStartedAt: number;
   pendingTurn: boolean;
@@ -36,11 +48,16 @@ interface ComposerProps {
   onSend: () => void;
   onInterrupt: () => void;
   onChangeModel: (model: string) => void;
+  onChangeEffort: (effort: string) => void;
   onChangeMode: (mode: string) => void;
+  onChangeOption: (optionId: string, value: string) => void;
+  onLoadPermissions: () => void;
+  onChangePermissionProfile: (profileId: string) => void;
   onChangeDetail: (d: DetailLevel) => void;
   onToggleTerminal: () => void;
   onToggleInspector: () => void;
   onOpenSettings: () => void;
+  onPreviewImage: (src: string, alt: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -52,6 +69,78 @@ interface AutocompleteOption {
   runImmediately?: boolean;
 }
 
+function ComposerImageTile({
+  att,
+  index,
+  client,
+  onRemove,
+  onPreviewImage,
+}: {
+  att: AttachmentItem;
+  index: number;
+  client: ModexWSClient | null;
+  onRemove: () => void;
+  onPreviewImage: (src: string, alt: string) => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string>('');
+
+  useEffect(() => {
+    if (!client || !att.path) return;
+    let cancelled = false;
+    let createdUrl = '';
+    const ctrl = new AbortController();
+    client
+      .fetchAttachmentObjectUrl(att.path, ctrl.signal)
+      .then((u) => {
+        if (cancelled) {
+          URL.revokeObjectURL(u);
+          return;
+        }
+        createdUrl = u;
+        setBlobUrl(u);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [att.path, client]);
+
+  const caption = att.name && !att.name.startsWith('clip-') ? att.name : `Image #${index + 1}`;
+
+  return (
+    <div className="mx-att-tile" title={caption}>
+      <button
+        type="button"
+        className="mx-att-tile-btn"
+        disabled={!blobUrl}
+        onClick={() => {
+          if (blobUrl) onPreviewImage(blobUrl, caption);
+        }}
+        aria-label={`Preview ${caption}`}
+      >
+        {blobUrl ? (
+          <img className="mx-att-tile-img" src={blobUrl} alt={caption} />
+        ) : (
+          <ImageIcon size={20} style={{ color: 'var(--mx-accent)' }} />
+        )}
+      </button>
+      <button
+        type="button"
+        className="mx-att-tile-remove"
+        aria-label="Remove attachment"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+      >
+        <X size={11} />
+      </button>
+    </div>
+  );
+}
+
 export function Composer({
   t,
   client,
@@ -61,8 +150,14 @@ export function Composer({
   workspace,
   models,
   activeModel,
+  activeEffort,
   activeMode,
   availableModes,
+  modeOptions,
+  thoughtOptions,
+  plannerOption,
+  executorOption,
+  permissionState,
   activeTurnId,
   turnStartedAt,
   pendingTurn,
@@ -75,26 +170,85 @@ export function Composer({
   onSend,
   onInterrupt,
   onChangeModel,
+  onChangeEffort,
   onChangeMode,
+  onChangeOption,
+  onLoadPermissions,
+  onChangePermissionProfile,
   onChangeDetail,
   onToggleTerminal,
   onToggleInspector,
   onOpenSettings,
+  onPreviewImage,
   onToast,
 }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const permRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
 
   const isBusy = Boolean(activeTurnId) || pendingTurn;
   const isPlan = activeMode === 'plan';
-  const defaultBuildMode = availableModes.find((m) => m !== 'plan') || 'default';
   const agInfo = agents.find((a) => a.id === activeAgent);
   const canSteer = Boolean(activeTurnId) && (agInfo?.capabilities.includes('steer') ?? false);
-  const canChangeModelInSession = !activeThreadId || (agInfo?.capabilities.includes('session_options') ?? false);
+  const supportsStartOptions =
+    Boolean(agInfo?.capabilities.includes('start_options')) &&
+    Boolean(agInfo?.capabilities.includes('session_options'));
+  const supportsPlanOrMode =
+    (agInfo?.capabilities.includes('plan_mode') ?? false) ||
+    (agInfo?.capabilities.includes('session_options') ?? false) ||
+    (agInfo?.capabilities.includes('session_modes') ?? false) ||
+    modeOptions.length > 0;
+  const supportsPermissions = Boolean(activeThreadId) && (agInfo?.capabilities.includes('permission_profiles') ?? false);
+
+  const selectModeOptions: ModexSelectOption[] = (() => {
+    if (activeThreadId && modeOptions.length > 0) {
+      return modeOptions.map((m) => ({
+        value: m.id,
+        label: m.label || formatEffortLabel(m.id) || m.id,
+        description: m.description,
+      }));
+    }
+    if (!activeThreadId && supportsStartOptions) {
+      return ANTIGRAVITY_START_MODES.map((m) => ({
+        value: m.id,
+        label: m.label,
+        description: m.description,
+      }));
+    }
+    const ids = availableModes.length > 0 ? availableModes : ['default', 'plan'];
+    return ids.map((id) => ({
+      value: id,
+      label: id === 'plan' ? t.plan : id === 'default' ? t.defaultMode : formatEffortLabel(id) || id,
+    }));
+  })();
+  const defaultBuildMode = selectModeOptions.find((m) => m.value !== 'plan')?.value || 'default';
+
+  useEffect(() => {
+    if (!permOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (permRef.current && !permRef.current.contains(e.target as Node)) {
+        setPermOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPermOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [permOpen]);
 
   useEffect(() => {
     if (!isBusy) {
@@ -298,20 +452,31 @@ export function Composer({
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''}`}>
           {attachments.length > 0 && (
             <div className="mx-att-row">
-              {attachments.map((att, idx) => (
-                <span key={`${att.path}-${idx}`} className="mx-att-chip">
-                  <span>{att.name}</span>
-                  <button
-                    type="button"
-                    className="mx-btn mx-btn-icon"
-                    style={{ width: 18, height: 18 }}
-                    aria-label="Remove attachment"
-                    onClick={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  >
-                    <X size={12} />
-                  </button>
-                </span>
-              ))}
+              {attachments.map((att, idx) =>
+                att.kind === 'image' ? (
+                  <ComposerImageTile
+                    key={`${att.path}-${idx}`}
+                    att={att}
+                    index={idx}
+                    client={client}
+                    onPreviewImage={onPreviewImage}
+                    onRemove={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                  />
+                ) : (
+                  <span key={`${att.path}-${idx}`} className="mx-att-chip">
+                    <span>{att.name}</span>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-icon"
+                      style={{ width: 18, height: 18 }}
+                      aria-label="Remove attachment"
+                      onClick={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ),
+              )}
             </div>
           )}
 
@@ -346,14 +511,6 @@ export function Composer({
                   applyOption(popupOptions[selIndex] ?? popupOptions[0]);
                   return;
                 }
-              }
-
-              if (e.key === 'Tab' && e.shiftKey) {
-                e.preventDefault();
-                if (agInfo?.capabilities.includes('plan_mode')) {
-                  onChangeMode(isPlan ? defaultBuildMode : 'plan');
-                }
-                return;
               }
 
               if (e.key === 'Backspace' && draftText === '' && attachments.length > 0) {
@@ -400,39 +557,104 @@ export function Composer({
                 </span>
               )}
 
-              {activeThreadId && models.length > 0 && canChangeModelInSession ? (
-                <select
-                  className="mx-select"
-                  style={{ width: 'auto', maxWidth: 220, height: 28, fontSize: 12 }}
-                  value={activeModel}
-                  onChange={(e) => onChangeModel(e.target.value)}
-                  aria-label={t.modelLabel}
-                >
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName || m.id}
-                    </option>
-                  ))}
-                </select>
-              ) : activeModel ? (
-                <span className="mx-pill mono" style={{ height: 28, fontSize: 11.5 }}>
-                  {activeModel}
-                </span>
-              ) : null}
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  compact
+                  placement="up"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={280}
+                  onChange={onChangeMode}
+                />
+              )}
 
-              {isPlan && (
-                <span
-                  className="mx-pill"
-                  style={{
-                    height: 28,
-                    background: 'var(--mx-plan-container)',
-                    borderColor: 'var(--mx-plan)',
-                    color: 'var(--mx-plan)',
-                    fontWeight: 600,
-                  }}
-                >
-                  {t.plan}
-                </span>
+              <ModelEffortPopover
+                t={t}
+                compact
+                placement="up"
+                models={models}
+                selectedModel={activeModel}
+                selectedEffort={activeEffort}
+                thoughtOptions={thoughtOptions}
+                plannerOption={plannerOption}
+                executorOption={executorOption}
+                onSelectModel={onChangeModel}
+                onSelectEffort={onChangeEffort}
+                onSelectOption={onChangeOption}
+              />
+
+              {supportsPermissions && (
+                <div ref={permRef} className="mx-control-wrap">
+                  <button
+                    type="button"
+                    className={`mx-btn mx-btn-sm mx-btn-outlined ${permOpen ? 'open' : ''}`}
+                    style={{
+                      height: 28,
+                      borderColor:
+                        permissionState?.profile === ':danger-full-access'
+                          ? 'var(--mx-danger)'
+                          : permOpen
+                            ? 'var(--mx-accent)'
+                            : undefined,
+                      color: permissionState?.profile === ':danger-full-access' ? 'var(--mx-danger)' : undefined,
+                    }}
+                    aria-label={t.permissionsLabel}
+                    aria-expanded={permOpen}
+                    title={permissionState?.profile ? permissionProfileLabel(permissionState.profile) : t.permissionsLabel}
+                    onClick={() => {
+                      const next = !permOpen;
+                      setPermOpen(next);
+                      if (next) onLoadPermissions();
+                    }}
+                  >
+                    {permissionState?.profile === ':danger-full-access' ? <ShieldAlert size={13} /> : <Shield size={13} />}
+                    <span>{permissionState?.profile ? permissionProfileLabel(permissionState.profile) : t.permissionsLabel}</span>
+                  </button>
+
+                  {permOpen && (
+                    <div className="mx-popover up left" style={{ width: 320, padding: 8, gap: 6 }}>
+                      <div className="mx-popover-section">{t.permissionsLabel}</div>
+                      {(permissionState?.sandbox || permissionState?.approvalPolicy || permissionState?.approvalsReviewer) && (
+                        <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', padding: '0 6px', lineHeight: 1.4 }}>
+                          {permissionState.sandbox && <span className="mono">sandbox: {permissionState.sandbox} · </span>}
+                          {permissionState.approvalPolicy && <span className="mono">approval: {permissionState.approvalPolicy}</span>}
+                          {permissionState.approvalsReviewer && (
+                            <span className="mono"> · reviewer: {permissionState.approvalsReviewer}</span>
+                          )}
+                        </div>
+                      )}
+                      {permissionState?.profiles.map((p) => {
+                        const active = p.id === permissionState.profile;
+                        const danger = p.id === ':danger-full-access';
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            disabled={!p.allowed}
+                            className={`mx-popover-item ${active ? 'active' : ''}`}
+                            onClick={() => {
+                              onChangePermissionProfile(p.id);
+                              setPermOpen(false);
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: active ? 600 : 500, color: danger ? 'var(--mx-danger)' : undefined }}>
+                                {p.label}
+                              </div>
+                              {p.description && <div className="mx-popover-desc">{p.description}</div>}
+                            </div>
+                            {active && <Check size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0, marginTop: 2 }} />}
+                          </button>
+                        );
+                      })}
+                      <div style={{ fontSize: 11, color: 'var(--mx-warning)', padding: '2px 6px' }}>
+                        {t.dangerPermWarn}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -440,24 +662,25 @@ export function Composer({
               {isBusy && (
                 <button
                   type="button"
-                  className="mx-btn mx-btn-sm mx-btn-danger"
+                  className="mx-send-icon-btn stop-btn"
                   disabled={stoppingTurn}
                   onClick={onInterrupt}
                   title={t.interruptHint}
+                  aria-label={t.stop}
                 >
-                  {stoppingTurn ? <Loader2 size={13} className="mx-spin" /> : <Square size={12} />}
-                  <span>{t.stop}</span>
+                  {stoppingTurn ? <Loader2 size={14} className="mx-spin" /> : <Square size={13} fill="currentColor" />}
                 </button>
               )}
 
               <button
                 type="button"
-                className={`mx-btn mx-btn-sm ${isPlan ? 'mx-btn-plan' : 'mx-btn-primary'}`}
+                className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
                 disabled={(!draftText.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
                 onClick={submitOrLocal}
+                title={t.send}
+                aria-label={t.send}
               >
-                <Send size={13} />
-                <span>{t.send}</span>
+                <ArrowUp size={16} strokeWidth={2.4} />
               </button>
             </div>
           </div>
@@ -477,7 +700,7 @@ export function Composer({
           </>
         ) : (
           <>
-            <span>Shift+Tab {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
+            <span>Shift+Tab / Alt+M {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
             <span>@ file · / cmd</span>
           </>
         )}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2335,4 +2336,279 @@ func TestTUIRealtimeThreadsUpdatedAndCrossThreadRecency(t *testing.T) {
 func mustMarshalJSONForTest(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+func TestTUIAndroidParityOptionsPaginationAndLayout(t *testing.T) {
+	// 1. parseModelsList parses defaultReasoningEffort & supportedReasoningEfforts.
+	rawModels := json.RawMessage(`{
+		"data": [{
+			"model": "gpt-5.4",
+			"displayName": "GPT-5.4",
+			"isDefault": true,
+			"defaultReasoningEffort": "medium",
+			"supportedReasoningEfforts": [
+				{"reasoningEffort": "low", "description": "Fast responses"},
+				{"reasoningEffort": "medium", "description": "Balanced"},
+				{"reasoningEffort": "high", "description": "Deep reasoning"}
+			]
+		}]
+	}`)
+	models := parseModelsList(rawModels)
+	if len(models) != 1 || models[0].DefaultEffort != "medium" || len(models[0].SupportedEfforts) != 3 || models[0].SupportedEfforts[2].Label != "High" {
+		t.Fatalf("unexpected parseModelsList effort metadata: %+v", models)
+	}
+
+	// 2. parseSessionOptionsFull parses all 5 Antigravity options cleanly.
+	rawOpts := json.RawMessage(`{
+		"options": [
+			{"id": "model", "name": "Model", "currentValue": "gemini-pro-orchestrator", "options": [
+				{"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+				{"value": "gemini-pro-orchestrator", "name": "Orchestrator"}
+			]},
+			{"id": "mode", "name": "Mode", "currentValue": "accept-edits", "options": [
+				{"value": "default", "name": "Default", "description": "Ask before edits"},
+				{"value": "accept-edits", "name": "Accept edits", "description": "Auto-approve workspace edits"},
+				{"value": "auto", "name": "Auto", "description": "Approve edits and safe commands"},
+				{"value": "plan", "name": "Plan", "description": "Plan first"}
+			]},
+			{"id": "thought_level", "name": "Thinking", "category": "thought_level", "currentValue": "medium", "options": [
+				{"value": "low", "name": "Low"},
+				{"value": "medium", "name": "Medium"},
+				{"value": "high", "name": "High"}
+			]},
+			{"id": "orchestrator_planner", "name": "Planner", "currentValue": "Claude Opus 5.5 (High)", "options": [
+				{"value": "Gemini 4 Neon (High)", "name": "Gemini 4 Neon (High)", "group": "Gemini 4 Neon", "description": "high"},
+				{"value": "Claude Opus 5.5 (High)", "name": "Claude Opus 5.5 (High)", "group": "Claude Opus 5.5", "description": "high"}
+			]},
+			{"id": "orchestrator_executor", "name": "Executor", "currentValue": "Gemini 4 Hydrogen (Low)", "options": [
+				{"value": "Gemini 4 Hydrogen (Low)", "name": "Gemini 4 Hydrogen (Low)", "group": "Gemini 4 Hydrogen", "description": "low"},
+				{"value": "Claude Sonnet 5.5 (Medium)", "name": "Claude Sonnet 5.5 (Medium)", "group": "Claude Sonnet 5.5", "description": "medium"}
+			]}
+		]
+	}`)
+	parsedOpts := parseSessionOptionsFull(rawOpts)
+	if !parsedOpts.HasOptions || parsedOpts.ThoughtLevel != "medium" || len(parsedOpts.ModeOptions) != 4 ||
+		parsedOpts.Planner == nil || parsedOpts.Planner.CurrentValue != "Claude Opus 5.5 (High)" ||
+		parsedOpts.Executor == nil || len(parsedOpts.Executor.Options) != 2 {
+		t.Fatalf("unexpected parseSessionOptionsFull output: %+v", parsedOpts)
+	}
+
+	// 3. History next_cursor pagination, strict transcript bounds, and option overlays.
+	fake := newFakeHubTransport("inst-parity")
+	var mu sync.Mutex
+	var optionSets [][2]string
+	var permSets []string
+	var turnEfforts []string
+	var modeSets []string
+
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case "threads/read":
+			cur, _ := params["cursor"].(string)
+			if cur == "cur-page-1" {
+				return mustMarshalJSONForTest(map[string]any{
+					"next_cursor": "",
+					"messages": []map[string]any{
+						{"id": "u-older", "role": "user", "text": "Earlier prompt"},
+						{"id": "a-older", "role": "assistant", "text": "Earlier reply"},
+					},
+				}), nil
+			}
+			return mustMarshalJSONForTest(map[string]any{
+				"active_turn_id": "",
+				"next_cursor":    "cur-page-1",
+				"thread":         map[string]any{"agent": "antigravity", "model": "gemini-pro-orchestrator"},
+				"messages": []map[string]any{
+					{"id": "u-new", "role": "user", "text": "Latest prompt"},
+					{"id": "a-new", "role": "assistant", "text": strings.Repeat("LongUnbreakableToken", 10)},
+				},
+			}), nil
+		case "threads/options":
+			return rawOpts, nil
+		case "threads/options/set":
+			id, _ := params["id"].(string)
+			val, _ := params["value"].(string)
+			optionSets = append(optionSets, [2]string{id, val})
+			return rawOpts, nil
+		case "threads/permissions":
+			prof, _ := params["profile"].(string)
+			if prof != "" {
+				permSets = append(permSets, prof)
+			}
+			activeProf := firstNonEmpty(prof, ":default")
+			return mustMarshalJSONForTest(map[string]any{
+				"permission_profile": activeProf,
+				"sandbox":            "workspaceWrite",
+				"profiles": []map[string]any{
+					{"id": ":default", "label": "Default (ask)", "description": "Ask first", "allowed": true},
+					{"id": ":workspace", "label": "Workspace write", "description": "Edit workspace", "allowed": true},
+				},
+			}), nil
+		case "threads/mode":
+			modeVal, _ := params["mode"].(string)
+			modeSets = append(modeSets, modeVal)
+			return json.RawMessage(`{"ok":true}`), nil
+		case "turn/start":
+			eff, _ := params["effort"].(string)
+			turnEfforts = append(turnEfforts, eff)
+			return json.RawMessage(`{"turn":{"id":"turn-eff-1","status":"inProgress"}}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.width = 92
+	m.height = 28
+	agy := AgentInfo{ID: "antigravity", Label: "Antigravity", Ready: true, Capabilities: []string{"session_options", "start_options"}}
+	oc := AgentInfo{ID: "opencode", Label: "OpenCode", Ready: true, Capabilities: []string{"plan_mode", "session_modes", "permission_profiles", "steer"}}
+	m.agents = []AgentInfo{agy, oc}
+
+	opened := openThreadSnapshot(context.Background(), fake, agy, "agy:orch1", "/repo/modex", false, nil)
+	m.Update(opened)
+	if m.historyCursor != "cur-page-1" || m.effort != "medium" || m.plannerOption == nil {
+		t.Fatalf("expected cursor+effort+planner hydrated, got cursor=%q effort=%q planner=%+v", m.historyCursor, m.effort, m.plannerOption)
+	}
+
+	// Render strict height & width check (no wrap overflow pushes composer or sidebar).
+	renderedTx := m.renderTranscript(64, 14, activeAccent(m.planMode))
+	txLines := strings.Split(renderedTx, "\n")
+	if len(txLines) != 14 {
+		t.Fatalf("expected exact 14 lines from renderTranscript, got %d", len(txLines))
+	}
+	for i, line := range txLines {
+		if w := ansi.StringWidth(line); w > 64 {
+			t.Fatalf("line %d exceeded strict width 64 (width=%d)", i, w)
+		}
+	}
+	if !strings.Contains(ansi.Strip(renderedTx), "/older") {
+		t.Fatalf("expected /older pagination banner in transcript with next_cursor, got:\n%s", ansi.Strip(renderedTx))
+	}
+
+	// Trigger /older keeping scrollOffset intact cleanly.
+	m.scrollOffset = 2
+	m.comp.SetText("/older")
+	_, olderCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if olderCmd == nil {
+		t.Fatal("expected /older command to run loadOlderHistoryCmd")
+	}
+	m.Update(olderCmd())
+	if m.historyCursor != "" || len(m.messages) != 4 || m.messages[0].ID != "u-older" || m.scrollOffset != 2 {
+		t.Fatalf("unexpected pagination state after /older: cursor=%q msgs=%d first=%q scroll=%d", m.historyCursor, len(m.messages), m.messages[0].ID, m.scrollOffset)
+	}
+
+	// Test /planner overlay & selection -> threads/options/set orchestrator_planner.
+	m.comp.SetText("/planner")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayPlannerPicker {
+		t.Fatalf("expected OverlayPlannerPicker, got %v", m.overlay)
+	}
+	m.ovSelected = 0
+	_, pCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if pCmd == nil {
+		t.Fatal("expected setOptionCmd from planner overlay")
+	}
+	m.Update(pCmd())
+
+	// Test /effort overlay & selection -> threads/options/set thought_level.
+	m.comp.SetText("/effort")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayEffortPicker {
+		t.Fatalf("expected OverlayEffortPicker, got %v", m.overlay)
+	}
+	m.ovSelected = 2 // high
+	_, eCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if eCmd == nil {
+		t.Fatal("expected setOptionCmd for thought_level")
+	}
+	m.Update(eCmd())
+
+	mu.Lock()
+	gotOptSets := slices.Clone(optionSets)
+	mu.Unlock()
+	if len(gotOptSets) != 2 || gotOptSets[0] != [2]string{"orchestrator_planner", "Gemini 4 Neon (High)"} ||
+		gotOptSets[1] != [2]string{"thought_level", "high"} {
+		t.Fatalf("unexpected option sets: %+v", gotOptSets)
+	}
+
+	// Test OpenCode session: 3-mode Shift+Tab cycling, /permissions profile apply, and effort on turn/start.
+	m.applyOpenedThread(threadOpenedMsg{
+		threadID:  "oc:m3",
+		agent:     "opencode",
+		workspace: "/repo/modex",
+		model:     "gpt-5.4",
+		models:    models,
+		mode:      "builder",
+		effort:    "high",
+		modeOptions: []ModeOption{
+			{ID: "builder", Label: "Builder"},
+			{ID: "plan", Label: "Plan"},
+			{ID: "docs", Label: "Docs"},
+		},
+		availableModes: []string{"builder", "plan", "docs"},
+	})
+	_, cyc1 := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m.Update(cyc1())
+	_, cyc2 := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m.Update(cyc2())
+	_, cyc3 := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	m.Update(cyc3())
+	mu.Lock()
+	gotModeSets := slices.Clone(modeSets)
+	mu.Unlock()
+	if len(gotModeSets) != 3 || gotModeSets[0] != "plan" || gotModeSets[1] != "docs" || gotModeSets[2] != "builder" {
+		t.Fatalf("expected 3-mode Shift+Tab cycle [plan docs builder], got %+v", gotModeSets)
+	}
+
+	m.comp.SetText("/permissions")
+	_, openPermCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayPermissionsPicker || openPermCmd == nil {
+		t.Fatalf("expected OverlayPermissionsPicker + loadPermissionsCmd, got overlay=%v cmd=%v", m.overlay, openPermCmd)
+	}
+	m.Update(openPermCmd())
+	m.ovSelected = 1 // :workspace
+	_, applyPermCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if applyPermCmd == nil {
+		t.Fatal("expected permissions apply cmd")
+	}
+	m.Update(applyPermCmd())
+
+	m.comp.SetText("Ship feature")
+	_, turnCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if turnCmd == nil {
+		t.Fatal("expected turn/start cmd")
+	}
+	var runCmd func(tea.Cmd)
+	runCmd = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		res := cmd()
+		if batch, ok := res.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				runCmd(sub)
+			}
+			return
+		}
+		if res != nil {
+			m.Update(res)
+		}
+	}
+	runCmd(turnCmd)
+
+	mu.Lock()
+	gotPerms := slices.Clone(permSets)
+	gotEffs := slices.Clone(turnEfforts)
+	mu.Unlock()
+	if len(gotPerms) != 1 || gotPerms[0] != ":workspace" {
+		t.Fatalf("expected :workspace permission applied, got %+v", gotPerms)
+	}
+	if len(gotEffs) != 1 || gotEffs[0] != "high" {
+		t.Fatalf("expected effort=\"high\" on turn/start, got %+v", gotEffs)
+	}
 }

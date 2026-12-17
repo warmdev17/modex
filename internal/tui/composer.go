@@ -165,6 +165,8 @@ func (c *composer) ReplaceRange(start, end int, replacement string) {
 type composerMeta struct {
 	AgentLabel    string
 	ModelLabel    string
+	EffortLabel   string
+	OrchLabel     string
 	ModeLabel     string
 	PlanMode      bool
 	RightHint     string
@@ -315,9 +317,11 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta) string {
 	agentText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.AgentLabel))
 	modelText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModelLabel))
+	effortText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.EffortLabel))
+	orchText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.OrchLabel))
 	modeText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModeLabel))
 	rightText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.RightHint))
-	if agentText == "" && modelText == "" && modeText == "" && rightText == "" {
+	if agentText == "" && modelText == "" && effortText == "" && orchText == "" && modeText == "" && rightText == "" {
 		return ""
 	}
 
@@ -328,6 +332,12 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 	}
 	if modelText != "" {
 		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Render(modelText))
+	}
+	if effortText != "" {
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(effortText))
+	}
+	if orchText != "" {
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(orchText))
 	}
 	if modeText != "" {
 		mColor := colorOverlay0

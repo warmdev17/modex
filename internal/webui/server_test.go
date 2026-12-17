@@ -530,3 +530,94 @@ func utf8Valid(s string) bool {
 	}
 	return len(s) > 0
 }
+
+func TestWebUIPreviewAllowsTUIAndAndroidAttachmentDirs(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return newFakeHubConn("inst-prev"), supervisor.Endpoint{Instance: "inst-prev"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	go func() { _ = srv.Serve() }()
+
+	st := srv.Startup()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Verify clipboard-attachments works even when ui-attachments does not exist yet.
+	clipDir := filepath.Join(stateDir, "clipboard-attachments")
+	if err := os.MkdirAll(clipDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	clipImg := filepath.Join(clipDir, "clip-1.png")
+	if err := os.WriteFile(clipImg, tinyPNGBytes(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	androidDir := filepath.Join(stateDir, "attachments")
+	if err := os.MkdirAll(androidDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	androidImg := filepath.Join(androidDir, "att-1.png")
+	if err := os.WriteFile(androidImg, tinyPNGBytes(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, imgPath := range []string{clipImg, androidImg} {
+		req, _ := http.NewRequest("GET", st.URL+"/api/attachment-preview?path="+url.QueryEscape(imgPath), nil)
+		req.Header.Set("Authorization", "Bearer "+st.Token)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" || len(body) == 0 {
+			t.Fatalf("expected 200 image/png for %s, got %d ct=%q", imgPath, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+	}
+
+	// SVG in clipboard-attachments must still be rejected with 415.
+	svgClip := filepath.Join(clipDir, "evil.svg")
+	if err := os.WriteFile(svgClip, []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	svgReq, _ := http.NewRequest("GET", st.URL+"/api/attachment-preview?path="+url.QueryEscape(svgClip), nil)
+	svgReq.Header.Set("Authorization", "Bearer "+st.Token)
+	svgResp, err := client.Do(svgReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svgResp.Body.Close()
+	if svgResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for SVG in clipboard-attachments, got %d", svgResp.StatusCode)
+	}
+
+	// Unlisted subdirectory inside stateDir must still be rejected with 403.
+	otherDir := filepath.Join(stateDir, "secrets")
+	if err := os.MkdirAll(otherDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	otherImg := filepath.Join(otherDir, "secret.png")
+	if err := os.WriteFile(otherImg, tinyPNGBytes(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outReq, _ := http.NewRequest("GET", st.URL+"/api/attachment-preview?path="+url.QueryEscape(otherImg), nil)
+	outReq.Header.Set("Authorization", "Bearer "+st.Token)
+	outResp, err := client.Do(outReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outResp.Body.Close()
+	if outResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unlisted state subdir, got %d", outResp.StatusCode)
+	}
+}

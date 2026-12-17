@@ -9,9 +9,11 @@ import { Composer } from './components/Composer';
 import { InspectorPane } from './components/InspectorPane';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
+import { ImageLightbox } from './components/ImageLightbox';
 import { ProjectModal } from './components/ProjectModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
+import { ANTIGRAVITY_START_MODES } from './lib/parsers';
 import { useModexStore } from './state/useModexStore';
 
 export function App() {
@@ -19,6 +21,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
 
   const activeSession = useMemo(
     () => store.sessions.find((s) => s.id === store.activeThreadId),
@@ -29,13 +32,44 @@ export function App() {
   const effectiveWorkspace = store.activeWorkspace || store.homeWorkspace || store.defaultWorkspace;
   const effectiveMode = store.activeThreadId ? store.activeMode : store.homeMode;
   const effectiveModel = store.activeThreadId ? store.activeModel : store.homeModel;
+  const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
-  const supportsPlanMode = effectiveAgentInfo?.capabilities.includes('plan_mode') ?? false;
+
+  const cycleModeList = useMemo(() => {
+    if (store.activeThreadId && store.modeOptions.length > 0) {
+      return store.modeOptions.map((m) => m.id);
+    }
+    if (
+      !store.activeThreadId &&
+      effectiveAgentInfo?.capabilities.includes('start_options') &&
+      effectiveAgentInfo?.capabilities.includes('session_options')
+    ) {
+      return ANTIGRAVITY_START_MODES.map((m) => m.id);
+    }
+    if (store.availableModes.length > 0) return store.availableModes;
+    if (effectiveAgentInfo?.capabilities.includes('plan_mode')) return ['default', 'plan'];
+    return [];
+  }, [effectiveAgentInfo, store.activeThreadId, store.availableModes, store.modeOptions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen;
+      const hasDomOverlay = Boolean(
+        document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-lightbox-backdrop'),
+      );
+      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || Boolean(lightbox) || hasDomOverlay;
+
+      if ((e.key === 'Tab' && e.shiftKey) || (e.altKey && e.key.toLowerCase() === 'm')) {
+        if (anyModalOpen) return;
+        if (cycleModeList.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const curIdx = cycleModeList.indexOf(effectiveMode);
+          const nextMode = cycleModeList[(curIdx + 1) % cycleModeList.length] ?? cycleModeList[0];
+          void store.changeMode(nextMode);
+        }
+        return;
+      }
 
       if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'p')) {
         e.preventDefault();
@@ -62,14 +96,14 @@ export function App() {
         store.resetToHome();
         return;
       }
-      if (e.key === 'Escape' && !anyModalOpen && (store.activeTurnId || store.pendingTurn)) {
+      if (e.key === 'Escape' && !anyModalOpen && !e.defaultPrevented && (store.activeTurnId || store.pendingTurn)) {
         e.preventDefault();
         void store.interruptTurn();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [paletteOpen, projectModalOpen, settingsOpen, store]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [cycleModeList, effectiveMode, lightbox, paletteOpen, projectModalOpen, settingsOpen, store]);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
@@ -89,10 +123,8 @@ export function App() {
         sessionTitle={activeSession?.title ?? ''}
         activeAgent={effectiveAgent}
         workspacePath={effectiveWorkspace}
-        activeMode={effectiveMode}
-        availableModes={store.availableModes}
-        supportsPlanMode={supportsPlanMode}
-        onChangeMode={(m) => void store.changeMode(m)}
+        usage={store.usage}
+        onRefreshUsage={() => void store.refreshUsage()}
         hubStatus={store.hubStatus}
         onRetryHub={() => void store.retryHostConnection()}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -159,24 +191,22 @@ export function App() {
                 detail={store.prefs.detail}
                 client={store.client}
                 onLoadOlder={() => void store.loadOlderHistory()}
+                onPreviewImage={(src, alt) => setLightbox({ src, alt })}
               />
             ) : (
               <HomeLaunchView
                 t={store.t}
                 agents={store.agents}
                 projects={store.projects}
-                models={store.models}
                 homeAgent={store.homeAgent}
                 homeWorkspace={store.homeWorkspace}
                 homeProjectId={store.homeProjectId}
-                homeModel={store.homeModel}
-                homeMode={store.homeMode}
+                homePermissionMode={store.homePermissionMode}
                 defaultWorkspace={store.defaultWorkspace}
                 onSelectAgent={store.setHomeAgent}
                 onSelectProject={store.setHomeProjectId}
                 onChangeWorkspace={store.setHomeWorkspace}
-                onSelectModel={store.setHomeModel}
-                onSelectMode={store.setHomeMode}
+                onSelectPermissionMode={store.setHomePermissionMode}
                 onNewProject={() => setProjectModalOpen(true)}
               />
             )}
@@ -207,8 +237,14 @@ export function App() {
               workspace={effectiveWorkspace}
               models={store.models}
               activeModel={effectiveModel}
+              activeEffort={effectiveEffort}
               activeMode={effectiveMode}
               availableModes={store.availableModes}
+              modeOptions={store.modeOptions}
+              thoughtOptions={store.thoughtOptions}
+              plannerOption={store.plannerOption}
+              executorOption={store.executorOption}
+              permissionState={store.permissionState}
               activeTurnId={store.activeTurnId}
               turnStartedAt={store.turnStartedAt}
               pendingTurn={store.pendingTurn}
@@ -221,11 +257,16 @@ export function App() {
               onSend={() => void store.sendPrompt()}
               onInterrupt={() => void store.interruptTurn()}
               onChangeModel={(m) => void store.changeModel(m)}
+              onChangeEffort={(ef) => void store.changeEffort(ef)}
               onChangeMode={(m) => void store.changeMode(m)}
+              onChangeOption={(id, val) => void store.changeOption(id, val)}
+              onLoadPermissions={() => void store.loadPermissionProfiles()}
+              onChangePermissionProfile={(p) => void store.changePermissionProfile(p)}
               onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
               onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
               onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
               onOpenSettings={() => setSettingsOpen(true)}
+              onPreviewImage={(src, alt) => setLightbox({ src, alt })}
               onToast={store.pushToast}
             />
           </div>
@@ -254,7 +295,9 @@ export function App() {
             activeWorkspace={effectiveWorkspace}
             homeWorkspace={store.homeWorkspace}
             activeModel={effectiveModel}
+            activeEffort={effectiveEffort}
             activeMode={effectiveMode}
+            permissionState={store.permissionState}
             agents={store.agents}
             usage={store.usage}
             goal={store.goal}
@@ -318,6 +361,12 @@ export function App() {
       />
 
       <ToastBanner toasts={store.toasts} />
+      <ImageLightbox
+        open={Boolean(lightbox)}
+        src={lightbox?.src ?? ''}
+        alt={lightbox?.alt ?? ''}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 }

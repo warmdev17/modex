@@ -14,6 +14,7 @@ interface ChatTranscriptProps {
   detail: DetailLevel;
   client: ModexWSClient | null;
   onLoadOlder: () => void;
+  onPreviewImage: (src: string, alt: string) => void;
 }
 
 export function ChatTranscript({
@@ -25,6 +26,7 @@ export function ChatTranscript({
   detail,
   client,
   onLoadOlder,
+  onPreviewImage,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -81,7 +83,16 @@ export function ChatTranscript({
               <span>Loading conversation…</span>
             </div>
           ) : (
-            messages.map((m) => <MessageBubble key={m.id} t={t} msg={m} detail={detail} client={client} />)
+            messages.map((m) => (
+              <MessageBubble
+                key={m.id}
+                t={t}
+                msg={m}
+                detail={detail}
+                client={client}
+                onPreviewImage={onPreviewImage}
+              />
+            ))
           )}
         </div>
       </div>

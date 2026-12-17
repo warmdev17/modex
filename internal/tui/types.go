@@ -40,6 +40,10 @@ const (
 	OverlayModelPicker
 	OverlayModePicker
 	OverlayUsage
+	OverlayEffortPicker
+	OverlayPlannerPicker
+	OverlayExecutorPicker
+	OverlayPermissionsPicker
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -129,11 +133,58 @@ type SessionItem struct {
 	UpdatedAt int64
 }
 
+// EffortOption describes one reasoning/thinking effort choice for a model or ACP option.
+type EffortOption struct {
+	Value       string
+	Label       string
+	Description string
+}
+
+// ModeOption describes a session mode with display metadata.
+type ModeOption struct {
+	ID          string
+	Label       string
+	Description string
+}
+
+// SessionOptionChoice describes one choice under a threads/options select entry.
+type SessionOptionChoice struct {
+	Value       string
+	Label       string
+	Description string
+	Group       string
+}
+
+// SessionOption represents a structured threads/options entry (model, mode, thought_level, orchestrator_*).
+type SessionOption struct {
+	ID           string
+	Name         string
+	Category     string
+	CurrentValue string
+	Options      []SessionOptionChoice
+}
+
+// OrchestratorRoleGroup groups Antigravity planner/executor choices by model family.
+type OrchestratorRoleGroup struct {
+	Family  string
+	Choices []SessionOptionChoice
+}
+
+// PermissionProfile represents an execution permission preset from threads/permissions.
+type PermissionProfile struct {
+	ID          string
+	Label       string
+	Description string
+	Allowed     bool
+}
+
 // ModelInfo represents an available model for the active runtime.
 type ModelInfo struct {
-	ID          string
-	DisplayName string
-	IsDefault   bool
+	ID               string
+	DisplayName      string
+	IsDefault        bool
+	DefaultEffort    string
+	SupportedEfforts []EffortOption
 }
 
 // SlashItem represents a built-in or runtime-provided slash command.
@@ -257,34 +308,70 @@ type bootstrapDataMsg struct {
 }
 
 type threadOpenedMsg struct {
-	gen            uint64
-	readOK         bool
-	threadID       string
-	agent          string
-	workspace      string
-	model          string
-	mode           string
-	availableModes []string
-	messages       []ChatMessage
-	activeTurn     string
-	historySeq     uint64
-	models         []ModelInfo
-	slashCmds      []SlashItem
-	decisions      []DecisionItem
-	err            error
+	gen               uint64
+	readOK            bool
+	threadID          string
+	agent             string
+	workspace         string
+	model             string
+	mode              string
+	effort            string
+	availableModes    []string
+	modeOptions       []ModeOption
+	thoughtOptions    []EffortOption
+	plannerOption     *SessionOption
+	executorOption    *SessionOption
+	permissionProfile string
+	permissionSandbox string
+	approvalPolicy    string
+	approvalsReviewer string
+	messages          []ChatMessage
+	historyCursor     string
+	activeTurn        string
+	historySeq        uint64
+	models            []ModelInfo
+	slashCmds         []SlashItem
+	decisions         []DecisionItem
+	err               error
 }
 
 type threadMetaHydratedMsg struct {
-	gen            uint64
-	threadID       string
-	agent          string
-	workspace      string
-	model          string
-	mode           string
-	availableModes []string
-	models         []ModelInfo
-	slashCmds      []SlashItem
-	usage          *SessionUsage
+	gen               uint64
+	threadID          string
+	agent             string
+	workspace         string
+	model             string
+	mode              string
+	effort            string
+	availableModes    []string
+	modeOptions       []ModeOption
+	models            []ModelInfo
+	slashCmds         []SlashItem
+	usage             *SessionUsage
+	permissionProfile string
+	permissionSandbox string
+	approvalPolicy    string
+	approvalsReviewer string
+	permProfiles      []PermissionProfile
+}
+
+type olderHistoryLoadedMsg struct {
+	gen        uint64
+	threadID   string
+	messages   []ChatMessage
+	nextCursor string
+	err        error
+}
+
+type permissionsLoadedMsg struct {
+	gen               uint64
+	threadID          string
+	profile           string
+	sandbox           string
+	approvalPolicy    string
+	approvalsReviewer string
+	profiles          []PermissionProfile
+	err               error
 }
 
 type usageLoadedMsg struct {
@@ -310,12 +397,13 @@ type homePromptStartedMsg struct {
 }
 
 type optionUpdatedMsg struct {
-	threadID  string
-	optionID  string
-	prevValue string
-	value     string
-	label     string
-	err       error
+	threadID   string
+	optionID   string
+	prevValue  string
+	value      string
+	label      string
+	rawOptions json.RawMessage
+	err        error
 }
 
 type workspaceFilesMsg struct {

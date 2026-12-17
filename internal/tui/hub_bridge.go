@@ -31,7 +31,7 @@ func defaultDialer(clientID string) HubDialer {
 	}
 }
 
-const defaultHistoryReadLimit = 15
+const defaultHistoryReadLimit = 25
 
 func builtinSlashCommands() []SlashItem {
 	return []SlashItem{
@@ -39,7 +39,12 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
 		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
+		{Name: "effort", Description: "Select reasoning or thinking effort level", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
+		{Name: "planner", Description: "Choose Antigravity Orchestrator planner model", Kind: "builtin", Builtin: true},
+		{Name: "executor", Description: "Choose Antigravity Orchestrator executor model", Kind: "builtin", Builtin: true},
+		{Name: "permissions", Description: "Inspect or switch execution permission profile", Kind: "builtin", Builtin: true},
+		{Name: "older", Description: "Load earlier messages in this conversation", Kind: "builtin", Builtin: true},
 		{Name: "usage", Description: "Inspect context window and provider quota limits", Kind: "builtin", Builtin: true},
 		{Name: "paste", Description: "Paste clipboard screenshot/image or text into composer (Ctrl+V)", Kind: "builtin", Builtin: true},
 		{Name: "attach", Description: "Attach local image or file path (/attach <path>)", Kind: "builtin", Builtin: true},
@@ -223,11 +228,18 @@ func parseThreadsList(raw json.RawMessage, agentID, fallbackWS string) []Session
 func parseModelsList(raw json.RawMessage) []ModelInfo {
 	var payload struct {
 		Data []struct {
-			ID          string `json:"id"`
-			Model       string `json:"model"`
-			DisplayName string `json:"displayName"`
-			Name        string `json:"name"`
-			IsDefault   bool   `json:"isDefault"`
+			ID                        string `json:"id"`
+			Model                     string `json:"model"`
+			DisplayName               string `json:"displayName"`
+			Name                      string `json:"name"`
+			IsDefault                 bool   `json:"isDefault"`
+			DefaultReasoningEffort    string `json:"defaultReasoningEffort"`
+			SupportedReasoningEfforts []struct {
+				ReasoningEffort string `json:"reasoningEffort"`
+				Effort          string `json:"effort"`
+				Value           string `json:"value"`
+				Description     string `json:"description"`
+			} `json:"supportedReasoningEfforts"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
@@ -240,55 +252,162 @@ func parseModelsList(raw json.RawMessage) []ModelInfo {
 			continue
 		}
 		label := strings.TrimSpace(firstNonEmpty(m.DisplayName, m.Name, id))
+		var efforts []EffortOption
+		seenEff := make(map[string]bool, len(m.SupportedReasoningEfforts))
+		for _, e := range m.SupportedReasoningEfforts {
+			val := strings.TrimSpace(firstNonEmpty(e.ReasoningEffort, e.Effort, e.Value))
+			if val == "" || seenEff[val] {
+				continue
+			}
+			seenEff[val] = true
+			efforts = append(efforts, EffortOption{
+				Value:       val,
+				Label:       formatEffortLabel(val),
+				Description: singleLineTruncate(e.Description, 96),
+			})
+		}
 		out = append(out, ModelInfo{
-			ID:          id,
-			DisplayName: hubclient.SanitizeTerminalText(label),
-			IsDefault:   m.IsDefault,
+			ID:               id,
+			DisplayName:      hubclient.SanitizeTerminalText(label),
+			IsDefault:        m.IsDefault,
+			DefaultEffort:    strings.TrimSpace(m.DefaultReasoningEffort),
+			SupportedEfforts: efforts,
 		})
 	}
 	return out
 }
 
-func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []ModelInfo, modes []string) {
+type rawOptionChoice struct {
+	Value       string            `json:"value"`
+	Name        string            `json:"name"`
+	Label       string            `json:"label"`
+	Description string            `json:"description"`
+	Group       string            `json:"group"`
+	Options     []json.RawMessage `json:"options"`
+}
+
+func flattenRawOptionChoices(items []json.RawMessage, inheritedGroup string) []SessionOptionChoice {
+	var out []SessionOptionChoice
+	for _, rawItem := range items {
+		var item rawOptionChoice
+		if json.Unmarshal(rawItem, &item) != nil {
+			continue
+		}
+		if len(item.Options) > 0 {
+			grp := singleLineTruncate(firstNonEmpty(item.Name, item.Group, inheritedGroup), 48)
+			out = append(out, flattenRawOptionChoices(item.Options, grp)...)
+			continue
+		}
+		val := strings.TrimSpace(item.Value)
+		if val == "" {
+			continue
+		}
+		lbl := singleLineTruncate(firstNonEmpty(item.Name, item.Label, val), 72)
+		desc := singleLineTruncate(item.Description, 96)
+		grp := singleLineTruncate(firstNonEmpty(item.Group, inheritedGroup), 48)
+		out = append(out, SessionOptionChoice{
+			Value:       val,
+			Label:       lbl,
+			Description: desc,
+			Group:       grp,
+		})
+	}
+	return out
+}
+
+type parsedSessionOptions struct {
+	HasOptions   bool
+	Model        string
+	Mode         string
+	ThoughtLevel string
+	Models       []ModelInfo
+	Modes        []string
+	ModeOptions  []ModeOption
+	ThoughtOpts  []EffortOption
+	Planner      *SessionOption
+	Executor     *SessionOption
+}
+
+func parseSessionOptionsFull(raw json.RawMessage) parsedSessionOptions {
 	var payload struct {
-		Options []struct {
-			ID           string `json:"id"`
-			CurrentValue string `json:"currentValue"`
-			Options      []struct {
-				Value string `json:"value"`
-				Name  string `json:"name"`
-			} `json:"options"`
-		} `json:"options"`
+		Options       []json.RawMessage `json:"options"`
+		ConfigOptions []json.RawMessage `json:"configOptions"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
-		return "", "", nil, nil
+		return parsedSessionOptions{}
 	}
-	for _, opt := range payload.Options {
-		switch opt.ID {
-		case "model":
-			modelID = strings.TrimSpace(opt.CurrentValue)
-			for _, v := range opt.Options {
-				val := strings.TrimSpace(v.Value)
-				if val == "" {
-					continue
-				}
-				models = append(models, ModelInfo{
-					ID:          val,
-					DisplayName: hubclient.SanitizeTerminalText(firstNonEmpty(strings.TrimSpace(v.Name), val)),
-					IsDefault:   val == modelID,
+	rawList := payload.Options
+	if len(rawList) == 0 {
+		rawList = payload.ConfigOptions
+	}
+	if len(rawList) == 0 {
+		return parsedSessionOptions{}
+	}
+	out := parsedSessionOptions{HasOptions: true}
+	for _, rawOpt := range rawList {
+		var opt struct {
+			ID           string            `json:"id"`
+			Name         string            `json:"name"`
+			Category     string            `json:"category"`
+			CurrentValue string            `json:"currentValue"`
+			Options      []json.RawMessage `json:"options"`
+		}
+		if json.Unmarshal(rawOpt, &opt) != nil {
+			continue
+		}
+		id := strings.TrimSpace(opt.ID)
+		cat := strings.TrimSpace(opt.Category)
+		curVal := strings.TrimSpace(opt.CurrentValue)
+		choices := flattenRawOptionChoices(opt.Options, "")
+		parsedOpt := &SessionOption{
+			ID:           id,
+			Name:         singleLineTruncate(firstNonEmpty(opt.Name, id), 48),
+			Category:     cat,
+			CurrentValue: curVal,
+			Options:      choices,
+		}
+
+		switch {
+		case id == "model" || cat == "model":
+			out.Model = curVal
+			for _, c := range choices {
+				out.Models = append(out.Models, ModelInfo{
+					ID:          c.Value,
+					DisplayName: firstNonEmpty(c.Label, c.Value),
+					IsDefault:   c.Value == out.Model,
 				})
 			}
-		case "mode":
-			mode = strings.TrimSpace(opt.CurrentValue)
-			for _, v := range opt.Options {
-				val := strings.TrimSpace(v.Value)
-				if val != "" {
-					modes = append(modes, val)
-				}
+		case id == "mode":
+			out.Mode = curVal
+			for _, c := range choices {
+				out.Modes = append(out.Modes, c.Value)
+				out.ModeOptions = append(out.ModeOptions, ModeOption{
+					ID:          c.Value,
+					Label:       firstNonEmpty(c.Label, formatEffortLabel(c.Value), c.Value),
+					Description: c.Description,
+				})
 			}
+		case id == "thought_level" || cat == "thought_level":
+			out.ThoughtLevel = curVal
+			for _, c := range choices {
+				out.ThoughtOpts = append(out.ThoughtOpts, EffortOption{
+					Value:       c.Value,
+					Label:       firstNonEmpty(c.Label, formatEffortLabel(c.Value), c.Value),
+					Description: c.Description,
+				})
+			}
+		case id == "orchestrator_planner":
+			out.Planner = parsedOpt
+		case id == "orchestrator_executor":
+			out.Executor = parsedOpt
 		}
 	}
-	return modelID, mode, models, modes
+	return out
+}
+
+func parseSessionOptions(raw json.RawMessage) (modelID, mode string, models []ModelInfo, modes []string) {
+	full := parseSessionOptionsFull(raw)
+	return full.Model, full.Mode, full.Models, full.Modes
 }
 
 func modelDisplayName(id string, models []ModelInfo) string {
@@ -514,20 +633,30 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 		msg.model = hist.Thread.Model
 	}
 	msg.messages = decodeHistoryMessages(hist.Messages)
+	msg.historyCursor = strings.TrimSpace(hist.NextCursor)
 
 	var optModels []ModelInfo
 	if optsErr == nil && len(optsRaw) > 0 {
-		optModel, optMode, parsedModels, parsedModes := parseSessionOptions(optsRaw)
-		if optModel != "" {
-			msg.model = optModel
+		parsed := parseSessionOptionsFull(optsRaw)
+		if parsed.Model != "" {
+			msg.model = parsed.Model
 		}
-		if optMode != "" {
-			msg.mode = optMode
+		if parsed.Mode != "" {
+			msg.mode = parsed.Mode
 		}
-		if len(parsedModes) > 0 {
-			msg.availableModes = parsedModes
+		if parsed.ThoughtLevel != "" {
+			msg.effort = parsed.ThoughtLevel
 		}
-		optModels = parsedModels
+		if len(parsed.Modes) > 0 {
+			msg.availableModes = parsed.Modes
+		}
+		if len(parsed.ModeOptions) > 0 {
+			msg.modeOptions = parsed.ModeOptions
+		}
+		msg.thoughtOptions = parsed.ThoughtOpts
+		msg.plannerOption = parsed.Planner
+		msg.executorOption = parsed.Executor
+		optModels = parsed.Models
 	}
 
 	if len(optModels) > 0 {
@@ -566,6 +695,8 @@ func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, t
 		modelsErr error
 		cmdsRaw   json.RawMessage
 		cmdsErr   error
+		permRaw   json.RawMessage
+		permErr   error
 	)
 	if needStatus && threadID != "" {
 		wg.Add(1)
@@ -588,26 +719,61 @@ func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, t
 			cmdsRaw, cmdsErr = hub.Call(ctx, "threads/commands", map[string]any{"thread_id": threadID, "workspace": workspace})
 		}()
 	}
+	if threadID != "" && agent.HasCapability("permission_profiles") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			permRaw, permErr = hub.Call(ctx, "threads/permissions", map[string]any{"thread_id": threadID, "workspace": workspace})
+		}()
+	}
 	wg.Wait()
 
 	if statusErr == nil && len(statusRaw) > 0 {
-		stModel, stMode, stModes, stUsage := parseThreadStatus(statusRaw)
-		if stModel != "" {
-			res.model = stModel
+		full := parseThreadStatusFull(statusRaw)
+		if full.Model != "" {
+			res.model = full.Model
 		}
-		if stMode != "" {
-			res.mode = stMode
+		if full.Mode != "" {
+			res.mode = full.Mode
 		}
-		if len(stModes) > 0 {
-			res.availableModes = stModes
+		if full.Effort != "" {
+			res.effort = full.Effort
 		}
-		res.usage = stUsage
+		if len(full.AvailableModes) > 0 {
+			res.availableModes = full.AvailableModes
+		}
+		if len(full.ModeOptions) > 0 {
+			res.modeOptions = full.ModeOptions
+		}
+		if full.PermissionProfile != "" {
+			res.permissionProfile = full.PermissionProfile
+		}
+		res.permissionSandbox = full.Sandbox
+		res.approvalPolicy = full.ApprovalPolicy
+		res.approvalsReviewer = full.ApprovalsReviewer
+		res.usage = full.Usage
 	}
 	if modelsErr == nil && len(modelsRaw) > 0 {
 		res.models = parseModelsList(modelsRaw)
 	}
 	if cmdsErr == nil && len(cmdsRaw) > 0 {
 		res.slashCmds = parseSlashCommands(cmdsRaw)
+	}
+	if permErr == nil && len(permRaw) > 0 {
+		prof, sb, ap, rev, list := parseSessionPermissions(permRaw)
+		if prof != "" {
+			res.permissionProfile = prof
+		}
+		if sb != "" {
+			res.permissionSandbox = sb
+		}
+		if ap != "" {
+			res.approvalPolicy = ap
+		}
+		if rev != "" {
+			res.approvalsReviewer = rev
+		}
+		res.permProfiles = list
 	}
 	return res
 }
@@ -654,11 +820,12 @@ type historyWireMsg struct {
 }
 
 type historyWirePayload struct {
-	Active   bool   `json:"active_turn"`
-	ActiveID string `json:"active_turn_id"`
-	Mode     string `json:"mode"`
-	Model    string `json:"model"`
-	Thread   struct {
+	Active     bool             `json:"active_turn"`
+	ActiveID   string           `json:"active_turn_id"`
+	NextCursor string           `json:"next_cursor"`
+	Mode       string           `json:"mode"`
+	Model      string           `json:"model"`
+	Thread     struct {
 		Agent string `json:"agent"`
 		Model string `json:"model"`
 		Mode  string `json:"mode"`
@@ -1003,14 +1170,32 @@ func singleLineTruncate(s string, maxRunes int) string {
 	return string(runes[:maxRunes-1]) + "…"
 }
 
-func parseThreadStatus(raw json.RawMessage) (model, mode string, availableModes []string, usage *SessionUsage) {
+type parsedThreadStatus struct {
+	Model             string
+	Mode              string
+	Effort            string
+	PermissionProfile string
+	Sandbox           string
+	ApprovalPolicy    string
+	ApprovalsReviewer string
+	AvailableModes    []string
+	ModeOptions       []ModeOption
+	Usage             *SessionUsage
+}
+
+func parseThreadStatusFull(raw json.RawMessage) parsedThreadStatus {
 	var st struct {
 		Session struct {
-			Model            string            `json:"model"`
-			Mode             string            `json:"collaboration_mode"`
-			AvailableModes   []json.RawMessage `json:"available_modes"`
-			AvailableModesCC []json.RawMessage `json:"availableModes"`
-			Thread           struct {
+			Model             string            `json:"model"`
+			Mode              string            `json:"collaboration_mode"`
+			Effort            string            `json:"effort"`
+			PermissionProfile string            `json:"permission_profile"`
+			Sandbox           string            `json:"sandbox"`
+			ApprovalPolicy    string            `json:"approval_policy"`
+			ApprovalsReviewer string            `json:"approvals_reviewer"`
+			AvailableModes    []json.RawMessage `json:"available_modes"`
+			AvailableModesCC  []json.RawMessage `json:"availableModes"`
+			Thread            struct {
 				Model string `json:"model"`
 			} `json:"thread"`
 		} `json:"session"`
@@ -1018,38 +1203,158 @@ func parseThreadStatus(raw json.RawMessage) (model, mode string, availableModes 
 		RateLimits json.RawMessage `json:"rate_limits"`
 	}
 	if json.Unmarshal(raw, &st) != nil {
-		return "", "", nil, nil
+		return parsedThreadStatus{}
 	}
-	model = strings.TrimSpace(firstNonEmpty(st.Session.Model, st.Session.Thread.Model))
-	mode = strings.TrimSpace(st.Session.Mode)
+	out := parsedThreadStatus{
+		Model:             strings.TrimSpace(firstNonEmpty(st.Session.Model, st.Session.Thread.Model)),
+		Mode:              strings.TrimSpace(st.Session.Mode),
+		Effort:            strings.TrimSpace(st.Session.Effort),
+		PermissionProfile: strings.TrimSpace(st.Session.PermissionProfile),
+		Sandbox:           strings.TrimSpace(st.Session.Sandbox),
+		ApprovalPolicy:    strings.TrimSpace(st.Session.ApprovalPolicy),
+		ApprovalsReviewer: strings.TrimSpace(st.Session.ApprovalsReviewer),
+	}
 	rawModes := st.Session.AvailableModes
 	if len(rawModes) == 0 {
 		rawModes = st.Session.AvailableModesCC
 	}
+	seen := make(map[string]bool, len(rawModes))
 	for _, rm := range rawModes {
 		var s string
 		if json.Unmarshal(rm, &s) == nil {
-			if clean := strings.TrimSpace(s); clean != "" {
-				availableModes = append(availableModes, clean)
+			if clean := strings.TrimSpace(s); clean != "" && !seen[clean] {
+				seen[clean] = true
+				out.AvailableModes = append(out.AvailableModes, clean)
+				out.ModeOptions = append(out.ModeOptions, ModeOption{ID: clean, Label: firstNonEmpty(formatEffortLabel(clean), clean)})
 			}
 			continue
 		}
 		var obj struct {
-			ID string `json:"id"`
+			ID          string `json:"id"`
+			Value       string `json:"value"`
+			Label       string `json:"label"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
 		}
 		if json.Unmarshal(rm, &obj) == nil {
-			if clean := strings.TrimSpace(obj.ID); clean != "" {
-				availableModes = append(availableModes, clean)
+			clean := strings.TrimSpace(firstNonEmpty(obj.ID, obj.Value))
+			if clean != "" && !seen[clean] {
+				seen[clean] = true
+				lbl := singleLineTruncate(firstNonEmpty(obj.Label, obj.Name, formatEffortLabel(clean), clean), 48)
+				desc := singleLineTruncate(obj.Description, 96)
+				out.AvailableModes = append(out.AvailableModes, clean)
+				out.ModeOptions = append(out.ModeOptions, ModeOption{ID: clean, Label: lbl, Description: desc})
 			}
 		}
 	}
 	if len(st.RateLimits) > 0 && string(st.RateLimits) != "null" {
-		usage = parseRateLimitsObject(st.RateLimits)
+		out.Usage = parseRateLimitsObject(st.RateLimits)
 	}
 	if len(st.TokenUsage) > 0 && string(st.TokenUsage) != "null" {
-		usage = applyTokenUsageObject(usage, st.TokenUsage, false)
+		out.Usage = applyTokenUsageObject(out.Usage, st.TokenUsage, false)
 	}
-	return model, mode, availableModes, usage
+	return out
+}
+
+func parseThreadStatus(raw json.RawMessage) (model, mode string, availableModes []string, usage *SessionUsage) {
+	full := parseThreadStatusFull(raw)
+	return full.Model, full.Mode, full.AvailableModes, full.Usage
+}
+
+func formatEffortLabel(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	switch s {
+	case "none":
+		return "None"
+	case "minimal":
+		return "Minimal"
+	case "low":
+		return "Low"
+	case "medium":
+		return "Medium"
+	case "high":
+		return "High"
+	case "xhigh":
+		return "Extra High"
+	case "max":
+		return "Max"
+	case "ultra":
+		return "Ultra"
+	case "default":
+		return "Default"
+	case "plan":
+		return "Plan"
+	case "auto":
+		return "Auto"
+	case "accept-edits":
+		return "Accept edits"
+	default:
+		clean := strings.TrimSpace(raw)
+		return strings.ToUpper(clean[:1]) + clean[1:]
+	}
+}
+
+func permissionProfileLabel(id string) string {
+	switch strings.TrimSpace(id) {
+	case ":default":
+		return "Default (ask)"
+	case ":read-only":
+		return "Read-only"
+	case ":workspace":
+		return "Workspace write"
+	case ":danger-full-access":
+		return "Full access"
+	default:
+		return strings.TrimSpace(id)
+	}
+}
+
+func antigravityStartModes() []ModeOption {
+	return []ModeOption{
+		{ID: "default", Label: "Default", Description: "Ask before edits and commands, per permission settings"},
+		{ID: "accept-edits", Label: "Accept edits", Description: "Approve file edits in workspace automatically"},
+		{ID: "auto", Label: "Auto", Description: "Approve edits and safe commands automatically"},
+		{ID: "plan", Label: "Plan", Description: "Plan carefully before executing a task"},
+	}
+}
+
+func parseSessionPermissions(raw json.RawMessage) (profile, sandbox, approvalPolicy, approvalsReviewer string, profiles []PermissionProfile) {
+	var p struct {
+		PermissionProfile string `json:"permission_profile"`
+		Profile           string `json:"profile"`
+		Sandbox           string `json:"sandbox"`
+		ApprovalPolicy    string `json:"approval_policy"`
+		ApprovalsReviewer string `json:"approvals_reviewer"`
+		Profiles          []struct {
+			ID          string `json:"id"`
+			Label       string `json:"label"`
+			Description string `json:"description"`
+			Allowed     bool   `json:"allowed"`
+		} `json:"profiles"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return "", "", "", "", nil
+	}
+	profile = strings.TrimSpace(firstNonEmpty(p.PermissionProfile, p.Profile))
+	sandbox = strings.TrimSpace(p.Sandbox)
+	approvalPolicy = strings.TrimSpace(p.ApprovalPolicy)
+	approvalsReviewer = strings.TrimSpace(p.ApprovalsReviewer)
+	for _, pr := range p.Profiles {
+		id := strings.TrimSpace(pr.ID)
+		if id == "" {
+			continue
+		}
+		profiles = append(profiles, PermissionProfile{
+			ID:          id,
+			Label:       singleLineTruncate(firstNonEmpty(pr.Label, permissionProfileLabel(id), id), 48),
+			Description: singleLineTruncate(pr.Description, 96),
+			Allowed:     pr.Allowed,
+		})
+	}
+	return profile, sandbox, approvalPolicy, approvalsReviewer, profiles
 }
 
 func parseRateLimitsObject(raw json.RawMessage) *SessionUsage {
