@@ -28,6 +28,14 @@ func (s *Server) attachmentsDir() string {
 	return filepath.Join(s.stateDir, "ui-attachments")
 }
 
+func (s *Server) allowedPreviewDirs() []string {
+	return []string{
+		s.attachmentsDir(),
+		filepath.Join(s.stateDir, "clipboard-attachments"),
+		filepath.Join(s.stateDir, "attachments"),
+	}
+}
+
 func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
 	mr, err := r.MultipartReader()
@@ -156,9 +164,13 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	rootDir := s.attachmentsDir()
-	cleanRoot, err := filepath.EvalSymlinks(rootDir)
-	if err != nil {
+	var cleanRoots []string
+	for _, rootDir := range s.allowedPreviewDirs() {
+		if cleanRoot, err := filepath.EvalSymlinks(rootDir); err == nil {
+			cleanRoots = append(cleanRoots, cleanRoot)
+		}
+	}
+	if len(cleanRoots) == 0 {
 		http.Error(w, "attachment not found", http.StatusNotFound)
 		return
 	}
@@ -170,7 +182,16 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 	defer f.Close()
 
 	cleanTarget, err := filepath.EvalSymlinks(reqPath)
-	if err != nil || !isPathWithinDir(cleanRoot, cleanTarget) {
+	allowed := false
+	if err == nil {
+		for _, cleanRoot := range cleanRoots {
+			if isPathWithinDir(cleanRoot, cleanTarget) {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
 		http.Error(w, "forbidden attachment path", http.StatusForbidden)
 		return
 	}
