@@ -18,6 +18,7 @@ import {
   parseThreadsList,
   parseThreadsUpdated,
   sanitizeUiText,
+  settleHistoricalRunningTools,
 } from '../lib/parsers';
 import { applyThreadsUpdatedToSessionList } from '../state/useModexStore';
 import { tokenizeCodeLine } from '../lib/syntax';
@@ -287,5 +288,42 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
       release_url: 'data:text/html,<script>',
     });
     expect(unsafeUpdate.releaseUrl).toBe('');
+  });
+
+  it('settles stale historical running tools while keeping live trailing assistant tools when turn is active', () => {
+    const msgs = [
+      {
+        id: 'm1',
+        role: 'assistant' as const,
+        text: 'First reply',
+        attachments: [],
+        tools: [{ id: 't1', kind: 'command' as const, title: 'go test', status: 'running' as const }],
+        createdAt: 1,
+      },
+      {
+        id: 'm2',
+        role: 'user' as const,
+        text: 'Next',
+        attachments: [],
+        tools: [],
+        createdAt: 2,
+      },
+      {
+        id: 'm3',
+        role: 'assistant' as const,
+        text: '',
+        attachments: [],
+        tools: [{ id: 't2', kind: 'command' as const, title: 'cargo check', status: 'running' as const }],
+        createdAt: 3,
+      },
+    ];
+
+    const idleSettled = settleHistoricalRunningTools(msgs, false);
+    expect(idleSettled[0].tools[0].status).toBe('completed');
+    expect(idleSettled[2].tools[0].status).toBe('completed');
+
+    const activeSettled = settleHistoricalRunningTools(msgs, true);
+    expect(activeSettled[0].tools[0].status).toBe('completed');
+    expect(activeSettled[2].tools[0].status).toBe('running');
   });
 });

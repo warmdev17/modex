@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { ModexWSClient } from '../lib/wsClient';
 import type { AgentInfo, ProjectItem, SessionItem } from '../lib/types';
@@ -26,6 +27,7 @@ interface SidebarProps {
   agents?: AgentInfo[];
   projects: ProjectItem[];
   sessions: SessionItem[];
+  loading?: boolean;
   activeThreadId: string;
   showArchived: boolean;
   expandedProjects: string[];
@@ -64,6 +66,7 @@ export function Sidebar({
   agents = [],
   projects,
   sessions,
+  loading = false,
   activeThreadId,
   showArchived,
   expandedProjects,
@@ -342,81 +345,105 @@ export function Sidebar({
       </div>
 
       <div className="mx-sidebar-scroll">
-        {!showArchived && projects.length > 0 && (
-          <div>
-            <div className="mx-section-label">
-              <span>{t.projectsSection}</span>
-              <span className="tabular">{projects.length}</span>
-            </div>
-            {projects.map((p) => {
-              const children = groupedByProject.map.get(p.id) ?? [];
-              const expanded = query ? children.length > 0 : expandedProjects.includes(p.id);
-              return (
-                <div key={p.id} className="mx-project-group">
-                  <div
-                    className="mx-project-row"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onToggleProject(p.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onToggleProject(p.id);
-                      }
-                    }}
-                  >
-                    {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <Folder size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-                    <span className="mx-project-name" title={p.root}>
-                      {p.name}
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
-                      {children.length}
-                    </span>
-                    {p.source === 'custom' && (
-                      <button
-                        type="button"
-                        className="mx-btn mx-btn-icon"
-                        style={{ width: 22, height: 22 }}
-                        title={t.deleteAction}
-                        aria-label={`${t.deleteAction} ${p.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteProjTarget(p);
+        {loading && projects.length === 0 && sessions.length === 0 ? (
+          <div aria-busy="true" aria-label="Loading sessions" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '8px 6px' }}>
+            <Skeleton width={74} height={10} />
+            {[72, 58, 66].map((w, i) => (
+              <div key={`p-${i}`} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 4px' }}>
+                <Skeleton circle width={14} height={14} />
+                <Skeleton width={`${w}%`} height={12} />
+              </div>
+            ))}
+            <Skeleton width={68} height={10} style={{ marginTop: 6 }} />
+            {[84, 70, 90, 62].map((w, i) => (
+              <div key={`s-${i}`} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 4px' }}>
+                <Skeleton circle width={14} height={14} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1 }}>
+                  <Skeleton width={`${w}%`} height={12} />
+                  <Skeleton width={`${Math.max(40, w - 26)}%`} height={10} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <>
+            {!showArchived && projects.length > 0 && (
+              <div>
+                <div className="mx-section-label">
+                  <span>{t.projectsSection}</span>
+                  <span className="tabular">{projects.length}</span>
+                </div>
+                {projects.map((p) => {
+                  const children = groupedByProject.map.get(p.id) ?? [];
+                  const expanded = query ? children.length > 0 : expandedProjects.includes(p.id);
+                  return (
+                    <div key={p.id} className="mx-project-group">
+                      <div
+                        className="mx-project-row"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => onToggleProject(p.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onToggleProject(p.id);
+                          }
                         }}
                       >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                  {expanded && (
-                    <div className="mx-project-children">
-                      {children.length > 0 ? (
-                        children.map(renderSessionRow)
-                      ) : (
-                        <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>
-                          {t.noSessions}
+                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <Folder size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                        <span className="mx-project-name" title={p.root}>
+                          {p.name}
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
+                          {children.length}
+                        </span>
+                        {p.source === 'custom' && (
+                          <button
+                            type="button"
+                            className="mx-btn mx-btn-icon"
+                            style={{ width: 22, height: 22 }}
+                            title={t.deleteAction}
+                            aria-label={`${t.deleteAction} ${p.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteProjTarget(p);
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                      {expanded && (
+                        <div className="mx-project-children">
+                          {children.length > 0 ? (
+                            children.map(renderSessionRow)
+                          ) : (
+                            <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>
+                              {t.noSessions}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  );
+                })}
+              </div>
+            )}
 
-        <div>
-          <div className="mx-section-label">
-            <span>{showArchived ? t.archivedSection : t.recentsSection}</span>
-            <span className="tabular">{showArchived ? filteredSessions.length : groupedByProject.recents.length}</span>
-          </div>
-          {(showArchived ? filteredSessions : groupedByProject.recents).length > 0 ? (
-            (showArchived ? filteredSessions : groupedByProject.recents).map(renderSessionRow)
-          ) : (
-            <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.noSessions}</div>
-          )}
-        </div>
+            <div>
+              <div className="mx-section-label">
+                <span>{showArchived ? t.archivedSection : t.recentsSection}</span>
+                <span className="tabular">{showArchived ? filteredSessions.length : groupedByProject.recents.length}</span>
+              </div>
+              {(showArchived ? filteredSessions : groupedByProject.recents).length > 0 ? (
+                (showArchived ? filteredSessions : groupedByProject.recents).map(renderSessionRow)
+              ) : (
+                <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.noSessions}</div>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       <div className="mx-sidebar-footer">

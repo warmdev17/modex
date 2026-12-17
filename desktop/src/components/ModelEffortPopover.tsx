@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import { ModelIcon, isOrchestratorModel } from './icons/BrandIcons';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatEffortLabel, groupOrchestratorRoleChoices } from '../lib/parsers';
 import type { EffortOption, ModelInfo, SessionOption } from '../lib/types';
@@ -319,16 +320,24 @@ export function ModelEffortPopover({
           </div>
 
           {!hasOrchRoles || activeRoleGroups.length === 0 ? (
-            <div style={{ padding: '10px 8px', fontSize: 12, color: 'var(--mx-subtext)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              {switchingOrch || isOrchCurrentlySelected ? (
-                <>
-                  <Loader2 size={13} className="mx-spin" />
+            switchingOrch || isOrchCurrentlySelected ? (
+              <div className="mx-skeleton-card" aria-busy="true" style={{ padding: '8px 6px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Loader2 size={12} className="mx-spin" />
                   <span>Loading roles…</span>
-                </>
-              ) : (
-                <span>Select Orchestrator to edit {t.plannerLabel} &amp; {t.executorLabel}</span>
-              )}
-            </div>
+                </div>
+                {[78, 66, 72].map((w, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Skeleton circle width={15} height={15} />
+                    <Skeleton width={`${w}%`} height={12} />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ padding: '10px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>
+                Select Orchestrator to edit {t.plannerLabel} &amp; {t.executorLabel}
+              </div>
+            )
           ) : (
             <div className="mx-cascade-list">
               {activeRoleGroups.map((grp) => {

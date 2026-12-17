@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -60,6 +60,13 @@ export function App() {
     return [];
   }, [effectiveAgentInfo, store.activeThreadId, store.availableModes, store.modeOptions]);
 
+  const cycleMode = useCallback(() => {
+    if (cycleModeList.length === 0) return;
+    const curIdx = cycleModeList.indexOf(effectiveMode);
+    const nextMode = cycleModeList[(curIdx + 1) % cycleModeList.length] ?? cycleModeList[0];
+    void store.changeMode(nextMode);
+  }, [cycleModeList, effectiveMode, store]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -68,14 +75,20 @@ export function App() {
       );
       const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
-      if ((e.key === 'Tab' && e.shiftKey) || (e.altKey && e.key.toLowerCase() === 'm')) {
-        if (anyModalOpen) return;
+      const inTerminal =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Element &&
+        Boolean(document.activeElement.closest('.mx-term-drawer'));
+      const isCtrlM = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      const isAltM = e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      const isShiftTab = (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey;
+
+      if (isCtrlM || isAltM || isShiftTab) {
+        if (anyModalOpen || inTerminal) return;
         if (cycleModeList.length > 0) {
           e.preventDefault();
           e.stopPropagation();
-          const curIdx = cycleModeList.indexOf(effectiveMode);
-          const nextMode = cycleModeList[(curIdx + 1) % cycleModeList.length] ?? cycleModeList[0];
-          void store.changeMode(nextMode);
+          cycleMode();
         }
         return;
       }
@@ -112,7 +125,20 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [cycleModeList, effectiveMode, lightbox, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
+  }, [cycleMode, cycleModeList.length, lightbox, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
+
+  useEffect(() => {
+    window.dispatchEvent(new Event('modex:close-popovers'));
+  }, [
+    paletteOpen,
+    projectModalOpen,
+    settingsOpen,
+    takeoverConfirmOpen,
+    lightbox,
+    store.prefs.sidebarOpen,
+    store.prefs.inspectorOpen,
+    store.prefs.terminalOpen,
+  ]);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
@@ -133,6 +159,7 @@ export function App() {
         activeAgent={effectiveAgent}
         workspacePath={effectiveWorkspace}
         usage={store.usage}
+        loadingUsage={store.loadingUsage}
         onRefreshUsage={() => void store.refreshUsage()}
         hubStatus={store.hubStatus}
         onRetryHub={() => void store.retryHostConnection()}
@@ -148,6 +175,7 @@ export function App() {
             agents={store.agents}
             projects={store.projects}
             sessions={store.sessions}
+            loading={store.loadingCatalogue}
             activeThreadId={store.activeThreadId}
             showArchived={store.showArchived}
             expandedProjects={store.prefs.expandedProjects}
@@ -252,6 +280,7 @@ export function App() {
                 t={store.t}
                 agents={store.agents}
                 projects={store.projects}
+                loading={store.loadingCatalogue}
                 homeAgent={store.homeAgent}
                 homeWorkspace={store.homeWorkspace}
                 homeProjectId={store.homeProjectId}
@@ -355,6 +384,7 @@ export function App() {
             permissionState={store.permissionState}
             agents={store.agents}
             usage={store.usage}
+            loadingUsage={store.loadingUsage}
             goal={store.goal}
             onGoalChanged={store.setGoal}
             onToast={store.pushToast}
@@ -375,6 +405,7 @@ export function App() {
         onNewProject={() => setProjectModalOpen(true)}
         onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
         onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
+        onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
         onToggleThemeMode={() =>
           store.setPrefs((p) => ({
             ...p,

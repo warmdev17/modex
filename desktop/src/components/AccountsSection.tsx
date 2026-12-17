@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Skeleton } from './Skeleton';
 import {
   parseAccountLoginUpdate,
   parseAccountSummaries,
@@ -33,7 +34,7 @@ export function AccountsSection({
   onToast,
 }: AccountsSectionProps) {
   const [summaries, setSummaries] = useState<AgentAccountSummary[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(client));
   const [busyKey, setBusyKey] = useState('');
   const [createAgent, setCreateAgent] = useState<AgentAccountSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -66,7 +67,10 @@ export function AccountsSection({
 
   const loadAccounts = useCallback(
     async (refresh = false) => {
-      if (!client) return;
+      if (!client) {
+        setLoading(false);
+        return;
+      }
       const gen = ++loadGenRef.current;
       setLoading(true);
       try {
@@ -371,6 +375,29 @@ export function AccountsSection({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {loading && summaries.length === 0 && (
+        <div aria-busy="true" aria-label="Loading accounts" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="mx-card mx-skeleton-card" style={{ gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <Skeleton circle width={18} height={18} />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1 }}>
+                    <Skeleton width="34%" height={12} />
+                    <Skeleton width="52%" height={10} />
+                  </div>
+                </div>
+                <Skeleton width={76} height={24} radius={8} />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--mx-hairline)', paddingTop: 8 }}>
+                <Skeleton width="88%" height={12} />
+                <Skeleton width="72%" height={12} />
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

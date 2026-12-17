@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
 import { ActivitySteps } from './ActivitySteps';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
@@ -28,9 +29,15 @@ function ImageAttachmentTile({
   onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string>('');
+  const [failed, setFailed] = useState<boolean>(!client || !att.path);
 
   useEffect(() => {
-    if (!client || !att.path) return;
+    setBlobUrl('');
+    if (!client || !att.path) {
+      setFailed(true);
+      return;
+    }
+    setFailed(false);
     let cancelled = false;
     let createdUrl = '';
     const ctrl = new AbortController();
@@ -44,7 +51,9 @@ function ImageAttachmentTile({
         createdUrl = u;
         setBlobUrl(u);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
       ctrl.abort();
@@ -66,11 +75,13 @@ function ImageAttachmentTile({
     >
       {blobUrl ? (
         <img src={blobUrl} alt={caption} />
-      ) : (
+      ) : failed ? (
         <>
-          <ImageIcon size={18} style={{ color: 'var(--mx-accent)' }} />
-          <span>Image #{index + 1}</span>
+          <ImageIcon size={18} style={{ color: 'var(--mx-subtext)' }} />
+          <span>{caption}</span>
         </>
+      ) : (
+        <Skeleton width="100%" height="100%" radius={8} />
       )}
     </button>
   );
@@ -175,6 +186,11 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage }: Messag
     );
   }
 
+  const hasRunningTool = msg.tools.some((x) => x.status === 'running');
+  if (detail === 'vibe' && !msg.text.trim() && msg.attachments.length === 0 && !msg.streaming && !hasRunningTool) {
+    return null;
+  }
+
   return (
     <div className="mx-msg-assistant">
       <ActivitySteps t={t} tools={msg.tools} detail={detail} streaming={msg.streaming} />
@@ -202,7 +218,7 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage }: Messag
         </div>
       )}
       {msg.text && !msg.streaming && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+        <div className="mx-msg-actions">
           <button
             type="button"
             className="mx-btn mx-btn-sm"

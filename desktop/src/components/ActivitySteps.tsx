@@ -26,10 +26,14 @@ function fmtDuration(ms?: number): string {
 }
 
 export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProps) {
-  const [expanded, setExpanded] = useState(detail === 'tech');
+  const [expanded, setExpanded] = useState(false);
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    setExpanded(detail === 'tech');
+    if (detail === 'vibe') {
+      setExpanded(false);
+      setExpandedToolIds({});
+    }
   }, [detail]);
 
   if (tools.length === 0) return null;
@@ -38,9 +42,28 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
   const failedCount = tools.filter((x) => x.status === 'failed').length;
   const completedCount = tools.length - (runningTool ? 1 : 0);
 
+  if (detail === 'vibe') {
+    if (!runningTool && !streaming) return null;
+    const liveTitle = runningTool
+      ? runningTool.title || KIND_LABELS[runningTool.kind]
+      : t.thoughtLabel;
+    return (
+      <div className="mx-steps-live" role="status" aria-live="polite">
+        <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {t.working} · {liveTitle}
+        </span>
+      </div>
+    );
+  }
+
   const summaryText = runningTool
     ? `${t.working} · ${runningTool.title || KIND_LABELS[runningTool.kind]}`
     : `${completedCount} ${t.stepsCompleted}${failedCount > 0 ? ` · ${failedCount} failed` : ''}`;
+
+  const toggleToolDetail = (id: string) => {
+    setExpandedToolIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   return (
     <div className="mx-steps-card">
@@ -69,8 +92,10 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
         <div className="mx-steps-list">
           {tools.map((tool) => {
             const dur = fmtDuration(tool.durationMs);
-            return (
-              <div key={tool.id} className="mx-step-row">
+            const hasDetail = Boolean(tool.detail && tool.detail.trim() && tool.detail.trim() !== tool.title.trim());
+            const detailOpen = hasDetail && Boolean(expandedToolIds[tool.id]);
+            const rowContent = (
+              <>
                 <span style={{ marginTop: 2, flexShrink: 0 }}>
                   {tool.status === 'running' ? (
                     <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
@@ -85,33 +110,57 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
                   <div style={{ wordBreak: 'break-word', color: tool.kind === 'thought' ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
                     {tool.title || (tool.kind === 'thought' ? t.thoughtLabel : tool.kind)}
                   </div>
-                  {detail === 'tech' && tool.detail && tool.detail.trim() && tool.detail.trim() !== tool.title.trim() && (
-                    <div
-                      style={{
-                        marginTop: 4,
-                        fontSize: 12,
-                        color: 'var(--mx-subtext)',
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                        maxHeight: 160,
-                        overflowY: 'auto',
-                        paddingLeft: 8,
-                        borderLeft: '2px solid var(--mx-hairline)',
-                      }}
-                    >
-                      {tool.detail}
-                    </div>
-                  )}
                 </div>
                 {tool.exitCode !== undefined && tool.exitCode !== null && tool.exitCode !== 0 && (
-                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-danger)' }}>
+                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-danger)', flexShrink: 0 }}>
                     exit {tool.exitCode}
                   </span>
                 )}
                 {dur && (
-                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
+                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', flexShrink: 0 }}>
                     {dur}
                   </span>
+                )}
+                {hasDetail && (
+                  detailOpen ? (
+                    <ChevronDown size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)', flexShrink: 0 }} />
+                  ) : (
+                    <ChevronRight size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)', flexShrink: 0 }} />
+                  )
+                )}
+              </>
+            );
+
+            return (
+              <div key={tool.id} style={{ display: 'flex', flexDirection: 'column' }}>
+                {hasDetail ? (
+                  <button
+                    type="button"
+                    className="mx-step-toggle"
+                    aria-expanded={detailOpen}
+                    onClick={() => toggleToolDetail(tool.id)}
+                  >
+                    {rowContent}
+                  </button>
+                ) : (
+                  <div className="mx-step-row">{rowContent}</div>
+                )}
+                {detailOpen && (
+                  <div
+                    style={{
+                      margin: '3px 0 4px 66px',
+                      fontSize: 12,
+                      color: 'var(--mx-subtext)',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      maxHeight: 180,
+                      overflowY: 'auto',
+                      paddingLeft: 8,
+                      borderLeft: '2px solid var(--mx-hairline)',
+                    }}
+                  >
+                    {tool.detail}
+                  </div>
                 )}
               </div>
             );

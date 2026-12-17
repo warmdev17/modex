@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ModexSelect } from './ModexSelect';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { parseGitBranches, parseGitStashes, parseGitStatus } from '../lib/parsers';
 import type { GitBranch as GitBranchItem, GitFileEntry, GitStashEntry, GitStatus } from '../lib/types';
@@ -29,7 +30,8 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(client && workspace && activeThreadId));
+  const [loadingDiff, setLoadingDiff] = useState(false);
   const [selectedDiff, setSelectedDiff] = useState<{ path: string; staged: boolean; text: string } | null>(null);
   const [commitMsg, setCommitMsg] = useState('');
   const [signoff, setSignoff] = useState(true);
@@ -59,7 +61,10 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     mountedRef.current && scopeRef.current.threadId === tid && scopeRef.current.workspace === ws;
 
   const loadGit = useCallback(async () => {
-    if (!client || !workspace || !activeThreadId) return;
+    if (!client || !workspace || !activeThreadId) {
+      setLoading(false);
+      return;
+    }
     const gen = ++loadGenRef.current;
     const reqTid = activeThreadId;
     const reqWs = workspace;
@@ -95,6 +100,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     opGenRef.current++;
     setBusy(false);
     setLoading(false);
+    setLoadingDiff(false);
     setSelectedDiff(null);
     setDiscardTarget(null);
     setDropTarget(null);
@@ -115,6 +121,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     const dGen = ++diffGenRef.current;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    setLoadingDiff(true);
     try {
       const res = await client.call<Record<string, unknown>>('git/diff', {
         workspace: reqWs,
@@ -132,6 +139,8 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
       if (sameScope(reqTid, reqWs)) {
         onToast(err instanceof Error ? err.message : 'Diff failed', true);
       }
+    } finally {
+      if (dGen === diffGenRef.current && sameScope(reqTid, reqWs)) setLoadingDiff(false);
     }
   };
 
@@ -393,6 +402,28 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     </div>
   );
 
+  if (loading && !status) {
+    return (
+      <div aria-busy="true" aria-label="Loading git status" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="mx-card mx-skeleton-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Skeleton circle width={14} height={14} />
+            <Skeleton width="68%" height={24} radius={8} />
+          </div>
+          <Skeleton width="45%" height={11} />
+        </div>
+        <div className="mx-card mx-skeleton-card">
+          <Skeleton width="38%" height={11} />
+          <SkeletonLines widths={['88%', '74%', '82%']} height={12} gap={8} />
+        </div>
+        <div className="mx-card mx-skeleton-card">
+          <Skeleton width="32%" height={11} />
+          <SkeletonLines widths={['76%', '64%']} height={12} gap={8} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="mx-card">
@@ -474,7 +505,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         </div>
       )}
 
-      {selectedDiff && (
+      {loadingDiff ? (
+        <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading diff" style={{ padding: 8 }}>
+          <Skeleton width="52%" height={11} />
+          <div className="mx-diff-box" style={{ padding: 10 }}>
+            <SkeletonLines widths={['64%', '92%', '78%', '86%', '70%', '58%']} height={11} gap={7} />
+          </div>
+        </div>
+      ) : selectedDiff && (
         <div className="mx-card" style={{ padding: 8 }}>
           <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all' }}>
             {selectedDiff.path}

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import {
   parseAccountSummaries,
@@ -100,7 +101,7 @@ export function OrchestratorPanel({
   const [subTab, setSubTab] = useState<'runs' | 'roles'>('runs');
   const [runs, setRuns] = useState<OrchestratorRun[]>([]);
   const [goalText, setGoalText] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(client));
   const [busy, setBusy] = useState(false);
 
   const [config, setConfig] = useState<OrchestratorConfig | null>(null);
@@ -114,7 +115,7 @@ export function OrchestratorPanel({
     reuseRoleThreads: true,
     softTokenBudget: '0',
   });
-  const [loadingConfig, setLoadingConfig] = useState(false);
+  const [loadingConfig, setLoadingConfig] = useState(Boolean(client));
   const [savingConfig, setSavingConfig] = useState(false);
 
   const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, { text: string; replan: boolean }>>({});
@@ -482,6 +483,19 @@ export function OrchestratorPanel({
       </div>
 
       {subTab === 'roles' ? (
+        loadingConfig && !config ? (
+          <div aria-busy="true" aria-label="Loading orchestrator roles" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {CANONICAL_ROLES.map((rk) => (
+              <div key={rk} className="mx-card mx-skeleton-card" style={{ gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                  <Skeleton width={76} height={13} />
+                  <Skeleton width={44} height={11} />
+                </div>
+                <Skeleton width="100%" height={28} radius={8} />
+              </div>
+            ))}
+          </div>
+        ) : (
         <>
           {CANONICAL_ROLES.map((roleKey) => {
             const resolved = config?.roles.find((r) => r.role === roleKey);
@@ -683,6 +697,7 @@ export function OrchestratorPanel({
             </div>
           </div>
         </>
+        )
       ) : (
         <>
           <div className="mx-card">
@@ -705,7 +720,19 @@ export function OrchestratorPanel({
             </button>
           </div>
 
-          {runs.length === 0 ? (
+          {loading && runs.length === 0 ? (
+            <div aria-busy="true" aria-label="Loading orchestrator runs" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {[0, 1].map((i) => (
+                <div key={i} className="mx-card mx-skeleton-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <Skeleton width="52%" height={13} />
+                    <Skeleton width={56} height={18} radius={9} />
+                  </div>
+                  <SkeletonLines widths={['88%', '64%']} height={11} gap={7} />
+                </div>
+              ))}
+            </div>
+          ) : runs.length === 0 ? (
             <div className="mx-card" style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.orchestratorEmpty}</div>
           ) : (
             runs.map((r) => {

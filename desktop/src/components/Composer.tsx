@@ -719,7 +719,7 @@ export function Composer({
                   onChange={onChangeMode}
                 />
               )}
-              <span style={{ opacity: 0.78 }}>Shift+Tab {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
+              <span style={{ opacity: 0.78 }}>Ctrl+M {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
             </span>
             <span>@ file · / cmd</span>
           </>

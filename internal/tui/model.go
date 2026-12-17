@@ -26,11 +26,11 @@ type Model struct {
 	cancel context.CancelFunc
 	opts   Options
 
-	clientID  string
-	hub       HubTransport
-	instance  string
-	connected bool
-	connErr   string
+	clientID             string
+	hub                  HubTransport
+	instance             string
+	connected            bool
+	connErr              string
 	backoff              time.Duration
 	cursor               uint64
 	openGen              uint64
@@ -129,6 +129,9 @@ type Model struct {
 	noticeIsErr          bool
 	noticeSeq            uint64
 	prevTotalLines       int
+	expandedSteps        map[string]bool
+	stepHitRows          map[int]string
+	lastMainW            int
 	quitting             bool
 	accounts             []AccountSummary
 	activeLogin          *AccountLoginInfo
@@ -165,28 +168,30 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		opts.Dialer = defaultDialer(clientID)
 	}
 	return &Model{
-		ctx:          cctx,
-		cancel:       cancel,
-		opts:         opts,
-		clientID:     clientID,
-		backoff:      250 * time.Millisecond,
-		openGen:      1,
-		workspace:    filepath.Clean(ws),
-		agentID:      strings.TrimSpace(opts.AgentID),
-		threadID:     strings.TrimSpace(opts.ThreadID),
-		detail:       opts.Detail,
-		sidebarOpen:  opts.Detail == DetailTech,
-		width:        120,
-		height:       36,
-		streamed:     make(map[string]*strings.Builder),
-		historyUsers: make(map[string]bool),
-		historyAsst:  make(map[string]string),
-		historyTools: make(map[string]bool),
-		overlap:      make(map[string]int),
-		knownDecs:    make(map[string]bool),
-		modelsCache:  make(map[string][]ModelInfo),
-		slashCache:   make(map[string][]SlashItem),
-		usageCache:   make(map[string]*SessionUsage),
+		ctx:           cctx,
+		cancel:        cancel,
+		opts:          opts,
+		clientID:      clientID,
+		backoff:       250 * time.Millisecond,
+		openGen:       1,
+		workspace:     filepath.Clean(ws),
+		agentID:       strings.TrimSpace(opts.AgentID),
+		threadID:      strings.TrimSpace(opts.ThreadID),
+		detail:        opts.Detail,
+		sidebarOpen:   opts.Detail == DetailTech,
+		width:         120,
+		height:        36,
+		streamed:      make(map[string]*strings.Builder),
+		historyUsers:  make(map[string]bool),
+		historyAsst:   make(map[string]string),
+		historyTools:  make(map[string]bool),
+		overlap:       make(map[string]int),
+		knownDecs:     make(map[string]bool),
+		modelsCache:   make(map[string][]ModelInfo),
+		slashCache:    make(map[string][]SlashItem),
+		usageCache:    make(map[string]*SessionUsage),
+		expandedSteps: make(map[string]bool),
+		stepHitRows:   make(map[int]string),
 	}
 }
 
@@ -953,6 +958,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.scrollOffset < 0 {
 				m.scrollOffset = 0
 			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && m.threadID != "" && m.detail == DetailTech && msg.X >= 0 && msg.X < m.lastMainW {
+			if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
+				m.expandedSteps[key] = !m.expandedSteps[key]
+			}
 		}
 		return m, nil
 
@@ -968,6 +977,8 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.hasOpenedThread = true
 	m.orchChainStep = 0
 	m.txCache.reset()
+	clear(m.expandedSteps)
+	clear(m.stepHitRows)
 	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false
@@ -998,6 +1009,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.historyCursor = msg.historyCursor
 	m.loadingOlder = false
 	m.planMode = strings.EqualFold(msg.mode, "plan")
+	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")
 	m.messages = msg.messages
 	m.activeTurn = msg.activeTurn
 	m.pendingTurn = false
@@ -1283,6 +1295,14 @@ func (m *Model) View() string {
 		innerTranscriptW = 12
 	}
 	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
+	clear(m.stepHitRows)
+	m.lastMainW = mainW
+	headerH := lipgloss.Height(header)
+	for visIdx, k := range m.txCache.visStepKeys {
+		if k != "" {
+			m.stepHitRows[headerH+visIdx] = k
+		}
+	}
 	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)
 	leftCol := lipgloss.JoinVertical(lipgloss.Left, header, mainPane, bottomBlock)
 
@@ -1512,9 +1532,60 @@ func (m *Model) setDetailLevel(next DetailLevel) {
 	}
 	m.detail = next
 	if next == DetailTech {
-		m.toast = "Detail mode: Tech (full tools & paths)"
+		m.toast = "Detail mode: Tech (compact steps — click or Ctrl+O to expand)"
 	} else {
-		m.toast = "Detail mode: Vibe (clean summary)"
+		m.toast = "Detail mode: Vibe (clean chat, tools hidden)"
+	}
+}
+
+func stepToggleKey(cm ChatMessage, msgIdx int) string {
+	if len(cm.Tools) > 0 && cm.Tools[0].ID != "" {
+		return cm.Tools[0].ID
+	}
+	if cm.ID != "" {
+		return cm.ID
+	}
+	return fmt.Sprintf("msg-%d", msgIdx)
+}
+
+func (m *Model) toggleLatestStepExpanded(forceExpand bool) {
+	if !forceExpand {
+		hasExpanded := false
+		for i, cm := range m.messages {
+			if len(cm.Tools) > 0 && m.expandedSteps[stepToggleKey(cm, i)] {
+				hasExpanded = true
+				break
+			}
+		}
+		if hasExpanded {
+			clear(m.expandedSteps)
+			return
+		}
+	}
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		if len(m.messages[i].Tools) > 0 {
+			m.expandedSteps[stepToggleKey(m.messages[i], i)] = true
+			return
+		}
+	}
+}
+
+func settleHistoricalRunningTools(msgs []ChatMessage, hasActiveTurn bool) {
+	lastIdx := len(msgs) - 1
+	for i := range msgs {
+		if hasActiveTurn && i == lastIdx && msgs[i].Role == "assistant" {
+			continue
+		}
+		changed := false
+		for j := range msgs[i].Tools {
+			if msgs[i].Tools[j].Status == "running" {
+				msgs[i].Tools[j].Status = "completed"
+				changed = true
+			}
+		}
+		if changed {
+			msgs[i].Rev++
+		}
 	}
 }
 
@@ -1574,34 +1645,41 @@ type toolRenderKey struct {
 }
 
 type cachedMsgRender struct {
-	role       string
-	text       string
-	rev        uint64
-	attCount   int
-	streaming  bool
-	streamLive bool
-	detail     DetailLevel
-	tools      []toolRenderKey
-	hasRunning bool
-	spinnerIdx int
-	mdText     string
-	mdLines    []string
-	lines      []string
+	role          string
+	text          string
+	rev           uint64
+	attCount      int
+	streaming     bool
+	streamLive    bool
+	detail        DetailLevel
+	stepsExpanded bool
+	hasStepHeader bool
+	tools         []toolRenderKey
+	hasRunning    bool
+	spinnerIdx    int
+	mdText        string
+	mdLines       []string
+	lines         []string
+	rendered      bool
 }
 
 type transcriptCache struct {
-	width         int
-	planMode      bool
-	entries       []cachedMsgRender
-	allLines      []string
-	renderCount   int
-	mdRenderCount int
+	width           int
+	planMode        bool
+	entries         []cachedMsgRender
+	allLines        []string
+	allLineStepKeys []string
+	visStepKeys     []string
+	renderCount     int
+	mdRenderCount   int
 }
 
 func (c *transcriptCache) reset() {
 	clear(c.entries)
 	c.entries = c.entries[:0]
 	c.allLines = c.allLines[:0]
+	c.allLineStepKeys = c.allLineStepKeys[:0]
+	c.visStepKeys = nil
 }
 
 func buildToolKeys(tools []ToolEvent) []toolRenderKey {
@@ -1626,7 +1704,7 @@ func buildToolKeys(tools []ToolEvent) []toolRenderKey {
 	return keys
 }
 
-func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, streamLive bool, spinnerIdx int) bool {
+func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, stepsExpanded, streamLive bool, spinnerIdx int) bool {
 	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming || e.streamLive != streamLive {
 		return false
 	}
@@ -1636,7 +1714,7 @@ func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, streamLive
 	if len(e.tools) != len(cm.Tools) {
 		return false
 	}
-	if len(cm.Tools) > 0 && e.detail != detail {
+	if len(cm.Tools) > 0 && (e.detail != detail || (detail == DetailTech && e.stepsExpanded != stepsExpanded)) {
 		return false
 	}
 	for i, tl := range cm.Tools {
@@ -1656,6 +1734,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		width = 12
 	}
 	if len(m.messages) == 0 && !m.isBusy() {
+		m.txCache.visStepKeys = nil
 		welcome := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Ready to collaborate") + "\n\n" +
 			lipgloss.NewStyle().Foreground(colorSubtext).Render("Type a prompt below to start this thread.\nUse Ctrl+P for commands, Shift+Tab for Plan mode, Ctrl+V to paste images.")
 		return lipgloss.Place(width, height, lipgloss.Left, lipgloss.Center, ansi.Wordwrap(welcome, width, ""))
@@ -1672,6 +1751,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	} else if planChanged {
 		c.planMode = m.planMode
 		for i := range c.entries {
+			c.entries[i].rendered = false
 			c.entries[i].lines = nil
 		}
 	}
@@ -1687,31 +1767,35 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	activeTurnOn := m.activeTurn != ""
 	for i, cm := range m.messages {
 		streamLive := cm.Streaming && activeTurnOn
-		if c.entries[i].lines != nil && c.entries[i].matches(cm, m.detail, streamLive, m.spinnerIdx) {
+		stepsExpanded := len(cm.Tools) > 0 && m.detail == DetailTech && m.expandedSteps[stepToggleKey(cm, i)]
+		if c.entries[i].rendered && c.entries[i].matches(cm, m.detail, stepsExpanded, streamLive, m.spinnerIdx) {
 			continue
 		}
 		var reuseMD []string
 		if !widthChanged && c.entries[i].mdLines != nil && c.entries[i].mdText == cm.Text {
 			reuseMD = c.entries[i].mdLines
 		}
-		lines, mdLines, mdRendered, hasRunning := renderMessageLines(cm, width, accent, m.detail, m.spinnerIdx, streamLive, reuseMD)
+		lines, mdLines, mdRendered, hasRunning, hasStepHeader := renderMessageLines(cm, width, accent, m.detail, stepsExpanded, m.spinnerIdx, streamLive, reuseMD)
 		if mdRendered {
 			c.mdRenderCount++
 		}
 		c.entries[i] = cachedMsgRender{
-			role:       cm.Role,
-			text:       cm.Text,
-			rev:        cm.Rev,
-			attCount:   len(cm.Attachments),
-			streaming:  cm.Streaming,
-			streamLive: streamLive,
-			detail:     m.detail,
-			tools:      buildToolKeys(cm.Tools),
-			hasRunning: hasRunning,
-			spinnerIdx: m.spinnerIdx,
-			mdText:     cm.Text,
-			mdLines:    mdLines,
-			lines:      lines,
+			role:          cm.Role,
+			text:          cm.Text,
+			rev:           cm.Rev,
+			attCount:      len(cm.Attachments),
+			streaming:     cm.Streaming,
+			streamLive:    streamLive,
+			detail:        m.detail,
+			stepsExpanded: stepsExpanded,
+			hasStepHeader: hasStepHeader,
+			tools:         buildToolKeys(cm.Tools),
+			hasRunning:    hasRunning,
+			spinnerIdx:    m.spinnerIdx,
+			mdText:        cm.Text,
+			mdLines:       mdLines,
+			lines:         lines,
+			rendered:      true,
 		}
 		c.renderCount++
 		dirty = true
@@ -1719,17 +1803,31 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	if dirty {
 		c.allLines = c.allLines[:0]
-		for _, entry := range c.entries {
+		c.allLineStepKeys = c.allLineStepKeys[:0]
+		for i, entry := range c.entries {
 			if len(entry.lines) == 0 {
 				continue
 			}
 			if len(c.allLines) > 0 && c.allLines[len(c.allLines)-1] != "" {
 				c.allLines = append(c.allLines, "")
+				c.allLineStepKeys = append(c.allLineStepKeys, "")
 			}
-			c.allLines = append(c.allLines, entry.lines...)
+			stepKey := ""
+			if entry.hasStepHeader && i < len(m.messages) {
+				stepKey = stepToggleKey(m.messages[i], i)
+			}
+			for lineIdx, ln := range entry.lines {
+				c.allLines = append(c.allLines, ln)
+				if lineIdx == 0 && stepKey != "" {
+					c.allLineStepKeys = append(c.allLineStepKeys, stepKey)
+				} else {
+					c.allLineStepKeys = append(c.allLineStepKeys, "")
+				}
+			}
 		}
 		if len(c.allLines) > 0 {
 			c.allLines = append(c.allLines, "")
+			c.allLineStepKeys = append(c.allLineStepKeys, "")
 		}
 	}
 
@@ -1741,6 +1839,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 
 	displayLines := c.allLines
+	displayStepKeys := c.allLineStepKeys
 	if m.loadingOlder || m.historyCursor != "" {
 		bannerText := "↑ Scroll up or /older to load earlier messages"
 		if m.loadingOlder {
@@ -1751,6 +1850,10 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		withBanner = append(withBanner, bannerRow, "")
 		withBanner = append(withBanner, displayLines...)
 		displayLines = withBanner
+		withBannerKeys := make([]string, 0, len(displayStepKeys)+2)
+		withBannerKeys = append(withBannerKeys, "", "")
+		withBannerKeys = append(withBannerKeys, displayStepKeys...)
+		displayStepKeys = withBannerKeys
 	}
 	hasStreamingAsst := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && m.messages[len(m.messages)-1].Streaming
 	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
@@ -1772,6 +1875,12 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	visible, clamped := clampLines(displayLines, m.scrollOffset, height)
 	m.scrollOffset = clamped
+	if len(displayStepKeys) < len(displayLines) {
+		paddedKeys := make([]string, len(displayLines))
+		copy(paddedKeys, displayStepKeys)
+		displayStepKeys = paddedKeys
+	}
+	c.visStepKeys, _ = clampLines(displayStepKeys, clamped, height)
 	padded := make([]string, 0, height)
 	for _, l := range visible {
 		padded = append(padded, ansi.Truncate(l, width, ""))
@@ -1845,11 +1954,12 @@ func formatVibeRailStep(tl ToolEvent) string {
 	}
 }
 
-func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, spinnerIdx int, streamLive bool, reuseMD []string) ([]string, []string, bool, bool) {
+func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, stepsExpanded bool, spinnerIdx int, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, bool) {
 	var allLines []string
 	var mdLines []string
 	mdRendered := false
 	hasRunning := false
+	hasStepHeader := false
 
 	switch cm.Role {
 	case "user":
@@ -1943,109 +2053,120 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 						}
 					}
 				} else {
-					var summary string
-					if failedCount > 0 {
-						summary = lipgloss.NewStyle().Foreground(colorRed).Render("✗") + " " +
-							lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf("%d %s · %d failed%s", len(cm.Tools), noun, failedCount, breakdownSuffix)) +
-							lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · ctrl+d expand")
-					} else {
-						summary = lipgloss.NewStyle().Foreground(colorGreen).Render("▸") + " " +
-							lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("%d %s completed%s · ctrl+d expand", len(cm.Tools), noun, breakdownSuffix))
-					}
-					allLines = append(allLines, ansi.Truncate(summary, width, "…"))
+					// Vibe hides completed tool/command summaries for clean reading.
 				}
 			} else {
+				hasStepHeader = true
 				anyRunning := false
+				failedCount := 0
 				for _, tl := range cm.Tools {
 					if tl.Status == "running" {
 						anyRunning = true
-						break
+					} else if tl.Status == "failed" {
+						failedCount++
 					}
 				}
 				if anyRunning || streamLive {
 					hasRunning = true
 					frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
+					actionHint := "click or ctrl+o expand"
+					if stepsExpanded {
+						actionHint = "click or ctrl+o collapse"
+					}
 					head := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
-						lipgloss.NewStyle().Foreground(colorSubtext).Render(fmt.Sprintf("Working · %d %s%s · ctrl+d collapse", len(cm.Tools), noun, breakdownSuffix))
+						lipgloss.NewStyle().Foreground(colorSubtext).Render(fmt.Sprintf("Working · %d %s%s · %s", len(cm.Tools), noun, breakdownSuffix, actionHint))
+					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+				} else if !stepsExpanded {
+					var head string
+					if failedCount > 0 {
+						head = lipgloss.NewStyle().Foreground(colorRed).Render("✗") + " " +
+							lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf("%d %s · %d failed%s", len(cm.Tools), noun, failedCount, breakdownSuffix)) +
+							lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · click or ctrl+o expand")
+					} else {
+						head = lipgloss.NewStyle().Foreground(colorGreen).Render("▸") + " " +
+							lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("%d %s completed%s · click or ctrl+o expand", len(cm.Tools), noun, breakdownSuffix))
+					}
 					allLines = append(allLines, ansi.Truncate(head, width, "…"))
 				} else {
-					head := lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("▾ %d %s%s · ctrl+d collapse", len(cm.Tools), noun, breakdownSuffix))
+					head := lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("▾ %d %s%s · click or ctrl+o collapse", len(cm.Tools), noun, breakdownSuffix))
 					allLines = append(allLines, ansi.Truncate(head, width, "…"))
 				}
 
-				for _, tl := range cm.Tools {
-					if tl.Kind == "thought" {
-						rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
-						var tHead string
-						if tl.Status == "running" {
-							hasRunning = true
-							frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
-							tHead = lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
-								lipgloss.NewStyle().Foreground(colorYellow).Render("Thinking…")
-						} else {
-							dur := formatToolDuration(tl.Duration)
-							if dur != "" {
-								tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought") +
-									lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · "+dur)
+				if stepsExpanded {
+					for _, tl := range cm.Tools {
+						if tl.Kind == "thought" {
+							rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
+							var tHead string
+							if tl.Status == "running" {
+								hasRunning = true
+								frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
+								tHead = lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+									lipgloss.NewStyle().Foreground(colorYellow).Render("Thinking…")
 							} else {
-								tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought")
+								dur := formatToolDuration(tl.Duration)
+								if dur != "" {
+									tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought") +
+										lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · "+dur)
+								} else {
+									tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought")
+								}
 							}
+							allLines = append(allLines, ansi.Truncate(rail+tHead, width, "…"))
+							body := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(tl.Detail, tl.Title)))
+							if body != "" {
+								bodyW := max(12, width-6)
+								wrapped := wrapLinesStrict(body, bodyW)
+								if len(wrapped) > 6 {
+									wrapped = append(wrapped[:5], ansi.Truncate(strings.Join(wrapped[5:], " "), bodyW, "…"))
+								}
+								for _, bl := range wrapped {
+									allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
+								}
+							}
+							continue
 						}
-						allLines = append(allLines, ansi.Truncate(rail+tHead, width, "…"))
-						body := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(tl.Detail, tl.Title)))
-						if body != "" {
-							bodyW := max(12, width-6)
-							wrapped := wrapLinesStrict(body, bodyW)
-							if len(wrapped) > 6 {
-								wrapped = append(wrapped[:5], ansi.Truncate(strings.Join(wrapped[5:], " "), bodyW, "…"))
-							}
-							for _, bl := range wrapped {
-								allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
-							}
-						}
-						continue
-					}
 
-					var glyph string
-					titleFg := colorSubtext
-					switch tl.Status {
-					case "running":
-						hasRunning = true
-						glyph = lipgloss.NewStyle().Foreground(accent).Render(spinnerFrames[spinnerIdx%len(spinnerFrames)])
-						titleFg = colorText
-					case "failed":
-						glyph = lipgloss.NewStyle().Foreground(colorRed).Render("✗")
-						titleFg = colorRed
-					default:
-						glyph = lipgloss.NewStyle().Foreground(colorGreen).Render("✓")
+						var glyph string
+						titleFg := colorSubtext
+						switch tl.Status {
+						case "running":
+							hasRunning = true
+							glyph = lipgloss.NewStyle().Foreground(accent).Render(spinnerFrames[spinnerIdx%len(spinnerFrames)])
+							titleFg = colorText
+						case "failed":
+							glyph = lipgloss.NewStyle().Foreground(colorRed).Render("✗")
+							titleFg = colorRed
+						default:
+							glyph = lipgloss.NewStyle().Foreground(colorGreen).Render("✓")
+						}
+						prefix := "* "
+						switch tl.Kind {
+						case "command":
+							prefix = "$ "
+						case "read":
+							prefix = "→ Read "
+						case "file":
+							prefix = "edit "
+						case "search":
+							prefix = "* "
+						}
+						exitSuffix := ""
+						if tl.ExitCode != nil && *tl.ExitCode != 0 {
+							exitSuffix = lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf(" (exit %d)", *tl.ExitCode))
+						}
+						titleMax := width - 6 - ansi.StringWidth(prefix)
+						if exitSuffix != "" {
+							titleMax -= 10
+						}
+						if titleMax < 8 {
+							titleMax = 8
+						}
+						line := "  " + glyph + " " + lipgloss.NewStyle().Foreground(titleFg).Render(prefix+ansi.Truncate(tl.Title, titleMax, "…")) + exitSuffix
+						allLines = append(allLines, ansi.Truncate(line, width, "…"))
 					}
-					prefix := "* "
-					switch tl.Kind {
-					case "command":
-						prefix = "$ "
-					case "read":
-						prefix = "→ Read "
-					case "file":
-						prefix = "edit "
-					case "search":
-						prefix = "* "
-					}
-					exitSuffix := ""
-					if tl.ExitCode != nil && *tl.ExitCode != 0 {
-						exitSuffix = lipgloss.NewStyle().Foreground(colorRed).Render(fmt.Sprintf(" (exit %d)", *tl.ExitCode))
-					}
-					titleMax := width - 6 - ansi.StringWidth(prefix)
-					if exitSuffix != "" {
-						titleMax -= 10
-					}
-					if titleMax < 8 {
-						titleMax = 8
-					}
-					line := "  " + glyph + " " + lipgloss.NewStyle().Foreground(titleFg).Render(prefix+ansi.Truncate(tl.Title, titleMax, "…")) + exitSuffix
-					allLines = append(allLines, ansi.Truncate(line, width, "…"))
 				}
 			}
-			if strings.TrimSpace(cm.Text) != "" && detail != DetailVibe {
+			if strings.TrimSpace(cm.Text) != "" && len(allLines) > 0 && stepsExpanded {
 				allLines = append(allLines, "")
 			}
 		}
@@ -2076,7 +2197,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 		}
 	}
 
-	return allLines, mdLines, mdRendered, hasRunning
+	return allLines, mdLines, mdRendered, hasRunning, hasStepHeader
 }
 
 func (m *Model) isBusy() bool {
@@ -2261,6 +2382,8 @@ func (m *Model) resetToHome() tea.Cmd {
 	clear(m.historyAsst)
 	clear(m.historyTools)
 	clear(m.knownDecs)
+	clear(m.expandedSteps)
+	clear(m.stepHitRows)
 	m.scrollOffset = 0
 	ag := m.homeLaunchAgent()
 	if ag.ID != "" {
@@ -2524,6 +2647,7 @@ func (m *Model) prependOlderMessages(older []ChatMessage) int {
 	if len(older) == 0 {
 		return 0
 	}
+	settleHistoricalRunningTools(older, false)
 	var add []ChatMessage
 	for _, cm := range older {
 		if cm.ID != "" {

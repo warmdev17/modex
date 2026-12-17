@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Target, Trash2 } from 'lucide-react';
 import { QuotaWindowBar, fmtCompactTokens } from './UsagePopover';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatEffortLabel, permissionProfileLabel } from '../lib/parsers';
 import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage } from '../lib/types';
@@ -18,6 +19,7 @@ interface SessionInspectorProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   usage: SessionUsage | null;
+  loadingUsage?: boolean;
   goal: SessionGoal | null;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -35,6 +37,7 @@ export function SessionInspector({
   permissionState,
   agents,
   usage,
+  loadingUsage = false,
   goal,
   onGoalChanged,
   onToast,
@@ -131,7 +134,20 @@ export function SessionInspector({
         )}
       </div>
 
-      {usage && (
+      {loadingUsage && !usage && activeThreadId ? (
+        <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading usage">
+          <Skeleton width="54%" height={12} />
+          {[0, 1].map((i) => (
+            <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <Skeleton width="44%" height={11} />
+                <Skeleton width="30%" height={11} />
+              </div>
+              <Skeleton width="100%" height={6} radius={99} />
+            </div>
+          ))}
+        </div>
+      ) : usage && (
         <div className="mx-card">
           <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
             {t.contextWindow} & {t.quotaUsage}

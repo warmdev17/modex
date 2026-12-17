@@ -1,6 +1,7 @@
 import { FolderPlus, Shield } from 'lucide-react';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
 import { ModexSelect } from './ModexSelect';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { PERMISSION_MODE_CHOICES } from '../lib/parsers';
 import type { AgentInfo, ProjectItem } from '../lib/types';
@@ -9,6 +10,7 @@ interface HomeLaunchViewProps {
   t: Dict;
   agents: AgentInfo[];
   projects: ProjectItem[];
+  loading?: boolean;
   homeAgent: string;
   homeWorkspace: string;
   homeProjectId: string;
@@ -25,6 +27,7 @@ export function HomeLaunchView({
   t,
   agents,
   projects,
+  loading = false,
   homeAgent,
   homeWorkspace,
   homeProjectId,
@@ -95,7 +98,22 @@ export function HomeLaunchView({
             {t.agentLabel}
           </div>
           <div className="mx-agent-grid">
-            {agents.map((ag) => {
+            {loading && agents.length === 0
+              ? [0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="mx-agent-card mx-skeleton-card"
+                    aria-busy="true"
+                    style={{ height: 58 }}
+                  >
+                    <Skeleton circle width={22} height={22} />
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <Skeleton width="62%" height={12} />
+                      <Skeleton width="44%" height={10} />
+                    </div>
+                  </div>
+                ))
+              : agents.map((ag) => {
               const selected = ag.id === homeAgent;
               return (
                 <button
@@ -138,7 +156,7 @@ export function HomeLaunchView({
                 value={homePermissionMode}
                 options={permOptions}
                 ariaLabel={t.permissionModeLabel}
-                placement="down"
+                placement="up"
                 icon={<Shield size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
                 minMenuWidth={290}
                 onChange={onSelectPermissionMode}

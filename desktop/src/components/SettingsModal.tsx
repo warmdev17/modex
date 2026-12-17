@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../lib/parsers';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
 import type { Dict, Lang } from '../i18n/strings';
@@ -280,7 +281,7 @@ export function SettingsModal({
 
   return (
     <div className="mx-modal-backdrop" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={t.settings}>
-      <div className="mx-modal-card" style={{ maxWidth: 760 }} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="mx-modal-card" style={{ maxWidth: 760, height: 'min(680px, 84vh)' }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="mx-modal-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <h3 className="mx-modal-title">{t.settings}</h3>
@@ -433,7 +434,7 @@ export function SettingsModal({
                   </button>
                 </div>
 
-                {doctor && (
+                {doctor ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
                       {doctor.os}/{doctor.arch} · CLI {doctor.modex_version}
@@ -458,6 +459,20 @@ export function SettingsModal({
                       ))}
                     </div>
                   </div>
+                ) : loadingDoctor ? (
+                  <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading host diagnostics" style={{ display: 'flex', flexDirection: 'column', gap: 9, paddingTop: 2 }}>
+                    <Skeleton width="72%" height={12} />
+                    {[88, 76, 82, 68].map((w, idx) => (
+                      <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                        <Skeleton width={`${w * 0.45}%`} height={11} />
+                        <Skeleton width={92} height={11} />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+                    Run diagnostics to inspect CLI, host, and agent readiness.
+                  </div>
                 )}
               </div>
 
@@ -481,8 +496,8 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {storage && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, fontSize: 12 }}>
+                {storage ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, fontSize: 12, minHeight: 40 }}>
                     <div>
                       <div style={{ color: 'var(--mx-subtext)' }}>Total State</div>
                       <strong className="mono tabular">{fmtBytes(storage.total_bytes)}</strong>
@@ -499,6 +514,24 @@ export function SettingsModal({
                       <div style={{ color: 'var(--mx-subtext)' }}>OpenCode</div>
                       <strong className="mono tabular">{fmtBytes(storage.opencode_bytes)}</strong>
                     </div>
+                  </div>
+                ) : loadingStorage ? (
+                  <div
+                    className="mx-skeleton-card"
+                    aria-busy="true"
+                    aria-label="Loading host storage status"
+                    style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, minHeight: 40, alignItems: 'center' }}
+                  >
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <Skeleton width={82} height={10} />
+                        <Skeleton width={56} height={14} />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--mx-subtext)', minHeight: 40, display: 'flex', alignItems: 'center' }}>
+                    Connect to host to inspect storage usage.
                   </div>
                 )}
 
@@ -540,7 +573,7 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                {updateInfo && (
+                {updateInfo ? (
                   <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                       <span>
@@ -587,6 +620,14 @@ export function SettingsModal({
                         {updateInfo.releaseUrl}
                       </a>
                     )}
+                  </div>
+                ) : checkingUpdate ? (
+                  <div className="mx-skeleton-card" aria-busy="true" aria-label="Checking host updates">
+                    <SkeletonLines widths={['78%', '52%']} height={11} gap={7} />
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+                    Check GitHub releases for host updates.
                   </div>
                 )}
 

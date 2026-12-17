@@ -25,6 +25,7 @@ import {
   classifyCommandTool,
   sanitizeSingleLine,
   sanitizeUiText,
+  settleHistoricalRunningTools,
 } from '../lib/parsers';
 import { ModexWSClient, type HubEventMsg, type HubStatusMsg } from '../lib/wsClient';
 import type {
@@ -226,7 +227,9 @@ export function useModexStore() {
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingCatalogue, setLoadingCatalogue] = useState<boolean>(true);
   const [loadingThread, setLoadingThread] = useState<boolean>(false);
+  const [loadingUsage, setLoadingUsage] = useState<boolean>(false);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string>('');
   const [turnStartedAt, setTurnStartedAt] = useState<number>(0);
@@ -305,55 +308,61 @@ export function useModexStore() {
   const refreshCatalogueAndSessions = useCallback(
     async (wsClient: ModexWSClient, archivedFlag = showArchivedRef.current, includeAgents = false) => {
       const gen = ++refreshGenRef.current;
-      let agentList = agentsRef.current;
-      if (includeAgents || agentList.length === 0) {
-        try {
-          const agRaw = await wsClient.call('agents/list', workspaceRef.current ? { workspace: workspaceRef.current } : {});
-          if (gen !== refreshGenRef.current) return;
-          agentList = parseAgentsList(agRaw);
-          setAgents(agentList);
-          setHomeAgent((cur) => {
-            if (cur && agentList.some((a) => a.id === cur && a.ready)) return cur;
-            return agentList.find((a) => a.ready)?.id ?? agentList[0]?.id ?? '';
-          });
-        } catch {
-          // Keep existing agents
-        }
-      }
-
-      const [projRes, ...threadPages] = await Promise.allSettled([
-        wsClient.call('projects/list', { limit: 100 }),
-        ...agentList
-          .filter((a) => a.ready)
-          .map((a) =>
-            wsClient
-              .call('threads/list', {
-                agent: a.id,
-                all_workspaces: true,
-                archived: archivedFlag,
-                limit: 30,
-              })
-              .then((res) => parseThreadsList(res, a.id, archivedFlag)),
-          ),
-      ]);
-      if (gen !== refreshGenRef.current) return;
-
-      if (projRes.status === 'fulfilled') {
-        setProjects(parseProjectsList(projRes.value));
-      }
-      const merged = new Map<string, SessionItem>();
-      for (const p of threadPages) {
-        if (p.status === 'fulfilled') {
-          for (const item of p.value) {
-            merged.set(item.id, item);
+      try {
+        let agentList = agentsRef.current;
+        if (includeAgents || agentList.length === 0) {
+          try {
+            const agRaw = await wsClient.call('agents/list', workspaceRef.current ? { workspace: workspaceRef.current } : {});
+            if (gen !== refreshGenRef.current) return;
+            agentList = parseAgentsList(agRaw);
+            setAgents(agentList);
+            setHomeAgent((cur) => {
+              if (cur && agentList.some((a) => a.id === cur && a.ready)) return cur;
+              return agentList.find((a) => a.ready)?.id ?? agentList[0]?.id ?? '';
+            });
+          } catch {
+            // Keep existing agents
           }
         }
+
+        const [projRes, ...threadPages] = await Promise.allSettled([
+          wsClient.call('projects/list', { limit: 100 }),
+          ...agentList
+            .filter((a) => a.ready)
+            .map((a) =>
+              wsClient
+                .call('threads/list', {
+                  agent: a.id,
+                  all_workspaces: true,
+                  archived: archivedFlag,
+                  limit: 30,
+                })
+                .then((res) => parseThreadsList(res, a.id, archivedFlag)),
+            ),
+        ]);
+        if (gen !== refreshGenRef.current) return;
+
+        if (projRes.status === 'fulfilled') {
+          setProjects(parseProjectsList(projRes.value));
+        }
+        const merged = new Map<string, SessionItem>();
+        for (const p of threadPages) {
+          if (p.status === 'fulfilled') {
+            for (const item of p.value) {
+              merged.set(item.id, item);
+            }
+          }
+        }
+        const sorted = Array.from(merged.values()).sort((a, b) => {
+          if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+          return a.id.localeCompare(b.id);
+        });
+        setSessions(sorted);
+      } finally {
+        if (gen === refreshGenRef.current) {
+          setLoadingCatalogue(false);
+        }
       }
-      const sorted = Array.from(merged.values()).sort((a, b) => {
-        if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
-        return a.id.localeCompare(b.id);
-      });
-      setSessions(sorted);
     },
     [],
   );
@@ -376,6 +385,7 @@ export function useModexStore() {
     loadingThreadRef.current = '';
     pendingInterruptRef.current = false;
     setLoadingThread(false);
+    setLoadingUsage(false);
     setActiveThreadId('');
     setMessages([]);
     setHistoryCursor(null);
@@ -410,6 +420,7 @@ export function useModexStore() {
       pendingInterruptRef.current = false;
       setTakeoverPrompt(null);
       setLoadingThread(true);
+      setLoadingUsage(true);
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
@@ -451,11 +462,11 @@ export function useModexStore() {
         const [readRes, optsRes] = await Promise.all([readP, optsP]);
         if (gen !== openGenRef.current) return;
 
-        const decoded = decodeHistoryMessages(readRes.messages);
+        const turnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id : '';
+        const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), Boolean(turnId));
         setMessages(decoded);
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
-        const turnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id : '';
         setActiveTurnId(turnId);
         setTurnStartedAt(turnId ? Date.now() : 0);
 
@@ -515,7 +526,10 @@ export function useModexStore() {
                 }));
               }
             })
-            .catch(() => undefined),
+            .catch(() => undefined)
+            .finally(() => {
+              if (gen === openGenRef.current) setLoadingUsage(false);
+            }),
           c
             .call<Record<string, unknown>>('threads/commands', { thread_id: threadId, workspace: ws })
             .then((cmds) => {
@@ -572,6 +586,7 @@ export function useModexStore() {
         if (gen !== openGenRef.current) return;
         loadingThreadRef.current = '';
         setLoadingThread(false);
+        setLoadingUsage(false);
         const errMsg = err instanceof Error ? err.message : 'Failed to open session';
         if (isTakeoverError(errMsg) && agentSupportsTakeover(agentsRef.current, agent)) {
           setTakeoverPrompt({ threadId, agent, workspace: ws, reason: errMsg });
@@ -1055,6 +1070,8 @@ export function useModexStore() {
             if (st.instance_changed && activeThreadRef.current) {
               void openThreadRef.current(activeThreadRef.current);
             }
+          } else if (Boolean(st.error) || !st.reconnecting) {
+            setLoadingCatalogue(false);
           }
         });
 
@@ -1066,6 +1083,7 @@ export function useModexStore() {
       })
       .catch((err) => {
         if (mounted) {
+          setLoadingCatalogue(false);
           setBridgeError(err instanceof Error ? err.message : 'Failed initializing Modex Desktop bridge');
         }
       });
@@ -1766,6 +1784,7 @@ export function useModexStore() {
     if (!c || !activeThreadId) return;
     const gen = openGenRef.current;
     const reqThread = activeThreadId;
+    setLoadingUsage(true);
     try {
       const st = await c.call<Record<string, unknown>>('threads/status', {
         thread_id: reqThread,
@@ -1778,6 +1797,10 @@ export function useModexStore() {
       if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
     } catch {
       // Non-fatal
+    } finally {
+      if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
+        setLoadingUsage(false);
+      }
     }
   }, [activeThreadId, activeWorkspace]);
 
@@ -1874,7 +1897,9 @@ export function useModexStore() {
     permissionState,
     slashCommands,
     messages,
+    loadingCatalogue,
     loadingThread,
+    loadingUsage,
     historyCursor,
     activeTurnId,
     turnStartedAt,
@@ -1925,7 +1950,7 @@ export function useModexStore() {
           limit: 25,
         });
         if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
-        const older = decodeHistoryMessages(res.messages);
+        const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
         if (older.length > 0) {
           setMessages((prev) => [...older, ...prev]);
         }

@@ -54,6 +54,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setDetailLevel(DetailVibe)
 		}
 		return m, nil
+	case tea.KeyCtrlO:
+		if m.threadID == "" {
+			return m, nil
+		}
+		if m.detail == DetailVibe {
+			m.setDetailLevel(DetailTech)
+			m.toggleLatestStepExpanded(true)
+		} else {
+			m.toggleLatestStepExpanded(false)
+		}
+		return m, nil
 	case tea.KeyCtrlB:
 		m.sidebarOpen = !m.sidebarOpen
 		return m, nil

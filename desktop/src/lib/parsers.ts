@@ -616,6 +616,25 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
   return out;
 }
 
+export function settleHistoricalRunningTools(msgs: ChatMessage[], hasActiveTurn: boolean): ChatMessage[] {
+  let changed = false;
+  const lastIdx = msgs.length - 1;
+  const next = msgs.map((m, idx) => {
+    if (hasActiveTurn && idx === lastIdx && m.role === 'assistant') {
+      return m;
+    }
+    if (!m.tools.some((tl) => tl.status === 'running')) {
+      return m;
+    }
+    changed = true;
+    return {
+      ...m,
+      tools: m.tools.map((tl) => (tl.status === 'running' ? { ...tl, status: 'completed' as const } : tl)),
+    };
+  });
+  return changed ? next : msgs;
+}
+
 export function extractPendingPlanFromHistory(items: unknown, threadId: string): PendingPlanItem | null {
   if (!Array.isArray(items) || !threadId) return null;
   for (let i = items.length - 1; i >= 0; i--) {

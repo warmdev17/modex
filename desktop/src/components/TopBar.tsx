@@ -27,6 +27,7 @@ interface TopBarProps {
   activeAgent: string;
   workspacePath: string;
   usage: SessionUsage | null;
+  loadingUsage?: boolean;
   onRefreshUsage: () => void;
   hubStatus: HubStatusMsg;
   onRetryHub: () => void;
@@ -49,6 +50,7 @@ export function TopBar({
   activeAgent,
   workspacePath,
   usage,
+  loadingUsage = false,
   onRefreshUsage,
   hubStatus,
   onRetryHub,
@@ -90,7 +92,7 @@ export function TopBar({
       </div>
 
       <div className="mx-topbar-right">
-        <UsagePopover t={t} usage={usage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
+        <UsagePopover t={t} usage={usage} loading={loadingUsage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
 
         <div className="mx-seg" role="group" aria-label="Transcript detail">
           <button
