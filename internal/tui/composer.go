@@ -170,6 +170,7 @@ type composerMeta struct {
 	EffortLabel   string
 	PlanMode      bool
 	Busy          bool
+	SpinnerFrame  string
 	BeamTick      int
 	RightHint     string
 	MinInputLines int
@@ -458,7 +459,11 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 	sep := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(" · ")
 	var leftParts []string
 	if agentText != "" {
-		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render("▲ "+agentText))
+		lead := "▲ "
+		if meta.Busy && strings.TrimSpace(meta.SpinnerFrame) != "" {
+			lead = strings.TrimSpace(meta.SpinnerFrame) + " "
+		}
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render(lead+agentText))
 	}
 	if modelText != "" {
 		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Render(modelText))

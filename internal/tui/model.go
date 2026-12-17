@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -135,6 +136,16 @@ type Model struct {
 	spinnerOn            bool
 	turnStartedAt        time.Time
 	toast                string
+	toastSeq             uint64
+	toastDirty           bool
+	hasToastTone         bool
+	toastToneOverride    toastTone
+	sendMsg              func(tea.Msg)
+	toastTimerMu         sync.Mutex
+	toastTimer           *time.Timer
+	toastTTL             time.Duration
+	agentsFromCache      bool
+	homeAgentAutoPicked  bool
 	noticeText           string
 	noticeIsErr          bool
 	noticeSeq            uint64
@@ -183,7 +194,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	if opts.Dialer == nil {
 		opts.Dialer = defaultDialer(clientID)
 	}
-	return &Model{
+	m := &Model{
 		ctx:           cctx,
 		cancel:        cancel,
 		opts:          opts,
@@ -212,6 +223,26 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		stepHitRows:       make(map[int]string),
 		orchExpandedSteps: make(map[string]bool),
 	}
+	if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
+		m.agents = cachedAgents
+		m.agentsFromCache = true
+		if m.threadID == "" && m.agentID == "" {
+			if cachedLastAgent != "" {
+				if ag := m.findAgent(cachedLastAgent); ag.Ready {
+					m.agentID = ag.ID
+				}
+			}
+			if m.agentID == "" {
+				if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+					m.agentID = ag.ID
+				}
+			}
+			if m.agentID != "" {
+				m.homeAgentAutoPicked = true
+			}
+		}
+	}
+	return m
 }
 
 // Run launches the full-screen Bubble Tea TUI and blocks until quit or ctx cancellation.
@@ -219,17 +250,69 @@ func Run(ctx context.Context, opts Options) error {
 	m := NewModel(ctx, opts)
 	defer m.closeHub()
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(m.ctx))
+	m.sendMsg = p.Send
 	_, err := p.Run()
 	return err
 }
 
 func (m *Model) closeHub() {
+	m.cancelToastTimer()
 	if m.hub != nil {
 		_ = m.hub.Close()
 		m.hub = nil
 	}
 	if m.cancel != nil {
 		m.cancel()
+	}
+}
+
+func (m *Model) effectiveToastTTL() time.Duration {
+	if m.toastTTL > 0 {
+		return m.toastTTL
+	}
+	return 3500 * time.Millisecond
+}
+
+func (m *Model) cancelToastTimer() {
+	m.toastTimerMu.Lock()
+	if m.toastTimer != nil {
+		m.toastTimer.Stop()
+		m.toastTimer = nil
+	}
+	m.toastTimerMu.Unlock()
+}
+
+func (m *Model) scheduleToastExpiry(seq uint64) {
+	m.cancelToastTimer()
+	send := m.sendMsg
+	if send == nil {
+		return
+	}
+	ctx := m.ctx
+	dur := m.effectiveToastTTL()
+	m.toastTimerMu.Lock()
+	m.toastTimer = time.AfterFunc(dur, func() {
+		if ctx == nil || ctx.Err() == nil {
+			send(toastExpireMsg{seq: seq})
+		}
+	})
+	m.toastTimerMu.Unlock()
+}
+
+func batchNonNil(cmds ...tea.Cmd) tea.Cmd {
+	var nonNil []tea.Cmd
+	for _, c := range cmds {
+		if c != nil {
+			nonNil = append(nonNil, c)
+		}
+	}
+	switch len(nonNil) {
+	case 0:
+		return nil
+	case 1:
+		return nonNil[0]
+	default:
+		return tea.Batch(nonNil...)
 	}
 }
 
@@ -274,7 +357,77 @@ func listenHubCmd(hc HubTransport) tea.Cmd {
 	}
 }
 
+func (m *Model) setToast(text string) {
+	m.toast = text
+	m.hasToastTone = false
+	if text != "" {
+		m.toastDirty = true
+	}
+}
+
+func (m *Model) setErrorToast(text string) {
+	m.toast = text
+	if text != "" {
+		m.toastToneOverride = toastToneError
+		m.hasToastTone = true
+		m.toastDirty = true
+	} else {
+		m.hasToastTone = false
+	}
+}
+
+func (m *Model) clearToast() {
+	m.toast = ""
+	m.toastDirty = false
+	m.hasToastTone = false
+	m.toastSeq++
+	m.cancelToastTimer()
+}
+
+func (m *Model) resetUnreadyHomeSelection() {
+	m.models = nil
+	m.modelID = ""
+	m.effort = ""
+	m.usage = nil
+	m.userSetModel = false
+	m.userSetEffort = false
+	m.userSetMode = false
+	m.mode = "default"
+	m.planMode = false
+	m.availableModes = nil
+	m.modeOptions = nil
+	m.thoughtOptions = nil
+	m.plannerOption = nil
+	m.executorOption = nil
+	m.permissionProfiles = nil
+}
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	prevToast := m.toast
+	prevNoticeSeq := m.noticeSeq
+	m.toastDirty = false
+	nextModel, cmd := m.updateInner(msg)
+	if m.toast != "" && (m.toast != prevToast || m.toastDirty) {
+		if m.toast != prevToast && !m.toastDirty {
+			m.hasToastTone = false
+		}
+		if m.noticeSeq == prevNoticeSeq && m.noticeText != "" {
+			m.noticeText = ""
+			m.noticeIsErr = false
+			m.noticeSeq++
+		}
+		m.toastSeq++
+		m.scheduleToastExpiry(m.toastSeq)
+	} else if m.toast == "" && prevToast != "" {
+		m.hasToastTone = false
+		m.toastSeq++
+		m.cancelToastTimer()
+	}
+	m.toastDirty = false
+	return nextModel, cmd
+}
+
+func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -322,6 +475,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq == m.noticeSeq {
 			m.noticeText = ""
 			m.noticeIsErr = false
+		}
+		return m, nil
+
+	case toastExpireMsg:
+		if msg.seq == m.toastSeq {
+			m.toast = ""
+			m.hasToastTone = false
 		}
 		return m, nil
 
@@ -377,12 +537,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.qIdx = 0
 			m.qInput = ""
 			m.qAnswers = nil
-			m.toast = "Reconnected to reloaded modex-host (" + m.instance + ")"
+			m.setToast("Reconnected to reloaded modex-host (" + m.instance + ")")
 		}
-		if m.threadID != "" || m.activeOrchRunID != "" || len(m.agents) == 0 || instanceChanged {
+		if m.threadID != "" || m.activeOrchRunID != "" || len(m.agents) == 0 || m.agentsFromCache || instanceChanged {
 			m.pendingBootstrapOpen = true
 		}
-		return m, tea.Batch(listenHubCmd(m.hub), m.bootstrapCmd())
+		return m, tea.Batch(listenHubCmd(m.hub), m.loadAgentsFastCmd(), m.bootstrapCmd())
 
 	case reconnectTickMsg:
 		if m.connected || m.quitting {
@@ -417,13 +577,52 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
 
+	case agentsLoadedMsg:
+		if msg.err == nil && len(msg.agents) > 0 {
+			m.agents = msg.agents
+			m.agentsFromCache = false
+			var cmds []tea.Cmd
+			if m.threadID == "" && m.activeOrchRunID == "" && m.loadingThread == "" {
+				if m.agentID == "" || !m.findAgent(m.agentID).Ready {
+					if m.agentID != "" {
+						m.resetUnreadyHomeSelection()
+						m.agentID = ""
+					}
+					if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+						m.agentID = ag.ID
+						m.homeAgentAutoPicked = m.opts.AgentID == ""
+					}
+				}
+				if ag := m.findAgent(m.agentID); ag.Ready && len(m.models) == 0 {
+					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
+						m.models = slices.Clone(cached)
+						if m.modelID == "" {
+							m.modelID = defaultModelID(m.models)
+						}
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+					} else {
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+						cmds = append(cmds, m.loadModelsCmd(ag.ID))
+					}
+				}
+			}
+			cmds = append(cmds, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+			return m, batchNonNil(cmds...)
+		}
+		return m, nil
+
 	case bootstrapDataMsg:
 		m.bootstrapLoaded = true
 		if msg.err != nil {
-			m.toast = "Host load warning: " + msg.err.Error()
+			m.setErrorToast("Host load warning: " + msg.err.Error())
 			return m, nil
 		}
 		m.agents = msg.agents
+		m.agentsFromCache = false
 		m.sessions = msg.sessions
 		if len(msg.orchRuns) > 0 || m.orchRuns == nil {
 			m.orchRuns = msg.orchRuns
@@ -454,25 +653,49 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(m.findAgent(agID), m.threadID, m.workspace, false))
 			}
 			// Bare launch stays on Modex Home Screen rather than auto-opening an old session.
+			prevAgent := m.agentID
+			prevAutoPicked := m.homeAgentAutoPicked
+			if m.homeAgentAutoPicked && m.opts.AgentID == "" && len(msg.sessions) > 0 {
+				if recentAg := m.findAgent(msg.sessions[0].Agent); recentAg.Ready && recentAg.ID != m.agentID {
+					m.agentID = recentAg.ID
+					m.resetUnreadyHomeSelection()
+				}
+			}
+			if m.agentID != "" && !m.findAgent(m.agentID).Ready {
+				m.resetUnreadyHomeSelection()
+				m.agentID = ""
+			}
 			if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+				if ag.ID != prevAgent && m.agentID != ag.ID {
+					m.resetUnreadyHomeSelection()
+				}
 				m.agentID = ag.ID
-				if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
-					m.models = slices.Clone(cached)
-					if m.modelID == "" {
-						m.modelID = defaultModelID(m.models)
-					}
-					if m.usage == nil {
-						m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
-					}
-					return m, nil
+				if prevAgent == "" {
+					m.homeAgentAutoPicked = m.opts.AgentID == ""
+				} else if !prevAutoPicked {
+					m.homeAgentAutoPicked = false
 				}
-				if m.usage == nil {
-					m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+				var modelCmd tea.Cmd
+				if len(m.models) == 0 {
+					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
+						m.models = slices.Clone(cached)
+						if m.modelID == "" {
+							m.modelID = defaultModelID(m.models)
+						}
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+					} else {
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+						modelCmd = m.loadModelsCmd(ag.ID)
+					}
 				}
-				return m, m.loadModelsCmd(ag.ID)
+				return m, batchNonNil(modelCmd, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
 			}
 		}
-		return m, nil
+		return m, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID())
 
 	case homePromptStartedMsg:
 		if msg.opened.gen != 0 && msg.opened.gen != m.openGen {
@@ -485,7 +708,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.spinnerOn = false
 			m.comp.SetText(msg.restoreText)
 			m.attachments = msg.restoreAttachments
-			m.toast = msg.opened.err.Error()
+			m.setErrorToast(msg.opened.err.Error())
 			return m, nil
 		}
 		spinCmd := m.applyOpenedThread(msg.opened)
@@ -733,7 +956,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.optionID != "mode" {
 			shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
-			m.toast = fmt.Sprintf("%s set to %s", msg.optionID, shown)
+			m.setToast(fmt.Sprintf("%s set to %s", msg.optionID, shown))
 		}
 		return m, nil
 
@@ -748,7 +971,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
 		if added == 0 && m.historyCursor == "" {
-			m.toast = "Reached start of conversation"
+			m.setToast("Reached start of conversation")
 		}
 		return m, nil
 
@@ -775,7 +998,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.permissionProfiles = slices.Clone(msg.profiles)
 		}
 		if msg.profile != "" {
-			m.toast = "Permissions: " + firstNonEmpty(permissionProfileLabel(msg.profile), msg.profile)
+			m.setToast("Permissions: " + firstNonEmpty(permissionProfileLabel(msg.profile), msg.profile))
 		}
 		return m, nil
 
@@ -852,7 +1075,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.showNotice("Active writer detected — run /takeover to claim ownership", true)
 			}
 		} else if msg.title != "" {
-			m.toast = msg.title
+			m.setToast(msg.title)
 		}
 		return m, nil
 
@@ -886,7 +1109,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice(detail, false)
 		}
 		if msg.toast != "" {
-			m.toast = msg.toast
+			m.setToast(msg.toast)
 		}
 		if msg.refreshAgents {
 			return m, tea.Batch(m.loadAccountsCmd(true), m.refreshWorktreesCmd())
@@ -938,7 +1161,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.upsertOrchRun(*msg.run)
 		}
 		if msg.toast != "" {
-			m.toast = msg.toast
+			m.setToast(msg.toast)
 		}
 		var cmds []tea.Cmd
 		if msg.openRunID != "" {
@@ -978,7 +1201,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Git stash failed: "+msg.err.Error(), true)
 		}
 		if msg.toast != "" {
-			m.toast = msg.toast
+			m.setToast(msg.toast)
 		}
 		if m.overlay == OverlayStashPicker {
 			return m, m.loadStashesCmd()
@@ -998,7 +1221,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.showNotice(msgText, false)
 		}
-		m.toast = fmt.Sprintf("Host %s is up to date (latest %s)", info.CurrentVersion, info.LatestVersion)
+		m.setToast(fmt.Sprintf("Host %s is up to date (latest %s)", info.CurrentVersion, info.LatestVersion))
 		return m, nil
 
 	case hostUpdateApplyMsg:
@@ -1014,7 +1237,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clipboardPasteMsg:
 		if msg.err != nil {
-			m.toast = msg.err.Error()
+			m.setErrorToast(msg.err.Error())
 			return m, nil
 		}
 		if len(msg.attachments) > 0 {
@@ -1025,7 +1248,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.comp.Insert(msg.text)
 			m.refreshSlashMatches()
 		} else {
-			m.toast = "Clipboard is empty"
+			m.setToast("Clipboard is empty")
 		}
 		return m, nil
 
@@ -1205,6 +1428,25 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+func (m *Model) activeFloatingToast() (string, toastTone) {
+	if m.noticeText != "" {
+		if m.noticeIsErr {
+			return m.noticeText, toastToneError
+		}
+		return m.noticeText, toastToneSuccess
+	}
+	if m.toast != "" {
+		if m.hasToastTone {
+			return m.toast, m.toastToneOverride
+		}
+		return m.toast, inferToastTone(m.toast)
+	}
+	if !m.connected && m.connErr != "" {
+		return m.connErr, toastToneWarn
+	}
+	return "", toastToneSuccess
+}
+
 func (m *Model) View() string {
 	w := m.width
 	if w < 40 {
@@ -1215,6 +1457,21 @@ func (m *Model) View() string {
 		h = 12
 	}
 	accent := activeAccent(m.planMode)
+	base := m.renderBaseView(w, h, accent)
+	if toastText, tone := m.activeFloatingToast(); toastText != "" {
+		minX := 0
+		if m.overlay == OverlayNone && m.loadingThread == "" && (m.threadID != "" || m.activeOrchRunID != "") {
+			if sideW := m.sidebarWidth(); sideW > 0 && w-sideW >= 24 {
+				minX = sideW
+			}
+		}
+		toastBox := renderFloatingToast(toastText, tone, max(16, w-minX))
+		base = overlayTopRightToast(base, toastBox, w, h, minX)
+	}
+	return base
+}
+
+func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 
 	if m.overlay != OverlayNone {
 		if m.overlay == OverlayUsage {
@@ -1326,11 +1583,8 @@ func (m *Model) View() string {
 		}
 		bottomParts = append(bottomParts, indentBlock(renderInlinePopup("Commands", opts, m.slashSel, cardW, accent)))
 	}
-	if m.noticeText != "" {
-		bottomParts = append(bottomParts, indentBlock(renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW)))
-	}
 
-	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command · Ctrl+P palette"
+	placeholder := "Ask anything · @ file · / command"
 	if m.stoppingTurn {
 		placeholder = "Stopping turn… wait a moment to send next prompt"
 	} else if m.activeTurn != "" {
@@ -1375,11 +1629,6 @@ func (m *Model) View() string {
 		availRight := footInnerW - lipgloss.Width(pulseLeft) - 2
 		if availRight >= 12 {
 			hintRight := wsFooter
-			if m.toast != "" {
-				hintRight = hubclient.SanitizeTerminalText(m.toast)
-			} else if m.connErr != "" && !m.connected {
-				hintRight = hubclient.SanitizeTerminalText(m.connErr)
-			}
 			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
 			gap := max(1, footInnerW-lipgloss.Width(pulseLeft)-lipgloss.Width(footRightSpan))
 			footerText = pulseLeft + strings.Repeat(" ", gap) + footRightSpan
@@ -1387,12 +1636,7 @@ func (m *Model) View() string {
 			footerText = ansi.Truncate(pulseLeft, footInnerW, "…")
 		}
 	} else {
-		hintRight := "ctrl+p palette · ctrl+b sidebar · ctrl+d vibe/tech · ctrl+v paste"
-		if m.toast != "" {
-			hintRight = hubclient.SanitizeTerminalText(m.toast)
-		} else if m.connErr != "" && !m.connected {
-			hintRight = hubclient.SanitizeTerminalText(m.connErr)
-		}
+		hintRight := "ctrl+p palette · ctrl+b sidebar · ctrl+d vibe/tech"
 		footLeftText := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, max(8, footInnerW/2-lipgloss.Width(modeTag)-3), "…"))
 		footLeftSpan := footLeftText
 		if modeTag != "" {
@@ -1401,7 +1645,7 @@ func (m *Model) View() string {
 		availRight := footInnerW - lipgloss.Width(footLeftSpan) - 2
 		if availRight >= 12 {
 			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
-			gap := footInnerW - lipgloss.Width(footLeftSpan) - lipgloss.Width(footRightSpan)
+			gap := footInnerW - lipgloss.Width(footLeftSpan)-lipgloss.Width(footRightSpan)
 			if gap < 1 {
 				gap = 1
 			}
@@ -1412,7 +1656,7 @@ func (m *Model) View() string {
 	}
 	footer := lipgloss.NewStyle().Width(mainW).Padding(0, 2).Render(footerText)
 
-	bottomBlock := strings.Join(append(bottomParts, footer), "\n")
+	bottomBlock := strings.Join(append(bottomParts, footer, ""), "\n")
 	bottomH := lipgloss.Height(bottomBlock)
 
 	bodyH := h - lipgloss.Height(header) - bottomH
@@ -1471,7 +1715,7 @@ func (m *Model) isHomeBootstrapping() bool {
 }
 
 func (m *Model) renderHomeAgentDock(cardW int, accent lipgloss.Color) string {
-	if m.isHomeBootstrapping() {
+	if len(m.agents) == 0 && !m.bootstrapLoaded {
 		widths := []int{10, 12, 11}
 		pills := make([]string, 0, len(widths))
 		for _, pw := range widths {
@@ -1522,7 +1766,7 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	}
 	headerLines := strings.Split(strings.Join(headerParts, "\n"), "\n")
 
-	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command"
+	placeholder := "Ask anything · @ file · / command"
 	if m.pendingTurn {
 		placeholder = "Starting session…"
 	}
@@ -1533,7 +1777,7 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 		wsShort += ":" + br
 	}
 	homeModeTag := m.renderQuietModeTag()
-	rightInfo := "ctrl+p commands · /model"
+	rightInfo := "ctrl+p commands"
 	visSessions := m.visibleSessions()
 	if len(visSessions) > 0 {
 		rightInfo = fmt.Sprintf("ctrl+p commands · /sessions (%d)", len(visSessions))
@@ -1606,7 +1850,7 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	}
 	restLines := strings.Split(strings.Join(restParts, "\n"), "\n")
 
-	bodyH := h - 1
+	bodyH := h - 2
 	if bodyH < 8 {
 		bodyH = 8
 	}
@@ -1633,20 +1877,11 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 		placeLine(topPad+i, bl)
 	}
 
-	// Inline popups (@Files, /Commands) and notices overlay the Logo/Dock right above the composer
+	// Inline popups (@Files, /Commands) overlay the Logo/Dock right above the composer
 	// so the composer and RECENT stay pinned at fixed rows without shifting the layout.
-	// Budget popup rows strictly inside compY after reserving notice lines so selected items and notices never clip.
+	// Budget popup rows strictly inside compY so selected items never clip.
 	compY := topPad + len(headerLines)
-	var noticeLines []string
-	if m.noticeText != "" {
-		if nRendered := renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW); nRendered != "" {
-			noticeLines = strings.Split(nRendered, "\n")
-			if compY > 0 && len(noticeLines) > compY {
-				noticeLines = noticeLines[len(noticeLines)-compY:]
-			}
-		}
-	}
-	availForPopup := compY - len(noticeLines)
+	availForPopup := compY
 	var popupLines []string
 	if availForPopup >= 2 {
 		withRule := availForPopup >= 3
@@ -1673,10 +1908,8 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 			}
 		}
 	}
-	ovLines := make([]string, 0, len(popupLines)+len(noticeLines))
-	ovLines = append(ovLines, popupLines...)
-	ovLines = append(ovLines, noticeLines...)
-	if len(ovLines) > 0 && compY > 0 {
+	if len(popupLines) > 0 && compY > 0 {
+		ovLines := popupLines
 		if len(ovLines) > compY {
 			ovLines = ovLines[len(ovLines)-compY:]
 		}
@@ -1691,15 +1924,9 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	if !m.connected {
 		connDot = lipgloss.NewStyle().Foreground(colorYellow).Render("◉ reconnecting")
 	} else if m.pendingTurn {
-		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-		connDot = lipgloss.NewStyle().Foreground(accent).Render(frame + " starting session…")
+		connDot = lipgloss.NewStyle().Foreground(accent).Render("● starting session…")
 	}
-	footRight := "ctrl+v paste img · shift+tab agent · ctrl+d vibe/tech · ctrl+b sidebar"
-	if m.toast != "" {
-		footRight = hubclient.SanitizeTerminalText(m.toast)
-	} else if m.connErr != "" && !m.connected {
-		footRight = hubclient.SanitizeTerminalText(m.connErr)
-	}
+	footRight := "ctrl+v paste img · ctrl+d vibe/tech · ctrl+b sidebar"
 	footInner := w - 4
 	if footInner < 12 {
 		footInner = 12
@@ -1711,7 +1938,7 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	}
 	footer := lipgloss.NewStyle().Width(w).Padding(0, 2).Render(connDot + strings.Repeat(" ", fGap) + footRightStyled)
 
-	return lipgloss.JoinVertical(lipgloss.Left, centerBody, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, centerBody, footer, "")
 }
 
 func (m *Model) overlayTitle() string {
@@ -1812,7 +2039,7 @@ func (m *Model) showNotice(text string, isErr bool) tea.Cmd {
 	m.noticeText = clean
 	m.noticeIsErr = isErr
 	m.noticeSeq++
-	m.toast = ""
+	m.clearToast()
 	seq := m.noticeSeq
 	return tea.Tick(3500*time.Millisecond, func(time.Time) tea.Msg {
 		return noticeExpireMsg{seq: seq}
@@ -1837,9 +2064,9 @@ func (m *Model) setDetailLevel(next DetailLevel) {
 	}
 	m.detail = next
 	if next == DetailTech {
-		m.toast = "Detail mode: Tech (compact steps — click or Ctrl+O to expand)"
+		m.setToast("Detail mode: Tech (compact steps — click or Ctrl+O to expand)")
 	} else {
-		m.toast = "Detail mode: Vibe (clean chat, tools hidden)"
+		m.setToast("Detail mode: Vibe (clean chat, tools hidden)")
 	}
 }
 
@@ -1927,7 +2154,6 @@ type cachedMsgRender struct {
 type transcriptCache struct {
 	width           int
 	planMode        bool
-	agentLabel      string
 	entries         []cachedMsgRender
 	allLines        []string
 	allLineStepKeys []string
@@ -2000,27 +2226,22 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 
 	c := &m.txCache
-	agentInfo := m.findAgent(m.agentID)
-	agentLabel := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(agentInfo.Label, m.agentID)))
 	widthChanged := c.width != width
 	planChanged := c.planMode != m.planMode
-	agentChanged := c.agentLabel != agentLabel
 	if widthChanged {
 		c.width = width
 		c.planMode = m.planMode
-		c.agentLabel = agentLabel
 		clear(c.entries)
 		c.entries = c.entries[:0]
-	} else if planChanged || agentChanged {
+	} else if planChanged {
 		c.planMode = m.planMode
-		c.agentLabel = agentLabel
 		for i := range c.entries {
 			c.entries[i].rendered = false
 			c.entries[i].lines = nil
 		}
 	}
 
-	dirty := widthChanged || planChanged || agentChanged || len(c.entries) != len(m.messages)
+	dirty := widthChanged || planChanged || len(c.entries) != len(m.messages)
 	if len(c.entries) < len(m.messages) {
 		c.entries = slices.Grow(c.entries, len(m.messages)-len(c.entries))[:len(m.messages)]
 	} else if len(c.entries) > len(m.messages) {
@@ -2042,7 +2263,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		if cm.Role == "assistant" && strings.TrimSpace(cm.Text) != "" {
 			reuseMD, reuseMDRendered, nextStablePrefix, nextStableLines = renderAssistantMarkdownCached(cm, &c.entries[i], widthChanged, width, accent)
 		}
-		lines, mdLines, mdRendered, hasStepHeader, stepHeaderIdx := renderMessageLines(cm, width, accent, agentLabel, m.detail, stepsExpanded, streamLive, reuseMD)
+		lines, mdLines, mdRendered, hasStepHeader, stepHeaderIdx := renderMessageLines(cm, width, accent, m.detail, stepsExpanded, streamLive, reuseMD)
 		if mdRendered || reuseMDRendered {
 			c.mdRenderCount++
 		}
@@ -2242,7 +2463,7 @@ func renderAssistantMarkdownCached(cm ChatMessage, prev *cachedMsgRender, widthC
 	return strings.Split(rendered, "\n"), true, "", nil
 }
 
-func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, agentLabel string, detail DetailLevel, stepsExpanded, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, int) {
+func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, stepsExpanded, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, int) {
 	var allLines []string
 	var mdLines []string
 	mdRendered := false
@@ -2454,15 +2675,6 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, agentL
 				lipgloss.NewStyle().Foreground(colorSubtext).Render("Thinking…"))
 		}
 
-		cleanAgent := strings.TrimSpace(hubclient.SanitizeTerminalText(agentLabel))
-		if len(bodyLines) > 0 && cleanAgent != "" {
-			sig := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲") + " " +
-				lipgloss.NewStyle().Foreground(colorSubtext).Bold(true).Render(cleanAgent)
-			allLines = append(allLines, sig)
-			if hasStepHeader {
-				stepHeaderIdx++
-			}
-		}
 		allLines = append(allLines, bodyLines...)
 
 	case "error":
@@ -2592,6 +2804,19 @@ func (m *Model) homeLaunchAgent() AgentInfo {
 	return m.pickInitialHomeAgent()
 }
 
+func (m *Model) preferredCacheAgentID() string {
+	if m.agentID != "" && m.findAgent(m.agentID).Ready {
+		return m.agentID
+	}
+	if len(m.sessions) > 0 && m.findAgent(m.sessions[0].Agent).Ready {
+		return m.sessions[0].Agent
+	}
+	if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+		return ag.ID
+	}
+	return ""
+}
+
 func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	ready := m.readyAgents()
 	if len(ready) == 0 {
@@ -2606,6 +2831,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	}
 	next := ready[nextIdx]
 	m.agentID = next.ID
+	m.homeAgentAutoPicked = false
 	m.modelID = ""
 	m.models = nil
 	m.effort = ""
@@ -2621,15 +2847,19 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	m.usageLoading = false
 	m.usageErr = ""
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[next.ID])
+	var cacheCmd tea.Cmd
+	if !m.agentsFromCache {
+		cacheCmd = saveAgentsCacheCmd(m.opts.StateDir, m.agents, next.ID)
+	}
 	if cached := m.modelsCache[next.ID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
 		m.modelID = defaultModelID(m.models)
 		if !next.HasCapability("session_options") {
 			m.syncEffortForSelectedModel()
 		}
-		return next, nil
+		return next, cacheCmd
 	}
-	return next, m.loadModelsCmd(next.ID)
+	return next, batchNonNil(m.loadModelsCmd(next.ID), cacheCmd)
 }
 
 func (m *Model) resetToHome() tea.Cmd {
@@ -2801,7 +3031,7 @@ func (m *Model) renderQuietModeTag() string {
 func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	ag := m.findAgent(m.agentID)
 	agentLabel := firstNonEmpty(ag.Label, m.agentID, "Select agent")
-	if isHome && m.isHomeBootstrapping() {
+	if isHome && len(m.agents) == 0 && !m.bootstrapLoaded {
 		agentLabel = "Loading…"
 	}
 	activeModelID := firstNonEmpty(m.modelID, defaultModelID(m.models))
@@ -2810,7 +3040,7 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	if strings.TrimSpace(m.effort) != "" && !isOrchestratorModel(activeModelID, modelLabel) {
 		effortLabel = formatEffortLabel(m.effort)
 	}
-	rightHint := "shift+tab mode · ctrl+p palette"
+	rightHint := "shift+tab mode · /model"
 	if isHome {
 		rightHint = "shift+tab agent · /model"
 	}
@@ -2822,12 +3052,17 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	if !isHome {
 		busy = m.isBusy()
 	}
+	spinnerFrame := ""
+	if busy {
+		spinnerFrame = spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+	}
 	return composerMeta{
 		AgentLabel:    agentLabel,
 		ModelLabel:    modelLabel,
 		EffortLabel:   effortLabel,
 		PlanMode:      m.planMode,
 		Busy:          busy,
+		SpinnerFrame:  spinnerFrame,
 		BeamTick:      m.beamTick,
 		RightHint:     rightHint,
 		MinInputLines: minLines,
@@ -2912,15 +3147,15 @@ func (m *Model) openPermissionsOverlay() (tea.Model, tea.Cmd) {
 
 func (m *Model) triggerLoadOlderCommand() tea.Cmd {
 	if m.threadID == "" {
-		m.toast = "Open a conversation first"
+		m.setToast("Open a conversation first")
 		return nil
 	}
 	if m.loadingOlder {
-		m.toast = "Already loading earlier messages…"
+		m.setToast("Already loading earlier messages…")
 		return nil
 	}
 	if m.historyCursor == "" {
-		m.toast = "No earlier messages remaining"
+		m.setToast("No earlier messages remaining")
 		return nil
 	}
 	m.loadingOlder = true

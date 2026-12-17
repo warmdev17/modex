@@ -196,10 +196,10 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 			switch strings.TrimSpace(p.Status) {
 			case "completed":
-				m.toast = "Account sign-in completed"
+				m.setToast("Account sign-in completed")
 				return m.loadAccountsCmd(true)
 			case "cancelled":
-				m.toast = "Account sign-in cancelled"
+				m.setToast("Account sign-in cancelled")
 			case "failed":
 				msg := firstNonEmpty(hubclient.SanitizeTerminalText(p.Error), "Account sign-in failed")
 				return m.showNotice(msg, true)
@@ -846,6 +846,24 @@ func (m *Model) bootstrapCmd() tea.Cmd {
 	}
 }
 
+func (m *Model) loadAgentsFastCmd() tea.Cmd {
+	hub := m.hub
+	ws := m.orchWorkspace()
+	ctx := m.ctx
+	if hub == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		actx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		raw, err := hub.Call(actx, "agents/list", map[string]any{"workspace": ws})
+		if err != nil {
+			return agentsLoadedMsg{err: err}
+		}
+		return agentsLoadedMsg{agents: parseAgentsList(raw)}
+	}
+}
+
 func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 	hub := m.hub
 	ws := m.workspace
@@ -1236,12 +1254,12 @@ func (m *Model) addAttachments(items []AttachmentItem) int {
 		lastIdx := len(m.attachments) - 1
 		label := attachmentDisplayLabel(m.attachments, lastIdx)
 		if truncated {
-			m.toast = fmt.Sprintf("Attached %d item(s); max %d reached", added, maxAttachments)
+			m.setToast(fmt.Sprintf("Attached %d item(s); max %d reached", added, maxAttachments))
 		} else {
-			m.toast = fmt.Sprintf("Attached %s (%d/%d queued)", label, len(m.attachments), maxAttachments)
+			m.setToast(fmt.Sprintf("Attached %s (%d/%d queued)", label, len(m.attachments), maxAttachments))
 		}
 	} else if truncated {
-		m.toast = fmt.Sprintf("Maximum %d attachments reached", maxAttachments)
+		m.setToast(fmt.Sprintf("Maximum %d attachments reached", maxAttachments))
 	}
 	return added
 }

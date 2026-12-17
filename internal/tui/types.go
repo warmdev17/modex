@@ -305,6 +305,10 @@ type noticeExpireMsg struct {
 	seq uint64
 }
 
+type toastExpireMsg struct {
+	seq uint64
+}
+
 type bootstrapDataMsg struct {
 	agents    []AgentInfo
 	sessions  []SessionItem
@@ -312,6 +316,11 @@ type bootstrapDataMsg struct {
 	workers   []worker.Record
 	worktrees []worktree.WorktreeInfo
 	err       error
+}
+
+type agentsLoadedMsg struct {
+	agents []AgentInfo
+	err    error
 }
 
 type threadOpenedMsg struct {

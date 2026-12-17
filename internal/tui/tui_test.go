@@ -1046,12 +1046,21 @@ func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
 	}
 	busyView := m.View()
 	plainBusy := ansi.Strip(busyView)
-	if !strings.Contains(plainBusy, "● Sending prompt…") || !strings.Contains(plainBusy, "esc interrupt") {
+	if !strings.Contains(plainBusy, "Sending prompt…") || !strings.Contains(plainBusy, "esc interrupt") {
 		t.Fatalf("expected calm Sending prompt… telemetry & esc interrupt while Horizon Beam animates, got:\n%s", plainBusy)
 	}
-	for _, fr := range spinnerFrames {
-		if strings.Contains(plainBusy, fr) {
-			t.Fatalf("expected zero duplicate Braille spinner %q in chat view alongside Horizon Beam", fr)
+	activeFrame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+	busyLines := strings.Split(plainBusy, "\n")
+	if !strings.Contains(plainBusy, activeFrame+" ") {
+		t.Fatalf("expected single active Braille spinner %q inside composer slab, got:\n%s", activeFrame, plainBusy)
+	}
+	for _, line := range busyLines {
+		if strings.Contains(line, "Sending prompt…") {
+			for _, fr := range spinnerFrames {
+				if strings.Contains(line, fr) {
+					t.Fatalf("expected zero Braille spinner %q in bottom footer alongside composer spinner, got row %q", fr, line)
+				}
+			}
 		}
 	}
 	if !strings.Contains(busyView, "48;2;48;50;68mCheck pasted shot") || !strings.Contains(busyView, "48;2;48;50;68mwrapping onto") || !strings.Contains(busyView, "[Image #1]") || !strings.Contains(busyView, "[File #1: main.go]") || strings.Contains(busyView, "clip-999.png") {
@@ -1606,8 +1615,8 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 	if !strings.HasPrefix(restLines[2], "  ❯  Ask anything") || !strings.HasSuffix(restLines[2], "  ") {
 		t.Fatalf("expected symmetrical 2-space horizontal inner margins on input row with ❯ lead, got %q", restLines[2])
 	}
-	if !strings.HasPrefix(restLines[4], "  ▲ Antigravity") || !strings.HasSuffix(restLines[4], "ctrl+p palette  ") {
-		t.Fatalf("expected symmetrical 2-space left/right inner margins on meta row, got %q", restLines[4])
+	if !strings.HasPrefix(restLines[4], "  ▲ Antigravity") || !strings.HasSuffix(restLines[4], "shift+tab mode · /model  ") {
+		t.Fatalf("expected symmetrical 2-space left/right inner margins on meta row without duplicate ctrl+p hint, got %q", restLines[4])
 	}
 	m.comp.SetText("long first line exceeding forty characters here\nshort")
 	multiRaw := m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))
@@ -1940,7 +1949,7 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 		first, last = -1, -1
 		metaIdx := -1
 		for i, l := range lines {
-			if strings.Contains(l, "shift+tab mode · ctrl+p palette") {
+			if strings.Contains(l, "shift+tab mode · /model") {
 				metaIdx = i
 				last = i + 1
 			}
@@ -2201,11 +2210,17 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 		ID:    "a-tools-only",
 		Role:  "assistant",
 		Tools: []ToolEvent{{ID: "t1", Kind: "command", Title: "go vet", Status: "completed"}},
-	}, 80, colorBlue, "Antigravity", DetailVibe, false, false, nil)
+	}, 80, colorBlue, DetailVibe, false, false, nil)
 	if len(orphanLines) != 0 {
 		t.Fatalf("expected 0 rendered lines for completed tool-only assistant message in Vibe mode (no orphan signature), got %q", orphanLines)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techToastPlain := ansi.Strip(m.View())
+	if !strings.Contains(techToastPlain, "● Detail mode: Tech") {
+		t.Fatalf("expected top-right floating toast after Ctrl+D, got:\n%s", techToastPlain)
+	}
+	// Dismiss top-right toast via idle Esc so transcript lines under the top rows are checked cleanly.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	techLines := strings.Split(ansi.Strip(m.View()), "\n")
 	stepIdx, proseIdx, secondIdx := -1, -1, -1
 	for i, l := range techLines {
@@ -2224,10 +2239,11 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	if secondIdx != proseIdx+2 {
 		t.Fatalf("expected collapsed single blank line between paragraphs (prose=%d second=%d), got:\n%s", proseIdx, secondIdx, strings.Join(techLines, "\n"))
 	}
-	if stepIdx < 3 || !strings.Contains(techLines[stepIdx-1], "▲ antigravity") || strings.TrimSpace(techLines[stepIdx-2]) != "" || !strings.Contains(techLines[stepIdx-3], "Previous reply") {
-		t.Fatalf("expected single blank separator before assistant signature + step block (step=%d), got:\n%s", stepIdx, strings.Join(techLines, "\n"))
+	if stepIdx < 2 || strings.Contains(techLines[stepIdx-1], "▲ antigravity") || strings.TrimSpace(techLines[stepIdx-1]) != "" || !strings.Contains(techLines[stepIdx-2], "Previous reply") {
+		t.Fatalf("expected single blank separator directly before step block without duplicate assistant speaker header (step=%d), got:\n%s", stepIdx, strings.Join(techLines, "\n"))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 
 	// 2. Live agentActivity start->complete ID normalization & live status:"failed" with exitCode:null.
 	m.messages = nil
@@ -2310,9 +2326,17 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 		t.Fatalf("expected calm '● Thinking…' and beamTick advance (%d -> %d), got:\n%s\n---\n%s",
 			beamBefore, m.beamTick, ws0, ws1)
 	}
-	for _, fr := range spinnerFrames {
-		if strings.Contains(ws1, fr) {
-			t.Fatalf("expected zero duplicate Braille spinner %q alongside Horizon Beam", fr)
+	wantSpin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+	if !strings.Contains(ws1, wantSpin+" ") {
+		t.Fatalf("expected single active Braille spinner %q inside composer meta row, got:\n%s", wantSpin, ws1)
+	}
+	for _, line := range strings.Split(ws1, "\n") {
+		if strings.Contains(line, "Thinking…") || (strings.Contains(line, "Working") && strings.Contains(line, "esc interrupt")) {
+			for _, fr := range spinnerFrames {
+				if strings.Contains(line, fr) {
+					t.Fatalf("expected zero Braille spinner %q outside composer slab, got line %q", fr, line)
+				}
+			}
 		}
 	}
 	m.Update(rpcNoticeMsg{clearActiveTurn: true})
@@ -2363,10 +2387,12 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	prevProfile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	defer lipgloss.SetColorProfile(prevProfile)
-	wantPrefix := lipgloss.NewStyle().Foreground(colorYellow).Background(colorSurface0).Bold(true).Render("⚠ ")
+	wantPrefix := lipgloss.NewStyle().Foreground(colorRed).Render("● ")
 	noticeOut := renderFloatingNotice("bad\tmode\nhere", true, 60)
-	if strings.Contains(noticeOut, "\t") || !strings.Contains(noticeOut, wantPrefix) {
-		t.Fatalf("expected sanitized notice with solid Surface0 background on icon+space, got %q", noticeOut)
+	if strings.Contains(noticeOut, "\t") || !strings.Contains(noticeOut, wantPrefix) ||
+		!strings.Contains(noticeOut, "┌") || !strings.Contains(noticeOut, "┘") ||
+		strings.Contains(noticeOut, "48;") {
+		t.Fatalf("expected transparent thin-bordered notice without background codes or tabs, got %q", noticeOut)
 	}
 
 	m.resetToHome()
@@ -3646,4 +3672,491 @@ func TestTUIHorizonSurfaceHardeningConfigAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected exact width under ASCII fallback & extreme beamTick")
 	}
 	_ = io.Discard
+}
+
+func TestTUITopRightTransparentToastOverlayAndAutoExpiry(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+
+	// 1. Tone mapping, shrink-to-fit, 2-line cap, and strict zero-background transparency.
+	for _, tc := range []struct {
+		name string
+		tone toastTone
+		text string
+		fg   lipgloss.Color
+	}{
+		{"success", toastToneSuccess, "copied to clipboard", colorGreen},
+		{"warn", toastToneWarn, "Clipboard is empty", colorYellow},
+		{"error", toastToneError, "Request failed: boom", colorRed},
+	} {
+		rendered := renderFloatingToast(tc.text, tc.tone, 80)
+		if strings.Contains(rendered, "48;") {
+			t.Fatalf("%s toast leaked ANSI background code into transparent glass: %q", tc.name, rendered)
+		}
+		wantDot := lipgloss.NewStyle().Foreground(tc.fg).Render("● ")
+		if !strings.Contains(rendered, wantDot) || !strings.Contains(rendered, "┌") || !strings.Contains(rendered, "┘") {
+			t.Fatalf("%s toast missing thin border or %v dot: %q", tc.name, tc.fg, rendered)
+		}
+		lines := strings.Split(ansi.Strip(rendered), "\n")
+		if len(lines) != 3 || ansi.StringWidth(lines[0]) > 35 {
+			t.Fatalf("%s toast did not shrink-to-fit compactly, got width=%d lines=%v", tc.name, ansi.StringWidth(lines[0]), lines)
+		}
+	}
+	longToast := renderFloatingToast(strings.Repeat("word ", 40), toastToneSuccess, 80)
+	if rows := strings.Split(ansi.Strip(longToast), "\n"); len(rows) > 4 || !strings.Contains(longToast, "…") {
+		t.Fatalf("expected long toast capped at 2 content lines (4 box rows) with ellipsis, got %d rows:\n%s", len(rows), ansi.Strip(longToast))
+	}
+
+	// 2. Top-right placement across Home, Chat, Chat+Sidebar (respects sideW boundary), and Modal Overlay.
+	msgCh := make(chan tea.Msg, 8)
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m.sendMsg = func(msg tea.Msg) { msgCh <- msg }
+	m.toastTTL = 15 * time.Millisecond
+	defer m.closeHub()
+	m.connected = true
+	m.bootstrapLoaded = true
+	m.agents = []AgentInfo{{ID: "antigravity", Label: "Antigravity", Ready: true}}
+	m.agentID = "antigravity"
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 26})
+
+	// Keypresses must NOT clear an active toast; idle Esc dismisses it immediately.
+	m.Update(clipboardPasteMsg{})
+	if m.toast != "Clipboard is empty" {
+		t.Fatalf("expected empty clipboard toast, got %q", m.toast)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if m.toast != "Clipboard is empty" {
+		t.Fatalf("expected keypress not to clear active toast, got %q", m.toast)
+	}
+	homePlain := ansi.Strip(m.View())
+	homeLines := strings.Split(homePlain, "\n")
+	if len(homeLines) < 5 || !strings.Contains(strings.Join(homeLines[1:4], "\n"), "● Clipboard is empty") {
+		t.Fatalf("expected toast in top-right rows 1..3 on Home, got:\n%s", homePlain)
+	}
+	if strings.Contains(homeLines[len(homeLines)-2], "Clipboard is empty") {
+		t.Fatalf("expected bottom footer free of toast text on Home, got footer %q", homeLines[len(homeLines)-2])
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.toast != "" {
+		t.Fatalf("expected idle Esc to clear toast, got %q", m.toast)
+	}
+
+	// Chat + Sidebar preserves border column sideW-1 and overlays cleanly right of sidebar.
+	m.threadID = "agy:toast"
+	m.sidebarOpen = true
+	m.Update(clipboardPasteMsg{})
+	chatSidePlain := ansi.Strip(m.View())
+	sideRows := strings.Split(chatSidePlain, "\n")
+	sideW := m.sidebarWidth()
+	if len(sideRows) != 26 || sideW <= 0 {
+		t.Fatalf("expected 26 rows with sidebar active, got %d (sideW=%d)", len(sideRows), sideW)
+	}
+	for i, r := range sideRows {
+		runes := []rune(r)
+		if len(runes) <= sideW || runes[sideW-1] != '│' {
+			t.Fatalf("row %d lost sidebar separator col %d under top-right toast: %q", i, sideW-1, r)
+		}
+		if i >= 1 && i <= 3 {
+			rightSlice := string(runes[sideW:])
+			if !strings.Contains(rightSlice, "│") && !strings.Contains(rightSlice, "┌") && !strings.Contains(rightSlice, "└") {
+				t.Fatalf("expected toast box inside main pane on row %d, got rightSlice=%q", i, rightSlice)
+			}
+		}
+	}
+
+	// Modal Overlay still surfaces top-right toast.
+	m.overlay = OverlaySettings
+	ovPlain := ansi.Strip(m.View())
+	if !strings.Contains(strings.Join(strings.Split(ovPlain, "\n")[1:4], "\n"), "● Clipboard is empty") {
+		t.Fatalf("expected top-right toast preserved over modal overlay, got:\n%s", ovPlain)
+	}
+	m.overlay = OverlayNone
+	m.sidebarOpen = false
+
+	// 3. Stale sequence guard & non-blocking AfterFunc auto-expiry under -race.
+	staleSeq := m.toastSeq - 1
+	m.Update(toastExpireMsg{seq: staleSeq})
+	if m.toast == "" {
+		t.Fatal("stale toastExpireMsg sequence must not clear active toast")
+	}
+	deadline := time.After(2 * time.Second)
+	for m.toast != "" {
+		select {
+		case exp := <-msgCh:
+			m.Update(exp)
+		case <-deadline:
+			t.Fatalf("timed out waiting for non-blocking toastExpireMsg, toast=%q seq=%d", m.toast, m.toastSeq)
+		}
+	}
+
+	// New notice cancels/clears prior toast cleanly.
+	m.Update(clipboardPasteMsg{})
+	if noticeCmd := m.showNotice("Superseding notice", true); noticeCmd == nil || m.toast != "" || m.noticeText != "Superseding notice" {
+		t.Fatalf("expected showNotice to clear prior toast and activate notice, toast=%q notice=%q cmd=%v", m.toast, m.noticeText, noticeCmd)
+	}
+	m.clearNotice()
+
+	// 4. Single Braille spinner lives ONLY inside composer meta row in both Chat and Orchestrator views.
+	m.activeTurn = "turn-spin"
+	m.spinnerIdx = 2
+	spinChar := spinnerFrames[2]
+	chatBusyLines := strings.Split(ansi.Strip(m.View()), "\n")
+	if !strings.Contains(ansi.Strip(m.View()), spinChar+" Antigravity") {
+		t.Fatalf("expected single spinner next to Antigravity in composer slab, got:\n%s", strings.Join(chatBusyLines, "\n"))
+	}
+	for _, l := range chatBusyLines {
+		if strings.Contains(l, "Working") && strings.Contains(l, "esc interrupt") && strings.Contains(l, spinChar) {
+			t.Fatalf("expected zero spinner in Chat bottom Working footer row, got %q", l)
+		}
+	}
+
+	m.activeOrchRunID = "orch_spin_only"
+	m.orchRuns = []OrchRunSummary{{
+		ID: "orch_spin_only", Title: "Spin check", Goal: "Verify single spinner", Status: "running",
+		Steps: []OrchRunStep{{Role: "implementer", Status: "running"}},
+	}}
+	orchLines := strings.Split(ansi.Strip(m.View()), "\n")
+	if !strings.Contains(strings.Join(orchLines, "\n"), spinChar+" Orchestrator") {
+		t.Fatalf("expected single spinner next to Orchestrator in composer slab, got:\n%s", strings.Join(orchLines, "\n"))
+	}
+	for _, l := range orchLines {
+		if strings.Contains(l, "Working") && strings.Contains(l, "esc stop") && strings.Contains(l, spinChar) {
+			t.Fatalf("expected zero spinner in Orchestrator bottom Working footer row, got %q", l)
+		}
+	}
+}
+
+func TestTUIAgentsLocalCacheStaleWhileRevalidateAndFastHydration(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+
+	stateDir := t.TempDir()
+	fake := newFakeHubTransport("inst-agent-cache")
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "agents/list":
+			return json.RawMessage(`{"data":[
+				{"id":"codex","label":"Codex","ready":true,"auth_summary":"secret@example.com","capabilities":["session_lifecycle","session_options"]},
+				{"id":"antigravity","label":"Antigravity","ready":true,"capabilities":["session_lifecycle","session_options"]}
+			]}`), nil
+		case "models/list":
+			return json.RawMessage(`{"data":[{"id":"claude-sonnet-4","display_name":"Claude Sonnet 4","default":true}]}`), nil
+		case "threads/list":
+			return json.RawMessage(`{"data":[{"id":"agy:recent","agent":"antigravity","title":"Recent AGY","workspace":"/repo/modex","updated_at":1775000000}]}`), nil
+		case "orchestrator/run/list", "workers/list", "worktrees/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}
+
+	// 1. Cold start: skeleton shown before hub connect; agentsLoadedMsg hydrates BEFORE bootstrapDataMsg and writes 0600 cache.
+	m1 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer m1.closeHub()
+	m1.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	bonePill := renderBoneBar(10, colorSurface0)
+	coldRaw := m1.View()
+	coldPlain := ansi.Strip(coldRaw)
+	if !strings.Contains(coldPlain, "Loading…") || !strings.Contains(coldRaw, bonePill) {
+		t.Fatalf("expected cold start Home to show agent bone skeletons before cache exists, got:\n%s", coldPlain)
+	}
+	m1.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-agent-cache"}})
+	_, agCmd := m1.Update(m1.loadAgentsFastCmd()())
+	if m1.agentID != "codex" {
+		t.Fatalf("expected initial ready agent codex selected from fast agents/list, got %q", m1.agentID)
+	}
+	fastPlain := ansi.Strip(m1.View())
+	if strings.Contains(fastPlain, "Loading…") || !strings.Contains(fastPlain, "Codex") || !strings.Contains(fastPlain, "Antigravity") {
+		t.Fatalf("expected agentsLoadedMsg to render real agent pills before bootstrapDataMsg, got:\n%s", fastPlain)
+	}
+	for _, msg := range runTeaBatchAndCollect(agCmd) {
+		m1.Update(msg)
+	}
+	if m1.modelID != "claude-sonnet-4" {
+		t.Fatalf("expected loadModelsCmd after fast agents load to populate model, got %q", m1.modelID)
+	}
+	cachePath := agentsCachePath(stateDir)
+	info, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("expected cache file written at %s: %v", cachePath, err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected 0600 cache permissions, got %o", perm)
+		}
+	}
+	rawCache, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache file: %v", err)
+	}
+	if strings.Contains(string(rawCache), "secret@example.com") || strings.Contains(string(rawCache), "auth_summary") {
+		t.Fatalf("expected cache file to omit auth_summary secrets, got:\n%s", rawCache)
+	}
+
+	// 2. Warm start #2 reads cached agents at T=0ms without skeletons; manual Shift+Tab is preserved on bootstrapDataMsg.
+	m2 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer m2.closeHub()
+	m2.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
+	if !m2.agentsFromCache || len(m2.agents) != 2 || m2.agentID != "codex" {
+		t.Fatalf("expected warm T=0ms cache hydration, agentsFromCache=%v agentID=%q agents=%+v", m2.agentsFromCache, m2.agentID, m2.agents)
+	}
+	warmRaw := m2.View()
+	warmPlain := ansi.Strip(warmRaw)
+	if strings.Contains(warmPlain, "Loading…") || strings.Contains(warmRaw, bonePill) || !strings.Contains(warmPlain, "Codex") {
+		t.Fatalf("expected zero skeleton bars on warm cached Home launch, got:\n%s", warmPlain)
+	}
+	_, cycCmd := m2.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	for _, msg := range runTeaBatchAndCollect(cycCmd) {
+		m2.Update(msg)
+	}
+	if m2.agentID != "antigravity" || m2.homeAgentAutoPicked {
+		t.Fatalf("expected manual Shift+Tab to clear homeAgentAutoPicked and select antigravity, got agent=%q auto=%v", m2.agentID, m2.homeAgentAutoPicked)
+	}
+	m2.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-agent-cache"}})
+	if !m2.pendingBootstrapOpen {
+		t.Fatal("expected pendingBootstrapOpen true on warm cache connect so bootstrap refreshes recency")
+	}
+	// Late bootstrap with recent session on codex must NOT override manual Shift+Tab selection.
+	_, bsCmd := m2.Update(bootstrapDataMsg{
+		agents:   m2.agents,
+		sessions: []SessionItem{{ID: "cx:recent", Agent: "codex", Title: "Recent CX"}},
+	})
+	for _, msg := range runTeaBatchAndCollect(bsCmd) {
+		m2.Update(msg)
+	}
+	if m2.agentID != "antigravity" {
+		t.Fatalf("expected manual Shift+Tab choice preserved after bootstrapDataMsg, got %q", m2.agentID)
+	}
+
+	// 3. Auto-picked launch #3 updates to most recent session agent when bootstrapDataMsg arrives, and refreshes models on agentsLoadedMsg.
+	m3 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer m3.closeHub()
+	m3.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-agent-cache"}})
+	_, revalCmd := m3.Update(agentsLoadedMsg{agents: m1.agents})
+	for _, msg := range runTeaBatchAndCollect(revalCmd) {
+		m3.Update(msg)
+	}
+	if m3.modelID != "claude-sonnet-4" {
+		t.Fatalf("expected revalidation agentsLoadedMsg to populate model for cached agent, got %q", m3.modelID)
+	}
+	_, bsAutoCmd := m3.Update(bootstrapDataMsg{
+		agents:   m1.agents,
+		sessions: []SessionItem{{ID: "agy:recent", Agent: "antigravity", Title: "Recent AGY"}},
+	})
+	for _, msg := range runTeaBatchAndCollect(bsAutoCmd) {
+		m3.Update(msg)
+	}
+	if m3.agentID != "antigravity" {
+		t.Fatalf("expected auto-picked cached launch to refine to most recent session agent antigravity, got %q", m3.agentID)
+	}
+
+	// 4. Corrupt and expired cache files fall back safely to empty/skeleton.
+	if err := os.WriteFile(cachePath, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mCorrupt := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer mCorrupt.closeHub()
+	if len(mCorrupt.agents) != 0 || mCorrupt.agentsFromCache {
+		t.Fatalf("expected corrupt cache ignored cleanly, got agents=%+v fromCache=%v", mCorrupt.agents, mCorrupt.agentsFromCache)
+	}
+
+	expiredPayload, _ := json.Marshal(tuiAgentsCache{
+		Version:     tuiAgentsCacheVersion,
+		UpdatedAt:   time.Now().Add(-8 * 24 * time.Hour),
+		LastAgentID: "codex",
+		Agents:      []cachedAgentEntry{{ID: "codex", Label: "Codex", Ready: true}},
+	})
+	if err := os.WriteFile(cachePath, expiredPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mExpired := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer mExpired.closeHub()
+	if len(mExpired.agents) != 0 || mExpired.agentsFromCache {
+		t.Fatalf("expected expired cache (>7d) ignored cleanly, got agents=%+v fromCache=%v", mExpired.agents, mExpired.agentsFromCache)
+	}
+}
+
+func TestTUIReviewRegressionsWideRuneToastRepeatTTLUnreadyFallbackAndSpinners(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+
+	// 1. Wide CJK/emoji straddling startX and endX in overlayTopRightToast must keep exact cell width == w (zero +1 overflow).
+	const termW, termH = 81, 14
+	toastBox := renderFloatingToast("ok", toastToneSuccess, termW)
+	wideRow := strings.Repeat("語", 40) + "a" // 81 display cells: 40 double-width runes + 1 ASCII col
+	baseLines := make([]string, termH)
+	for i := range baseLines {
+		if i == 1 || i == 2 || i == 3 {
+			baseLines[i] = wideRow
+		} else {
+			baseLines[i] = strings.Repeat("x", termW)
+		}
+	}
+	composited := overlayTopRightToast(strings.Join(baseLines, "\n"), toastBox, termW, termH, 0)
+	for i, row := range strings.Split(composited, "\n") {
+		if rw := ansi.StringWidth(row); rw != termW {
+			t.Fatalf("row %d overflowed width under wide CJK toast cut: got %d want %d (%q)", i, rw, termW, ansi.Strip(row))
+		}
+	}
+
+	// 2. Repeated identical toast messages MUST advance toastSeq and reset TTL timer; raw non-keyword errors stay red Error tone.
+	msgCh := make(chan tea.Msg, 8)
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m.sendMsg = func(msg tea.Msg) { msgCh <- msg }
+	m.toastTTL = 25 * time.Millisecond
+	defer m.closeHub()
+	m.connected = true
+	m.bootstrapLoaded = true
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 26})
+
+	m.Update(clipboardPasteMsg{})
+	seq1 := m.toastSeq
+	m.Update(clipboardPasteMsg{})
+	seq2 := m.toastSeq
+	if m.toast != "Clipboard is empty" || seq2 <= seq1 {
+		t.Fatalf("expected second identical clipboardPasteMsg toast to increment toastSeq (%d -> %d)", seq1, seq2)
+	}
+	m.Update(toastExpireMsg{seq: seq1})
+	if m.toast == "" {
+		t.Fatal("stale seq1 from first identical toast must not expire refreshed toast")
+	}
+	m.Update(toastExpireMsg{seq: seq2})
+	if m.toast != "" {
+		t.Fatalf("expected matching seq2 to expire repeated toast, got %q", m.toast)
+	}
+
+	// Raw error without "error"/"failed" keywords from homePromptStartedMsg / clipboardPasteMsg renders red toastToneError.
+	m.Update(clipboardPasteMsg{err: errors.New("context deadline exceeded")})
+	errToastRaw := m.View()
+	wantRedDot := lipgloss.NewStyle().Foreground(colorRed).Render("● ")
+	if !strings.Contains(errToastRaw, wantRedDot) || !strings.Contains(ansi.Strip(errToastRaw), "context deadline exceeded") {
+		t.Fatalf("expected explicit toastToneError red dot on non-keyword error string, got:\n%s", errToastRaw)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 3. Single spinner exclusively inside composer slab across Home pendingTurn, Orch skeleton, and Orch step-0, plus 1-row bottom breathing & Orch+sidebar toast.
+	m.agents = []AgentInfo{{ID: "antigravity", Label: "Antigravity", Ready: true}}
+	m.agentID = "antigravity"
+	m.pendingTurn = true
+	m.spinnerIdx = 3
+	spinChar := spinnerFrames[3]
+	homeBusyLines := strings.Split(ansi.Strip(m.View()), "\n")
+	if strings.TrimSpace(homeBusyLines[len(homeBusyLines)-1]) != "" {
+		t.Fatalf("expected 1 trailing breathing row on Home bottom, got last row %q", homeBusyLines[len(homeBusyLines)-1])
+	}
+	for _, l := range homeBusyLines {
+		if strings.Contains(l, "starting session") && strings.Contains(l, spinChar) {
+			t.Fatalf("expected zero secondary Braille spinner in Home footer, got %q", l)
+		}
+	}
+	m.pendingTurn = false
+
+	m.activeOrchRunID = "orch_loading_spin"
+	m.orchLoadingRunID = "orch_loading_spin"
+	m.sidebarOpen = true
+	m.Update(clipboardPasteMsg{})
+	orchSkelPlain := ansi.Strip(m.View())
+	orchSkelLines := strings.Split(orchSkelPlain, "\n")
+	sideW := m.sidebarWidth()
+	if runesLast := []rune(orchSkelLines[len(orchSkelLines)-1]); len(runesLast) <= sideW || strings.TrimSpace(string(runesLast[sideW:])) != "" {
+		t.Fatalf("expected 1 trailing breathing row on Orch main-pane bottom, got %q", orchSkelLines[len(orchSkelLines)-1])
+	}
+	for i, r := range orchSkelLines {
+		runes := []rune(r)
+		if len(runes) <= sideW || runes[sideW-1] != '│' {
+			t.Fatalf("Orch+sidebar row %d broke sidebar boundary %d under top-right toast: %q", i, sideW-1, r)
+		}
+	}
+	for _, l := range orchSkelLines {
+		if strings.Contains(l, "Loading Orchestrator run") && strings.Contains(l, spinChar) {
+			t.Fatalf("expected zero secondary spinner in Orch loading skeleton, got %q", l)
+		}
+	}
+	m.orchLoadingRunID = ""
+	m.orchRuns = []OrchRunSummary{{ID: "orch_loading_spin", Title: "Step0", Goal: "Start", Status: "running"}}
+	for _, l := range strings.Split(ansi.Strip(m.View()), "\n") {
+		if strings.Contains(l, "Starting multi-agent pipeline") && strings.Contains(l, spinChar) {
+			t.Fatalf("expected zero secondary spinner in Orch step-0 pipeline notice, got %q", l)
+		}
+	}
+	m.activeOrchRunID = ""
+	m.sidebarOpen = false
+
+	// 4. agentsLoadedMsg respects m.loadingThread != "" guard AND clears stale models/effort/usage/flags on unready switch.
+	fake := newFakeHubTransport("inst-unready-guard")
+	fake.handler = func(method string, _ map[string]any) (json.RawMessage, error) {
+		if method == "models/list" {
+			return json.RawMessage(`{"data":[{"id":"gemini-4","display_name":"Gemini 4","default":true}]}`), nil
+		}
+		return json.RawMessage(`{"data":[]}`), nil
+	}
+	mGuard := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer mGuard.closeHub()
+	mGuard.connected = true
+	mGuard.hub = fake
+	mGuard.agents = []AgentInfo{{ID: "codex", Ready: true}, {ID: "antigravity", Ready: true}}
+	mGuard.agentID = "codex"
+	mGuard.models = []ModelInfo{{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex"}}
+	mGuard.modelID = "gpt-5-codex"
+	mGuard.effort = "high"
+	mGuard.usage = &SessionUsage{PlanType: "Plus"}
+	mGuard.userSetModel = true
+	mGuard.userSetEffort = true
+	mGuard.mode = "plan"
+	mGuard.planMode = true
+
+	// Mid-open loadingThread != "" must ignore agentsLoadedMsg Home mutation.
+	mGuard.loadingThread = "cx:opening"
+	mGuard.Update(agentsLoadedMsg{agents: []AgentInfo{{ID: "codex", Ready: false}, {ID: "antigravity", Ready: true}}})
+	if mGuard.agentID != "codex" || mGuard.modelID != "gpt-5-codex" || mGuard.usage == nil {
+		t.Fatalf("expected loadingThread guard to prevent Home state reset while opening session, got agent=%q model=%q usage=%+v", mGuard.agentID, mGuard.modelID, mGuard.usage)
+	}
+
+	// Clearing loadingThread and re-receiving agentsLoadedMsg switches cleanly and clears codex's stale state.
+	mGuard.loadingThread = ""
+	mGuard.Update(agentsLoadedMsg{agents: []AgentInfo{{ID: "codex", Ready: false}, {ID: "antigravity", Ready: true}}})
+	if mGuard.agentID != "antigravity" || mGuard.modelID != "" || mGuard.effort != "" || mGuard.usage != nil || mGuard.userSetModel || mGuard.userSetEffort || mGuard.planMode {
+		t.Fatalf("expected unready fallback in agentsLoadedMsg to clear stale codex state, got agent=%q model=%q effort=%q usage=%+v userModel=%v plan=%v",
+			mGuard.agentID, mGuard.modelID, mGuard.effort, mGuard.usage, mGuard.userSetModel, mGuard.planMode)
+	}
+
+	// 5. bootstrapDataMsg unready fallback clears stale selection state AND preserves manual Shift+Tab choice across instanceChanged reload.
+	mBoot := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer mBoot.closeHub()
+	mBoot.agents = []AgentInfo{{ID: "codex", Ready: true}, {ID: "antigravity", Ready: true}}
+	mBoot.agentID = "codex"
+	mBoot.models = []ModelInfo{{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex"}}
+	mBoot.modelID = "gpt-5-codex"
+	mBoot.effort = "high"
+	mBoot.usage = &SessionUsage{PlanType: "Pro"}
+	mBoot.pendingBootstrapOpen = true
+	mBoot.Update(bootstrapDataMsg{
+		agents: []AgentInfo{{ID: "codex", Ready: false}, {ID: "antigravity", Ready: true}},
+	})
+	if mBoot.agentID != "antigravity" || mBoot.modelID != "" || mBoot.effort != "" || mBoot.usage != nil {
+		t.Fatalf("expected bootstrapDataMsg unready fallback to clear stale codex state, got agent=%q model=%q effort=%q usage=%+v",
+			mBoot.agentID, mBoot.modelID, mBoot.effort, mBoot.usage)
+	}
+
+	// User manually picks codex via Shift+Tab -> hub reconnects with instanceChanged -> second bootstrapDataMsg must keep codex!
+	mBoot.agents = []AgentInfo{{ID: "codex", Ready: true}, {ID: "antigravity", Ready: true}}
+	mBoot.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if mBoot.agentID != "codex" || mBoot.homeAgentAutoPicked {
+		t.Fatalf("expected manual Shift+Tab to codex with homeAgentAutoPicked=false, got agent=%q auto=%v", mBoot.agentID, mBoot.homeAgentAutoPicked)
+	}
+	mBoot.instance = "inst-old"
+	readyFake := newFakeHubTransport("inst-new")
+	mBoot.Update(hubConnectedMsg{client: readyFake, ep: supervisor.Endpoint{Instance: "inst-new"}})
+	mBoot.Update(bootstrapDataMsg{
+		agents:   []AgentInfo{{ID: "codex", Ready: true}, {ID: "antigravity", Ready: true}},
+		sessions: []SessionItem{{ID: "agy:top", Agent: "antigravity", Title: "Top AGY"}},
+	})
+	if mBoot.agentID != "codex" || mBoot.homeAgentAutoPicked {
+		t.Fatalf("expected manual Shift+Tab choice preserved across instanceChanged reconnect & bootstrapDataMsg, got agent=%q auto=%v",
+			mBoot.agentID, mBoot.homeAgentAutoPicked)
+	}
 }
