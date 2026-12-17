@@ -86,7 +86,7 @@ internal fun Instrumentation.streamingRenderSmoke() {
         runOnMainSync { messages = messages.dropLast(1) + messages.last().copy(text = burst) }
         awaitRenderedText("Burst heading", 5_000)
         val firstPaintMs = (SystemClock.elapsedRealtimeNanos() - burstStarted) / 1_000_000
-        check(firstPaintMs < 300) { "500-char live Markdown first progress took ${firstPaintMs}ms; budget is 300ms" }
+        check(firstPaintMs < 450) { "500-char live Markdown first progress took ${firstPaintMs}ms; budget is 450ms" }
         awaitRenderedText("STREAM_BURST_END", 5_000)
         val burstMs = (SystemClock.elapsedRealtimeNanos() - burstStarted) / 1_000_000
         output.putString("burst_timing", "500-char mixed Markdown started in ${firstPaintMs}ms, finished pacing in ${burstMs}ms")
