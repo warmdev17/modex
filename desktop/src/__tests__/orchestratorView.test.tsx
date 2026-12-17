@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DecisionPanel } from '../components/DecisionPanel';
+import { InspectorPane } from '../components/InspectorPane';
 import { NewOrchestratorModal } from '../components/NewOrchestratorModal';
 import { OrchestratorView } from '../components/OrchestratorView';
+import { PreviewStudioPane } from '../components/PreviewStudioPane';
 import { Sidebar } from '../components/Sidebar';
 import { stringsFor } from '../i18n/strings';
 import type { DecisionItem, OrchestratorRun, PendingPlanItem, SessionItem } from '../lib/types';
@@ -416,5 +418,210 @@ describe('First-class Orchestrator UI components', () => {
 
     fireEvent.click(screen.getByRole('button', { name: t.orchRunWithOrchestrator }));
     expect(onRunWithOrch).toHaveBeenCalledWith('Proposed plan body');
+  });
+
+  it('InspectorPane and PreviewStudioPane pass orch:runId + worktree action workspace while isolating Session and Orch repoWorkspace', async () => {
+    const call = vi.fn().mockResolvedValue({ data: [], targets: [], clean: true, branch: 'orch/audit' });
+    const mockClient = { call, onEvent: vi.fn(() => () => undefined) } as unknown as ModexWSClient;
+
+    const { rerender } = render(
+      <InspectorPane
+        t={t}
+        tab="session"
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        client={mockClient}
+        activeThreadId="orch:run-1"
+        activeAgent="codex"
+        activeWorkspace="/repo/modex/.worktrees/w1"
+        repoWorkspace="/repo/modex"
+        homeWorkspace="/repo/modex"
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        permissionState={null}
+        agents={[]}
+        usage={null}
+        goal={null}
+        activeOrchRunId="run-1"
+        onGoalChanged={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+
+    // Session tab ignores synthetic "orch:" thread ID instead of showing bogus session metadata.
+    expect(screen.queryByText('orch:run-1')).toBeNull();
+    expect(screen.getByText(/Select or start a session/i)).toBeTruthy();
+
+    rerender(
+      <InspectorPane
+        t={t}
+        tab="git"
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        client={mockClient}
+        activeThreadId="orch:run-1"
+        activeAgent="codex"
+        activeWorkspace="/repo/modex/.worktrees/w1"
+        repoWorkspace="/repo/modex"
+        homeWorkspace="/repo/modex"
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        permissionState={null}
+        agents={[]}
+        usage={null}
+        goal={null}
+        activeOrchRunId="run-1"
+        onGoalChanged={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('git/status', {
+        workspace: '/repo/modex/.worktrees/w1',
+        thread_id: 'orch:run-1',
+      }),
+    );
+
+    rerender(
+      <InspectorPane
+        t={t}
+        tab="checkpoints"
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        client={mockClient}
+        activeThreadId="orch:run-1"
+        activeAgent="codex"
+        activeWorkspace="/repo/modex/.worktrees/w1"
+        repoWorkspace="/repo/modex"
+        homeWorkspace="/repo/modex"
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        permissionState={null}
+        agents={[]}
+        usage={null}
+        goal={null}
+        activeOrchRunId="run-1"
+        onGoalChanged={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('checkpoints/list', {
+        workspace: '/repo/modex/.worktrees/w1',
+        thread_id: 'orch:run-1',
+        limit: 30,
+      }),
+    );
+
+    call.mockClear();
+    rerender(
+      <InspectorPane
+        t={t}
+        tab="orch"
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        client={mockClient}
+        activeThreadId="orch:run-1"
+        activeAgent="codex"
+        activeWorkspace="/repo/modex/.worktrees/w1"
+        repoWorkspace="/repo/modex"
+        homeWorkspace="/repo/modex"
+        activeModel=""
+        activeEffort=""
+        activeMode="default"
+        permissionState={null}
+        agents={[]}
+        usage={null}
+        goal={null}
+        activeOrchRunId="run-1"
+        onGoalChanged={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(call).toHaveBeenCalledWith('orchestrator/run/list', { workspace: '/repo/modex' }));
+
+    call.mockClear();
+    render(
+      <PreviewStudioPane
+        t={t}
+        open
+        client={mockClient}
+        connected
+        activeThreadId="orch:run-1"
+        workspace="/repo/modex/.worktrees/w1"
+        codeUpdatedNonce={0}
+        maximized={false}
+        onToggleMaximize={() => undefined}
+        onClosePane={() => undefined}
+        onSendAnnotation={async () => true}
+        onSendQuickPrompt={async () => true}
+        onToast={() => undefined}
+      />,
+    );
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('preview/list', {
+        thread_id: 'orch:run-1',
+        workspace: '/repo/modex/.worktrees/w1',
+      }),
+    );
+  });
+
+  it('NewOrchestratorModal preserves typed goal across background project refreshes while open', () => {
+    const projects = [{ id: 'p1', name: 'modex', root: '/repo/modex', roots: ['/repo/modex'] }];
+    const { rerender } = render(
+      <NewOrchestratorModal
+        t={t}
+        open
+        projects={projects}
+        defaultWorkspace="/repo/modex"
+        onClose={() => undefined}
+        onStart={async () => null}
+      />,
+    );
+
+    const textarea = screen.getByPlaceholderText('Multi-agent pipeline goal…') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Drafted pipeline goal' } });
+    expect(textarea.value).toBe('Drafted pipeline goal');
+
+    // Background update to projects/defaultWorkspace while open must NOT wipe the typed goal.
+    rerender(
+      <NewOrchestratorModal
+        t={t}
+        open
+        projects={[...projects, { id: 'p2', name: 'extra', root: '/repo/extra', roots: ['/repo/extra'] }]}
+        defaultWorkspace="/repo/extra"
+        onClose={() => undefined}
+        onStart={async () => null}
+      />,
+    );
+    expect((screen.getByPlaceholderText('Multi-agent pipeline goal…') as HTMLTextAreaElement).value).toBe(
+      'Drafted pipeline goal',
+    );
+
+    // Closing and reopening cleanly resets the draft.
+    rerender(
+      <NewOrchestratorModal
+        t={t}
+        open={false}
+        projects={projects}
+        defaultWorkspace="/repo/modex"
+        onClose={() => undefined}
+        onStart={async () => null}
+      />,
+    );
+    rerender(
+      <NewOrchestratorModal
+        t={t}
+        open
+        projects={projects}
+        defaultWorkspace="/repo/modex"
+        onClose={() => undefined}
+        onStart={async () => null}
+      />,
+    );
+    expect((screen.getByPlaceholderText('Multi-agent pipeline goal…') as HTMLTextAreaElement).value).toBe('');
   });
 });

@@ -532,3 +532,146 @@ func TestOrchRunViewInteractionsClicksCommandsFollowUpAndDecisions(t *testing.T)
 		t.Fatalf("expected /source to open cx:source, got opened=%q threadID=%q", openedThread, m.threadID)
 	}
 }
+
+func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
+	fake := newFakeHubTransport("inst-orch-wt")
+	defer fake.Close()
+
+	var (
+		listWorkspaces []string
+		getRunIDs      []string
+	)
+	wtRun := sampleTUIOrchRun("orch_wt", "running")
+	wtRunBytes, _ := json.Marshal(map[string]any{"run": wtRun})
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/open", "threads/read":
+			tid, _ := params["thread_id"].(string)
+			ws, _ := params["workspace"].(string)
+			return json.RawMessage(`{"id":"` + tid + `","workspace":"` + ws + `","messages":[]}`), nil
+		case "orchestrator/config/get":
+			return json.RawMessage(`{"roles":[]}`), nil
+		case "orchestrator/run/list":
+			ws, _ := params["workspace"].(string)
+			listWorkspaces = append(listWorkspaces, ws)
+			dataBytes, _ := json.Marshal(map[string]any{"data": []OrchRunSummary{wtRun}})
+			return dataBytes, nil
+		case "orchestrator/run/get":
+			rid, _ := params["run_id"].(string)
+			getRunIDs = append(getRunIDs, rid)
+			return wtRunBytes, nil
+		case "agents/list":
+			return json.RawMessage(`{"agents":[{"id":"codex","label":"Codex","ready":true}]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m.hub = fake
+	m.connected = true
+	m.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}, {ID: "claude", Label: "Claude", Ready: true}}
+	m.orchRuns = []OrchRunSummary{wtRun}
+	m.activeOrchRunID = wtRun.ID
+
+	// 1. Inspecting an isolated-worktree child step keeps canonical m.repoWorkspace pinned to "/repo/modex".
+	m.comp.SetText("/step 1")
+	_, stepCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, msg := range runTeaBatchAndCollect(stepCmd) {
+		m.Update(msg)
+	}
+	if m.threadID != "cl:step-plan" || m.workspace != wtRun.WorktreePath || m.orchWorkspace() != "/repo/modex" {
+		t.Fatalf("expected child step workspace=%q while orchWorkspace=/repo/modex, got tid=%q ws=%q orchWS=%q",
+			wtRun.WorktreePath, m.threadID, m.workspace, m.orchWorkspace())
+	}
+
+	// /orch list still queries "/repo/modex" rather than the ephemeral worktree path.
+	m.comp.SetText("/orch")
+	_, orchCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, msg := range runTeaBatchAndCollect(orchCmd) {
+		m.Update(msg)
+	}
+	if len(listWorkspaces) == 0 || listWorkspaces[len(listWorkspaces)-1] != "/repo/modex" || len(m.orchRuns) != 1 {
+		t.Fatalf("expected /orch list against /repo/modex keeping run list populated, got ws=%v runs=%d", listWorkspaces, len(m.orchRuns))
+	}
+
+	// Live orchestrator/run/updated event for "/repo/modex" still updates while inspecting worktree step.
+	m.overlay = OverlayNone
+	updRaw, _ := json.Marshal(map[string]any{
+		"run": map[string]any{
+			"id":        "orch_wt",
+			"title":     "Live Updated Pipeline",
+			"goal":      wtRun.Goal,
+			"status":    "running",
+			"workspace": "/repo/modex",
+		},
+	})
+	m.handleHubEvent(supervisor.HubEvent{Event: "orchestrator/run/updated", Params: updRaw})
+	if m.orchRuns[0].Title != "Live Updated Pipeline" {
+		t.Fatalf("expected live run update applied while inspecting worktree step, got title=%q", m.orchRuns[0].Title)
+	}
+
+	// /home (resetToHome) restores m.workspace to "/repo/modex".
+	m.comp.SetText("/home")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.workspace != "/repo/modex" {
+		t.Fatalf("expected /home to restore workspace=/repo/modex, got %q", m.workspace)
+	}
+
+	// 2. Reconnect to same instance while viewing activeOrchRunID re-hydrates via loadOrchRunCmd,
+	//    and hubDisconnectedMsg clears orchLoadingRunID.
+	m.instance = "inst-orch-wt"
+	m.activeOrchRunID = "orch_wt"
+	m.orchLoadingRunID = "orch_wt"
+	m.Update(hubDisconnectedMsg{err: errors.New("eof")})
+	if m.orchLoadingRunID != "" {
+		t.Fatalf("expected hubDisconnectedMsg to clear orchLoadingRunID, got %q", m.orchLoadingRunID)
+	}
+	m.Update(hubConnectedMsg{client: fake})
+	if !m.pendingBootstrapOpen {
+		t.Fatal("expected pendingBootstrapOpen=true on same-instance reconnect while viewing activeOrchRunID")
+	}
+	_, rehydrateCmd := m.Update(bootstrapDataMsg{
+		agents:   m.agents,
+		orchRuns: []OrchRunSummary{wtRun},
+	})
+	for _, msg := range runTeaBatchAndCollect(rehydrateCmd) {
+		m.Update(msg)
+	}
+	if len(getRunIDs) == 0 || getRunIDs[len(getRunIDs)-1] != "orch_wt" {
+		t.Fatalf("expected bootstrap reconnect to reload orch_wt, got getRunIDs=%v", getRunIDs)
+	}
+
+	// 3. computeOrchStageStates slices after last user follow-up, evaluates latest step per role,
+	//    and resets reviewer changes_requested to pending while non-terminal.
+	retriedRun := &OrchRunSummary{
+		ID:     "orch_stages",
+		Status: "running",
+		Steps: []OrchRunStep{
+			{ID: "p1", Role: "planner", Status: "completed"},
+			{ID: "i1", Role: "implementer", Status: "failed"},
+			{ID: "i2", Role: "implementer", Status: "running"},
+			{ID: "r1", Role: "reviewer", Status: "completed", Verdict: "changes_requested"},
+		},
+	}
+	stages := computeOrchStageStates(retriedRun)
+	if stages[0].state != "done" || stages[1].state != "active" || stages[2].state != "pending" || stages[3].state != "pending" {
+		t.Fatalf("unexpected retried/review-loop stage states: %+v", stages)
+	}
+
+	followUpRun := &OrchRunSummary{
+		ID:     "orch_followup",
+		Status: "running",
+		Steps: []OrchRunStep{
+			{ID: "p1", Role: "planner", Status: "completed"},
+			{ID: "i1", Role: "implementer", Status: "completed"},
+			{ID: "r1", Role: "reviewer", Status: "completed", Verdict: "approved"},
+			{ID: "u1", Role: "user", Status: "completed", Output: "Fix typo in footer"},
+			{ID: "i2", Role: "implementer", Status: "running"},
+		},
+	}
+	fuStages := computeOrchStageStates(followUpRun)
+	if fuStages[0].state != "pending" || fuStages[1].state != "active" || fuStages[2].state != "pending" || fuStages[3].state != "pending" {
+		t.Fatalf("expected computeOrchStageStates to slice after user follow-up, got %+v", fuStages)
+	}
+}

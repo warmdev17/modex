@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Play, Workflow, X } from 'lucide-react';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
@@ -34,9 +34,12 @@ export function NewOrchestratorModal({
   const [projectId, setProjectId] = useState('');
   const [skipPlanner, setSkipPlanner] = useState(false);
   const [skipDeployer, setSkipDeployer] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!opening) return;
     setGoal('');
     setWorkspace(defaultWorkspace);
     const matched = projects.find((p) => p.root === defaultWorkspace || p.roots.includes(defaultWorkspace));

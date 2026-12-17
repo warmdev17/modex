@@ -68,11 +68,16 @@ export function App() {
   );
 
   const effectiveAgent = store.activeThreadId ? store.activeAgent : store.homeAgent;
-  const effectiveWorkspace =
-    (activeOrchRun ? activeOrchRun.worktreePath || activeOrchRun.workspace : '') ||
+  const effectiveRepoWorkspace =
+    activeOrchRun?.workspace ||
     store.activeWorkspace ||
     store.homeWorkspace ||
     store.defaultWorkspace;
+  const effectiveWorkspace =
+    (activeOrchRun ? activeOrchRun.worktreePath || activeOrchRun.workspace : '') ||
+    effectiveRepoWorkspace;
+  const inspectorThreadId =
+    store.activeThreadId || (store.activeOrchRunId ? `orch:${store.activeOrchRunId}` : '');
   const effectiveMode = store.activeThreadId ? store.activeMode : store.homeMode;
   const effectiveModel = store.activeThreadId ? store.activeModel : store.homeModel;
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
@@ -432,7 +437,13 @@ export function App() {
                 onOpenPreview={store.previewSupported ? () => setPreviewOpen(true) : undefined}
                 onOpenGit={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'git' }))}
                 onOpenCheckpoints={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'checkpoints' }))}
-                onBackToSourceChat={(threadId) => void store.openThread(threadId)}
+                onBackToSourceChat={(threadId) => {
+                  const srcSess = store.allSessions.find((s) => s.id === threadId);
+                  void store.openThread(threadId, {
+                    agent: srcSess?.agent || activeOrchRun?.sourceAgent || activeOrchRun?.brief?.sourceAgent,
+                    workspace: srcSess?.workspace || activeOrchRun?.workspace,
+                  });
+                }}
                 onOpenStepThread={(threadId, agent, ws) => void store.openThread(threadId, { agent, workspace: ws })}
                 onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
                 onApproveGate={(action, feedback) =>
@@ -491,7 +502,7 @@ export function App() {
                   orchestratorSupported={store.orchestratorSupported}
                   onRunPlanWithOrchestrator={(planText) => {
                     const goalText = store.pendingPlan?.text || planText;
-                    const ws = effectiveWorkspace;
+                    const ws = effectiveRepoWorkspace;
                     const srcThread = store.activeThreadId;
                     store.clearPendingPlan();
                     void store.startOrchestratorRun({
@@ -682,7 +693,7 @@ export function App() {
           open={previewOpen}
           client={store.client}
           connected={store.hubStatus.connected}
-          activeThreadId={store.activeThreadId}
+          activeThreadId={inspectorThreadId}
           workspace={effectiveWorkspace}
           codeUpdatedNonce={store.previewCodeUpdatedNonce}
           maximized={previewMaximized}
@@ -700,9 +711,14 @@ export function App() {
             if (info) setAutoSuggestion(null);
           }}
           onSendAnnotation={(parts, displayText, att) => {
-            if (activeOrchRun) {
-              if (!isOrchestratorRunTerminal(activeOrchRun.status)) {
-                store.pushToast('Wait for Orchestrator run to finish or switch to a chat', true);
+            if (store.activeOrchRunId) {
+              if (!activeOrchRun || !isOrchestratorRunTerminal(activeOrchRun.status)) {
+                store.pushToast(
+                  !activeOrchRun
+                    ? 'Orchestrator run is still loading…'
+                    : 'Wait for Orchestrator run to finish or switch to a chat',
+                  true,
+                );
                 return Promise.resolve(false);
               }
               return store.sendOrchestratorFollowUp(activeOrchRun.id, displayText, false, parts);
@@ -710,9 +726,14 @@ export function App() {
             return store.sendStructuredParts({ parts, displayText, attachments: [att] });
           }}
           onSendQuickPrompt={(prompt) => {
-            if (activeOrchRun) {
-              if (!isOrchestratorRunTerminal(activeOrchRun.status)) {
-                store.pushToast('Wait for Orchestrator run to finish or switch to a chat', true);
+            if (store.activeOrchRunId) {
+              if (!activeOrchRun || !isOrchestratorRunTerminal(activeOrchRun.status)) {
+                store.pushToast(
+                  !activeOrchRun
+                    ? 'Orchestrator run is still loading…'
+                    : 'Wait for Orchestrator run to finish or switch to a chat',
+                  true,
+                );
                 return Promise.resolve(false);
               }
               return store.sendOrchestratorFollowUp(activeOrchRun.id, prompt, false);
@@ -730,9 +751,10 @@ export function App() {
             onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
             onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
             client={store.client}
-            activeThreadId={store.activeThreadId}
+            activeThreadId={inspectorThreadId}
             activeAgent={effectiveAgent}
             activeWorkspace={effectiveWorkspace}
+            repoWorkspace={effectiveRepoWorkspace}
             homeWorkspace={store.homeWorkspace}
             activeModel={effectiveModel}
             activeEffort={effectiveEffort}
@@ -793,7 +815,7 @@ export function App() {
         t={store.t}
         open={orchModalOpen}
         projects={store.projects}
-        defaultWorkspace={effectiveWorkspace}
+        defaultWorkspace={effectiveRepoWorkspace}
         busy={store.orchActionBusy}
         onClose={() => setOrchModalOpen(false)}
         onStart={(opts) => store.startOrchestratorRun(opts)}
@@ -803,7 +825,7 @@ export function App() {
         t={store.t}
         open={settingsOpen}
         initialTab={settingsTab}
-        workspace={effectiveWorkspace}
+        workspace={effectiveRepoWorkspace}
         client={store.client}
         hosts={store.hosts}
         activeHostId={store.activeHostId}

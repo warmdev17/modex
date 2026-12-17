@@ -215,7 +215,8 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 
 	case "orchestrator/run/updated":
 		if upd := parseOrchRunSingle(ev.Params); upd != nil {
-			if m.workspace == "" || upd.Workspace == "" || upd.Workspace == m.workspace {
+			orchWS := m.orchWorkspace()
+			if orchWS == "" || upd.Workspace == "" || upd.Workspace == orchWS {
 				m.upsertOrchRun(*upd)
 				if m.activeOrchRunID == upd.ID {
 					m.syncVisibleDecisions()
@@ -833,7 +834,7 @@ func (m *Model) removeDecision(id string) {
 
 func (m *Model) bootstrapCmd() tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -1456,7 +1457,7 @@ func (m *Model) scheduleSessionsRefreshCmd() tea.Cmd {
 
 func (m *Model) refreshSessionsCmd() tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -1552,7 +1553,7 @@ func isSubagentOrInternalThread(tid string, raw json.RawMessage) bool {
 
 func (m *Model) refreshWorktreesCmd() tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -1718,7 +1719,7 @@ func (m *Model) cancelAccountLoginCmd(loginID string) tea.Cmd {
 
 func (m *Model) loadOrchOverviewCmd() tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	if hub == nil {
 		return func() tea.Msg { return orchLoadedMsg{err: errHubReconnecting} }
@@ -1747,7 +1748,7 @@ func (m *Model) loadOrchOverviewCmd() tea.Cmd {
 
 func (m *Model) setOrchAutoCmd() tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	curCfg := m.orchConfig
 	hasCur := curCfg != nil
@@ -1791,7 +1792,7 @@ func (m *Model) setOrchAutoCmd() tea.Cmd {
 
 func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	ctx := m.ctx
 	curCfg := m.orchConfig
 	roleKey := strings.ToLower(strings.TrimSpace(role))
@@ -1931,7 +1932,7 @@ func (m *Model) loadOrchRunCmd(runID string, gen uint64) tea.Cmd {
 
 func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
 	hub := m.hub
-	ws := m.workspace
+	ws := m.orchWorkspace()
 	tid := m.threadID
 	ctx := m.ctx
 	if hub == nil {

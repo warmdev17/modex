@@ -97,33 +97,19 @@ func computeOrchStageStates(run *OrchRunSummary) []orchStageState {
 		{"deployer", "Deploy"},
 	}
 	out := make([]orchStageState, 0, len(roles))
-	hasStep := func(role, status string) bool {
-		if run == nil {
-			return false
-		}
-		for _, s := range run.Steps {
-			if strings.EqualFold(s.Role, role) && strings.EqualFold(s.Status, status) {
-				return true
-			}
-		}
-		return false
-	}
-	isCurrentRole := func(role string) bool {
-		if run == nil {
-			return false
-		}
-		for _, s := range run.Steps {
-			if strings.EqualFold(s.Role, role) &&
-				(s.ID == run.CurrentStepID || s.Status == "running" || s.Status == "waiting_decision") {
-				return true
-			}
-		}
-		return false
-	}
-
+	var activeSteps []OrchRunStep
+	isTerminal := false
 	activeRole := ""
 	gateRole := ""
 	if run != nil {
+		activeSteps = run.Steps
+		for i := len(run.Steps) - 1; i >= 0; i-- {
+			if run.Steps[i].Role == "user" {
+				activeSteps = run.Steps[i+1:]
+				break
+			}
+		}
+		isTerminal = orchRunIsTerminal(run.Status)
 		switch run.Status {
 		case "planning":
 			activeRole = "planner"
@@ -150,25 +136,46 @@ func computeOrchStageStates(run *OrchRunSummary) []orchStageState {
 
 	for _, item := range roles {
 		role := item.role
-		skipped := run != nil && ((role == "planner" && run.Brief.SkipPlanner) || (role == "deployer" && run.SkipDeployer) || hasStep(role, "skipped"))
+		var latest *OrchRunStep
+		for i := len(activeSteps) - 1; i >= 0; i-- {
+			if strings.EqualFold(activeSteps[i].Role, role) {
+				latest = &activeSteps[i]
+				break
+			}
+		}
+		skipped := run != nil && ((role == "planner" && run.Brief.SkipPlanner && latest == nil) ||
+			(role == "deployer" && run.SkipDeployer && latest == nil) ||
+			(latest != nil && strings.EqualFold(latest.Status, "skipped")))
 		st := "pending"
 		switch {
-		case skipped:
-			st = "skipped"
 		case run == nil:
 			st = "pending"
 		case gateRole == role:
 			st = "gate"
-		case hasStep(role, "failed") && run.Status != "completed":
-			st = "failed"
-		case activeRole == role || isCurrentRole(role):
+		case skipped:
+			st = "skipped"
+		case latest == nil:
+			if activeRole == role {
+				if run.Status == "failed" {
+					st = "failed"
+				} else {
+					st = "active"
+				}
+			}
+		case strings.EqualFold(latest.Status, "running") || strings.EqualFold(latest.Status, "waiting_decision"):
 			if run.Status == "failed" {
 				st = "failed"
 			} else {
 				st = "active"
 			}
-		case run.Status == "completed" || hasStep(role, "completed"):
-			st = "done"
+		case strings.EqualFold(latest.Status, "failed"):
+			st = "failed"
+		case strings.EqualFold(latest.Status, "completed"):
+			if role == "reviewer" && strings.EqualFold(latest.Verdict, "changes_requested") && !isTerminal {
+				st = "pending"
+			} else {
+				st = "done"
+			}
 		}
 		out = append(out, orchStageState{role: role, label: item.label, state: st})
 	}

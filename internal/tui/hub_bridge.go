@@ -1817,11 +1817,9 @@ func orchRunStepThreadIDs(run *OrchRunSummary) map[string]bool {
 	return ids
 }
 
-// filterVisibleSessions hides internal orchestrator step/role threads from session lists
-// while always protecting source chats that launched an orchestrator handoff.
-func filterVisibleSessions(sessions []SessionItem, runs []OrchRunSummary) []SessionItem {
-	if len(runs) == 0 || len(sessions) == 0 {
-		return sessions
+func allOrchChildThreadIDs(runs []OrchRunSummary) map[string]bool {
+	if len(runs) == 0 {
+		return nil
 	}
 	protected := make(map[string]bool, len(runs))
 	hidden := make(map[string]bool, len(runs)*3)
@@ -1843,6 +1841,16 @@ func filterVisibleSessions(sessions []SessionItem, runs []OrchRunSummary) []Sess
 	for src := range protected {
 		delete(hidden, src)
 	}
+	return hidden
+}
+
+// filterVisibleSessions hides internal orchestrator step/role threads from session lists
+// while always protecting source chats that launched an orchestrator handoff.
+func filterVisibleSessions(sessions []SessionItem, runs []OrchRunSummary) []SessionItem {
+	if len(runs) == 0 || len(sessions) == 0 {
+		return sessions
+	}
+	hidden := allOrchChildThreadIDs(runs)
 	if len(hidden) == 0 {
 		return sessions
 	}

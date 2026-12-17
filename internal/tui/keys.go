@@ -818,16 +818,16 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	case OverlayAgentPicker:
 		ag := m.findAgent(chosen.ID)
 		m.beginThreadLoading(ag.ID, "__new__", "New "+firstNonEmpty(ag.Label, ag.ID)+" session")
-		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.workspace, true))
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.orchWorkspace(), true))
 	case OverlaySessionPicker:
 		if strings.HasPrefix(chosen.ID, "__orch__:") {
 			return m, m.openOrchRun(strings.TrimPrefix(chosen.ID, "__orch__:"))
 		}
 		agID := chosen.Badge
-		ws := m.workspace
+		ws := m.orchWorkspace()
 		if parts := strings.SplitN(chosen.PayloadText, "\x00", 2); len(parts) == 2 {
 			agID = parts[0]
-			ws = firstNonEmpty(parts[1], m.workspace)
+			ws = firstNonEmpty(parts[1], ws)
 		} else if chosen.PayloadText != "" {
 			ws = chosen.PayloadText
 		}

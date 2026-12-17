@@ -60,6 +60,7 @@ type Model struct {
 	txCache transcriptCache
 
 	workspace          string
+	repoWorkspace      string
 	agentID            string
 	threadID           string
 	modelID            string
@@ -190,6 +191,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		backoff:       250 * time.Millisecond,
 		openGen:       1,
 		workspace:     filepath.Clean(ws),
+		repoWorkspace: filepath.Clean(ws),
 		agentID:       strings.TrimSpace(opts.AgentID),
 		threadID:      strings.TrimSpace(opts.ThreadID),
 		detail:        opts.Detail,
@@ -377,7 +379,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.qAnswers = nil
 			m.toast = "Reconnected to reloaded modex-host (" + m.instance + ")"
 		}
-		if m.threadID != "" || len(m.agents) == 0 || instanceChanged {
+		if m.threadID != "" || m.activeOrchRunID != "" || len(m.agents) == 0 || instanceChanged {
 			m.pendingBootstrapOpen = true
 		}
 		return m, tea.Batch(listenHubCmd(m.hub), m.bootstrapCmd())
@@ -403,6 +405,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinnerOn = false
 		m.usageLoading = false
 		m.clearThreadLoading()
+		m.orchLoadingRunID = ""
 		m.connErr = "Reconnecting to modex-host…"
 		if m.hub != nil {
 			_ = m.hub.Close()
@@ -911,6 +914,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Orchestrator run load failed: "+msg.err.Error(), true)
 		}
 		if msg.run != nil {
+			if strings.TrimSpace(msg.run.Workspace) != "" && m.activeOrchRunID == msg.run.ID {
+				m.repoWorkspace = msg.run.Workspace
+				m.workspace = msg.run.Workspace
+			}
 			m.upsertOrchRun(*msg.run)
 		}
 		m.syncVisibleDecisions()
@@ -924,6 +931,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Orchestrator action failed: "+msg.err.Error(), true)
 		}
 		if msg.run != nil {
+			if strings.TrimSpace(msg.run.Workspace) != "" && m.activeOrchRunID == msg.run.ID {
+				m.repoWorkspace = msg.run.Workspace
+				m.workspace = msg.run.Workspace
+			}
 			m.upsertOrchRun(*msg.run)
 		}
 		if msg.toast != "" {
@@ -1069,6 +1080,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
+	isChild := m.isOrchChildThread(msg.threadID)
 	m.activeOrchRunID = ""
 	m.orchLoadingRunID = ""
 	m.orchReplanMode = false
@@ -1093,6 +1105,9 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.threadID = msg.threadID
 	m.agentID = msg.agent
 	m.workspace = msg.workspace
+	if msg.workspace != "" && (!isChild || m.repoWorkspace == "") {
+		m.repoWorkspace = msg.workspace
+	}
 	m.modelID = msg.model
 	m.mode = msg.mode
 	m.effort = msg.effort
@@ -2636,6 +2651,9 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.orchReplanMode = false
 	m.orchOpenGen++
 	clear(m.orchExpandedSteps)
+	if m.repoWorkspace != "" {
+		m.workspace = m.repoWorkspace
+	}
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false
@@ -3006,6 +3024,17 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+func (m *Model) orchWorkspace() string {
+	return firstNonEmpty(m.repoWorkspace, m.workspace)
+}
+
+func (m *Model) isOrchChildThread(tid string) bool {
+	if tid == "" || len(m.orchRuns) == 0 {
+		return false
+	}
+	return allOrchChildThreadIDs(m.orchRuns)[tid]
+}
+
 func (m *Model) visibleSessions() []SessionItem {
 	return filterVisibleSessions(m.sessions, m.orchRuns)
 }
@@ -3085,6 +3114,12 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	m.activeOrchRunID = cleanID
 	m.orchLoadingRunID = cleanID
 	m.orchReplanMode = false
+	if run := m.activeOrchRun(); run != nil && strings.TrimSpace(run.Workspace) != "" {
+		m.repoWorkspace = run.Workspace
+		m.workspace = run.Workspace
+	} else if m.repoWorkspace != "" {
+		m.workspace = m.repoWorkspace
+	}
 	clear(m.orchExpandedSteps)
 	clear(m.stepHitRows)
 	m.syncVisibleDecisions()

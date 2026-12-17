@@ -16,6 +16,7 @@ interface InspectorPaneProps {
   activeThreadId: string;
   activeAgent: string;
   activeWorkspace: string;
+  repoWorkspace?: string;
   homeWorkspace: string;
   activeModel: string;
   activeEffort: string;
@@ -42,6 +43,7 @@ export function InspectorPane({
   activeThreadId,
   activeAgent,
   activeWorkspace,
+  repoWorkspace,
   homeWorkspace,
   activeModel,
   activeEffort,
@@ -59,6 +61,9 @@ export function InspectorPane({
   onToast,
 }: InspectorPaneProps) {
   const effectiveWorkspace = activeWorkspace || homeWorkspace;
+  const effectiveRepoWorkspace = repoWorkspace || effectiveWorkspace;
+  const isOrchTarget = activeThreadId.startsWith('orch:');
+  const sessionThreadId = isOrchTarget ? '' : activeThreadId;
 
   return (
     <aside className="mx-inspector" aria-label={t.inspector}>
@@ -94,9 +99,9 @@ export function InspectorPane({
           <SessionInspector
             t={t}
             client={client}
-            activeThreadId={activeThreadId}
+            activeThreadId={sessionThreadId}
             activeAgent={activeAgent}
-            activeWorkspace={effectiveWorkspace}
+            activeWorkspace={effectiveRepoWorkspace}
             activeModel={activeModel}
             activeEffort={activeEffort}
             activeMode={activeMode}
@@ -131,8 +136,8 @@ export function InspectorPane({
           <OrchestratorPanel
             t={t}
             client={client}
-            activeThreadId={activeThreadId}
-            workspace={effectiveWorkspace}
+            activeThreadId={sessionThreadId}
+            workspace={effectiveRepoWorkspace}
             agents={agents}
             activeOrchRunId={activeOrchRunId}
             initialSubTab={orchInitialSubTab}
