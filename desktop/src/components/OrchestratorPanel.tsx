@@ -59,6 +59,10 @@ interface OrchestratorPanelProps {
   activeThreadId: string;
   workspace: string;
   agents?: AgentInfo[];
+  activeOrchRunId?: string;
+  initialSubTab?: 'runs' | 'roles';
+  subTabNonce?: number;
+  onOpenRun?: (runId: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -96,9 +100,17 @@ export function OrchestratorPanel({
   activeThreadId,
   workspace,
   agents = [],
+  activeOrchRunId = '',
+  initialSubTab = 'runs',
+  subTabNonce = 0,
+  onOpenRun,
   onToast,
 }: OrchestratorPanelProps) {
-  const [subTab, setSubTab] = useState<'runs' | 'roles'>('runs');
+  const [subTab, setSubTab] = useState<'runs' | 'roles'>(initialSubTab);
+
+  useEffect(() => {
+    if (subTabNonce > 0) setSubTab(initialSubTab);
+  }, [initialSubTab, subTabNonce]);
   const [runs, setRuns] = useState<OrchestratorRun[]>([]);
   const [goalText, setGoalText] = useState('');
   const [loading, setLoading] = useState(Boolean(client));
@@ -740,10 +752,26 @@ export function OrchestratorPanel({
               const canRetry = r.status === 'failed' || r.status === 'cancelled';
               const fu = followUpDrafts[r.id] ?? { text: '', replan: false };
               return (
-                <div key={r.id} className="mx-card">
+                <div
+                  key={r.id}
+                  className="mx-card"
+                  style={activeOrchRunId && r.id === activeOrchRunId ? { borderColor: 'var(--mx-accent)' } : undefined}
+                >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <strong style={{ fontSize: 13 }}>{r.title || 'Pipeline Run'}</strong>
-                    <span className="mx-pill" style={{ height: 22, fontSize: 11 }}>{r.status}</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span className="mx-pill" style={{ height: 22, fontSize: 11 }}>{r.status}</span>
+                      {onOpenRun && (
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-sm mx-btn-outlined"
+                          style={{ height: 22, fontSize: 11, padding: '0 7px' }}
+                          onClick={() => onOpenRun(r.id)}
+                        >
+                          {t.orchOpenView}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{r.goal}</div>
 

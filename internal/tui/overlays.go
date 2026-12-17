@@ -474,24 +474,62 @@ func renderSidebar(m *Model, width, height int) string {
 	wsLine := lipgloss.NewStyle().Foreground(colorSubtext).Bold(true).Render(ansi.Truncate(singleLineTruncate(shortenHome(m.workspace), 0), innerW, "…"))
 
 	now := time.Now()
-	lines := []string{wrapRow(wsLine), wrapRow(topRule), blankRow, wrapRow(sectionTitle("SESSIONS"))}
+	lines := []string{wrapRow(wsLine), wrapRow(topRule)}
+	if len(m.orchRuns) > 0 {
+		lines = append(lines, blankRow, wrapRow(sectionTitle("ORCHESTRATOR")))
+		orchLimit := 4
+		if len(m.orchRuns) < orchLimit {
+			orchLimit = len(m.orchRuns)
+		}
+		for i := 0; i < orchLimit; i++ {
+			r := m.orchRuns[i]
+			mark := "  "
+			fg := colorText
+			if r.ID == m.activeOrchRunID {
+				mark = "▸ "
+				fg = accent
+				if r.Status == "awaiting_plan_approval" || m.orchReplanMode {
+					fg = colorPink
+				}
+			}
+			cleanTitle := singleLineTruncate(hubclient.SanitizeTerminalText(firstNonEmpty(r.Title, r.Goal, r.ID)), 0)
+			statusBadge := singleLineTruncate(hubclient.SanitizeTerminalText(formatOrchStatusLabelTUI(r.Status)), 0)
+			rel := formatRelativeTime(r.UpdatedAt, now)
+			suffix := statusBadge
+			if rel != "" {
+				suffix += " · " + rel
+			}
+			availTitle := innerW - lipgloss.Width(mark) - lipgloss.Width(suffix) - 2
+			if availTitle < 6 {
+				row := mark + cleanTitle
+				lines = append(lines, wrapRow(lipgloss.NewStyle().Foreground(fg).Render(ansi.Truncate(row, innerW, "…"))))
+				continue
+			}
+			left := lipgloss.NewStyle().Foreground(fg).Render(ansi.Truncate(mark+cleanTitle, innerW-lipgloss.Width(suffix)-1, "…"))
+			right := lipgloss.NewStyle().Foreground(colorOverlay0).Render(suffix)
+			gap := max(1, innerW-lipgloss.Width(left)-lipgloss.Width(right))
+			lines = append(lines, wrapRow(left+strings.Repeat(" ", gap)+right))
+		}
+	}
+	visSessions := m.visibleSessions()
+	lines = append(lines, blankRow, wrapRow(sectionTitle("SESSIONS")))
 	if m.isHomeBootstrapping() {
 		for _, frac := range []int{62, 48, 56} {
 			wBar := min(max(6, innerW-4), max(6, innerW*frac/100))
 			lines = append(lines, wrapRow("  "+renderBoneLine(wBar, bg)))
 		}
-	} else if len(m.sessions) == 0 {
+	} else if len(visSessions) == 0 {
 		lines = append(lines, wrapRow(muted("  (none yet · /new)")))
 	} else {
 		limit := 6
-		if len(m.sessions) < limit {
-			limit = len(m.sessions)
+		if len(visSessions) < limit {
+			limit = len(visSessions)
 		}
 		for i := 0; i < limit; i++ {
-			s := m.sessions[i]
+			s := visSessions[i]
 			mark := "  "
 			fg := colorText
-			if s.ID == m.threadID {
+			if m.activeOrchRunID == "" && s.ID == m.threadID {
 				mark = "▸ "
 				fg = accent
 			}

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Eye, FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, X } from 'lucide-react';
+import { ArrowLeftRight, Eye, FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, Workflow, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import type { SettingsTab } from './SettingsModal';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, SessionItem } from '../lib/types';
+import { formatOrchStatusLabel } from '../lib/parsers';
+import type { AgentInfo, OrchestratorRun, SessionItem } from '../lib/types';
 
 interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session';
+  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch';
   agent?: string;
   run: () => void;
 }
@@ -19,10 +20,13 @@ interface CommandPaletteProps {
   open: boolean;
   agents: AgentInfo[];
   sessions: SessionItem[];
+  orchestratorRuns?: OrchestratorRun[];
   onClose: () => void;
   onNewChat: (agentId?: string) => void;
   onNewProject: () => void;
+  onNewOrchestratorRun?: () => void;
   onSelectSession: (s: SessionItem) => void;
+  onSelectOrchestratorRun?: (runId: string) => void;
   onTogglePreview?: () => void;
   onToggleTerminal: () => void;
   onCycleMode?: () => void;
@@ -35,10 +39,13 @@ export function CommandPalette({
   open,
   agents,
   sessions,
+  orchestratorRuns = [],
   onClose,
   onNewChat,
   onNewProject,
+  onNewOrchestratorRun,
   onSelectSession,
+  onSelectOrchestratorRun,
   onTogglePreview,
   onToggleTerminal,
   onCycleMode,
@@ -59,6 +66,7 @@ export function CommandPalette({
     const base: PaletteAction[] = [
       { id: 'act-new', label: t.newChat, subtitle: 'Start fresh launchpad', icon: 'chat', run: () => onNewChat() },
       { id: 'act-proj', label: t.newProject, subtitle: 'Add workspace folder', icon: 'project', run: onNewProject },
+      ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
       ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: 'Ctrl+M', icon: 'mode' as const, run: onCycleMode }] : []),
       ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: 'Ctrl+Shift+L', icon: 'preview' as const, run: onTogglePreview }] : []),
       { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: 'Ctrl+`', icon: 'term', run: onToggleTerminal },
@@ -80,6 +88,16 @@ export function CommandPalette({
         });
       }
     }
+    for (const r of orchestratorRuns.slice(0, 15)) {
+      if (!onSelectOrchestratorRun) break;
+      base.push({
+        id: `orch-${r.id}`,
+        label: r.title || r.goal || r.id,
+        subtitle: `${t.orchestratorSection} · ${formatOrchStatusLabel(r.status)}`,
+        icon: 'orch',
+        run: () => onSelectOrchestratorRun(r.id),
+      });
+    }
     for (const s of sessions.slice(0, 30)) {
       base.push({
         id: `sess-${s.id}`,
@@ -93,7 +111,7 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, onCycleMode, onNewChat, onNewProject, onOpenSettings, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, query, sessions, t]);
+  }, [agents, onCycleMode, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, t]);
 
   useEffect(() => {
     setSelected(0);
@@ -168,6 +186,8 @@ export function CommandPalette({
                   <Users size={15} />
                 ) : act.icon === 'host' ? (
                   <ShieldCheck size={15} />
+                ) : act.icon === 'orch' ? (
+                  <Workflow size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : (
                   <Settings size={15} />
                 )}

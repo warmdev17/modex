@@ -8,6 +8,8 @@ import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { InspectorPane } from './components/InspectorPane';
+import { NewOrchestratorModal } from './components/NewOrchestratorModal';
+import { OrchestratorView } from './components/OrchestratorView';
 import { PreviewStudioPane, type PreviewOpenRequest } from './components/PreviewStudioPane';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
@@ -15,7 +17,7 @@ import { ImageLightbox } from './components/ImageLightbox';
 import { ProjectModal } from './components/ProjectModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
-import { ANTIGRAVITY_START_MODES } from './lib/parsers';
+import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import {
   latestAssistantPreviewLinks,
   parsePreviewTargets,
@@ -30,6 +32,9 @@ export function App() {
   const store = useModexStore();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [orchModalOpen, setOrchModalOpen] = useState(false);
+  const [orchInspectorSubTab, setOrchInspectorSubTab] = useState<'runs' | 'roles'>('runs');
+  const [orchInspectorNonce, setOrchInspectorNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
   const [takeoverBusy, setTakeoverBusy] = useState(false);
@@ -53,12 +58,21 @@ export function App() {
   };
 
   const activeSession = useMemo(
-    () => store.sessions.find((s) => s.id === store.activeThreadId),
-    [store.activeThreadId, store.sessions],
+    () => store.allSessions.find((s) => s.id === store.activeThreadId),
+    [store.activeThreadId, store.allSessions],
+  );
+
+  const activeOrchRun = useMemo(
+    () => store.orchestratorRuns.find((r) => r.id === store.activeOrchRunId) ?? null,
+    [store.activeOrchRunId, store.orchestratorRuns],
   );
 
   const effectiveAgent = store.activeThreadId ? store.activeAgent : store.homeAgent;
-  const effectiveWorkspace = store.activeWorkspace || store.homeWorkspace || store.defaultWorkspace;
+  const effectiveWorkspace =
+    (activeOrchRun ? activeOrchRun.worktreePath || activeOrchRun.workspace : '') ||
+    store.activeWorkspace ||
+    store.homeWorkspace ||
+    store.defaultWorkspace;
   const effectiveMode = store.activeThreadId ? store.activeMode : store.homeMode;
   const effectiveModel = store.activeThreadId ? store.activeModel : store.homeModel;
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
@@ -127,7 +141,7 @@ export function App() {
       const hasDomOverlay = Boolean(
         document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-preview-annotate-overlay'),
       );
-      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
+      const anyModalOpen = paletteOpen || projectModalOpen || orchModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
       const inTerminal =
         typeof document !== 'undefined' &&
@@ -138,7 +152,7 @@ export function App() {
       const isShiftTab = (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey;
 
       if (isCtrlM || isAltM || isShiftTab) {
-        if (anyModalOpen || inTerminal) return;
+        if (anyModalOpen || inTerminal || store.activeOrchRunId) return;
         if (cycleModeList.length > 0) {
           e.preventDefault();
           e.stopPropagation();
@@ -177,20 +191,21 @@ export function App() {
         store.resetToHome();
         return;
       }
-      if (e.key === 'Escape' && !anyModalOpen && !e.defaultPrevented && (store.activeTurnId || store.pendingTurn)) {
+      if (e.key === 'Escape' && !anyModalOpen && !e.defaultPrevented && !store.activeOrchRunId && (store.activeTurnId || store.pendingTurn)) {
         e.preventDefault();
         void store.interruptTurn();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [cycleMode, cycleModeList.length, lightbox, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
+  }, [cycleMode, cycleModeList.length, lightbox, orchModalOpen, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
 
   useEffect(() => {
     window.dispatchEvent(new Event('modex:close-popovers'));
   }, [
     paletteOpen,
     projectModalOpen,
+    orchModalOpen,
     settingsOpen,
     takeoverConfirmOpen,
     lightbox,
@@ -273,6 +288,7 @@ export function App() {
         detail={store.prefs.detail}
         onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
         activeThreadId={store.activeThreadId}
+        activeOrchRun={activeOrchRun}
         sessionTitle={activeSession?.title ?? ''}
         activeAgent={effectiveAgent}
         workspacePath={effectiveWorkspace}
@@ -300,8 +316,11 @@ export function App() {
             agents={store.agents}
             projects={store.projects}
             sessions={store.sessions}
+            orchestratorRuns={store.orchestratorRuns}
+            orchestratorSupported={store.orchestratorSupported}
             loading={store.loadingCatalogue}
             activeThreadId={store.activeThreadId}
+            activeOrchRunId={store.activeOrchRunId}
             showArchived={store.showArchived}
             expandedProjects={store.prefs.expandedProjects}
             hostname={store.hostname}
@@ -311,6 +330,8 @@ export function App() {
             onNewChat={() => store.resetToHome()}
             onNewProject={() => setProjectModalOpen(true)}
             onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+            onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
+            onNewOrchestratorRun={() => setOrchModalOpen(true)}
             onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
             onRefresh={() => void store.refreshAll()}
             onToast={store.pushToast}
@@ -388,54 +409,110 @@ export function App() {
               </div>
             )}
 
-            {store.activeThreadId ? (
-              <ChatTranscript
+            {store.activeOrchRunId ? (
+              <OrchestratorView
                 t={store.t}
-                threadId={store.activeThreadId}
-                messages={store.messages}
-                loadingThread={store.loadingThread}
-                historyCursor={store.historyCursor}
-                detail={store.prefs.detail}
                 client={store.client}
-                onLoadOlder={handleLoadOlder}
-                onPreviewImage={handlePreviewImage}
+                run={activeOrchRun}
+                loading={store.loadingOrchRun}
+                actionBusy={store.orchActionBusy}
+                connected={store.hubStatus.connected}
+                decisions={store.decisions}
+                previewSupported={store.previewSupported}
+                onRefresh={() =>
+                  store.activeOrchRunId
+                    ? void store.openOrchestratorRun(store.activeOrchRunId)
+                    : void store.refreshOrchestratorRuns()
+                }
+                onOpenRoles={() => {
+                  setOrchInspectorSubTab('roles');
+                  setOrchInspectorNonce((n) => n + 1);
+                  store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'orch' }));
+                }}
+                onOpenPreview={store.previewSupported ? () => setPreviewOpen(true) : undefined}
+                onOpenGit={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'git' }))}
+                onOpenCheckpoints={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'checkpoints' }))}
+                onBackToSourceChat={(threadId) => void store.openThread(threadId)}
+                onOpenStepThread={(threadId, agent, ws) => void store.openThread(threadId, { agent, workspace: ws })}
                 onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
+                onApproveGate={(action, feedback) =>
+                  store.approveOrchestratorGate(store.activeOrchRunId, action, feedback)
+                }
+                onCancelRun={() => store.cancelOrchestratorRun(store.activeOrchRunId)}
+                onRetryRun={() => store.retryOrchestratorRun(store.activeOrchRunId)}
+                onSendFollowUp={(msg, replan) =>
+                  store.sendOrchestratorFollowUp(store.activeOrchRunId, msg, replan)
+                }
+                onCleanupWorktree={() => store.cleanupOrchestratorWorktree(store.activeOrchRunId)}
+                onDecisionResolved={store.dismissDecision}
+                onToast={store.pushToast}
               />
             ) : (
-              <HomeLaunchView
-                t={store.t}
-                agents={store.agents}
-                projects={store.projects}
-                loading={store.loadingCatalogue}
-                homeAgent={store.homeAgent}
-                homeWorkspace={store.homeWorkspace}
-                homeProjectId={store.homeProjectId}
-                homePermissionMode={store.homePermissionMode}
-                defaultWorkspace={store.defaultWorkspace}
-                onSelectAgent={store.setHomeAgent}
-                onSelectProject={store.setHomeProjectId}
-                onChangeWorkspace={store.setHomeWorkspace}
-                onSelectPermissionMode={store.setHomePermissionMode}
-                onNewProject={() => setProjectModalOpen(true)}
-              />
-            )}
+              <>
+                {store.activeThreadId ? (
+                  <ChatTranscript
+                    t={store.t}
+                    threadId={store.activeThreadId}
+                    messages={store.messages}
+                    loadingThread={store.loadingThread}
+                    historyCursor={store.historyCursor}
+                    detail={store.prefs.detail}
+                    client={store.client}
+                    onLoadOlder={handleLoadOlder}
+                    onPreviewImage={handlePreviewImage}
+                    onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
+                  />
+                ) : (
+                  <HomeLaunchView
+                    t={store.t}
+                    agents={store.agents}
+                    projects={store.projects}
+                    loading={store.loadingCatalogue}
+                    homeAgent={store.homeAgent}
+                    homeWorkspace={store.homeWorkspace}
+                    homeProjectId={store.homeProjectId}
+                    homePermissionMode={store.homePermissionMode}
+                    defaultWorkspace={store.defaultWorkspace}
+                    onSelectAgent={store.setHomeAgent}
+                    onSelectProject={store.setHomeProjectId}
+                    onChangeWorkspace={store.setHomeWorkspace}
+                    onSelectPermissionMode={store.setHomePermissionMode}
+                    onNewProject={() => setProjectModalOpen(true)}
+                  />
+                )}
 
-            <DecisionPanel
-              t={store.t}
-              client={store.client}
-              activeThreadId={store.activeThreadId}
-              activeWorkspace={effectiveWorkspace}
-              decisions={store.decisions}
-              pendingPlan={store.pendingPlan}
-              onDecisionResolved={store.dismissDecision}
-              onPlanResolved={(nextThreadId) => {
-                store.clearPendingPlan();
-                if (nextThreadId) {
-                  void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
-                }
-              }}
-              onToast={store.pushToast}
-            />
+                <DecisionPanel
+                  t={store.t}
+                  client={store.client}
+                  activeThreadId={store.activeThreadId}
+                  activeWorkspace={effectiveWorkspace}
+                  decisions={store.decisions}
+                  pendingPlan={store.pendingPlan}
+                  orchestratorSupported={store.orchestratorSupported}
+                  onRunPlanWithOrchestrator={(planText) => {
+                    const goalText = store.pendingPlan?.text || planText;
+                    const ws = effectiveWorkspace;
+                    const srcThread = store.activeThreadId;
+                    store.clearPendingPlan();
+                    void store.startOrchestratorRun({
+                      goal: goalText,
+                      workspace: ws,
+                      sourceThreadId: srcThread,
+                      planSummary: planText,
+                      skipPlanner: true,
+                    });
+                  }}
+                  onDecisionResolved={store.dismissDecision}
+                  onPlanResolved={(nextThreadId) => {
+                    store.clearPendingPlan();
+                    if (nextThreadId) {
+                      void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
+                    }
+                  }}
+                  onToast={store.pushToast}
+                />
+              </>
+            )}
 
             {!previewOpen && livePreview && (
               <div className="mx-preview-return-bar" role="status">
@@ -513,48 +590,50 @@ export function App() {
               </div>
             )}
 
-            <Composer
-              t={store.t}
-              client={store.client}
-              activeThreadId={store.activeThreadId}
-              activeAgent={effectiveAgent}
-              agents={store.agents}
-              workspace={effectiveWorkspace}
-              models={store.models}
-              activeModel={effectiveModel}
-              activeEffort={effectiveEffort}
-              activeMode={effectiveMode}
-              availableModes={store.availableModes}
-              modeOptions={store.modeOptions}
-              thoughtOptions={store.thoughtOptions}
-              plannerOption={store.plannerOption}
-              executorOption={store.executorOption}
-              permissionState={store.permissionState}
-              activeTurnId={store.activeTurnId}
-              turnStartedAt={store.turnStartedAt}
-              pendingTurn={store.pendingTurn}
-              stoppingTurn={store.stoppingTurn}
-              draftText={store.draftText}
-              attachments={store.attachments}
-              slashCommands={store.slashCommands}
-              onChangeDraft={store.setDraftText}
-              onChangeAttachments={store.setAttachments}
-              onSend={() => void store.sendPrompt()}
-              onInterrupt={() => void store.interruptTurn()}
-              onChangeModel={(m) => store.changeModel(m)}
-              onChangeEffort={(ef) => store.changeEffort(ef)}
-              onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
-              onChangeMode={(m) => void store.changeMode(m)}
-              onChangeOption={(id, val) => void store.changeOption(id, val)}
-              onLoadPermissions={() => void store.loadPermissionProfiles()}
-              onChangePermissionProfile={(p) => void store.changePermissionProfile(p)}
-              onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
-              onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
-              onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
-              onOpenSettings={() => openSettingsModal('appearance')}
-              onPreviewImage={handlePreviewImage}
-              onToast={store.pushToast}
-            />
+            {!store.activeOrchRunId && (
+              <Composer
+                t={store.t}
+                client={store.client}
+                activeThreadId={store.activeThreadId}
+                activeAgent={effectiveAgent}
+                agents={store.agents}
+                workspace={effectiveWorkspace}
+                models={store.models}
+                activeModel={effectiveModel}
+                activeEffort={effectiveEffort}
+                activeMode={effectiveMode}
+                availableModes={store.availableModes}
+                modeOptions={store.modeOptions}
+                thoughtOptions={store.thoughtOptions}
+                plannerOption={store.plannerOption}
+                executorOption={store.executorOption}
+                permissionState={store.permissionState}
+                activeTurnId={store.activeTurnId}
+                turnStartedAt={store.turnStartedAt}
+                pendingTurn={store.pendingTurn}
+                stoppingTurn={store.stoppingTurn}
+                draftText={store.draftText}
+                attachments={store.attachments}
+                slashCommands={store.slashCommands}
+                onChangeDraft={store.setDraftText}
+                onChangeAttachments={store.setAttachments}
+                onSend={() => void store.sendPrompt()}
+                onInterrupt={() => void store.interruptTurn()}
+                onChangeModel={(m) => store.changeModel(m)}
+                onChangeEffort={(ef) => store.changeEffort(ef)}
+                onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
+                onChangeMode={(m) => void store.changeMode(m)}
+                onChangeOption={(id, val) => void store.changeOption(id, val)}
+                onLoadPermissions={() => void store.loadPermissionProfiles()}
+                onChangePermissionProfile={(p) => void store.changePermissionProfile(p)}
+                onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
+                onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
+                onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
+                onOpenSettings={() => openSettingsModal('appearance')}
+                onPreviewImage={handlePreviewImage}
+                onToast={store.pushToast}
+              />
+            )}
           </div>
 
           <TerminalDrawer
@@ -620,10 +699,26 @@ export function App() {
             setLivePreview(info);
             if (info) setAutoSuggestion(null);
           }}
-          onSendAnnotation={(parts, displayText, att) =>
-            store.sendStructuredParts({ parts, displayText, attachments: [att] })
-          }
-          onSendQuickPrompt={(prompt) => store.sendQuickPrompt(prompt)}
+          onSendAnnotation={(parts, displayText, att) => {
+            if (activeOrchRun) {
+              if (!isOrchestratorRunTerminal(activeOrchRun.status)) {
+                store.pushToast('Wait for Orchestrator run to finish or switch to a chat', true);
+                return Promise.resolve(false);
+              }
+              return store.sendOrchestratorFollowUp(activeOrchRun.id, displayText, false, parts);
+            }
+            return store.sendStructuredParts({ parts, displayText, attachments: [att] });
+          }}
+          onSendQuickPrompt={(prompt) => {
+            if (activeOrchRun) {
+              if (!isOrchestratorRunTerminal(activeOrchRun.status)) {
+                store.pushToast('Wait for Orchestrator run to finish or switch to a chat', true);
+                return Promise.resolve(false);
+              }
+              return store.sendOrchestratorFollowUp(activeOrchRun.id, prompt, false);
+            }
+            return store.sendQuickPrompt(prompt);
+          }}
           onToast={store.pushToast}
         />
 
@@ -647,6 +742,10 @@ export function App() {
             usage={store.usage}
             loadingUsage={store.loadingUsage}
             goal={store.goal}
+            activeOrchRunId={store.activeOrchRunId}
+            orchInitialSubTab={orchInspectorSubTab}
+            orchSubTabNonce={orchInspectorNonce}
+            onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
             onGoalChanged={store.setGoal}
             onToast={store.pushToast}
           />
@@ -658,13 +757,16 @@ export function App() {
         open={paletteOpen}
         agents={store.agents}
         sessions={store.sessions}
+        orchestratorRuns={store.orchestratorRuns}
         onClose={() => setPaletteOpen(false)}
         onNewChat={(agentId) => {
           store.resetToHome();
           if (agentId) store.setHomeAgent(agentId);
         }}
         onNewProject={() => setProjectModalOpen(true)}
+        onNewOrchestratorRun={store.orchestratorSupported ? () => setOrchModalOpen(true) : undefined}
         onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+        onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
         onTogglePreview={store.previewSupported ? () => setPreviewOpen((v) => !v) : undefined}
         onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
         onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
@@ -685,6 +787,16 @@ export function App() {
         onClose={() => setProjectModalOpen(false)}
         onCreated={() => void store.refreshAll()}
         onToast={store.pushToast}
+      />
+
+      <NewOrchestratorModal
+        t={store.t}
+        open={orchModalOpen}
+        projects={store.projects}
+        defaultWorkspace={effectiveWorkspace}
+        busy={store.orchActionBusy}
+        onClose={() => setOrchModalOpen(false)}
+        onStart={(opts) => store.startOrchestratorRun(opts)}
       />
 
       <SettingsModal

@@ -1,10 +1,11 @@
-import { Activity, ChevronDown, Check, Command, Eye, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal } from 'lucide-react';
+import { Activity, ChevronDown, Check, Command, Eye, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { UsagePopover } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
+import { formatOrchStatusLabel, orchStatusTone } from '../lib/parsers';
 import type { HubStatusMsg } from '../lib/wsClient';
-import type { DetailLevel, HostProfile, SessionUsage } from '../lib/types';
+import type { DetailLevel, HostProfile, OrchestratorRun, SessionUsage } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
@@ -21,6 +22,7 @@ interface TopBarProps {
   detail: DetailLevel;
   onChangeDetail: (next: DetailLevel) => void;
   activeThreadId: string;
+  activeOrchRun?: OrchestratorRun | null;
   sessionTitle: string;
   activeAgent: string;
   workspacePath: string;
@@ -55,6 +57,7 @@ export function TopBar({
   detail,
   onChangeDetail,
   activeThreadId,
+  activeOrchRun = null,
   sessionTitle,
   activeAgent,
   workspacePath,
@@ -131,10 +134,21 @@ export function TopBar({
         </button>
 
         <div className="mx-topbar-title-group">
-          {activeThreadId ? <AgentIcon agent={activeAgent} size={20} /> : <ModexMark size={22} />}
+          {activeOrchRun ? (
+            <Workflow size={20} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+          ) : activeThreadId ? (
+            <AgentIcon agent={activeAgent} size={20} />
+          ) : (
+            <ModexMark size={22} />
+          )}
           <span className="mx-topbar-title">
-            {activeThreadId ? sessionTitle || activeThreadId : t.appTitle}
+            {activeOrchRun ? activeOrchRun.title || activeOrchRun.goal || activeOrchRun.id : activeThreadId ? sessionTitle || activeThreadId : t.appTitle}
           </span>
+          {activeOrchRun && (
+            <span className={`mx-pill mx-orch-status tone-${orchStatusTone(activeOrchRun.status)}`} style={{ height: 22, fontSize: 11, flexShrink: 0 }}>
+              {formatOrchStatusLabel(activeOrchRun.status)}
+            </span>
+          )}
           {workspacePath && (
             <span className="mx-topbar-subtitle mono" title={workspacePath}>
               {workspacePath}

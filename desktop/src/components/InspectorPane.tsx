@@ -25,6 +25,10 @@ interface InspectorPaneProps {
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
+  activeOrchRunId?: string;
+  orchInitialSubTab?: 'runs' | 'roles';
+  orchSubTabNonce?: number;
+  onOpenOrchRun?: (runId: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -47,6 +51,10 @@ export function InspectorPane({
   usage,
   loadingUsage = false,
   goal,
+  activeOrchRunId,
+  orchInitialSubTab,
+  orchSubTabNonce,
+  onOpenOrchRun,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
@@ -126,6 +134,10 @@ export function InspectorPane({
             activeThreadId={activeThreadId}
             workspace={effectiveWorkspace}
             agents={agents}
+            activeOrchRunId={activeOrchRunId}
+            initialSubTab={orchInitialSubTab}
+            subTabNonce={orchSubTabNonce}
+            onOpenRun={onOpenOrchRun}
             onToast={onToast}
           />
         )}

@@ -19,10 +19,14 @@ import type {
   ModeOption,
   ModelInfo,
   OrchestratorConfig,
+  OrchestratorHandoffBrief,
   OrchestratorResolvedRole,
   OrchestratorRoleChoice,
   OrchestratorRoleGroup,
+  OrchestratorRoleKey,
   OrchestratorRun,
+  OrchestratorStep,
+  OrchestratorTokenUsage,
   PendingPlanItem,
   PermissionProfile,
   ProjectItem,
@@ -977,27 +981,109 @@ export function parseCheckpointPreview(raw: unknown): CheckpointPreview {
   };
 }
 
+function parseEpochMs(val: unknown): number {
+  if (typeof val === 'number') return normalizeTimestampMs(val);
+  if (typeof val === 'string' && val.trim()) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) return normalizeTimestampMs(num);
+    const parsed = Date.parse(val);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
+function parseOrchestratorTokenUsage(raw: unknown): OrchestratorTokenUsage | undefined {
+  const tuObj = raw && typeof raw === 'object' ? asObj(raw) : null;
+  if (!tuObj) return undefined;
+  return {
+    inputTokens: asNum(tuObj.input_tokens),
+    cachedInputTokens: asNum(tuObj.cached_input_tokens),
+    outputTokens: asNum(tuObj.output_tokens),
+    reasoningTokens: asNum(tuObj.reasoning_tokens),
+    totalTokens: asNum(tuObj.total_tokens),
+    estimated: typeof tuObj.estimated === 'boolean' ? tuObj.estimated : undefined,
+  };
+}
+
+export function isOrchestratorRunActive(status: string): boolean {
+  return (
+    status === 'pending' ||
+    status === 'running' ||
+    status === 'waiting_decision' ||
+    status.startsWith('awaiting_')
+  );
+}
+
+export function isOrchestratorRunTerminal(status: string): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
 export function parseOrchestratorRun(raw: unknown): OrchestratorRun | null {
   const unwrapped = asObj(raw);
   const ro = unwrapped.run && typeof unwrapped.run === 'object' ? asObj(unwrapped.run) : unwrapped;
   const id = asStr(ro.id).trim();
   if (!id) return null;
-  const steps = Array.isArray(ro.steps)
+  const steps: OrchestratorStep[] = Array.isArray(ro.steps)
     ? ro.steps.map((s) => {
         const so = asObj(s);
+        const atts = Array.isArray(so.attachments)
+          ? so.attachments
+              .map((a) => {
+                const ao = asObj(a);
+                const p = asStr(ao.path).trim();
+                if (!p) return null;
+                return { path: p, kind: asStr(ao.kind).toLowerCase() === 'image' ? 'image' : 'file' };
+              })
+              .filter((x): x is { path: string; kind: string } => x !== null)
+          : undefined;
         return {
           id: asStr(so.id),
           role: asStr(so.role),
           round: asNum(so.round),
           agent: asStr(so.agent),
           agentLabel: sanitizeSingleLine(asStr(so.agent_label)),
+          accountId: asStr(so.account_id) || undefined,
+          accountLabel: sanitizeSingleLine(asStr(so.account_label)) || undefined,
+          model: sanitizeSingleLine(asStr(so.model)) || undefined,
+          effort: sanitizeSingleLine(asStr(so.effort)) || undefined,
+          threadId: asStr(so.thread_id).trim() || undefined,
+          turnId: asStr(so.turn_id).trim() || undefined,
+          worktreePath: asStr(so.worktree_path).trim() || undefined,
+          reusedThread: typeof so.reused_thread === 'boolean' ? so.reused_thread : undefined,
           status: asStr(so.status),
           verdict: sanitizeSingleLine(asStr(so.verdict)),
-          summary: sanitizeSingleLine(asStr(so.summary)),
+          summary: sanitizeUiText(asStr(so.summary)),
+          output: sanitizeUiText(asStr(so.output)) || undefined,
           error: sanitizeSingleLine(asStr(so.error)),
+          attachments: atts && atts.length > 0 ? atts : undefined,
+          usage: parseOrchestratorTokenUsage(so.usage),
+          startedAt: parseEpochMs(so.started_at) || undefined,
+          finishedAt: parseEpochMs(so.finished_at) || undefined,
         };
       })
     : [];
+  const briefObj = ro.brief && typeof ro.brief === 'object' ? asObj(ro.brief) : null;
+  const brief: OrchestratorHandoffBrief | undefined = briefObj
+    ? {
+        sourceThreadId: asStr(briefObj.source_thread_id).trim() || undefined,
+        sourceAgent: asStr(briefObj.source_agent).trim() || undefined,
+        sourceTitle: sanitizeSingleLine(asStr(briefObj.source_title)) || undefined,
+        goal: sanitizeUiText(asStr(briefObj.goal)) || undefined,
+        planSummary: sanitizeUiText(asStr(briefObj.plan_summary)) || undefined,
+        skipPlanner: typeof briefObj.skip_planner === 'boolean' ? briefObj.skip_planner : undefined,
+      }
+    : undefined;
+  const rtRaw = ro.role_threads && typeof ro.role_threads === 'object' ? asObj(ro.role_threads) : null;
+  let roleThreads: Record<string, { threadId: string; agent: string }> | undefined;
+  if (rtRaw) {
+    const outRT: Record<string, { threadId: string; agent: string }> = {};
+    for (const [roleKey, rawVal] of Object.entries(rtRaw)) {
+      const rto = asObj(rawVal);
+      const tid = asStr(rto.thread_id).trim();
+      if (tid) outRT[roleKey] = { threadId: tid, agent: asStr(rto.agent).trim() };
+    }
+    if (Object.keys(outRT).length > 0) roleThreads = outRT;
+  }
   const pgObj = ro.pending_gate && typeof ro.pending_gate === 'object' ? asObj(ro.pending_gate) : null;
   const pendingGate = pgObj && asStr(pgObj.gate)
     ? {
@@ -1008,31 +1094,93 @@ export function parseOrchestratorRun(raw: unknown): OrchestratorRun | null {
         resumeStage: asStr(pgObj.resume_stage) || undefined,
         resumeRound: asNum(pgObj.resume_round),
         resumeFeedback: sanitizeUiText(asStr(pgObj.resume_feedback)) || undefined,
+        promptedAt: parseEpochMs(pgObj.prompted_at) || undefined,
       }
     : undefined;
-  const tuObj = ro.token_usage && typeof ro.token_usage === 'object' ? asObj(ro.token_usage) : null;
+  const createdAt = parseEpochMs(ro.created_at) || undefined;
+  const updatedAt = parseEpochMs(ro.updated_at) || undefined;
+  const finishedAt = parseEpochMs(ro.finished_at) || undefined;
   return {
     id,
     conversationId: asStr(ro.conversation_id) || undefined,
-    sourceThreadId: asStr(ro.source_thread_id) || undefined,
-    sourceAgent: asStr(ro.source_agent) || undefined,
+    sourceThreadId: asStr(ro.source_thread_id).trim() || undefined,
+    sourceAgent: asStr(ro.source_agent).trim() || undefined,
+    entryMode: asStr(ro.entry_mode).trim() || undefined,
+    projectId: asStr(ro.project_id).trim() || undefined,
     title: sanitizeSingleLine(asStr(ro.title)),
     goal: sanitizeUiText(asStr(ro.goal)),
     status: asStr(ro.status),
+    currentStepId: asStr(ro.current_step_id).trim() || undefined,
+    maxReviewRounds: asNum(ro.max_review_rounds),
+    reviewRound: asNum(ro.review_round),
     workspace: asStr(ro.workspace),
     worktreeIsolation: typeof ro.worktree_isolation === 'boolean' ? ro.worktree_isolation : undefined,
     worktreePath: asStr(ro.worktree_path) || undefined,
     worktreeBranch: sanitizeSingleLine(asStr(ro.worktree_branch)) || undefined,
     worktreeFallbackNote: sanitizeSingleLine(asStr(ro.worktree_fallback_note)) || undefined,
+    requirePlanApproval: typeof ro.require_plan_approval === 'boolean' ? ro.require_plan_approval : undefined,
+    requireDeployApproval: typeof ro.require_deploy_approval === 'boolean' ? ro.require_deploy_approval : undefined,
+    skipDeployer: typeof ro.skip_deployer === 'boolean' ? ro.skip_deployer : undefined,
+    reuseRoleThreads: typeof ro.reuse_role_threads === 'boolean' ? ro.reuse_role_threads : undefined,
+    softTokenBudget: asNum(ro.soft_token_budget),
+    budgetAlertCount: asNum(ro.budget_alert_count),
+    brief,
+    roleThreads,
     error: sanitizeSingleLine(asStr(ro.error)) || undefined,
     finalSummary: sanitizeUiText(asStr(ro.final_summary)) || undefined,
     planText: sanitizeUiText(asStr(ro.plan_text)) || undefined,
     pendingGate,
-    tokenUsage: tuObj ? { totalTokens: asNum(tuObj.total_tokens) } : undefined,
-    createdAt: typeof ro.created_at === 'number' || typeof ro.created_at === 'string' ? ro.created_at : undefined,
-    updatedAt: typeof ro.updated_at === 'number' || typeof ro.updated_at === 'string' ? ro.updated_at : undefined,
+    tokenUsage: parseOrchestratorTokenUsage(ro.token_usage),
+    createdAt,
+    updatedAt,
+    finishedAt,
     steps,
   };
+}
+
+export function sortOrchestratorRuns(runs: OrchestratorRun[]): OrchestratorRun[] {
+  return [...runs].sort((a, b) => {
+    const bt = (b.updatedAt || b.createdAt || 0);
+    const at = (a.updatedAt || a.createdAt || 0);
+    if (bt !== at) return bt - at;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function upsertOrchestratorRun(prev: OrchestratorRun[], upd: OrchestratorRun): OrchestratorRun[] {
+  const idx = prev.findIndex((r) => r.id === upd.id);
+  const merged = idx < 0 ? [upd, ...prev] : prev.map((r, i) => (i === idx ? upd : r));
+  return sortOrchestratorRuns(merged);
+}
+
+export function extractOrchestratorStepThreadIds(runs: OrchestratorRun[]): Set<string> {
+  const hidden = new Set<string>();
+  const protectedSources = new Set<string>();
+  for (const r of runs) {
+    const src = (r.sourceThreadId || r.brief?.sourceThreadId || '').trim();
+    if (src) protectedSources.add(src);
+    for (const s of r.steps) {
+      const tid = (s.threadId || '').trim();
+      if (tid) hidden.add(tid);
+    }
+    if (r.roleThreads) {
+      for (const rt of Object.values(r.roleThreads)) {
+        const tid = (rt.threadId || '').trim();
+        if (tid) hidden.add(tid);
+      }
+    }
+  }
+  for (const src of protectedSources) {
+    hidden.delete(src);
+  }
+  return hidden;
+}
+
+export function filterSidebarSessions(sessions: SessionItem[], runs: OrchestratorRun[]): SessionItem[] {
+  if (runs.length === 0) return sessions;
+  const hidden = extractOrchestratorStepThreadIds(runs);
+  if (hidden.size === 0) return sessions;
+  return sessions.filter((s) => !hidden.has(s.id));
 }
 
 export function parseOrchestratorRuns(raw: unknown): OrchestratorRun[] {
@@ -1043,7 +1191,109 @@ export function parseOrchestratorRuns(raw: unknown): OrchestratorRun[] {
     const parsed = parseOrchestratorRun(r);
     if (parsed) out.push(parsed);
   }
-  return out;
+  return sortOrchestratorRuns(out);
+}
+
+export type OrchestratorStageState = 'done' | 'active' | 'gate' | 'failed' | 'pending';
+
+export function computePipelineStageStates(
+  run: OrchestratorRun,
+): Array<{ role: OrchestratorRoleKey; state: OrchestratorStageState }> {
+  let lastUserIdx = -1;
+  for (let i = run.steps.length - 1; i >= 0; i--) {
+    if (run.steps[i].role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const activeSteps = lastUserIdx >= 0 ? run.steps.slice(lastUserIdx + 1) : run.steps;
+  const isTerminal = isOrchestratorRunTerminal(run.status);
+
+  const stageFor = (roleKey: OrchestratorRoleKey): OrchestratorStageState => {
+    const roleSteps = activeSteps.filter((s) => s.role === roleKey);
+    const latest = roleSteps[roleSteps.length - 1];
+    if (roleKey === 'planner' && run.brief?.skipPlanner && roleSteps.length === 0) return 'done';
+    if (roleKey === 'planner' && run.status === 'awaiting_plan_approval') return 'gate';
+    if (roleKey === 'deployer' && run.status === 'awaiting_deploy_approval') return 'gate';
+    if (!latest) return 'pending';
+    if (latest.status === 'running' || latest.status === 'waiting_decision') return 'active';
+    if (latest.status === 'failed') return 'failed';
+    if (latest.status === 'completed' || latest.status === 'skipped') {
+      if (roleKey === 'reviewer' && latest.verdict === 'changes_requested' && !isTerminal) {
+        return 'pending';
+      }
+      return 'done';
+    }
+    return 'pending';
+  };
+
+  const stages: Array<{ role: OrchestratorRoleKey; state: OrchestratorStageState }> = [];
+  const plannerStepsExist = activeSteps.some((s) => s.role === 'planner');
+  if (!run.brief?.skipPlanner || plannerStepsExist) {
+    stages.push({ role: 'planner', state: stageFor('planner') });
+  }
+  stages.push({ role: 'implementer', state: stageFor('implementer') });
+  stages.push({ role: 'reviewer', state: stageFor('reviewer') });
+  const deployerStepsExist = activeSteps.some((s) => s.role === 'deployer');
+  if (!run.skipDeployer || deployerStepsExist) {
+    stages.push({ role: 'deployer', state: stageFor('deployer') });
+  }
+  return stages;
+}
+
+export function formatCompactTokens(tokens: number, estimated = false): string {
+  const safe = Math.max(0, Math.round(tokens));
+  const prefix = estimated ? '~' : '';
+  if (safe >= 1_000_000) {
+    const tenths = Math.floor((safe + 50_000) / 100_000);
+    return `${prefix}${tenths % 10 === 0 ? `${Math.floor(tenths / 10)}M` : `${(tenths / 10).toFixed(1)}M`}`;
+  }
+  if (safe >= 1_000) {
+    const tenths = Math.floor((safe + 50) / 100);
+    if (tenths >= 10_000) {
+      const mTenths = Math.floor((safe + 50_000) / 100_000);
+      return `${prefix}${mTenths % 10 === 0 ? `${Math.floor(mTenths / 10)}M` : `${(mTenths / 10).toFixed(1)}M`}`;
+    }
+    return `${prefix}${tenths % 10 === 0 ? `${Math.floor(tenths / 10)}k` : `${(tenths / 10).toFixed(1)}k`}`;
+  }
+  return `${prefix}${safe}`;
+}
+
+export function orchestratorStepFileWorkspace(run: OrchestratorRun, step?: OrchestratorStep): string {
+  return step?.worktreePath || run.worktreePath || run.workspace;
+}
+
+export function orchStatusTone(status: string): 'danger' | 'plan' | 'warning' | 'success' | 'accent' {
+  if (status === 'failed' || status === 'cancelled') return 'danger';
+  if (status === 'awaiting_plan_approval') return 'plan';
+  if (status === 'awaiting_budget_approval' || status === 'waiting_decision') return 'warning';
+  if (status === 'completed' || status === 'awaiting_deploy_approval') return 'success';
+  return 'accent';
+}
+
+export function formatOrchStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending':
+      return 'Pending';
+    case 'running':
+      return 'Running';
+    case 'waiting_decision':
+      return 'Waiting decision';
+    case 'awaiting_plan_approval':
+      return 'Approve plan';
+    case 'awaiting_deploy_approval':
+      return 'Approve deploy';
+    case 'awaiting_budget_approval':
+      return 'Budget check';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return status || 'Pending';
+  }
 }
 
 export function parseOrchestratorConfig(raw: unknown): OrchestratorConfig {

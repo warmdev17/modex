@@ -217,6 +217,10 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if upd := parseOrchRunSingle(ev.Params); upd != nil {
 			if m.workspace == "" || upd.Workspace == "" || upd.Workspace == m.workspace {
 				m.upsertOrchRun(*upd)
+				if m.activeOrchRunID == upd.ID {
+					m.syncVisibleDecisions()
+					return m.ensureSpinnerCmd()
+				}
 			}
 		}
 		return nil
@@ -794,6 +798,16 @@ func (m *Model) appendSystemMsg(text string, isErr bool) {
 
 func (m *Model) syncVisibleDecisions() {
 	var vis []DecisionItem
+	if m.activeOrchRunID != "" {
+		allowed := orchRunStepThreadIDs(m.activeOrchRun())
+		for _, d := range m.allDecisions {
+			if d.ThreadID == "" || allowed[d.ThreadID] {
+				vis = append(vis, d)
+			}
+		}
+		m.decisions = vis
+		return
+	}
 	for _, d := range m.allDecisions {
 		if d.ThreadID == "" || m.threadID == "" || d.ThreadID == m.threadID {
 			vis = append(vis, d)
@@ -1890,6 +1904,31 @@ func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 	}
 }
 
+func (m *Model) loadOrchRunCmd(runID string, gen uint64) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	cleanID := strings.TrimSpace(runID)
+	if hub == nil {
+		return func() tea.Msg { return orchRunLoadedMsg{gen: gen, runID: cleanID, err: errHubReconnecting} }
+	}
+	if cleanID == "" {
+		return func() tea.Msg { return orchRunLoadedMsg{gen: gen, runID: cleanID, err: errors.New("run_id is required")} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		raw, err := hub.Call(octx, "orchestrator/run/get", map[string]any{"run_id": cleanID})
+		if err != nil {
+			return orchRunLoadedMsg{gen: gen, runID: cleanID, err: err}
+		}
+		run := parseOrchRunSingle(raw)
+		if run == nil {
+			return orchRunLoadedMsg{gen: gen, runID: cleanID, err: errors.New("orchestrator run not found")}
+		}
+		return orchRunLoadedMsg{gen: gen, runID: cleanID, run: run}
+	}
+}
+
 func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
 	hub := m.hub
 	ws := m.workspace
@@ -1908,30 +1947,51 @@ func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
 		if tid != "" {
 			params["source_thread_id"] = tid
 		}
-		if _, err := hub.Call(octx, "orchestrator/run/start", params); err != nil {
+		raw, err := hub.Call(octx, "orchestrator/run/start", params)
+		if err != nil {
 			return orchActionMsg{err: err}
 		}
-		return orchActionMsg{toast: "Orchestrator run started", reload: true}
+		run := parseOrchRunSingle(raw)
+		openID := ""
+		if run != nil {
+			openID = run.ID
+		}
+		return orchActionMsg{toast: "Orchestrator run started", reload: true, openRunID: openID, run: run}
 	}
 }
 
+func callOrchRunMutation(ctx context.Context, hub HubTransport, method string, params map[string]any, toast string) orchActionMsg {
+	if hub == nil {
+		return orchActionMsg{err: errHubReconnecting}
+	}
+	octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	raw, err := hub.Call(octx, method, params)
+	if err != nil {
+		return orchActionMsg{err: err}
+	}
+	return orchActionMsg{toast: toast, reload: true, run: parseOrchRunSingle(raw)}
+}
+
 func (m *Model) orchRunActionCmd(method, runID, approveAction string) tea.Cmd {
+	return m.orchRunActionWithFeedbackCmd(method, runID, approveAction, "")
+}
+
+func (m *Model) orchRunActionWithFeedbackCmd(method, runID, approveAction, feedback string) tea.Cmd {
 	hub := m.hub
 	ctx := m.ctx
-	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
-	}
+	cleanRunID := strings.TrimSpace(runID)
+	cleanAction := strings.TrimSpace(approveAction)
+	cleanFeedback := strings.TrimSpace(feedback)
 	return func() tea.Msg {
-		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		params := map[string]any{"run_id": runID}
+		params := map[string]any{"run_id": cleanRunID}
 		if method == "orchestrator/run/approve" {
-			params["action"] = approveAction
+			params["action"] = cleanAction
+			if cleanFeedback != "" {
+				params["feedback"] = cleanFeedback
+			}
 		}
-		if _, err := hub.Call(octx, method, params); err != nil {
-			return orchActionMsg{err: err}
-		}
-		return orchActionMsg{toast: "Orchestrator updated: " + method, reload: true}
+		return callOrchRunMutation(ctx, hub, method, params, "Orchestrator updated: "+method)
 	}
 }
 
@@ -1941,26 +2001,25 @@ func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
 	cleanRunID := strings.TrimSpace(runID)
 	cleanMsg := strings.TrimSpace(message)
 	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return orchActionMsg{restoreDraft: cleanMsg, err: errHubReconnecting} }
 	}
 	if cleanRunID == "" || cleanMsg == "" {
 		return func() tea.Msg { return orchActionMsg{err: errors.New("run_id and follow-up message are required")} }
 	}
 	return func() tea.Msg {
-		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		if _, err := hub.Call(octx, "orchestrator/run/followup", map[string]any{
+		res := callOrchRunMutation(ctx, hub, "orchestrator/run/followup", map[string]any{
 			"run_id":  cleanRunID,
 			"message": cleanMsg,
 			"replan":  replan,
-		}); err != nil {
-			return orchActionMsg{err: err}
+		}, "Follow-up sent to "+cleanRunID)
+		if res.err != nil {
+			res.restoreDraft = cleanMsg
+			return res
 		}
-		label := "Follow-up sent to " + cleanRunID
 		if replan {
-			label = "Replan follow-up sent to " + cleanRunID
+			res.toast = "Replan follow-up sent to " + cleanRunID
 		}
-		return orchActionMsg{toast: label, reload: true}
+		return res
 	}
 }
 

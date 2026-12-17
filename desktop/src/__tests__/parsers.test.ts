@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computePipelineStageStates,
   decodeHistoryMessages,
   extractPendingPlanFromHistory,
+  filterSidebarSessions,
+  formatCompactTokens,
   parseAccountLoginUpdate,
   parseAccountSummaries,
   parseAgentsList,
@@ -14,11 +17,13 @@ import {
   parseLoginStartResult,
   parseOrchestratorConfig,
   parseOrchestratorRun,
+  parseOrchestratorRuns,
   parseThreadStatus,
   parseThreadsList,
   parseThreadsUpdated,
   sanitizeUiText,
   settleHistoricalRunningTools,
+  upsertOrchestratorRun,
 } from '../lib/parsers';
 import { applyThreadsUpdatedToSessionList } from '../state/useModexStore';
 import { tokenizeCodeLine } from '../lib/syntax';
@@ -325,5 +330,141 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
     const activeSettled = settleHistoricalRunningTools(msgs, true);
     expect(activeSettled[0].tools[0].status).toBe('completed');
     expect(activeSettled[2].tools[0].status).toBe('running');
+  });
+
+  it('parses extended orchestrator runs, filters child threads, computes stages, and sorts active runs first', () => {
+    const rawRuns = parseOrchestratorRuns({
+      data: [
+        {
+          id: 'run-done',
+          title: 'Older completed run',
+          goal: 'Ship UI',
+          status: 'completed',
+          workspace: '/repo/modex',
+          source_thread_id: 'cx:source',
+          final_summary: 'Delivered all checks.',
+          updated_at: 1_700_000_002_000,
+          created_at: 1_700_000_001_000,
+          finished_at: 1_700_000_001_900,
+          skip_deployer: true,
+          token_usage: { input_tokens: 900, output_tokens: 600, total_tokens: 1500, estimated: true },
+          role_threads: {
+            implementer: { thread_id: 'oc:impl-step', agent: 'opencode' },
+          },
+          brief: {
+            source_thread_id: 'cx:brief-source',
+            goal: 'Ship UI',
+            skip_planner: true,
+          },
+          steps: [
+            { id: 's1', role: 'planner', status: 'skipped', agent: 'claude' },
+            {
+              id: 's2',
+              role: 'implementer',
+              round: 1,
+              status: 'completed',
+              agent: 'opencode',
+              thread_id: 'oc:impl-step',
+              output: 'Implemented UI',
+              usage: { total_tokens: 1200 },
+            },
+            { id: 's3', role: 'reviewer', round: 1, status: 'completed', verdict: 'approved', agent: 'codex', thread_id: 'cx:rev-step' },
+            { id: 's4', role: 'deployer', status: 'skipped', agent: 'codex' },
+          ],
+        },
+        {
+          id: 'run-gate',
+          title: 'Active plan gate',
+          goal: 'Refactor engine',
+          status: 'awaiting_plan_approval',
+          workspace: '/repo/modex',
+          plan_text: '1. Split router\n2. Add tests',
+          updated_at: 1_700_000_001_500,
+          created_at: 1_700_000_001_200,
+          pending_gate: {
+            gate: 'plan_approval',
+            step_id: 'p1',
+            title: 'Review architecture plan',
+            summary: 'Ready for review',
+            prompted_at: 1450,
+          },
+          steps: [{ id: 'p1', role: 'planner', status: 'completed', agent: 'claude', thread_id: 'cl:plan-1' }],
+        },
+      ],
+    });
+
+    expect(rawRuns).toHaveLength(2);
+    // Sorted descending by updatedAt recency (2000 > 1500).
+    expect(rawRuns[0].id).toBe('run-done');
+    expect(rawRuns[1].id).toBe('run-gate');
+    expect(rawRuns[1].pendingGate?.gate).toBe('plan_approval');
+    expect(rawRuns[1].planText).toContain('Split router');
+    expect(rawRuns[0].finalSummary).toBe('Delivered all checks.');
+    expect(rawRuns[0].brief?.skipPlanner).toBe(true);
+    expect(rawRuns[0].roleThreads?.implementer?.threadId).toBe('oc:impl-step');
+    expect(rawRuns[0].tokenUsage?.totalTokens).toBe(1500);
+    expect(rawRuns[0].tokenUsage?.estimated).toBe(true);
+
+    const parsedNull = parseOrchestratorRun({});
+    expect(parsedNull).toBeNull();
+
+    // Child step & role threads hidden, source threads preserved.
+    const sessions = [
+      { id: 'cx:source', agent: 'codex', title: 'Source Chat', workspace: '/repo/modex', projectId: 'p1', updatedAt: 100, archived: false },
+      { id: 'cx:brief-source', agent: 'codex', title: 'Brief Source', workspace: '/repo/modex', projectId: 'p1', updatedAt: 90, archived: false },
+      { id: 'oc:impl-step', agent: 'opencode', title: 'Impl child', workspace: '/repo/modex', projectId: 'p1', updatedAt: 80, archived: false },
+      { id: 'cx:rev-step', agent: 'codex', title: 'Rev child', workspace: '/repo/modex', projectId: 'p1', updatedAt: 70, archived: false },
+      { id: 'cl:plan-1', agent: 'claude', title: 'Plan child', workspace: '/repo/modex', projectId: 'p1', updatedAt: 60, archived: false },
+      { id: 'cx:unrelated', agent: 'codex', title: 'Normal Chat', workspace: '/repo/modex', projectId: 'p1', updatedAt: 50, archived: false },
+    ];
+    const filtered = filterSidebarSessions(sessions, rawRuns);
+    expect(filtered.map((s) => s.id)).toEqual(['cx:source', 'cx:brief-source', 'cx:unrelated']);
+
+    // Stage states for plan gate, completed w/ skips, failed, and deploy gate.
+    expect(computePipelineStageStates(rawRuns[1])).toEqual([
+      { role: 'planner', state: 'gate' },
+      { role: 'implementer', state: 'pending' },
+      { role: 'reviewer', state: 'pending' },
+      { role: 'deployer', state: 'pending' },
+    ]);
+    expect(computePipelineStageStates(rawRuns[0])).toEqual([
+      { role: 'planner', state: 'done' },
+      { role: 'implementer', state: 'done' },
+      { role: 'reviewer', state: 'done' },
+      { role: 'deployer', state: 'done' },
+    ]);
+
+    const failedRun = {
+      ...rawRuns[0],
+      status: 'failed',
+      currentStepId: 's2',
+      steps: [{ id: 's2', role: 'implementer', round: 1, agent: 'opencode', status: 'failed' }],
+    };
+    expect(computePipelineStageStates(failedRun).find((s) => s.role === 'implementer')?.state).toBe('failed');
+
+    const deployGateRun = {
+      ...rawRuns[0],
+      skipDeployer: false,
+      status: 'awaiting_deploy_approval',
+      pendingGate: { gate: 'deploy_approval', title: 'Approve deploy' },
+      steps: [
+        { id: 's1', role: 'planner', round: 1, agent: 'claude', status: 'completed' },
+        { id: 's2', role: 'implementer', round: 1, agent: 'opencode', status: 'completed' },
+        { id: 's3', role: 'reviewer', round: 1, agent: 'codex', status: 'completed' },
+      ],
+    };
+    expect(computePipelineStageStates(deployGateRun)).toEqual([
+      { role: 'planner', state: 'done' },
+      { role: 'implementer', state: 'done' },
+      { role: 'reviewer', state: 'done' },
+      { role: 'deployer', state: 'gate' },
+    ]);
+
+    expect(formatCompactTokens(420)).toBe('420');
+    expect(formatCompactTokens(1500, true)).toBe('~1.5k');
+    expect(formatCompactTokens(2_400_000)).toBe('2.4M');
+
+    const upserted = upsertOrchestratorRun(rawRuns, { ...rawRuns[1], updatedAt: 1_700_000_002_500 });
+    expect(upserted.map((r) => r.id)).toEqual(['run-gate', 'run-done']);
   });
 });

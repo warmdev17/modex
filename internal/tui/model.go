@@ -147,6 +147,11 @@ type Model struct {
 	activeLogin          *AccountLoginInfo
 	orchConfig           *OrchConfig
 	orchRuns             []OrchRunSummary
+	activeOrchRunID      string
+	orchOpenGen          uint64
+	orchLoadingRunID     string
+	orchReplanMode       bool
+	orchExpandedSteps    map[string]bool
 	stashes              []GitStashItem
 	hostUpdate           *HostUpdateInfo
 	confirmAction        *PendingConfirmAction
@@ -201,8 +206,9 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		modelsCache:   make(map[string][]ModelInfo),
 		slashCache:    make(map[string][]SlashItem),
 		usageCache:    make(map[string]*SessionUsage),
-		expandedSteps: make(map[string]bool),
-		stepHitRows:   make(map[int]string),
+		expandedSteps:     make(map[string]bool),
+		stepHitRows:       make(map[int]string),
+		orchExpandedSteps: make(map[string]bool),
 	}
 }
 
@@ -416,11 +422,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.agents = msg.agents
 		m.sessions = msg.sessions
+		if len(msg.orchRuns) > 0 || m.orchRuns == nil {
+			m.orchRuns = msg.orchRuns
+		}
 		m.clampSessionOverlaySelection()
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
 		if m.pendingBootstrapOpen {
 			m.pendingBootstrapOpen = false
+			if m.activeOrchRunID != "" {
+				m.orchOpenGen++
+				m.orchLoadingRunID = m.activeOrchRunID
+				return m, tea.Batch(m.ensureSpinnerCmd(), m.loadOrchRunCmd(m.activeOrchRunID, m.orchOpenGen))
+			}
 			if m.threadID != "" {
 				agID := m.agentID
 				title := ""
@@ -884,19 +898,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Orchestrator load failed: "+msg.err.Error(), true)
 		}
 		m.orchRuns = msg.runs
-		return m, nil
+		m.syncVisibleDecisions()
+		m.clampSessionOverlaySelection()
+		return m, m.ensureSpinnerCmd()
+
+	case orchRunLoadedMsg:
+		if msg.gen != 0 && msg.gen != m.orchOpenGen {
+			return m, nil
+		}
+		m.orchLoadingRunID = ""
+		if msg.err != nil {
+			return m, m.showNotice("Orchestrator run load failed: "+msg.err.Error(), true)
+		}
+		if msg.run != nil {
+			m.upsertOrchRun(*msg.run)
+		}
+		m.syncVisibleDecisions()
+		return m, m.ensureSpinnerCmd()
 
 	case orchActionMsg:
 		if msg.err != nil {
+			if msg.restoreDraft != "" && strings.TrimSpace(m.comp.Text()) == "" {
+				m.comp.SetText(msg.restoreDraft)
+			}
 			return m, m.showNotice("Orchestrator action failed: "+msg.err.Error(), true)
+		}
+		if msg.run != nil {
+			m.upsertOrchRun(*msg.run)
 		}
 		if msg.toast != "" {
 			m.toast = msg.toast
 		}
-		if msg.reload {
-			return m, m.loadOrchOverviewCmd()
+		var cmds []tea.Cmd
+		if msg.openRunID != "" {
+			cmds = append(cmds, m.openOrchRun(msg.openRunID))
+		} else if msg.reload {
+			cmds = append(cmds, m.loadOrchOverviewCmd())
 		}
-		return m, nil
+		if c := m.ensureSpinnerCmd(); c != nil {
+			cmds = append(cmds, c)
+		}
+		return m, tea.Batch(cmds...)
 
 	case stashesLoadedMsg:
 		if msg.gen != 0 && msg.gen != m.openGen {
@@ -978,7 +1020,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case decisionAckMsg:
 		if msg.err != nil {
-			m.appendSystemMsg("Decision response failed: "+msg.err.Error(), true)
+			errMsg := "Decision response failed: " + msg.err.Error()
+			if m.activeOrchRunID != "" {
+				return m, m.showNotice(errMsg, true)
+			}
+			m.appendSystemMsg(errMsg, true)
 			return m, nil
 		}
 		m.removeDecision(msg.decisionID)
@@ -1002,9 +1048,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.scrollOffset < 0 {
 				m.scrollOffset = 0
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && m.threadID != "" && m.detail == DetailTech && msg.X >= m.lastSideW && msg.X < m.lastSideW+m.lastMainW {
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && ((m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "") && msg.X >= m.lastSideW && msg.X < m.lastSideW+m.lastMainW {
 			if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
-				m.expandedSteps[key] = !m.expandedSteps[key]
+				if m.activeOrchRunID != "" {
+					m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
+				} else {
+					m.expandedSteps[key] = !m.expandedSteps[key]
+				}
 			}
 		}
 		return m, nil
@@ -1019,6 +1069,11 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
+	m.activeOrchRunID = ""
+	m.orchLoadingRunID = ""
+	m.orchReplanMode = false
+	m.orchOpenGen++
+	clear(m.orchExpandedSteps)
 	m.hasOpenedThread = true
 	m.orchChainStep = 0
 	m.txCache.reset()
@@ -1156,6 +1211,10 @@ func (m *Model) View() string {
 
 	if m.loadingThread != "" {
 		return m.renderLoadingView(w, h, accent)
+	}
+
+	if m.activeOrchRunID != "" {
+		return m.renderOrchRunView(w, h, accent)
 	}
 
 	if m.threadID == "" {
@@ -1460,8 +1519,9 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	}
 	homeModeTag := m.renderQuietModeTag()
 	rightInfo := "ctrl+p commands · /model"
-	if len(m.sessions) > 0 {
-		rightInfo = fmt.Sprintf("ctrl+p commands · /sessions (%d)", len(m.sessions))
+	visSessions := m.visibleSessions()
+	if len(visSessions) > 0 {
+		rightInfo = fmt.Sprintf("ctrl+p commands · /sessions (%d)", len(visSessions))
 	}
 	wsSpan := lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(wsShort, max(8, cardW/2-lipgloss.Width(homeModeTag)-3), "…"))
 	leftInfoSpan := wsSpan
@@ -1497,7 +1557,7 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 				gap := max(1, cardW-lipgloss.Width(left)-lipgloss.Width(right))
 				restParts = append(restParts, lipgloss.NewStyle().Width(cardW).Render(left+strings.Repeat(" ", gap)+right))
 			}
-		case len(m.sessions) == 0:
+		case len(visSessions) == 0:
 			restParts = append(restParts,
 				lipgloss.NewStyle().Foreground(colorOverlay0).Width(cardW).Render(ansi.Truncate("  · No conversations in this workspace yet", cardW, "…")),
 				"",
@@ -1505,9 +1565,9 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 			)
 		default:
 			now := time.Now()
-			limit := min(recentRows, len(m.sessions))
+			limit := min(recentRows, len(visSessions))
 			for i := 0; i < limit; i++ {
-				s := m.sessions[i]
+				s := visSessions[i]
 				rel := formatRelativeTime(s.UpdatedAt, now)
 				rightMeta := firstNonEmpty(ansi.Truncate(strings.TrimSpace(strings.ReplaceAll(hubclient.SanitizeTerminalText(s.Agent), "\n", " ")), max(4, cardW/3), "…"), "agent")
 				if rel != "" {
@@ -2405,7 +2465,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, agentL
 }
 
 func (m *Model) isBusy() bool {
-	return m.loadingThread != "" || m.activeTurn != "" || m.pendingTurn || m.hasRunningTool()
+	return m.loadingThread != "" || m.orchLoadingRunID != "" || m.activeTurn != "" || m.pendingTurn || m.hasRunningTool() || m.activeOrchRunIsExecuting()
 }
 
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
@@ -2571,6 +2631,11 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.userSetMode = false
 	m.userSetEffort = false
 	m.orchChainStep = 0
+	m.activeOrchRunID = ""
+	m.orchLoadingRunID = ""
+	m.orchReplanMode = false
+	m.orchOpenGen++
+	clear(m.orchExpandedSteps)
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false
@@ -2941,12 +3006,106 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+func (m *Model) visibleSessions() []SessionItem {
+	return filterVisibleSessions(m.sessions, m.orchRuns)
+}
+
+func (m *Model) activeOrchRun() *OrchRunSummary {
+	if m.activeOrchRunID == "" {
+		return nil
+	}
+	for i := range m.orchRuns {
+		if m.orchRuns[i].ID == m.activeOrchRunID {
+			return &m.orchRuns[i]
+		}
+	}
+	return nil
+}
+
+func (m *Model) activeOrchRunIsActive() bool {
+	run := m.activeOrchRun()
+	return run != nil && orchRunIsActive(run.Status)
+}
+
+func (m *Model) activeOrchRunIsExecuting() bool {
+	run := m.activeOrchRun()
+	return run != nil && orchRunIsExecuting(run.Status)
+}
+
+func (m *Model) orchStepExpanded(stepID string) bool {
+	if val, ok := m.orchExpandedSteps[stepID]; ok {
+		return val
+	}
+	run := m.activeOrchRun()
+	if run == nil {
+		return false
+	}
+	for _, s := range run.Steps {
+		if s.ID == stepID {
+			return s.ID == run.CurrentStepID || s.Status == "running" || s.Status == "waiting_decision" || s.Status == "failed"
+		}
+	}
+	return false
+}
+
+func (m *Model) toggleOrchLatestStepExpanded() {
+	run := m.activeOrchRun()
+	if run == nil || len(run.Steps) == 0 {
+		return
+	}
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		s := run.Steps[i]
+		if s.Role == "user" || s.ID == "" {
+			continue
+		}
+		m.orchExpandedSteps[s.ID] = !m.orchStepExpanded(s.ID)
+		return
+	}
+}
+
+func (m *Model) openOrchRun(runID string) tea.Cmd {
+	cleanID := strings.TrimSpace(runID)
+	if cleanID == "" {
+		return nil
+	}
+	m.clearStreamPacer()
+	m.clearThreadLoading()
+	m.clearNotice()
+	m.openGen++
+	m.orchOpenGen++
+	m.threadID = ""
+	m.activeTurn = ""
+	m.pendingTurn = false
+	m.stoppingTurn = false
+	m.turnStartedAt = time.Time{}
+	m.messages = nil
+	m.scrollOffset = 0
+	m.prevTotalLines = 0
+	m.planMode = false
+	m.activeOrchRunID = cleanID
+	m.orchLoadingRunID = cleanID
+	m.orchReplanMode = false
+	clear(m.orchExpandedSteps)
+	clear(m.stepHitRows)
+	m.syncVisibleDecisions()
+	cmds := []tea.Cmd{m.loadOrchRunCmd(cleanID, m.orchOpenGen)}
+	if c := m.ensureSpinnerCmd(); c != nil {
+		cmds = append(cmds, c)
+	}
+	return tea.Batch(cmds...)
+}
+
 func (m *Model) upsertOrchRun(run OrchRunSummary) {
+	replaced := false
 	for i := range m.orchRuns {
 		if m.orchRuns[i].ID == run.ID {
 			m.orchRuns[i] = run
-			return
+			replaced = true
+			break
 		}
 	}
-	m.orchRuns = append([]OrchRunSummary{run}, m.orchRuns...)
+	if !replaced {
+		m.orchRuns = append([]OrchRunSummary{run}, m.orchRuns...)
+	}
+	sortOrchRunsDesc(m.orchRuns)
 }

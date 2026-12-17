@@ -308,6 +308,7 @@ type noticeExpireMsg struct {
 type bootstrapDataMsg struct {
 	agents    []AgentInfo
 	sessions  []SessionItem
+	orchRuns  []OrchRunSummary
 	workers   []worker.Record
 	worktrees []worktree.WorktreeInfo
 	err       error
@@ -529,16 +530,107 @@ type OrchConfig struct {
 	SoftTokenBudget       int64              `json:"soft_token_budget,omitempty"`
 }
 
-// OrchRunSummary mirrors a host orchestrator run summary.
-type OrchRunSummary struct {
-	ID             string `json:"id"`
+// OrchTokenUsage mirrors internal/orchestrator.StepTokenUsage.
+type OrchTokenUsage struct {
+	InputTokens       int64 `json:"input_tokens,omitempty"`
+	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"`
+	OutputTokens      int64 `json:"output_tokens,omitempty"`
+	TotalTokens       int64 `json:"total_tokens,omitempty"`
+	Estimated         bool  `json:"estimated,omitempty"`
+}
+
+// OrchHandoffBrief mirrors internal/orchestrator.HandoffBrief.
+type OrchHandoffBrief struct {
+	SourceThreadID string `json:"source_thread_id,omitempty"`
+	SourceAgent    string `json:"source_agent,omitempty"`
+	SourceTitle    string `json:"source_title,omitempty"`
+	Goal           string `json:"goal,omitempty"`
+	PlanSummary    string `json:"plan_summary,omitempty"`
+	SkipPlanner    bool   `json:"skip_planner,omitempty"`
+}
+
+// OrchPendingGate mirrors internal/orchestrator.PendingGate.
+type OrchPendingGate struct {
+	Gate           string `json:"gate"`
+	StepID         string `json:"step_id,omitempty"`
 	Title          string `json:"title"`
-	Goal           string `json:"goal"`
-	Status         string `json:"status"`
-	Workspace      string `json:"workspace"`
-	WorktreeBranch string `json:"worktree_branch,omitempty"`
-	WorktreePath   string `json:"worktree_path,omitempty"`
-	Error          string `json:"error,omitempty"`
+	Summary        string `json:"summary,omitempty"`
+	ResumeStage    string `json:"resume_stage,omitempty"`
+	ResumeRound    int    `json:"resume_round,omitempty"`
+	ResumeFeedback string `json:"resume_feedback,omitempty"`
+	PromptedAt     int64  `json:"prompted_at,omitempty"`
+}
+
+// OrchRoleThread mirrors a role-bound thread entry on a Run.
+type OrchRoleThread struct {
+	ThreadID string `json:"thread_id"`
+	Agent    string `json:"agent"`
+}
+
+// OrchStepAttachment mirrors internal/orchestrator.StepAttachment.
+type OrchStepAttachment struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}
+
+// OrchRunStep mirrors internal/orchestrator.RunStep.
+type OrchRunStep struct {
+	ID           string               `json:"id"`
+	Role         string               `json:"role"`
+	Round        int                  `json:"round"`
+	Agent        string               `json:"agent"`
+	AgentLabel   string               `json:"agent_label,omitempty"`
+	AccountID    string               `json:"account_id,omitempty"`
+	AccountLabel string               `json:"account_label,omitempty"`
+	Model        string               `json:"model,omitempty"`
+	Effort       string               `json:"effort,omitempty"`
+	ThreadID     string               `json:"thread_id,omitempty"`
+	TurnID       string               `json:"turn_id,omitempty"`
+	WorktreePath string               `json:"worktree_path,omitempty"`
+	ReusedThread bool                 `json:"reused_thread,omitempty"`
+	Status       string               `json:"status"`
+	Verdict      string               `json:"verdict,omitempty"`
+	Summary      string               `json:"summary,omitempty"`
+	Output       string               `json:"output,omitempty"`
+	Error        string               `json:"error,omitempty"`
+	Attachments  []OrchStepAttachment `json:"attachments,omitempty"`
+	Usage        *OrchTokenUsage      `json:"usage,omitempty"`
+	StartedAt    int64                `json:"started_at,omitempty"`
+	FinishedAt   int64                `json:"finished_at,omitempty"`
+}
+
+// OrchRunSummary mirrors a host orchestrator run with full timeline details.
+type OrchRunSummary struct {
+	ID                   string                    `json:"id"`
+	ConversationID       string                    `json:"conversation_id,omitempty"`
+	SourceThreadID       string                    `json:"source_thread_id,omitempty"`
+	SourceAgent          string                    `json:"source_agent,omitempty"`
+	EntryMode            string                    `json:"entry_mode,omitempty"`
+	Workspace            string                    `json:"workspace"`
+	Title                string                    `json:"title"`
+	Goal                 string                    `json:"goal"`
+	Status               string                    `json:"status"`
+	CurrentStepID        string                    `json:"current_step_id,omitempty"`
+	MaxReviewRounds      int                       `json:"max_review_rounds,omitempty"`
+	ReviewRound          int                       `json:"review_round,omitempty"`
+	WorktreeIsolation    bool                      `json:"worktree_isolation,omitempty"`
+	WorktreeBranch       string                    `json:"worktree_branch,omitempty"`
+	WorktreePath         string                    `json:"worktree_path,omitempty"`
+	WorktreeFallbackNote string                    `json:"worktree_fallback_note,omitempty"`
+	SkipDeployer         bool                      `json:"skip_deployer,omitempty"`
+	SoftTokenBudget      int64                     `json:"soft_token_budget,omitempty"`
+	BudgetAlertCount     int                       `json:"budget_alert_count,omitempty"`
+	TokenUsage           OrchTokenUsage            `json:"token_usage,omitempty"`
+	RoleThreads          map[string]OrchRoleThread `json:"role_threads,omitempty"`
+	Brief                OrchHandoffBrief          `json:"brief,omitempty"`
+	PendingGate          *OrchPendingGate          `json:"pending_gate,omitempty"`
+	Steps                []OrchRunStep             `json:"steps,omitempty"`
+	PlanText             string                    `json:"plan_text,omitempty"`
+	FinalSummary         string                    `json:"final_summary,omitempty"`
+	Error                string                    `json:"error,omitempty"`
+	CreatedAt            int64                     `json:"created_at,omitempty"`
+	UpdatedAt            int64                     `json:"updated_at,omitempty"`
+	FinishedAt           int64                     `json:"finished_at,omitempty"`
 }
 
 // HostUpdateInfo mirrors host/update/check.
@@ -564,7 +656,7 @@ type HostUpdateApplyInfo struct {
 
 // PendingConfirmAction holds an explicit user confirmation request for OverlayConfirmAction.
 type PendingConfirmAction struct {
-	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup"
+	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup" | "orch_cancel"
 	Title     string
 	Subtitle  string
 	Agent     string
@@ -593,9 +685,19 @@ type orchLoadedMsg struct {
 }
 
 type orchActionMsg struct {
-	toast  string
-	reload bool
-	err    error
+	toast        string
+	reload       bool
+	openRunID    string
+	restoreDraft string
+	run          *OrchRunSummary
+	err          error
+}
+
+type orchRunLoadedMsg struct {
+	gen   uint64
+	runID string
+	run   *OrchRunSummary
+	err   error
 }
 
 type stashesLoadedMsg struct {
