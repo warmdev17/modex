@@ -46,6 +46,7 @@ type Model struct {
 	userSetModel         bool
 	userSetMode          bool
 	userSetEffort        bool
+	orchChainStep        int
 
 	loadingThread    string
 	loadingAgent     string
@@ -591,6 +592,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case optionUpdatedMsg:
 		if msg.err != nil {
+			m.orchChainStep = 0
 			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
 				m.modelID = msg.prevValue
 			}
@@ -636,8 +638,38 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.threadID == m.threadID && msg.optionID == "thought_level" {
 			m.effort = msg.value
 		}
-		shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
-		m.toast = fmt.Sprintf("%s set to %s", msg.optionID, shown)
+		if msg.threadID == m.threadID && msg.optionID == "model" && m.orchChainStep == 1 {
+			m.toast = ""
+			if m.plannerOption != nil && len(m.plannerOption.Options) > 0 {
+				m.overlay = OverlayPlannerPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.plannerOption)
+				m.orchChainStep = 2
+				return m, nil
+			}
+			if m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+				m.orchChainStep = 0
+				return m, nil
+			}
+			m.orchChainStep = 0
+		}
+		if msg.threadID == m.threadID && msg.optionID == "orchestrator_planner" && m.orchChainStep == 3 {
+			m.orchChainStep = 0
+			m.toast = ""
+			if m.overlay == OverlayNone && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+				return m, nil
+			}
+		}
+		if msg.optionID != "mode" {
+			shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
+			m.toast = fmt.Sprintf("%s set to %s", msg.optionID, shown)
+		}
 		return m, nil
 
 	case olderHistoryLoadedMsg:
@@ -694,11 +726,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
+			if msg.hasPrevMode || msg.prevMode != "" {
+				m.mode = msg.prevMode
+				m.planMode = strings.EqualFold(msg.prevMode, "plan")
+			}
 			return m, m.showNotice("Mode update failed: "+msg.err.Error(), true)
 		}
 		m.mode = msg.mode
 		m.planMode = strings.EqualFold(msg.mode, "plan")
-		m.toast = "Mode set to " + msg.mode
 		return m, nil
 
 	case rpcNoticeMsg:
@@ -931,11 +966,13 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.clearThreadLoading()
 	m.clearNotice()
 	m.hasOpenedThread = true
+	m.orchChainStep = 0
 	m.txCache.reset()
 	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false
 	m.userSetEffort = false
+	m.orchChainStep = 0
 	m.qIdx = 0
 	m.qInput = ""
 	m.qAnswers = nil
@@ -1167,10 +1204,14 @@ func (m *Model) View() string {
 	if br := m.activeBranch(); br != "" {
 		wsFooter += ":" + br
 	}
+	modeTag := m.renderQuietModeTag()
 	footInnerW := max(12, mainW-4)
 	var footerText string
 	if m.isBusy() {
 		var statusParts []string
+		if modeTag != "" {
+			statusParts = append(statusParts, modeTag)
+		}
 		if m.stoppingTurn {
 			statusParts = append(statusParts, lipgloss.NewStyle().Foreground(colorYellow).Bold(true).Render("Stopping turn…"))
 		} else if m.pendingTurn && m.activeTurn == "" {
@@ -1210,7 +1251,11 @@ func (m *Model) View() string {
 		} else if m.connErr != "" && !m.connected {
 			hintRight = hubclient.SanitizeTerminalText(m.connErr)
 		}
-		footLeftSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, footInnerW/2, "…"))
+		footLeftText := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, max(8, footInnerW/2-lipgloss.Width(modeTag)-3), "…"))
+		footLeftSpan := footLeftText
+		if modeTag != "" {
+			footLeftSpan = modeTag + lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · ") + footLeftText
+		}
 		availRight := footInnerW - lipgloss.Width(footLeftSpan) - 2
 		if availRight >= 12 {
 			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
@@ -1220,7 +1265,7 @@ func (m *Model) View() string {
 			}
 			footerText = footLeftSpan + strings.Repeat(" ", gap) + footRightSpan
 		} else {
-			footerText = lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, footInnerW, "…"))
+			footerText = ansi.Truncate(footLeftSpan, footInnerW, "…")
 		}
 	}
 	footer := lipgloss.NewStyle().Width(mainW).Padding(0, 2).Render(footerText)
@@ -1296,11 +1341,16 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	if br := m.activeBranch(); br != "" {
 		wsShort += ":" + br
 	}
+	homeModeTag := m.renderQuietModeTag()
 	rightInfo := "ctrl+p commands · /model"
 	if len(m.sessions) > 0 {
 		rightInfo = fmt.Sprintf("ctrl+p commands · /sessions (%d)", len(m.sessions))
 	}
-	leftInfoSpan := lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(wsShort, cardW/2, "…"))
+	wsSpan := lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(wsShort, max(8, cardW/2-lipgloss.Width(homeModeTag)-3), "…"))
+	leftInfoSpan := wsSpan
+	if homeModeTag != "" {
+		leftInfoSpan = homeModeTag + lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · ") + wsSpan
+	}
 	rightInfoSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(rightInfo)
 	infoGap := cardW - lipgloss.Width(leftInfoSpan) - lipgloss.Width(rightInfoSpan)
 	var infoRow string
@@ -1362,9 +1412,12 @@ func (m *Model) overlayTitle() string {
 		}
 		return "Select Reasoning Effort"
 	case OverlayPlannerPicker:
+		if m.orchChainStep == 2 {
+			return "Orchestrator Planner (1/2 · Esc keep)"
+		}
 		return "Orchestrator Planner"
 	case OverlayExecutorPicker:
-		return "Orchestrator Executor"
+		return "Orchestrator Executor (Esc keep)"
 	case OverlayPermissionsPicker:
 		if m.threadID == "" {
 			return "Start Permissions"
@@ -1609,15 +1662,21 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 
 	c := &m.txCache
-	layoutChanged := c.width != width || c.planMode != m.planMode
-	if layoutChanged {
+	widthChanged := c.width != width
+	planChanged := c.planMode != m.planMode
+	if widthChanged {
 		c.width = width
 		c.planMode = m.planMode
 		clear(c.entries)
 		c.entries = c.entries[:0]
+	} else if planChanged {
+		c.planMode = m.planMode
+		for i := range c.entries {
+			c.entries[i].lines = nil
+		}
 	}
 
-	dirty := layoutChanged || len(c.entries) != len(m.messages)
+	dirty := widthChanged || planChanged || len(c.entries) != len(m.messages)
 	if len(c.entries) < len(m.messages) {
 		c.entries = slices.Grow(c.entries, len(m.messages)-len(c.entries))[:len(m.messages)]
 	} else if len(c.entries) > len(m.messages) {
@@ -1632,7 +1691,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			continue
 		}
 		var reuseMD []string
-		if !layoutChanged && c.entries[i].mdLines != nil && c.entries[i].mdText == cm.Text {
+		if !widthChanged && c.entries[i].mdLines != nil && c.entries[i].mdText == cm.Text {
 			reuseMD = c.entries[i].mdLines
 		}
 		lines, mdLines, mdRendered, hasRunning := renderMessageLines(cm, width, accent, m.detail, m.spinnerIdx, streamLive, reuseMD)
@@ -2185,6 +2244,7 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.userSetModel = false
 	m.userSetMode = false
 	m.userSetEffort = false
+	m.orchChainStep = 0
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false
@@ -2284,44 +2344,57 @@ func (m *Model) activeSessionTitle() string {
 	return filepath.Base(m.workspace)
 }
 
+func isOrchestratorModel(modelID, displayName string) bool {
+	return strings.Contains(strings.ToLower(modelID), "orchestrator") ||
+		strings.Contains(strings.ToLower(displayName), "orchestrator")
+}
+
+func indexOfCurrentChoice(opt *SessionOption) int {
+	if opt == nil || len(opt.Options) == 0 {
+		return 0
+	}
+	for i, ch := range opt.Options {
+		if ch.Value == opt.CurrentValue {
+			return i
+		}
+	}
+	return 0
+}
+
+func (m *Model) currentModeDisplayLabel() string {
+	if m.planMode {
+		return "Plan"
+	}
+	for _, mo := range m.effectiveModeOptions() {
+		if strings.EqualFold(mo.ID, m.mode) && strings.TrimSpace(mo.Label) != "" {
+			return mo.Label
+		}
+	}
+	if strings.TrimSpace(m.mode) != "" && !strings.EqualFold(m.mode, "default") {
+		return firstNonEmpty(formatEffortLabel(m.mode), m.mode)
+	}
+	return "Default"
+}
+
+func (m *Model) renderQuietModeTag() string {
+	label := strings.TrimSpace(hubclient.SanitizeTerminalText(m.currentModeDisplayLabel()))
+	if label == "" {
+		return ""
+	}
+	if m.planMode {
+		return lipgloss.NewStyle().Foreground(colorPink).Bold(true).Render("● " + strings.ToLower(label))
+	}
+	return lipgloss.NewStyle().Foreground(colorOverlay0).Render(strings.ToLower(label))
+}
+
 func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	ag := m.findAgent(m.agentID)
 	agentLabel := firstNonEmpty(ag.Label, m.agentID, "Select agent")
-	modelLabel := modelDisplayName(m.modelID, m.models)
-	if modelLabel == "" {
-		if def := defaultModelID(m.models); def != "" {
-			modelLabel = modelDisplayName(def, m.models)
-		}
-	}
+	activeModelID := firstNonEmpty(m.modelID, defaultModelID(m.models))
+	modelLabel := modelDisplayName(activeModelID, m.models)
 	effortLabel := ""
-	if strings.TrimSpace(m.effort) != "" {
+	if strings.TrimSpace(m.effort) != "" && !isOrchestratorModel(activeModelID, modelLabel) {
 		effortLabel = formatEffortLabel(m.effort)
-	}
-	orchLabel := ""
-	if m.plannerOption != nil && m.plannerOption.CurrentValue != "" {
-		orchLabel = "P:" + ansi.Truncate(m.plannerOption.CurrentValue, 22, "…")
-	}
-	if m.executorOption != nil && m.executorOption.CurrentValue != "" {
-		exPart := "E:" + ansi.Truncate(m.executorOption.CurrentValue, 22, "…")
-		if orchLabel != "" {
-			orchLabel += " " + exPart
-		} else {
-			orchLabel = exPart
-		}
-	}
-	modeLabel := "Default"
-	if m.planMode {
-		modeLabel = "Plan"
-	} else {
-		for _, mo := range m.effectiveModeOptions() {
-			if strings.EqualFold(mo.ID, m.mode) && strings.TrimSpace(mo.Label) != "" {
-				modeLabel = mo.Label
-				break
-			}
-		}
-		if modeLabel == "Default" && strings.TrimSpace(m.mode) != "" && !strings.EqualFold(m.mode, "default") {
-			modeLabel = firstNonEmpty(formatEffortLabel(m.mode), m.mode)
-		}
 	}
 	rightHint := "shift+tab mode · ctrl+p palette"
 	if isHome {
@@ -2335,8 +2408,6 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 		AgentLabel:    agentLabel,
 		ModelLabel:    modelLabel,
 		EffortLabel:   effortLabel,
-		OrchLabel:     orchLabel,
-		ModeLabel:     modeLabel,
 		PlanMode:      m.planMode,
 		RightHint:     rightHint,
 		MinInputLines: minLines,

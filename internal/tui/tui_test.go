@@ -2941,3 +2941,206 @@ func TestOperationsParityCommandsAndEvents(t *testing.T) {
 	}
 	_ = calls
 }
+
+func TestTUIModelEffortCleanBarOrchChainAndQuietMode(t *testing.T) {
+	var mu sync.Mutex
+	var optionSets [][2]string
+	var modeSets []string
+	fake := newFakeHubTransport("tui-clean-ui")
+	fake.handler = func(method string, p map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/options/set":
+			id, _ := p["id"].(string)
+			val, _ := p["value"].(string)
+			mu.Lock()
+			optionSets = append(optionSets, [2]string{id, val})
+			mu.Unlock()
+			if id == "model" && val == "gemini-pro-orchestrator" {
+				return json.RawMessage(`{
+					"options":[
+						{"id":"model","name":"Model","currentValue":"gemini-pro-orchestrator","options":[
+							{"value":"gemini-4-neon","name":"Gemini 4 Neon"},
+							{"value":"gemini-pro-orchestrator","name":"Orchestrator"}
+						]},
+						{"id":"mode","name":"Mode","currentValue":"default","options":[
+							{"value":"default","name":"Default"},
+							{"value":"plan","name":"Plan"}
+						]},
+						{"id":"orchestrator_planner","name":"Planner","currentValue":"Gemini 4 Neon (High)","options":[
+							{"value":"Gemini 4 Neon (High)","name":"Gemini 4 Neon (High)","group":"Gemini 4 Neon","description":"high"},
+							{"value":"Claude Opus 5.5 (High)","name":"Claude Opus 5.5 (High)","group":"Claude Opus 5.5","description":"high"}
+						]},
+						{"id":"orchestrator_executor","name":"Executor","currentValue":"Gemini 4 Hydrogen (Low)","options":[
+							{"value":"Gemini 4 Hydrogen (Low)","name":"Gemini 4 Hydrogen (Low)","group":"Gemini 4 Hydrogen","description":"low"}
+						]}
+					]
+				}`), nil
+			}
+			return json.RawMessage(`{}`), nil
+		case "threads/mode":
+			mode, _ := p["mode"].(string)
+			mu.Lock()
+			modeSets = append(modeSets, mode)
+			mu.Unlock()
+			return json.RawMessage(`{}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m.hub = fake
+	m.connected = true
+	m.width = 120
+	m.height = 36
+	m.agents = []AgentInfo{{
+		ID:           "antigravity",
+		Label:        "Antigravity",
+		Ready:        true,
+		Capabilities: []string{"plan_mode", "session_options"},
+	}}
+	m.applyOpenedThread(threadOpenedMsg{
+		threadID:  "agy:orch-clean",
+		agent:     "antigravity",
+		workspace: "/repo/modex",
+		model:     "gemini-pro-orchestrator",
+		mode:      "default",
+		effort:    "high",
+		models: []ModelInfo{
+			{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon"},
+			{ID: "gemini-pro-orchestrator", DisplayName: "Orchestrator"},
+		},
+		availableModes: []string{"default", "plan"},
+		modeOptions: []ModeOption{
+			{ID: "default", Label: "Default"},
+			{ID: "plan", Label: "Plan"},
+		},
+		plannerOption: &SessionOption{
+			ID:           "orchestrator_planner",
+			CurrentValue: "Gemini 4 Neon (High)",
+			Options: []SessionOptionChoice{
+				{Value: "Gemini 4 Neon (High)", Label: "Gemini 4 Neon (High)"},
+				{Value: "Claude Opus 5.5 (High)", Label: "Claude Opus 5.5 (High)"},
+			},
+		},
+		executorOption: &SessionOption{
+			ID:           "orchestrator_executor",
+			CurrentValue: "Gemini 4 Hydrogen (Low)",
+			Options: []SessionOptionChoice{
+				{Value: "Gemini 4 Hydrogen (Low)", Label: "Gemini 4 Hydrogen (Low)"},
+			},
+		},
+		messages: []ChatMessage{
+			{ID: "m1", Role: "assistant", Text: "## Heading\nHere is `code` and a list:\n- item one"},
+		},
+	})
+
+	// 1. Composer bar omits Effort on Orchestrator, P:/E:, and Mode inside card; quiet mode renders below card.
+	meta := m.buildComposerMeta(false)
+	if meta.ModelLabel != "Orchestrator" || meta.EffortLabel != "" {
+		t.Fatalf("expected Orchestrator with empty EffortLabel, got %+v", meta)
+	}
+	compPlain := ansi.Strip(m.comp.View(80, true, m.planMode, "Ask", nil, meta))
+	if strings.Contains(compPlain, "P:") || strings.Contains(compPlain, "E:") || strings.Contains(compPlain, "High") || strings.Contains(compPlain, "Default") {
+		t.Fatalf("expected clean composer meta row without P:/E:/High/Default, got:\n%s", compPlain)
+	}
+
+	// Render transcript once to seed Markdown cache, then toggle Plan mode quietly.
+	_ = m.View()
+	mdBefore := m.txCache.mdRenderCount
+	if mdBefore == 0 {
+		t.Fatal("expected initial Markdown render count > 0")
+	}
+
+	_, modeCmd := m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if !m.planMode || m.mode != "plan" {
+		t.Fatalf("expected optimistic Shift+Tab to plan mode, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+	if m.toast != "" {
+		t.Fatalf("expected quiet Shift+Tab with zero toast, got %q", m.toast)
+	}
+	m.Update(modeCmd())
+	if m.toast != "" {
+		t.Fatalf("expected zero toast after options/set mode reply, got %q", m.toast)
+	}
+	m.Update(modeUpdatedMsg{threadID: "agy:orch-clean", prevMode: "default", mode: "plan"})
+	if m.toast != "" {
+		t.Fatalf("expected zero toast after modeUpdatedMsg, got %q", m.toast)
+	}
+	viewPlain := ansi.Strip(m.View())
+	if !strings.Contains(viewPlain, "● plan") {
+		t.Fatalf("expected small quiet '● plan' below prompt card, got:\n%s", viewPlain)
+	}
+	if m.txCache.mdRenderCount != mdBefore {
+		t.Fatalf("expected Markdown cache reused across Plan toggle (before=%d after=%d)", mdBefore, m.txCache.mdRenderCount)
+	}
+
+	// Mode update failure rolls back optimistic state cleanly (including empty initial mode).
+	m.mode = "plan"
+	m.planMode = true
+	m.Update(modeUpdatedMsg{threadID: "agy:orch-clean", prevMode: "", hasPrevMode: true, mode: "plan", err: context.DeadlineExceeded})
+	if m.planMode || m.mode != "" {
+		t.Fatalf("expected failed modeUpdatedMsg rollback to empty mode, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+	m.mode = "default"
+	m.planMode = false
+	m.Update(modeUpdatedMsg{threadID: "agy:orch-clean", prevMode: "default", mode: "plan", err: context.DeadlineExceeded})
+	if m.planMode || m.mode != "default" {
+		t.Fatalf("expected failed modeUpdatedMsg rollback to default, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+
+	// 2. Selecting Orchestrator in OverlayModelPicker chains Planner -> serialized Executor -> Esc close cleanly.
+	m.modelID = "gemini-4-neon"
+	m.plannerOption = nil
+	m.executorOption = nil
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 1 // Orchestrator
+	_, selCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.orchChainStep != 1 || selCmd == nil {
+		t.Fatalf("expected orchChainStep=1 + model setOptionCmd, got step=%d cmd=%v", m.orchChainStep, selCmd)
+	}
+	m.Update(selCmd())
+	if m.overlay != OverlayPlannerPicker || m.orchChainStep != 2 {
+		t.Fatalf("expected chained OverlayPlannerPicker (step=2), got overlay=%v step=%d", m.overlay, m.orchChainStep)
+	}
+	m.ovSelected = 1 // Claude Opus 5.5 (High), changed from Gemini 4 Neon (High)
+	_, plCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayNone || m.orchChainStep != 3 || plCmd == nil {
+		t.Fatalf("expected serialized planner wait (overlay=OverlayNone step=3) before opening executor, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, plCmd)
+	}
+	m.Update(plCmd())
+	if m.overlay != OverlayExecutorPicker || m.orchChainStep != 0 {
+		t.Fatalf("expected OverlayExecutorPicker after orchestrator_planner optionUpdatedMsg, got overlay=%v step=%d", m.overlay, m.orchChainStep)
+	}
+	m.ovSelected = 0 // Gemini 4 Hydrogen (Low) already active -> skips redundant RPC
+	_, execSkipCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayNone || m.orchChainStep != 0 || execSkipCmd != nil {
+		t.Fatalf("expected unchanged executor selection to skip RPC, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, execSkipCmd)
+	}
+
+	// Re-selecting active Orchestrator chains Planner without RPC, and keeping unchanged Planner opens Executor without RPC.
+	mu.Lock()
+	setsBeforeReopen := len(optionSets)
+	mu.Unlock()
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 1 // Orchestrator (already active)
+	_, reopenCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayPlannerPicker || m.orchChainStep != 2 || reopenCmd != nil {
+		t.Fatalf("expected immediate OverlayPlannerPicker (step=2) without RPC when Orchestrator already active, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, reopenCmd)
+	}
+	m.ovSelected = 1 // Claude Opus 5.5 (High) already active -> opens Executor immediately without RPC
+	_, plSkipCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayExecutorPicker || m.orchChainStep != 0 || plSkipCmd != nil {
+		t.Fatalf("expected unchanged planner selection to open OverlayExecutorPicker without RPC, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, plSkipCmd)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlayNone || m.orchChainStep != 0 {
+		t.Fatalf("expected Esc to close executor overlay cleanly, got overlay=%v step=%d", m.overlay, m.orchChainStep)
+	}
+	mu.Lock()
+	setsAfterReopen := len(optionSets)
+	mu.Unlock()
+	if setsAfterReopen != setsBeforeReopen {
+		t.Fatalf("expected zero option RPCs on unchanged planner/executor selections, before=%d after=%d (%+v)", setsBeforeReopen, setsAfterReopen, optionSets)
+	}
+	_ = modeSets
+}

@@ -349,7 +349,7 @@ func TestTUICtrlVPasteChipsBackspaceSendRestoreCtrlPAndSolidComposerBg(t *testin
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 
 	// Verify composer placeholder keeps Mantle background ANSI (48;2;24;24;36m) on the placeholder text itself (no transparent hole).
-	meta := composerMeta{AgentLabel: "Claude Code", ModelLabel: "Claude Opus", ModeLabel: "Default"}
+	meta := composerMeta{AgentLabel: "Claude Code", ModelLabel: "Claude Opus"}
 	renderedEmpty := m.comp.View(100, true, false, "Ask anything · Ctrl+V paste img", nil, meta)
 	if !strings.Contains(renderedEmpty, "48;2;24;24;36mAsk anything") {
 		t.Fatalf("expected solid Mantle background inside composer placeholder text, got %q", renderedEmpty)

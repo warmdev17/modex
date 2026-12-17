@@ -18,6 +18,7 @@ interface ModexSelectProps {
   align?: 'left' | 'right';
   mono?: boolean;
   compact?: boolean;
+  quiet?: boolean;
   disabled?: boolean;
   planAccent?: boolean;
   icon?: ReactNode;
@@ -35,6 +36,7 @@ export function ModexSelect({
   align = 'left',
   mono = false,
   compact = false,
+  quiet = false,
   disabled = false,
   planAccent = false,
   icon,
@@ -85,7 +87,7 @@ export function ModexSelect({
     <div ref={rootRef} className={`mx-control-wrap ${className}`}>
       <button
         type="button"
-        className={`mx-select-trigger ${compact ? 'compact' : ''} ${open ? 'open' : ''} ${planAccent ? 'plan-accent' : ''} ${mono ? 'mono' : ''}`}
+        className={`mx-select-trigger ${quiet ? 'quiet' : ''} ${compact ? 'compact' : ''} ${open ? 'open' : ''} ${planAccent ? 'plan-accent' : ''} ${mono ? 'mono' : ''}`}
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
@@ -112,12 +114,13 @@ export function ModexSelect({
         }}
       >
         <span className="mx-select-label">
+          {quiet && !icon && <span className={`mx-mode-dot ${planAccent ? 'plan' : ''}`} />}
           {icon}
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {selectedOpt?.label || value || placeholder}
           </span>
         </span>
-        <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.75 }} />
+        <ChevronDown size={quiet ? 11 : 13} style={{ flexShrink: 0, opacity: 0.75 }} />
       </button>
 
       {open && (

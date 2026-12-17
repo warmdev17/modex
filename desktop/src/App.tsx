@@ -64,7 +64,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const hasDomOverlay = Boolean(
-        document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-lightbox-backdrop'),
+        document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop'),
       );
       const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
@@ -310,8 +310,9 @@ export function App() {
               onChangeAttachments={store.setAttachments}
               onSend={() => void store.sendPrompt()}
               onInterrupt={() => void store.interruptTurn()}
-              onChangeModel={(m) => void store.changeModel(m)}
-              onChangeEffort={(ef) => void store.changeEffort(ef)}
+              onChangeModel={(m) => store.changeModel(m)}
+              onChangeEffort={(ef) => store.changeEffort(ef)}
+              onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
               onChangeMode={(m) => void store.changeMode(m)}
               onChangeOption={(id, val) => void store.changeOption(id, val)}
               onLoadPermissions={() => void store.loadPermissionProfiles()}

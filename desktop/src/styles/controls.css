@@ -38,6 +38,51 @@
   font-size: 12px;
 }
 
+.mx-select-trigger.quiet {
+  width: auto;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--mx-subtext);
+  font-size: 11.5px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.mx-select-trigger.quiet:hover:not(:disabled),
+.mx-select-trigger.quiet.open {
+  background: var(--mx-surface);
+  border-color: var(--mx-hairline);
+  color: var(--mx-text);
+}
+
+.mx-select-trigger.quiet.plan-accent {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mx-plan);
+  font-weight: 600;
+}
+
+.mx-select-trigger.quiet.plan-accent:hover:not(:disabled),
+.mx-select-trigger.quiet.plan-accent.open {
+  background: var(--mx-plan-container);
+  border-color: var(--mx-plan);
+}
+
+.mx-mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--mx-subtext);
+  flex-shrink: 0;
+}
+
+.mx-mode-dot.plan {
+  background: var(--mx-plan);
+}
+
 .mx-select-trigger:hover:not(:disabled) {
   background: var(--mx-surface-variant);
   border-color: var(--mx-outline);
@@ -207,6 +252,170 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* Cascading multi-column Model / Effort / Orchestrator P&E menus */
+.mx-cascade-anchor {
+  position: absolute;
+  z-index: 95;
+  overflow: visible;
+}
+
+.mx-cascade-anchor.up {
+  bottom: calc(100% + 6px);
+}
+
+.mx-cascade-anchor.down {
+  top: calc(100% + 6px);
+}
+
+.mx-cascade-anchor.left {
+  left: 0;
+}
+
+.mx-cascade-anchor.right {
+  right: 0;
+}
+
+.mx-cascade-col {
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-outline);
+  border-radius: 12px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+
+.mx-cascade-list {
+  max-height: 296px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-cascade-row {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mx-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mx-cascade-row:hover:not(:disabled),
+.mx-cascade-row.hovered:not(:disabled) {
+  background: var(--mx-surface-variant);
+  border-color: var(--mx-hairline);
+}
+
+.mx-cascade-row.active {
+  background: var(--mx-primary-container);
+  border-color: var(--mx-accent);
+}
+
+.mx-cascade-row:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mx-cascade-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mx-cascade-sub {
+  position: absolute;
+  bottom: 0;
+  z-index: 98;
+  display: flex;
+  align-items: flex-end;
+}
+
+.mx-cascade-sub.right {
+  left: 100%;
+  padding-left: 6px;
+}
+
+.mx-cascade-sub.left {
+  right: 100%;
+  padding-right: 6px;
+}
+
+.mx-cascade-sub3 {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-cascade-anchor.inline > .mx-cascade-col {
+  max-height: min(560px, calc(100vh - 110px));
+  overflow-y: auto;
+}
+
+.mx-cascade-inline-sub {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mx-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mx-cascade-inline-sub .mx-cascade-col {
+  box-shadow: none;
+  border-color: var(--mx-hairline);
+}
+
+.mx-role-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+}
+
+.mx-role-tab {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mx-subtext);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.mx-role-tab:hover {
+  color: var(--mx-text);
+  background: var(--mx-surface-variant);
+}
+
+.mx-role-tab.active {
+  background: var(--mx-primary-container);
+  border-color: var(--mx-accent);
+  color: var(--mx-text);
+  font-weight: 600;
 }
 
 /* Composer & user message square image thumbnails */

@@ -137,6 +137,21 @@ export function applyThreadsUpdatedToSessionList(
   return prev;
 }
 
+function mergeModelMetadata(primary: ModelInfo[], fallback: ModelInfo[]): ModelInfo[] {
+  if (primary.length === 0) return fallback;
+  if (fallback.length === 0) return primary;
+  const byId = new Map(fallback.map((m) => [m.id, m]));
+  return primary.map((m) => {
+    const fb = byId.get(m.id);
+    if (!fb) return m;
+    return {
+      ...m,
+      defaultEffort: m.defaultEffort || fb.defaultEffort,
+      supportedEfforts: m.supportedEfforts && m.supportedEfforts.length > 0 ? m.supportedEfforts : fb.supportedEfforts,
+    };
+  });
+}
+
 export function useModexStore() {
   const [prefs, setPrefs] = useState<PersistedPrefs>(loadPrefs);
   const [systemDark, setSystemDark] = useState<boolean>(() =>
@@ -278,7 +293,7 @@ export function useModexStore() {
     } else if (parsed.thoughtLevel) {
       setActiveEffort(parsed.thoughtLevel);
     }
-    if (parsed.models.length > 0) setModels(parsed.models);
+    if (parsed.models.length > 0) setModels((prev) => mergeModelMetadata(parsed.models, prev));
     if (parsed.modes.length > 0) setAvailableModes(parsed.modes);
     if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
     setThoughtOptions(parsed.thoughtOptions);
@@ -526,14 +541,17 @@ export function useModexStore() {
               .catch(() => undefined),
           );
         }
-        if (nextModels.length === 0 && resolvedAgent) {
+        if (
+          resolvedAgent &&
+          (nextModels.length === 0 || !nextModels.some((m) => m.supportedEfforts && m.supportedEfforts.length > 0))
+        ) {
           stage2.push(
             c
               .call<Record<string, unknown>>('models/list', { agent: resolvedAgent, workspace: ws })
               .then((mRes) => {
                 if (gen === openGenRef.current) {
                   const list = parseModelsList(mRes);
-                  setModels(list);
+                  setModels((prev) => (prev.length === 0 ? list : mergeModelMetadata(prev, list)));
                 }
               })
               .catch(() => undefined),
@@ -1574,6 +1592,94 @@ export function useModexStore() {
     [activeAgent, activeEffort, activeThreadId, activeWorkspace, agents, applyParsedOptions, pushToast],
   );
 
+  const changeModelAndEffort = useCallback(
+    async (nextModel: string, nextEffort: string) => {
+      if (!activeThreadId) {
+        setHomeModel(nextModel);
+        setHomeEffort(nextEffort);
+        return;
+      }
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      if (!supportsSessionOpts) {
+        if ((activeTurnId || pendingTurn) && !ag?.capabilities.includes('turn_model_override')) {
+          pushToast(t.midTurnModeGuard, true);
+          return;
+        }
+        setActiveModel(nextModel);
+        setActiveEffort(nextEffort);
+        return;
+      }
+      if (nextModel === activeModel) {
+        await changeEffort(nextEffort);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const prevModel = activeModel;
+      const prevEffort = activeEffort;
+      setActiveModel(nextModel);
+      if (nextEffort) {
+        setActiveEffort(nextEffort);
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      let modelApplied = false;
+      let postModelEffort = prevEffort;
+      try {
+        const modelRes = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'model',
+          value: nextModel,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        const parsedAfterModel = parseSessionOptions(modelRes);
+        applyParsedOptions(parsedAfterModel);
+        modelApplied = true;
+        postModelEffort = parsedAfterModel.sessionOptions.length > 0 ? parsedAfterModel.thoughtLevel : prevEffort;
+
+        if (
+          nextEffort &&
+          parsedAfterModel.thoughtOptions.some((o) => o.value === nextEffort) &&
+          parsedAfterModel.thoughtLevel !== nextEffort
+        ) {
+          const effRes = await c.call<Record<string, unknown>>('threads/options/set', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            id: 'thought_level',
+            value: nextEffort,
+          });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+          applyParsedOptions(parseSessionOptions(effRes));
+        }
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        if (!modelApplied) {
+          setActiveModel(prevModel);
+          setActiveEffort(prevEffort);
+        } else {
+          setActiveEffort(postModelEffort);
+        }
+        pushToast(err instanceof Error ? err.message : 'Failed updating model & effort', true);
+      }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeModel,
+      activeThreadId,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      changeEffort,
+      pendingTurn,
+      pushToast,
+      t.midTurnModeGuard,
+    ],
+  );
+
   const changeOption = useCallback(
     async (optionId: string, value: string) => {
       const c = clientRef.current;
@@ -1797,6 +1903,7 @@ export function useModexStore() {
     changeMode,
     changeModel,
     changeEffort,
+    changeModelAndEffort,
     changeOption,
     loadPermissionProfiles,
     changePermissionProfile,

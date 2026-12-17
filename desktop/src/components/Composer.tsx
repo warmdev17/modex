@@ -47,8 +47,9 @@ interface ComposerProps {
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
   onSend: () => void;
   onInterrupt: () => void;
-  onChangeModel: (model: string) => void;
-  onChangeEffort: (effort: string) => void;
+  onChangeModel: (model: string) => unknown;
+  onChangeEffort: (effort: string) => unknown;
+  onChangeModelAndEffort?: (model: string, effort: string) => unknown;
   onChangeMode: (mode: string) => void;
   onChangeOption: (optionId: string, value: string) => void;
   onLoadPermissions: () => void;
@@ -171,6 +172,7 @@ export function Composer({
   onInterrupt,
   onChangeModel,
   onChangeEffort,
+  onChangeModelAndEffort,
   onChangeMode,
   onChangeOption,
   onLoadPermissions,
@@ -557,23 +559,11 @@ export function Composer({
                 </span>
               )}
 
-              {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                <ModexSelect
-                  compact
-                  placement="up"
-                  value={activeMode || defaultBuildMode}
-                  options={selectModeOptions}
-                  planAccent={isPlan}
-                  ariaLabel={t.modeLabel}
-                  minMenuWidth={280}
-                  onChange={onChangeMode}
-                />
-              )}
-
               <ModelEffortPopover
                 t={t}
                 compact
                 placement="up"
+                hasActiveThread={Boolean(activeThreadId)}
                 models={models}
                 selectedModel={activeModel}
                 selectedEffort={activeEffort}
@@ -582,6 +572,7 @@ export function Composer({
                 executorOption={executorOption}
                 onSelectModel={onChangeModel}
                 onSelectEffort={onChangeEffort}
+                onSelectModelAndEffort={onChangeModelAndEffort}
                 onSelectOption={onChangeOption}
               />
 
@@ -690,17 +681,46 @@ export function Composer({
       <div className="mx-composer-pulse">
         {isBusy ? (
           <>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
-              <Loader2 size={12} className="mx-spin" />
-              <span className="tabular">
-                {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${elapsedSec}s`}
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  disabled
+                  placement="up"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
+                <Loader2 size={12} className="mx-spin" />
+                <span className="tabular">
+                  {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${elapsedSec}s`}
+                </span>
               </span>
             </span>
             <span>{t.interruptHint}</span>
           </>
         ) : (
           <>
-            <span>Shift+Tab / Alt+M {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  placement="up"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
+              <span style={{ opacity: 0.78 }}>Shift+Tab {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
+            </span>
             <span>@ file · / cmd</span>
           </>
         )}

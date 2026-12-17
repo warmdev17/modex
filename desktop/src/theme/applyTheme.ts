@@ -41,14 +41,18 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
   const planContainer = lerpHex(palette.base, palette.planAccent, palette.isDark ? 0.20 : 0.14);
   const pressTint = palette.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
   const hoverTint = palette.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.04)';
+  const surfaceVariant = lerpHex(palette.surface, palette.text, palette.isDark ? 0.08 : 0.06);
+  const outlineTint = lerpHex(palette.hairline, palette.overlay, palette.isDark ? 0.45 : 0.35);
 
   const vars: Record<string, string> = {
     '--mx-base': palette.base,
     '--mx-mantle': palette.mantle,
     '--mx-crust': palette.crust,
     '--mx-surface': palette.surface,
+    '--mx-surface-variant': surfaceVariant,
     '--mx-overlay': palette.overlay,
     '--mx-hairline': palette.hairline,
+    '--mx-outline': outlineTint,
     '--mx-text': palette.text,
     '--mx-subtext': palette.subtext,
     '--mx-accent': palette.accent,
