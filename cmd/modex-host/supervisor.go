@@ -21,13 +21,28 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/checkpoint"
+	"github.com/warmdev/modex/internal/engineipc"
 	"github.com/warmdev/modex/internal/gitpanel"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
 )
+
+type enginePipeWriter struct {
+	client *engineipc.Client
+}
+
+func (w enginePipeWriter) Write(p []byte) (int, error) {
+	line := bytes.TrimRight(p, "\r\n")
+	if len(line) == 0 {
+		return len(p), nil
+	}
+	if err := w.client.WriteLine(line); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
 
 func randomID() string {
 	var data [32]byte
@@ -120,70 +135,47 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	if execTargetErr == nil {
 		cleanupStaleOldBinaries(execTarget)
 	}
-	// Keep the native socket short enough for Unix sun_path, beneath a private directory.
-	nativeDir, err := os.MkdirTemp("", "modex-native-")
-	if err != nil {
-		release()
-		return err
-	}
-	if err := hoststate.HardenNewPrivateDir(nativeDir); err != nil {
-		_ = os.RemoveAll(nativeDir)
-		release()
-		return err
-	}
-	nativeSocket := filepath.Join(nativeDir, "codex.sock")
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		_ = os.RemoveAll(nativeDir)
 		release()
 		return errors.New("cannot listen on loopback")
 	}
-	self, err := os.Executable()
+	gatewayPort := 0
+	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); ok {
+		gatewayPort = tcpAddr.Port
+	}
+	gatewayID := randomID()
+	self := execTarget
+	if execTargetErr != nil || self == "" {
+		var exeErr error
+		self, exeErr = os.Executable()
+		if exeErr != nil {
+			_ = listener.Close()
+			release()
+			return exeErr
+		}
+	}
+	engineEP, engineClient, engineChild, engineChildDone, adopted, err := ensureEngine(ctx, self, cwd, b, dir, gatewayID, gatewayPort)
 	if err != nil {
 		_ = listener.Close()
-		_ = os.RemoveAll(nativeDir)
 		release()
 		return err
-	}
-	child := serveChildCommand(self, cwd, b, nativeSocket)
-	childEnv := append(os.Environ(),
-		"MODEX_HOST_STATE_DIR="+dir,
-		"MODEX_PLAN_STATE_DIR="+filepath.Join(dir, "plan-receipts"),
-		"MODEX_AGENT_STATE_DIR="+filepath.Join(dir, "agent-chats"),
-	)
-	if _, portStr, splitErr := net.SplitHostPort(listener.Addr().String()); splitErr == nil && portStr != "" {
-		childEnv = append(childEnv, "MODEX_SUPERVISOR_PORT="+portStr)
-	}
-	child.Env = childEnv
-	child.Dir = cwd
-	child.Stderr = io.Discard
-	input, err := child.StdinPipe()
-	if err != nil {
-		_ = listener.Close()
-		_ = os.RemoveAll(nativeDir)
-		release()
-		return err
-	}
-	output, err := child.StdoutPipe()
-	if err != nil {
-		_ = input.Close()
-		_ = listener.Close()
-		_ = os.RemoveAll(nativeDir)
-		release()
-		return err
-	}
-	if err = child.Start(); err != nil {
-		_ = input.Close()
-		_ = output.Close()
-		_ = listener.Close()
-		_ = os.RemoveAll(nativeDir)
-		release()
-		return errors.New("cannot start persistent bridge")
 	}
 	done := make(chan struct{})
+	var engineLost atomic.Bool
+	var keepEngineOnExec atomic.Bool
+	var lastEngineSeq atomic.Uint64
+	lastEngineSeq.Store(engineClient.LastSeq())
 	var workers sync.WaitGroup
-	endpoint := supervisorEndpoint{Address: listener.Addr().String(), Token: randomID(), Instance: randomID(), Workspace: cwd, NativeSocket: nativeSocket, CLIRelay: b.kind == "codex"}
-	server := supervisor.NewServer(ctx, endpoint.Token, endpoint.Instance, input, stop)
+	endpoint := supervisorEndpoint{
+		Address:      listener.Addr().String(),
+		Token:        randomID(),
+		Instance:     gatewayID,
+		Workspace:    cwd,
+		NativeSocket: engineEP.NativeSocket,
+		CLIRelay:     b.kind == "codex",
+	}
+	server := supervisor.NewServer(ctx, endpoint.Token, endpoint.Instance, enginePipeWriter{client: engineClient}, stop)
 	server.OnStop = func() {
 		externalStop.Store(true)
 	}
@@ -191,6 +183,33 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	var cleanupOnce sync.Once
 	cleanupAll := func() {
 		cleanupOnce.Do(func() {
+			keepEngine := keepEngineOnExec.Load() && !externalStop.Load()
+			if keepEngine {
+				_ = engineClient.Close()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+				}
+				_ = writeGatewayHandoff(dir, engineipc.GatewayHandoff{
+					EngineID:  engineEP.EngineID,
+					AfterSeq:  lastEngineSeq.Load(),
+					CreatedAt: time.Now().Unix(),
+				})
+				stop()
+				_ = listener.Close()
+				workersDone := make(chan struct{})
+				go func() {
+					workers.Wait()
+					close(workersDone)
+				}()
+				select {
+				case <-workersDone:
+				case <-time.After(3 * time.Second):
+				}
+				pushEmitter.Close()
+				release()
+				return
+			}
 			stop()
 			_ = listener.Close()
 			workersDone := make(chan struct{})
@@ -202,16 +221,17 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			case <-workersDone:
 			case <-time.After(3 * time.Second):
 			}
-			_ = input.Close()
-			_ = child.Process.Signal(os.Interrupt)
+			sdCtx, sdCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = engineipc.RequestShutdown(sdCtx, engineEP)
+			sdCancel()
+			_ = engineClient.Close()
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
-				_ = child.Process.Kill()
-				<-done
 			}
+			waitEngineShutdown(dir, engineEP, engineChild, engineChildDone, 5*time.Second)
+			_ = os.Remove(gatewayHandoffPath(dir))
 			pushEmitter.Close()
-			_ = os.RemoveAll(nativeDir)
 			release()
 		})
 	}
@@ -227,11 +247,23 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		if sshConnection != "" {
 			params["ssh_connection"] = sshConnection
 		}
-		return json.NewEncoder(input).Encode(map[string]any{"id": supervisor.AttachmentCommandID, "method": "client/attached", "params": params})
+		raw, err := json.Marshal(map[string]any{"id": supervisor.AttachmentCommandID, "method": "client/attached", "params": params})
+		if err != nil {
+			return err
+		}
+		return engineClient.WriteLine(raw)
 	}
 	if b.kind == "codex" {
 		server.OnCLIContext = func(sshConnection string) error {
-			return json.NewEncoder(input).Encode(map[string]any{"id": supervisor.AttachmentCommandID, "method": "client/attached", "params": map[string]any{"cli_ssh": true, "ssh_connection": sshConnection}})
+			raw, err := json.Marshal(map[string]any{
+				"id":     supervisor.AttachmentCommandID,
+				"method": "client/attached",
+				"params": map[string]any{"cli_ssh": true, "ssh_connection": sshConnection},
+			})
+			if err != nil {
+				return err
+			}
+			return engineClient.WriteLine(raw)
 		}
 	}
 
@@ -430,6 +462,56 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		}, nil
 	}
 
+	server.OnReloadGateway = func() (map[string]any, error) {
+		if !reloadSupported() {
+			return nil, errors.New("host reload is unsupported on this platform")
+		}
+		reloadOpMu.Lock()
+		defer reloadOpMu.Unlock()
+		reloadStateMu.Lock()
+		if committing || pendingExec {
+			reloadStateMu.Unlock()
+			return nil, errors.New("reload already committing")
+		}
+		if draining {
+			reloadStateMu.Unlock()
+			return nil, errors.New("full host reload drain is already in progress; cancel it first or wait for completion")
+		}
+		reloadStateMu.Unlock()
+		if execTargetErr != nil {
+			return nil, execTargetErr
+		}
+		ver, err := validateReloadExecutable(execTarget)
+		if err != nil {
+			return nil, err
+		}
+		reloadStateMu.Lock()
+		if committing || pendingExec {
+			reloadStateMu.Unlock()
+			return nil, errors.New("reload already committing")
+		}
+		committing = true
+		pendingExec = true
+		execVersion = ver
+		lastReloadErr = ""
+		keepEngineOnExec.Store(true)
+		server.SetCommittingReload(true)
+		reloadStateMu.Unlock()
+		return map[string]any{
+			"ok":           true,
+			"committing":   true,
+			"gateway_only": true,
+			"instance":     endpoint.Instance,
+			"version":      ver,
+			"engine_pid":   engineEP.PID,
+			"engine_id":    engineEP.EngineID,
+		}, nil
+	}
+
+	server.OnReloadGatewayCommit = func() {
+		_ = listener.Close()
+	}
+
 	server.OnReloadStatus = func() (map[string]any, error) {
 		runningVer := version.String("modex-host")
 		reloadStateMu.Lock()
@@ -442,6 +524,11 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		}
 		if c {
 			res := map[string]any{
+				"architecture":    "split",
+				"gateway_pid":     os.Getpid(),
+				"engine_pid":      engineEP.PID,
+				"engine_id":       engineEP.EngineID,
+				"engine_version":  engineEP.Version,
 				"draining":        false,
 				"committing":      true,
 				"active":          0,
@@ -459,6 +546,11 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			return nil, err
 		}
 		res := map[string]any{
+			"architecture":    "split",
+			"gateway_pid":     os.Getpid(),
+			"engine_pid":      engineEP.PID,
+			"engine_id":       engineEP.EngineID,
+			"engine_version":  engineEP.Version,
 			"draining":        snap.Draining,
 			"committing":      false,
 			"active":          snap.Active,
@@ -482,19 +574,28 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	}
 
 	go func() {
-		scanner := bufio.NewScanner(output)
-		scanner.Buffer(make([]byte, 4096), bridge.MaxResponseFrame)
-		for scanner.Scan() {
+		defer close(done)
+		for {
+			env, err := engineClient.NextEnvelope()
+			if err != nil {
+				if !keepEngineOnExec.Load() {
+					engineLost.Store(true)
+					stop()
+				}
+				return
+			}
+			lastEngineSeq.Store(env.Seq)
 			var lifecycle struct {
 				ID     int             `json:"id"`
 				Event  string          `json:"event"`
 				Error  json.RawMessage `json:"error"`
 				Result json.RawMessage `json:"result"`
 			}
-			if json.Unmarshal(scanner.Bytes(), &lifecycle) == nil {
+			if json.Unmarshal(env.Frame, &lifecycle) == nil {
 				if lifecycle.ID == supervisor.AttachmentCommandID {
 					if len(lifecycle.Error) > 0 {
-						break
+						stop()
+						return
 					}
 					continue
 				}
@@ -522,46 +623,50 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 					continue
 				}
 			}
-			if server.Publish(json.RawMessage(scanner.Bytes())) != nil {
-				break
+			if server.Publish(env.Frame) != nil {
+				stop()
+				return
 			}
 		}
-		stop()
-		_ = child.Wait()
-		close(done)
 	}()
 	// Validate bridge readiness before publishing the endpoint; do not expose startup stderr.
-	if _, err = input.Write([]byte("{\"id\":2147483647,\"method\":\"status\"}\n")); err != nil {
-		return errors.New("bridge startup failed")
-	}
-	readyCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	for {
-		entries, wake, _ := server.Journal.After(0)
-		if len(entries) > 0 {
-			var response struct {
-				ID     int             `json:"id"`
-				Error  json.RawMessage `json:"error"`
-				Result json.RawMessage `json:"result"`
-			}
-			ready := false
-			for _, entry := range entries {
-				if json.Unmarshal(entry.Message, &response) == nil && response.ID == 2147483647 {
-					if len(response.Error) > 0 || len(response.Result) == 0 {
-						return errors.New("bridge startup failed")
+	if adopted {
+		if _, err = callDrain(map[string]any{"draining": false}); err != nil {
+			return fmt.Errorf("adopted engine readiness check failed: %w", err)
+		}
+	} else {
+		if err = server.WriteChildLine([]byte(`{"id":2147483647,"method":"status"}`)); err != nil {
+			return errors.New("bridge startup failed")
+		}
+		readyCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		for {
+			entries, wake, _ := server.Journal.After(0)
+			if len(entries) > 0 {
+				var response struct {
+					ID     int             `json:"id"`
+					Error  json.RawMessage `json:"error"`
+					Result json.RawMessage `json:"result"`
+				}
+				ready := false
+				for _, entry := range entries {
+					if json.Unmarshal(entry.Message, &response) == nil && response.ID == 2147483647 {
+						if len(response.Error) > 0 || len(response.Result) == 0 {
+							return errors.New("bridge startup failed")
+						}
+						ready = true
+						break
 					}
-					ready = true
+				}
+				if ready {
 					break
 				}
 			}
-			if ready {
-				break
+			select {
+			case <-readyCtx.Done():
+				return errors.New("bridge startup failed or timed out")
+			case <-wake:
 			}
-		}
-		select {
-		case <-readyCtx.Done():
-			return errors.New("bridge startup failed or timed out")
-		case <-wake:
 		}
 	}
 	if err = writeEndpoint(dir, endpoint); err != nil {
@@ -668,8 +773,159 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		if err := execReplace(execTarget, argv, os.Environ()); err != nil {
 			return fmt.Errorf("execve replacement failed: %w", err)
 		}
+	} else if engineLost.Load() && !externalStop.Load() {
+		return errors.New("persistent engine connection closed unexpectedly")
 	}
 	return nil
+}
+
+func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gatewayID string, gatewayPort int) (engineipc.Endpoint, *engineipc.Client, *exec.Cmd, chan error, bool, error) {
+	wantHash := engineSpecHash(cwd, b)
+	staleEngineID := ""
+	existing, readErr := readEngineEndpointWaitable(dir)
+	if readErr == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		st, probeErr := engineipc.ProbeStatus(probeCtx, existing)
+		cancel()
+		if probeErr == nil && st.Ready {
+			if existing.SpecHash != wantHash || existing.Workspace != cwd || existing.Backend != b.kind {
+				return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("running engine in state directory belongs to a different workspace or backend; stop it first")
+			}
+			afterSeq := consumeGatewayHandoff(dir, existing.EngineID)
+			client, _, dialErr := engineipc.Dial(ctx, existing, engineipc.Hello{
+				Token:       existing.Token,
+				GatewayID:   gatewayID,
+				GatewayPort: gatewayPort,
+				AfterSeq:    afterSeq,
+			})
+			if dialErr != nil {
+				return engineipc.Endpoint{}, nil, nil, nil, false, dialErr
+			}
+			return existing, client, nil, nil, true, nil
+		}
+		staleEngineID = existing.EngineID
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return engineipc.Endpoint{}, nil, nil, nil, false, readErr
+	}
+
+	child := engineChildCommand(self, cwd, b, dir)
+	child.Dir = cwd
+	child.Env = append(os.Environ(),
+		"MODEX_HOST_STATE_DIR="+dir,
+		"MODEX_PLAN_STATE_DIR="+filepath.Join(dir, "plan-receipts"),
+		"MODEX_AGENT_STATE_DIR="+filepath.Join(dir, "agent-chats"),
+	)
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return engineipc.Endpoint{}, nil, nil, nil, false, err
+	}
+	defer null.Close()
+	child.Stdin = null
+	child.Stdout = null
+	child.Stderr = null
+	detachSupervisor(child)
+	if err := child.Start(); err != nil {
+		return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("cannot start persistent engine")
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			_ = child.Process.Signal(os.Interrupt)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = child.Process.Kill()
+				<-done
+			}
+			return engineipc.Endpoint{}, nil, nil, nil, false, ctx.Err()
+		case <-done:
+			backendName := "Codex"
+			if b.kind == "opencode" {
+				backendName = "opencode"
+			}
+			return engineipc.Endpoint{}, nil, nil, nil, false, fmt.Errorf("persistent engine exited during startup; check state ownership and %s configuration", backendName)
+		case <-ticker.C:
+			newEP, epErr := readEngineEndpointWaitable(dir)
+			if epErr != nil {
+				if !errors.Is(epErr, os.ErrNotExist) {
+					_ = child.Process.Signal(os.Interrupt)
+					<-done
+					return engineipc.Endpoint{}, nil, nil, nil, false, epErr
+				}
+				continue
+			}
+			if newEP.EngineID == "" || newEP.EngineID == staleEngineID {
+				continue
+			}
+			client, _, dialErr := engineipc.Dial(ctx, newEP, engineipc.Hello{
+				Token:       newEP.Token,
+				GatewayID:   gatewayID,
+				GatewayPort: gatewayPort,
+			})
+			if dialErr != nil {
+				continue
+			}
+			return newEP, client, child, done, false, nil
+		case <-deadline.C:
+			_ = child.Process.Signal(os.Interrupt)
+			select {
+			case <-done:
+			case <-time.After(7 * time.Second):
+				_ = child.Process.Kill()
+				<-done
+			}
+			return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("persistent engine startup timed out")
+		}
+	}
+}
+
+func waitEngineShutdown(dir string, ep engineipc.Endpoint, child *exec.Cmd, childDone chan error, timeout time.Duration) {
+	if childDone != nil {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-childDone:
+		case <-timer.C:
+			if child != nil && child.Process != nil {
+				_ = child.Process.Kill()
+			}
+			<-childDone
+		}
+		return
+	}
+	deadline := time.Now().Add(timeout)
+	engDir := engineDir(dir)
+	for {
+		rel, err := hoststate.Acquire(engDir)
+		if err == nil {
+			_ = os.Remove(engineEndpointPath(dir))
+			rel()
+			return
+		}
+		if time.Now().After(deadline) {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			st, probeErr := engineipc.ProbeStatus(probeCtx, ep)
+			cancel()
+			if probeErr == nil && st.EngineID == ep.EngineID && ep.PID > 0 {
+				if proc, findErr := os.FindProcess(ep.PID); findErr == nil {
+					_ = proc.Kill()
+				}
+			}
+			if rel2, err2 := hoststate.Acquire(engDir); err2 == nil {
+				_ = os.Remove(engineEndpointPath(dir))
+				rel2()
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func startBackground(cwd string, b backendSpec, dir string) error {
