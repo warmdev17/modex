@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { RateLimitWindow, SessionUsage } from '../lib/types';
 
@@ -52,11 +53,12 @@ export function QuotaWindowBar({ label, window: win }: { label: string; window: 
 interface UsagePopoverProps {
   t: Dict;
   usage: SessionUsage | null;
+  loading?: boolean;
   activeThreadId: string;
   onRefresh: () => void;
 }
 
-export function UsagePopover({ t, usage, activeThreadId, onRefresh }: UsagePopoverProps) {
+export function UsagePopover({ t, usage, loading = false, activeThreadId, onRefresh }: UsagePopoverProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -151,7 +153,19 @@ export function UsagePopover({ t, usage, activeThreadId, onRefresh }: UsagePopov
             )}
           </div>
 
-          {!usage || (ctxPct === null && usage.groups.length === 0 && !usage.primary && !usage.secondary && firstWindow === null) ? (
+          {loading && !usage ? (
+            <div aria-busy="true" aria-label="Loading usage" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0' }}>
+              {[0, 1].map((i) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                    <Skeleton width="42%" height={11} />
+                    <Skeleton width="28%" height={11} />
+                  </div>
+                  <Skeleton width="100%" height={6} radius={99} />
+                </div>
+              ))}
+            </div>
+          ) : !usage || (ctxPct === null && usage.groups.length === 0 && !usage.primary && !usage.secondary && firstWindow === null) ? (
             <div style={{ fontSize: 12, color: 'var(--mx-subtext)', padding: '6px 0' }}>{t.noQuotaYet}</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>

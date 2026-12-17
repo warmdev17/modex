@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
+import { Check, Copy, FileText } from 'lucide-react';
 import { ActivitySteps } from './ActivitySteps';
+import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
@@ -67,10 +68,7 @@ function ImageAttachmentTile({
       {blobUrl ? (
         <img src={blobUrl} alt={caption} />
       ) : (
-        <>
-          <ImageIcon size={18} style={{ color: 'var(--mx-accent)' }} />
-          <span>Image #{index + 1}</span>
-        </>
+        <Skeleton width="100%" height="100%" radius={8} />
       )}
     </button>
   );
@@ -175,6 +173,11 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage }: Messag
     );
   }
 
+  const hasRunningTool = msg.tools.some((x) => x.status === 'running');
+  if (detail === 'vibe' && !msg.text.trim() && msg.attachments.length === 0 && !msg.streaming && !hasRunningTool) {
+    return null;
+  }
+
   return (
     <div className="mx-msg-assistant">
       <ActivitySteps t={t} tools={msg.tools} detail={detail} streaming={msg.streaming} />
@@ -202,7 +205,7 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage }: Messag
         </div>
       )}
       {msg.text && !msg.streaming && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+        <div className="mx-msg-actions">
           <button
             type="button"
             className="mx-btn mx-btn-sm"

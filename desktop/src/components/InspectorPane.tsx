@@ -23,6 +23,7 @@ interface InspectorPaneProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   usage: SessionUsage | null;
+  loadingUsage?: boolean;
   goal: SessionGoal | null;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -44,6 +45,7 @@ export function InspectorPane({
   permissionState,
   agents,
   usage,
+  loadingUsage = false,
   goal,
   onGoalChanged,
   onToast,
@@ -93,6 +95,7 @@ export function InspectorPane({
             permissionState={permissionState}
             agents={agents}
             usage={usage}
+            loadingUsage={loadingUsage}
             goal={goal}
             onGoalChanged={onGoalChanged}
             onToast={onToast}

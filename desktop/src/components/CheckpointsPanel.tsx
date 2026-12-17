@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Eye, History, RefreshCw, RotateCcw } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { parseCheckpointPreview, parseCheckpointsList } from '../lib/parsers';
 import type { CheckpointItem, CheckpointPreview } from '../lib/types';
@@ -18,13 +19,16 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
   const [items, setItems] = useState<CheckpointItem[]>([]);
   const [currentId, setCurrentId] = useState('');
   const [reason, setReason] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(client && activeThreadId));
   const [preview, setPreview] = useState<CheckpointPreview | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<CheckpointItem | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadList = useCallback(async () => {
-    if (!client || !activeThreadId) return;
+    if (!client || !activeThreadId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setReason('');
     try {
@@ -122,7 +126,19 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
         </div>
       )}
 
-      {items.length === 0 ? (
+      {loading && items.length === 0 ? (
+        <div aria-busy="true" aria-label="Loading checkpoints" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {[0, 1].map((i) => (
+            <div key={i} className="mx-card mx-skeleton-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                <Skeleton width="58%" height={13} />
+                <Skeleton width={48} height={11} />
+              </div>
+              <SkeletonLines widths={['44%', '82%']} height={11} gap={7} />
+            </div>
+          ))}
+        </div>
+      ) : items.length === 0 ? (
         <div className="mx-card" style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.checkpointsEmpty}</div>
       ) : (
         items.map((cp) => (
