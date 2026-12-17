@@ -41,6 +41,18 @@ func resolveAssetsDir(explicit, workspace string) string {
 	return ""
 }
 
+func resolveAssetsFS(explicit, workspace string) (fs.FS, string) {
+	if dir := resolveAssetsDir(explicit, workspace); dir != "" {
+		return os.DirFS(dir), dir
+	}
+	if embeddedWebUIAssets != nil {
+		if info, err := fs.Stat(embeddedWebUIAssets, "index.html"); err == nil && !info.IsDir() {
+			return embeddedWebUIAssets, "<embedded>"
+		}
+	}
+	return nil, ""
+}
+
 func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -50,7 +62,7 @@ func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.assetsDir == "" {
+	if s.assetsFS == nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
@@ -64,13 +76,12 @@ func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 		rel = "index.html"
 	}
 
-	fsys := os.DirFS(s.assetsDir)
-	info, err := fs.Stat(fsys, rel)
+	info, err := fs.Stat(s.assetsFS, rel)
 	if err == nil && !info.IsDir() {
 		if rel == "index.html" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		http.ServeFileFS(w, r, fsys, rel)
+		http.ServeFileFS(w, r, s.assetsFS, rel)
 		return
 	}
 
@@ -80,7 +91,7 @@ func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeFileFS(w, r, fsys, "index.html")
+	http.ServeFileFS(w, r, s.assetsFS, "index.html")
 }
 
 const fallbackAssetsHTML = `<!doctype html>

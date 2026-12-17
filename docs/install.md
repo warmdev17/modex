@@ -173,9 +173,15 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
   when supported by the installed Codex binary and otherwise falls back cleanly
   to Modex's shared CLI relay. WSL2 remains optional for Linux toolchains.
 
-## Modex TUI, Scriptable CLI & Local Desktop UI (`main` source)
+## Modex TUI, Scriptable CLI & Cross-OS Desktop App
 
-Builds from `main` ahead of the next release add the unified Bubble Tea TUI, scriptable `--json` orchestration CLI, Local Cockpit Web UI (`modex ui`), and Tauri v2 Desktop shell (`modex-desktop`):
+- **Self-contained Web UI (`modex ui`):** Prebuilt `modex` binaries embed the compiled desktop Web UI (`-tags embed_webui`). Run `modex ui` on Linux, macOS, or Windows with no extra asset setup (passing `--assets-dir` or installing into `~/.local/share/modex/ui` overrides the embedded bundle).
+- **Prebuilt Tauri v2 Desktop (`modex-desktop`):** Download from the same GitHub Release along with `checksums.txt`:
+  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, or portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Linux packages install `/usr/bin/modex-desktop` and its bundled `/usr/bin/modex-bridge` sidecar under package name `modex-desktop` so they never collide with `modex` / `modex-host`.
+  - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (unsigned/ad-hoc; not Apple notarized).
+  - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (NSIS installer; not Authenticode signed).
+
+To build Web UI + Desktop + self-contained `modex` from source (requires Go 1.23+, Node.js + pnpm, and Rust/Tauri system dependencies):
 
 ```sh
 # Interactive borderless TUI & scriptable automation
@@ -184,12 +190,14 @@ modex sessions list --json
 modex worktrees list --json
 modex term list --json
 
-# Build and install Web UI assets + native Tauri v2 Desktop app from source
-# Requires Go 1.23+, Node.js + pnpm, and Rust/Tauri system dependencies
+# Build Web UI and stage embedded assets into modex CLI
 pnpm --dir desktop install --frozen-lockfile
 pnpm --dir desktop build
-mkdir -p ~/.local/share/modex && cp -a desktop/dist ~/.local/share/modex/ui
+python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
+
+# Optional: build native Tauri v2 Desktop shell without installers
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Once built, run `modex ui` to open the browser cockpit (serves `~/.local/share/modex/ui` over `127.0.0.1`) or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor.
+Once built, run `modex ui` to open the browser cockpit over `127.0.0.1` or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor (or any saved Direct SSH / Cloud Relay host profile).

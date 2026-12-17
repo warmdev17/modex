@@ -135,8 +135,16 @@ def render_release_notes(
     if version_code is not None:
         apk_meta += f" · `versionCode {version_code}`"
     lines.extend([
-        f"- Download {apk_meta}.",
+        "- Download {0}.".format(apk_meta),
         "- Installs cleanly in place over earlier official builds while preserving your existing signing identity and encrypted host profiles.",
+        "",
+        "### Desktop App & Web UI",
+        "",
+        "- **Self-contained Web UI (`modex ui`):** Prebuilt `modex` archives embed the desktop Web UI directly—run `modex ui` immediately without separate frontend assets.",
+        "- **Native Tauri v2 Desktop (`modex-desktop`):** Ships with an isolated loopback bridge sidecar (`modex-bridge`):",
+        f"  - **Linux (`x86_64`):** `modex-desktop_{version}_linux_amd64.deb`, `modex-desktop_{version}_linux_amd64.rpm`, or `modex-desktop_{version}_linux_amd64.tar.gz` (installs `modex-desktop` safely alongside CLI `modex`).",
+        f"  - **macOS (`Apple Silicon`):** `modex-desktop_{version}_darwin_arm64.dmg` (unsigned/ad-hoc).",
+        f"  - **Windows (`x64`):** `modex-desktop_{version}_windows_amd64-setup.exe` (NSIS installer, unsigned).",
         "",
     ])
 

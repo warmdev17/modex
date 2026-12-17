@@ -73,9 +73,114 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.23.12'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - run: |
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop build
+          python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+          go test -tags embed_webui -race ./internal/webui/...
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: v2.8.2
           args: release --snapshot --clean
       - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
-      - run: python3 scripts/verify_native_packages.py dist
+      - run: python3 scripts/verify_native_packages.py dist --verify-embedded-ui
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            arch: amd64
+            goos: linux
+            goarch: amd64
+            bundles: deb,rpm
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+            goos: darwin
+            goarch: arm64
+            bundles: dmg
+          - os: windows-2022
+            platform: windows
+            arch: amd64
+            goos: windows
+            goarch: amd64
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.23.12'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libarchive-tools
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Test, bundle, and verify Desktop packages
+        shell: bash
+        env:
+          CI: 'true'
+          TARGET_OS: ${{ matrix.platform }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_GOOS: ${{ matrix.goos }}
+          TARGET_GOARCH: ${{ matrix.goarch }}
+          TAURI_BUNDLES: ${{ matrix.bundles }}
+        run: |
+          set -eu
+          if [ "$TARGET_OS" = "windows" ]; then
+            PYTHON_BIN=python
+            BRIDGE_EXT=".exe"
+          else
+            PYTHON_BIN=python3
+            BRIDGE_EXT=""
+          fi
+          "$PYTHON_BIN" --version
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop typecheck
+          pnpm --dir desktop test
+          pnpm --dir desktop build
+          "$PYTHON_BIN" scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+          mkdir -p .modex/ci/out
+          BRIDGE_BIN=".modex/ci/modex-bridge${BRIDGE_EXT}"
+          CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath -tags embed_webui -o "$BRIDGE_BIN" ./cmd/modex
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml
+          TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }' | tr -d '\r')
+          "$PYTHON_BIN" scripts/prepare_tauri_release.py stage-sidecar \
+            --version 0.1.0-snapshot \
+            --triple "$TRIPLE" \
+            --bridge-bin "$BRIDGE_BIN" \
+            --tauri-dir desktop/src-tauri \
+            --config-out .modex/ci/tauri-overlay.json
+          pnpm --dir desktop tauri build --ci --config ../.modex/ci/tauri-overlay.json --bundles "$TAURI_BUNDLES"
+          "$PYTHON_BIN" scripts/prepare_tauri_release.py collect-bundles \
+            --bundle-dir desktop/src-tauri/target/release/bundle \
+            --binary-dir desktop/src-tauri/target/release \
+            --bridge-bin "$BRIDGE_BIN" \
+            --os "$TARGET_OS" \
+            --arch "$TARGET_ARCH" \
+            --version 0.1.0-snapshot \
+            --out-dir .modex/ci/out \
+            --icon-path desktop/src-tauri/icons/128x128.png
+          "$PYTHON_BIN" scripts/verify_desktop_packages.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --version 0.1.0-snapshot .modex/ci/out
