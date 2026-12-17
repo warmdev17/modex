@@ -310,9 +310,9 @@ export function App() {
               onChangeAttachments={store.setAttachments}
               onSend={() => void store.sendPrompt()}
               onInterrupt={() => void store.interruptTurn()}
-              onChangeModel={(m) => void store.changeModel(m)}
-              onChangeEffort={(ef) => void store.changeEffort(ef)}
-              onChangeModelAndEffort={(m, ef) => void store.changeModelAndEffort(m, ef)}
+              onChangeModel={(m) => store.changeModel(m)}
+              onChangeEffort={(ef) => store.changeEffort(ef)}
+              onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
               onChangeMode={(m) => void store.changeMode(m)}
               onChangeOption={(id, val) => void store.changeOption(id, val)}
               onLoadPermissions={() => void store.loadPermissionProfiles()}

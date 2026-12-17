@@ -3074,13 +3074,21 @@ func TestTUIModelEffortCleanBarOrchChainAndQuietMode(t *testing.T) {
 		t.Fatalf("expected Markdown cache reused across Plan toggle (before=%d after=%d)", mdBefore, m.txCache.mdRenderCount)
 	}
 
-	// Mode update failure rolls back optimistic state cleanly.
+	// Mode update failure rolls back optimistic state cleanly (including empty initial mode).
+	m.mode = "plan"
+	m.planMode = true
+	m.Update(modeUpdatedMsg{threadID: "agy:orch-clean", prevMode: "", hasPrevMode: true, mode: "plan", err: context.DeadlineExceeded})
+	if m.planMode || m.mode != "" {
+		t.Fatalf("expected failed modeUpdatedMsg rollback to empty mode, got mode=%q plan=%v", m.mode, m.planMode)
+	}
+	m.mode = "default"
+	m.planMode = false
 	m.Update(modeUpdatedMsg{threadID: "agy:orch-clean", prevMode: "default", mode: "plan", err: context.DeadlineExceeded})
 	if m.planMode || m.mode != "default" {
 		t.Fatalf("expected failed modeUpdatedMsg rollback to default, got mode=%q plan=%v", m.mode, m.planMode)
 	}
 
-	// 2. Selecting Orchestrator in OverlayModelPicker chains Planner -> Executor -> Esc close cleanly.
+	// 2. Selecting Orchestrator in OverlayModelPicker chains Planner -> serialized Executor -> Esc close cleanly.
 	m.modelID = "gemini-4-neon"
 	m.plannerOption = nil
 	m.executorOption = nil
@@ -3094,14 +3102,45 @@ func TestTUIModelEffortCleanBarOrchChainAndQuietMode(t *testing.T) {
 	if m.overlay != OverlayPlannerPicker || m.orchChainStep != 2 {
 		t.Fatalf("expected chained OverlayPlannerPicker (step=2), got overlay=%v step=%d", m.overlay, m.orchChainStep)
 	}
-	m.ovSelected = 1 // Claude Opus 5.5 (High)
+	m.ovSelected = 1 // Claude Opus 5.5 (High), changed from Gemini 4 Neon (High)
 	_, plCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.overlay != OverlayExecutorPicker || m.orchChainStep != 0 || plCmd == nil {
-		t.Fatalf("expected chained OverlayExecutorPicker after planner pick, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, plCmd)
+	if m.overlay != OverlayNone || m.orchChainStep != 3 || plCmd == nil {
+		t.Fatalf("expected serialized planner wait (overlay=OverlayNone step=3) before opening executor, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, plCmd)
+	}
+	m.Update(plCmd())
+	if m.overlay != OverlayExecutorPicker || m.orchChainStep != 0 {
+		t.Fatalf("expected OverlayExecutorPicker after orchestrator_planner optionUpdatedMsg, got overlay=%v step=%d", m.overlay, m.orchChainStep)
+	}
+	m.ovSelected = 0 // Gemini 4 Hydrogen (Low) already active -> skips redundant RPC
+	_, execSkipCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayNone || m.orchChainStep != 0 || execSkipCmd != nil {
+		t.Fatalf("expected unchanged executor selection to skip RPC, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, execSkipCmd)
+	}
+
+	// Re-selecting active Orchestrator chains Planner without RPC, and keeping unchanged Planner opens Executor without RPC.
+	mu.Lock()
+	setsBeforeReopen := len(optionSets)
+	mu.Unlock()
+	m.overlay = OverlayModelPicker
+	m.ovSelected = 1 // Orchestrator (already active)
+	_, reopenCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayPlannerPicker || m.orchChainStep != 2 || reopenCmd != nil {
+		t.Fatalf("expected immediate OverlayPlannerPicker (step=2) without RPC when Orchestrator already active, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, reopenCmd)
+	}
+	m.ovSelected = 1 // Claude Opus 5.5 (High) already active -> opens Executor immediately without RPC
+	_, plSkipCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayExecutorPicker || m.orchChainStep != 0 || plSkipCmd != nil {
+		t.Fatalf("expected unchanged planner selection to open OverlayExecutorPicker without RPC, got overlay=%v step=%d cmd=%v", m.overlay, m.orchChainStep, plSkipCmd)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.overlay != OverlayNone || m.orchChainStep != 0 {
 		t.Fatalf("expected Esc to close executor overlay cleanly, got overlay=%v step=%d", m.overlay, m.orchChainStep)
+	}
+	mu.Lock()
+	setsAfterReopen := len(optionSets)
+	mu.Unlock()
+	if setsAfterReopen != setsBeforeReopen {
+		t.Fatalf("expected zero option RPCs on unchanged planner/executor selections, before=%d after=%d (%+v)", setsBeforeReopen, setsAfterReopen, optionSets)
 	}
 	_ = modeSets
 }

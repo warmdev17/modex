@@ -361,6 +361,11 @@
   flex-direction: column;
 }
 
+.mx-cascade-anchor.inline > .mx-cascade-col {
+  max-height: min(560px, calc(100vh - 110px));
+  overflow-y: auto;
+}
+
 .mx-cascade-inline-sub {
   margin-top: 6px;
   padding-top: 6px;
@@ -368,6 +373,11 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.mx-cascade-inline-sub .mx-cascade-col {
+  box-shadow: none;
+  border-color: var(--mx-hairline);
 }
 
 .mx-role-tabs {

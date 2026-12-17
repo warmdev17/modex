@@ -17,9 +17,9 @@ interface ModelEffortPopoverProps {
   placement?: 'up' | 'down';
   align?: 'left' | 'right';
   compact?: boolean;
-  onSelectModel: (modelId: string) => void;
-  onSelectEffort: (effort: string) => void;
-  onSelectModelAndEffort?: (modelId: string, effort: string) => void;
+  onSelectModel: (modelId: string) => unknown;
+  onSelectEffort: (effort: string) => unknown;
+  onSelectModelAndEffort?: (modelId: string, effort: string) => unknown;
   onSelectOption?: (optionId: string, value: string) => void;
 }
 
@@ -49,6 +49,8 @@ export function ModelEffortPopover({
   const [flyoutSide, setFlyoutSide] = useState<'right' | 'left'>('right');
   const [inlineSubmenu, setInlineSubmenu] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const switchSeqRef = useRef(0);
   const latestModelsRef = useRef(models);
   const latestSelectedModelRef = useRef(selectedModel);
   latestModelsRef.current = models;
@@ -56,6 +58,20 @@ export function ModelEffortPopover({
 
   const threadMode = hasActiveThread ?? Boolean(plannerOption || executorOption);
   const hasOrchRoles = Boolean((plannerOption && plannerOption.options.length > 0) || (executorOption && executorOption.options.length > 0));
+  const mayShowOrchCol3 = useMemo(
+    () =>
+      threadMode &&
+      Boolean(onSelectOption) &&
+      (models.some((m) => isOrchestratorModel(m.id, m.displayName)) || hasOrchRoles),
+    [hasOrchRoles, models, onSelectOption, threadMode],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (hasOrchRoles) {
@@ -69,18 +85,6 @@ export function ModelEffortPopover({
     setHoveredModelId(latestSelectedModelRef.current || latestModelsRef.current[0]?.id || '');
     setRoleTab('planner');
     setSwitchingOrch(false);
-
-    if (typeof window !== 'undefined') {
-      const vw = window.innerWidth || 1280;
-      setInlineSubmenu(vw > 0 && vw < 680);
-      const rect = rootRef.current?.getBoundingClientRect();
-      if (rect) {
-        const neededRight = rect.left + 276 + 272;
-        setFlyoutSide(neededRight > vw - 12 && rect.right - 276 > 12 ? 'left' : 'right');
-      } else {
-        setFlyoutSide('right');
-      }
-    }
 
     const onMouseDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
@@ -97,10 +101,50 @@ export function ModelEffortPopover({
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
+      switchSeqRef.current += 1;
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePlacement = () => {
+      if (typeof window === 'undefined') return;
+      const vw = window.innerWidth || 1280;
+      const pad = 12;
+      const col1W = 276;
+      const neededSub = mayShowOrchCol3 ? 274 + 162 : 234;
+      const rect = rootRef.current?.getBoundingClientRect();
+      if (!rect || rect.width === 0) {
+        setInlineSubmenu(vw > 0 && vw < 680);
+        setFlyoutSide('right');
+        return;
+      }
+      const col1Left = align === 'right' ? rect.right - col1W : rect.left;
+      const col1Right = col1Left + col1W;
+      const rightSpace = vw - pad - col1Right;
+      const leftSpace = col1Left - pad;
+
+      if (vw < 680) {
+        setInlineSubmenu(true);
+        setFlyoutSide('right');
+      } else if (rightSpace >= neededSub) {
+        setInlineSubmenu(false);
+        setFlyoutSide('right');
+      } else if (leftSpace >= neededSub) {
+        setInlineSubmenu(false);
+        setFlyoutSide('left');
+      } else {
+        setInlineSubmenu(true);
+        setFlyoutSide('right');
+      }
+    };
+
+    updatePlacement();
+    window.addEventListener('resize', updatePlacement);
+    return () => window.removeEventListener('resize', updatePlacement);
+  }, [align, mayShowOrchCol3, open]);
 
   const activeModelObj = models.find((m) => m.id === selectedModel);
   const activeIsOrch = isOrchestratorModel(selectedModel, activeModelObj?.displayName);
@@ -396,7 +440,7 @@ export function ModelEffortPopover({
       </button>
 
       {open && (
-        <div className={`mx-cascade-anchor ${placement} ${align}`}>
+        <div className={`mx-cascade-anchor ${placement} ${align} ${inlineSubmenu ? 'inline' : ''}`}>
           <div className="mx-cascade-col" style={{ width: 276 }} role="menu" aria-label={t.modelLabel}>
             {models.length > 0 && (
               <>
@@ -434,8 +478,16 @@ export function ModelEffortPopover({
                           if (rowIsOrch && threadMode && onSelectOption) {
                             setHoveredModelId(m.id);
                             if (m.id !== selectedModel) {
+                              const seq = ++switchSeqRef.current;
                               setSwitchingOrch(true);
-                              onSelectModel(m.id);
+                              void Promise.resolve()
+                                .then(() => onSelectModel(m.id))
+                                .catch(() => undefined)
+                                .finally(() => {
+                                  if (mountedRef.current && switchSeqRef.current === seq) {
+                                    setSwitchingOrch(false);
+                                  }
+                                });
                             }
                             return;
                           }

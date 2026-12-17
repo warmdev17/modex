@@ -47,9 +47,9 @@ interface ComposerProps {
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
   onSend: () => void;
   onInterrupt: () => void;
-  onChangeModel: (model: string) => void;
-  onChangeEffort: (effort: string) => void;
-  onChangeModelAndEffort?: (model: string, effort: string) => void;
+  onChangeModel: (model: string) => unknown;
+  onChangeEffort: (effort: string) => unknown;
+  onChangeModelAndEffort?: (model: string, effort: string) => unknown;
   onChangeMode: (mode: string) => void;
   onChangeOption: (optionId: string, value: string) => void;
   onLoadPermissions: () => void;

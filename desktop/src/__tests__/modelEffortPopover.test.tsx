@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { isOrchestratorModel, resolveModelBrand } from '../components/icons/BrandIcons';
 import { Composer } from '../components/Composer';
 import { ModelEffortPopover } from '../components/ModelEffortPopover';
@@ -250,5 +250,81 @@ describe('Model Brand Logos, Cascading Model/Effort Menu, and Quiet Mode', () =>
     fireEvent.click(screen.getByRole('option', { name: 'Default' }));
     expect(onChangeMode).toHaveBeenCalledWith('default');
     expect(onToast).not.toHaveBeenCalled();
+  });
+
+  it('falls back to inline cascade when narrow/medium viewport cannot fit Col 2/Col 3 flyouts', () => {
+    const origInnerWidth = window.innerWidth;
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 820 });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('mx-control-wrap')) {
+        return {
+          left: 260,
+          right: 420,
+          top: 500,
+          bottom: 534,
+          width: 160,
+          height: 34,
+          x: 260,
+          y: 500,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetRect.call(this);
+    });
+
+    try {
+      const { container } = render(
+        <ModelEffortPopover
+          t={t}
+          hasActiveThread
+          models={sampleModels}
+          selectedModel="gemini-pro-orchestrator"
+          selectedEffort="high"
+          thoughtOptions={thoughtOpts}
+          plannerOption={plannerOpt}
+          executorOption={executorOpt}
+          onSelectModel={vi.fn()}
+          onSelectEffort={vi.fn()}
+          onSelectOption={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: `${t.modelLabel} & ${t.effortLabel}` }));
+      const anchor = container.querySelector('.mx-cascade-anchor');
+      expect(anchor).not.toBeNull();
+      expect(anchor?.classList.contains('inline')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origInnerWidth });
+    }
+  });
+
+  it('stops the Orchestrator loading spinner when switching to Orchestrator rejects', async () => {
+    const onSelectModel = vi.fn().mockRejectedValue(new Error('rpc failed'));
+    render(
+      <ModelEffortPopover
+        t={t}
+        hasActiveThread
+        models={sampleModels}
+        selectedModel="gemini-4-neon"
+        selectedEffort="high"
+        thoughtOptions={thoughtOpts}
+        plannerOption={null}
+        executorOption={null}
+        onSelectModel={onSelectModel}
+        onSelectEffort={vi.fn()}
+        onSelectOption={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: `${t.modelLabel} & ${t.effortLabel}` }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Orchestrator/i }));
+    expect(screen.getByText('Loading roles…')).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading roles…')).toBeNull();
+    });
+    expect(screen.getByText(new RegExp(`Select Orchestrator to edit ${t.plannerLabel}`, 'i'))).toBeTruthy();
   });
 });

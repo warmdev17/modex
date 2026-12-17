@@ -656,6 +656,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.orchChainStep = 0
 		}
+		if msg.threadID == m.threadID && msg.optionID == "orchestrator_planner" && m.orchChainStep == 3 {
+			m.orchChainStep = 0
+			m.toast = ""
+			if m.overlay == OverlayNone && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+				return m, nil
+			}
+		}
 		if msg.optionID != "mode" {
 			shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
 			m.toast = fmt.Sprintf("%s set to %s", msg.optionID, shown)
@@ -716,7 +726,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			if msg.prevMode != "" {
+			if msg.hasPrevMode || msg.prevMode != "" {
 				m.mode = msg.prevMode
 				m.planMode = strings.EqualFold(msg.prevMode, "plan")
 			}

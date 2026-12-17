@@ -799,21 +799,31 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case OverlayPlannerPicker:
+		wasChain := m.orchChainStep == 2
+		m.orchChainStep = 0
 		if m.turnBlocksOptionChange() {
-			m.orchChainStep = 0
 			return m, m.showNotice("Cannot change planner while a turn is running — press Esc to stop first", true)
 		}
 		prev := ""
 		if m.plannerOption != nil {
 			prev = m.plannerOption.CurrentValue
+		}
+		changed := chosen.ID != prev || prev == ""
+		if !changed {
+			if wasChain && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+			}
+			return m, nil
+		}
+		if m.plannerOption != nil {
 			m.plannerOption.CurrentValue = chosen.ID
 		}
-		if m.orchChainStep == 2 && m.executorOption != nil && len(m.executorOption.Options) > 0 {
-			m.overlay = OverlayExecutorPicker
-			m.ovFilter = ""
-			m.ovSelected = indexOfCurrentChoice(m.executorOption)
+		if wasChain && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+			m.orchChainStep = 3
+			m.toast = "Updating planner…"
 		}
-		m.orchChainStep = 0
 		return m, m.setOptionCmd("orchestrator_planner", prev, chosen.ID, chosen.Title)
 	case OverlayExecutorPicker:
 		m.orchChainStep = 0
@@ -823,6 +833,11 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		prev := ""
 		if m.executorOption != nil {
 			prev = m.executorOption.CurrentValue
+		}
+		if chosen.ID == prev && prev != "" {
+			return m, nil
+		}
+		if m.executorOption != nil {
 			m.executorOption.CurrentValue = chosen.ID
 		}
 		return m, m.setOptionCmd("orchestrator_executor", prev, chosen.ID, chosen.Title)

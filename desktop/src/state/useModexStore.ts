@@ -1637,7 +1637,7 @@ export function useModexStore() {
         const parsedAfterModel = parseSessionOptions(modelRes);
         applyParsedOptions(parsedAfterModel);
         modelApplied = true;
-        postModelEffort = parsedAfterModel.thoughtLevel || prevEffort;
+        postModelEffort = parsedAfterModel.sessionOptions.length > 0 ? parsedAfterModel.thoughtLevel : prevEffort;
 
         if (
           nextEffort &&

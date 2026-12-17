@@ -1244,7 +1244,7 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 	ctx := m.ctx
 	if hub == nil {
 		return func() tea.Msg {
-			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: errHubReconnecting}
+			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: errHubReconnecting}
 		}
 	}
 	return func() tea.Msg {
@@ -1252,7 +1252,7 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 		defer cancel()
 		if ag.HasCapability("session_options") {
 			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": "mode", "value": targetMode})
-			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: err}
+			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
 		}
 		if modelID == "" {
 			if rawModels, merr := hub.Call(mctx, "models/list", map[string]any{"agent": ag.ID, "workspace": ws}); merr == nil {
@@ -1267,7 +1267,7 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 			params["effort"] = effort
 		}
 		_, err := hub.Call(mctx, "threads/mode", params)
-		return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: err}
+		return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
 	}
 }
 

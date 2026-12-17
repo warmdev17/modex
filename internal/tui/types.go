@@ -435,10 +435,11 @@ type clipboardPasteMsg struct {
 }
 
 type modeUpdatedMsg struct {
-	threadID string
-	prevMode string
-	mode     string
-	err      error
+	threadID    string
+	prevMode    string
+	hasPrevMode bool
+	mode        string
+	err         error
 }
 
 type decisionAckMsg struct {
