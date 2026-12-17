@@ -62,6 +62,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyPgUp:
 		m.scrollOffset += 8
+		if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+			return m, cmd
+		}
 		return m, nil
 	case tea.KeyPgDown:
 		m.scrollOffset -= 8
@@ -84,14 +87,24 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		ag := m.findAgent(m.agentID)
-		if !ag.HasCapability("plan_mode") && !ag.HasCapability("session_options") {
+		if !ag.HasCapability("plan_mode") && !ag.HasCapability("session_options") && !ag.HasCapability("session_modes") {
 			return m, m.showNotice("Mode switching is unavailable for this runtime", true)
 		}
 		if m.turnBlocksOptionChange() {
 			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
 		}
+		modes := m.effectiveModeOptions()
 		nextMode := "plan"
-		if m.planMode {
+		if len(modes) > 0 {
+			curIdx := -1
+			for i, mo := range modes {
+				if strings.EqualFold(mo.ID, m.mode) {
+					curIdx = i
+					break
+				}
+			}
+			nextMode = modes[(curIdx+1)%len(modes)].ID
+		} else if m.planMode {
 			nextMode = m.defaultNonPlanMode()
 		}
 		m.userSetMode = true
@@ -426,9 +439,97 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayModePicker:
-		opts := []PickerOption{
-			{ID: "default", Title: "Default", Subtitle: "Standard coding execution"},
-			{ID: "plan", Title: "Plan", Subtitle: "Read-only planning & architecture mode"},
+		modes := m.effectiveModeOptions()
+		opts := make([]PickerOption, 0, len(modes))
+		for _, mo := range modes {
+			badge := ""
+			if strings.EqualFold(mo.ID, m.mode) {
+				badge = "active"
+			}
+			opts = append(opts, PickerOption{
+				ID:       mo.ID,
+				Title:    firstNonEmpty(mo.Label, formatEffortLabel(mo.ID), mo.ID),
+				Subtitle: mo.Description,
+				Badge:    badge,
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayEffortPicker:
+		effs := m.effectiveEffortOptions()
+		opts := make([]PickerOption, 0, len(effs))
+		for _, ef := range effs {
+			badge := ""
+			if strings.EqualFold(ef.Value, m.effort) {
+				badge = "active"
+			}
+			opts = append(opts, PickerOption{
+				ID:       ef.Value,
+				Title:    firstNonEmpty(ef.Label, formatEffortLabel(ef.Value), ef.Value),
+				Subtitle: ef.Description,
+				Badge:    badge,
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayPlannerPicker, OverlayExecutorPicker:
+		opt := m.plannerOption
+		if m.overlay == OverlayExecutorPicker {
+			opt = m.executorOption
+		}
+		if opt == nil {
+			return nil
+		}
+		opts := make([]PickerOption, 0, len(opt.Options))
+		for _, ch := range opt.Options {
+			badge := ""
+			if ch.Value == opt.CurrentValue {
+				badge = "active"
+			}
+			sub := firstNonEmpty(ch.Group, formatEffortLabel(ch.Description))
+			if ch.Group != "" && ch.Description != "" {
+				sub = ch.Group + " · " + formatEffortLabel(ch.Description)
+			}
+			opts = append(opts, PickerOption{
+				ID:       ch.Value,
+				Title:    firstNonEmpty(ch.Label, ch.Value),
+				Subtitle: sub,
+				Badge:    badge,
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayPermissionsPicker:
+		if m.threadID == "" {
+			cur := firstNonEmpty(m.permissionMode, "host-default")
+			presets := []struct{ id, title, desc string }{
+				{"host-default", "Host default", "Use host configured sandbox and approvals"},
+				{"read-only", "Read-only", "Inspect files and answer without edits or commands"},
+				{"workspace-write", "Workspace write", "Edit files in workspace; ask on sensitive actions"},
+				{"full-access", "Full access", "Unrestricted commands and workspace writes"},
+			}
+			var opts []PickerOption
+			for _, pr := range presets {
+				badge := ""
+				if cur == pr.id {
+					badge = "active"
+				}
+				opts = append(opts, PickerOption{ID: pr.id, Title: pr.title, Subtitle: pr.desc, Badge: badge})
+			}
+			return filterPickerOptions(opts, m.ovFilter)
+		}
+		var opts []PickerOption
+		for _, pr := range m.permissionProfiles {
+			badge := ""
+			if pr.ID == m.permissionProfile {
+				badge = "active"
+			} else if !pr.Allowed {
+				badge = "locked"
+			}
+			opts = append(opts, PickerOption{
+				ID:       pr.ID,
+				Title:    firstNonEmpty(pr.Label, permissionProfileLabel(pr.ID), pr.ID),
+				Subtitle: pr.Description,
+				Badge:    badge,
+				Disabled: !pr.Allowed,
+			})
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	}
@@ -467,11 +568,51 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		prev := m.modelID
 		m.modelID = chosen.ID
 		m.userSetModel = true
+		m.syncEffortForSelectedModel()
 		m.toast = "Model selected: " + chosen.Title
 		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 			return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
 		}
 		return m, nil
+	case OverlayEffortPicker:
+		prev := m.effort
+		m.effort = chosen.ID
+		m.userSetEffort = true
+		m.toast = "Effort set to " + chosen.Title
+		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+			return m, m.setOptionCmd("thought_level", prev, chosen.ID, chosen.Title)
+		}
+		return m, nil
+	case OverlayPlannerPicker:
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change planner while a turn is running — press Esc to stop first", true)
+		}
+		prev := ""
+		if m.plannerOption != nil {
+			prev = m.plannerOption.CurrentValue
+			m.plannerOption.CurrentValue = chosen.ID
+		}
+		return m, m.setOptionCmd("orchestrator_planner", prev, chosen.ID, chosen.Title)
+	case OverlayExecutorPicker:
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change executor while a turn is running — press Esc to stop first", true)
+		}
+		prev := ""
+		if m.executorOption != nil {
+			prev = m.executorOption.CurrentValue
+			m.executorOption.CurrentValue = chosen.ID
+		}
+		return m, m.setOptionCmd("orchestrator_executor", prev, chosen.ID, chosen.Title)
+	case OverlayPermissionsPicker:
+		if m.threadID == "" {
+			m.permissionMode = chosen.ID
+			m.toast = "Start permission: " + chosen.Title
+			return m, nil
+		}
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change permissions while a turn is running — press Esc to stop first", true)
+		}
+		return m, m.loadPermissionsCmd(chosen.ID)
 	case OverlayModePicker:
 		if m.turnBlocksOptionChange() {
 			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
@@ -501,6 +642,33 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
 		}
 		m.overlay = OverlayModelPicker
+	case "switch_effort":
+		if len(m.effectiveEffortOptions()) == 0 {
+			return m, m.showNotice("No reasoning/thinking effort choices for this model", true)
+		}
+		m.overlay = OverlayEffortPicker
+	case "switch_planner":
+		if m.plannerOption == nil || len(m.plannerOption.Options) == 0 {
+			return m, m.showNotice("Orchestrator Planner option is only available when Orchestrator is active", true)
+		}
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change planner while a turn is running — press Esc to stop first", true)
+		}
+		m.overlay = OverlayPlannerPicker
+	case "switch_executor":
+		if m.executorOption == nil || len(m.executorOption.Options) == 0 {
+			return m, m.showNotice("Orchestrator Executor option is only available when Orchestrator is active", true)
+		}
+		if m.turnBlocksOptionChange() {
+			return m, m.showNotice("Cannot change executor while a turn is running — press Esc to stop first", true)
+		}
+		m.overlay = OverlayExecutorPicker
+	case "switch_permissions":
+		return m.openPermissionsOverlay()
+	case "load_older":
+		if cmd := m.triggerLoadOlderCommand(); cmd != nil {
+			return m, cmd
+		}
 	case "switch_mode":
 		if m.turnBlocksOptionChange() {
 			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
@@ -566,10 +734,83 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			prev := m.modelID
 			m.modelID = arg
 			m.userSetModel = true
+			m.syncEffortForSelectedModel()
 			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.setOptionCmd("model", prev, arg, arg)
 			}
 			m.toast = "Model set to " + modelDisplayName(arg, m.models)
+			return m, nil
+		case "effort":
+			effs := m.effectiveEffortOptions()
+			if arg == "" {
+				if len(effs) == 0 {
+					return m, m.showNotice("No reasoning/thinking effort choices for this model", true)
+				}
+				m.overlay = OverlayEffortPicker
+				return m, nil
+			}
+			prev := m.effort
+			m.effort = arg
+			m.userSetEffort = true
+			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+				return m, m.setOptionCmd("thought_level", prev, arg, formatEffortLabel(arg))
+			}
+			m.toast = "Effort set to " + formatEffortLabel(arg)
+			return m, nil
+		case "planner":
+			if m.plannerOption == nil || len(m.plannerOption.Options) == 0 {
+				return m, m.showNotice("Orchestrator Planner option is only available when Orchestrator is active", true)
+			}
+			if m.turnBlocksOptionChange() {
+				return m, m.showNotice("Cannot change planner while a turn is running — press Esc to stop first", true)
+			}
+			if arg == "" {
+				m.overlay = OverlayPlannerPicker
+				return m, nil
+			}
+			prev := m.plannerOption.CurrentValue
+			m.plannerOption.CurrentValue = arg
+			return m, m.setOptionCmd("orchestrator_planner", prev, arg, arg)
+		case "executor":
+			if m.executorOption == nil || len(m.executorOption.Options) == 0 {
+				return m, m.showNotice("Orchestrator Executor option is only available when Orchestrator is active", true)
+			}
+			if m.turnBlocksOptionChange() {
+				return m, m.showNotice("Cannot change executor while a turn is running — press Esc to stop first", true)
+			}
+			if arg == "" {
+				m.overlay = OverlayExecutorPicker
+				return m, nil
+			}
+			prev := m.executorOption.CurrentValue
+			m.executorOption.CurrentValue = arg
+			return m, m.setOptionCmd("orchestrator_executor", prev, arg, arg)
+		case "permissions":
+			ag := m.findAgent(m.agentID)
+			if !ag.HasCapability("permission_profiles") {
+				return m, m.showNotice("Permissions control is unavailable for "+firstNonEmpty(ag.Label, ag.ID, "this runtime"), true)
+			}
+			if arg != "" && m.threadID != "" {
+				if m.turnBlocksOptionChange() {
+					return m, m.showNotice("Cannot change permissions while a turn is running — press Esc to stop first", true)
+				}
+				return m, m.loadPermissionsCmd(arg)
+			}
+			if arg != "" && m.threadID == "" {
+				switch arg {
+				case "host-default", "read-only", "workspace-write", "full-access":
+					m.permissionMode = arg
+					m.toast = "Start permission: " + arg
+				default:
+					return m, m.showNotice("Unknown start permission preset: "+arg, true)
+				}
+				return m, nil
+			}
+			return m.openPermissionsOverlay()
+		case "older":
+			if cmd := m.triggerLoadOlderCommand(); cmd != nil {
+				return m, cmd
+			}
 			return m, nil
 		case "mode":
 			if m.turnBlocksOptionChange() {

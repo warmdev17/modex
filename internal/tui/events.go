@@ -70,7 +70,8 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					if p.Action == "archived" {
 						label = "archived"
 					}
-					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage {
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
+						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
@@ -86,7 +87,8 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				m.pruneLocalSessions(p.DeletedThreads)
 				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
-					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage {
+					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
+						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
@@ -209,6 +211,11 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		} `json:"item"`
 		ThreadSettings struct {
 			Model             string `json:"model"`
+			Effort            string `json:"effort"`
+			PermissionProfile string `json:"permission_profile"`
+			Sandbox           string `json:"sandbox"`
+			ApprovalPolicy    string `json:"approval_policy"`
+			ApprovalsReviewer string `json:"approvals_reviewer"`
 			CollaborationMode struct {
 				Mode string `json:"mode"`
 			} `json:"collaborationMode"`
@@ -227,20 +234,31 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 
 	switch ev.Event {
 	case "thread/options/updated":
-		optModel, optMode, optModels, optModes := parseSessionOptions(ev.Params)
-		if optModel != "" {
-			m.modelID = optModel
+		parsed := parseSessionOptionsFull(ev.Params)
+		if parsed.Model != "" {
+			m.modelID = parsed.Model
 		}
-		if optMode != "" {
-			m.mode = optMode
-			m.planMode = strings.EqualFold(optMode, "plan")
+		if parsed.Mode != "" {
+			m.mode = parsed.Mode
+			m.planMode = strings.EqualFold(parsed.Mode, "plan")
 		}
-		if len(optModels) > 0 {
-			m.models = optModels
+		if parsed.HasOptions {
+			m.effort = parsed.ThoughtLevel
+		} else if parsed.ThoughtLevel != "" {
+			m.effort = parsed.ThoughtLevel
 		}
-		if len(optModes) > 0 {
-			m.availableModes = optModes
+		if len(parsed.Models) > 0 {
+			m.models = parsed.Models
 		}
+		if len(parsed.Modes) > 0 {
+			m.availableModes = parsed.Modes
+		}
+		if len(parsed.ModeOptions) > 0 {
+			m.modeOptions = parsed.ModeOptions
+		}
+		m.thoughtOptions = parsed.ThoughtOpts
+		m.plannerOption = parsed.Planner
+		m.executorOption = parsed.Executor
 	case "thread/tokenUsage/updated":
 		if m.agentID != "" || m.usage != nil {
 			updated := applyTokenUsageParams(m.usage, ev.Params)
@@ -252,9 +270,24 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if sm := strings.TrimSpace(p.ThreadSettings.Model); sm != "" {
 			m.modelID = sm
 		}
+		if se := strings.TrimSpace(p.ThreadSettings.Effort); se != "" {
+			m.effort = se
+		}
 		if smode := strings.TrimSpace(p.ThreadSettings.CollaborationMode.Mode); smode != "" {
 			m.mode = smode
 			m.planMode = strings.EqualFold(smode, "plan")
+		}
+		if sp := strings.TrimSpace(p.ThreadSettings.PermissionProfile); sp != "" {
+			m.permissionProfile = sp
+		}
+		if sb := strings.TrimSpace(p.ThreadSettings.Sandbox); sb != "" {
+			m.permissionSandbox = sb
+		}
+		if ap := strings.TrimSpace(p.ThreadSettings.ApprovalPolicy); ap != "" {
+			m.approvalPolicy = ap
+		}
+		if ar := strings.TrimSpace(p.ThreadSettings.ApprovalsReviewer); ar != "" {
+			m.approvalsReviewer = ar
 		}
 	case "turn/started":
 		m.pendingTurn = false
@@ -754,6 +787,8 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 	}
 	cachedModels := slices.Clone(m.modelsCache[agent.ID])
 	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, workspace)])
+	reqEffort := strings.TrimSpace(m.effort)
+	reqPermMode := strings.TrimSpace(m.permissionMode)
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
 		return func() tea.Msg {
@@ -782,8 +817,21 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 		if startModel != "" {
 			startParams["model"] = startModel
 		}
-		if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" && agent.HasCapability("session_options") {
-			startParams["mode"] = mMode
+		supportsStartOpts := agent.HasCapability("start_options") && agent.HasCapability("session_options")
+		if supportsStartOpts {
+			if reqEffort != "" {
+				startParams["effort"] = reqEffort
+			}
+			if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" {
+				startParams["mode"] = mMode
+			}
+		} else {
+			if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" && agent.HasCapability("session_options") {
+				startParams["mode"] = mMode
+			}
+			if reqPermMode != "" && reqPermMode != "host-default" && agent.HasCapability("permission_profiles") {
+				startParams["permission_mode"] = reqPermMode
+			}
 		}
 		startRes, startErr := hub.Call(sctx, "threads/start", startParams)
 		if startErr != nil {
@@ -794,6 +842,8 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 			}
 		}
 		var started struct {
+			Model  string `json:"model"`
+			Effort string `json:"effort"`
 			Thread struct {
 				ID    string `json:"id"`
 				Model string `json:"model"`
@@ -808,12 +858,16 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 			}
 		}
 		threadID := started.Thread.ID
-		effModel := firstNonEmpty(started.Thread.Model, startModel)
+		effModel := firstNonEmpty(started.Model, started.Thread.Model, startModel)
+		effEffort := firstNonEmpty(started.Effort, reqEffort)
 		effMode := firstNonEmpty(started.Thread.Mode, reqMode)
 		if strings.TrimSpace(reqMode) == "plan" && !agent.HasCapability("session_options") {
 			modeParams := map[string]any{"thread_id": threadID, "workspace": workspace, "mode": "plan"}
 			if modeModel := firstNonEmpty(effModel, defaultModelID(loadedModels)); modeModel != "" {
 				modeParams["model"] = modeModel
+			}
+			if effEffort != "" {
+				modeParams["effort"] = effEffort
 			}
 			_, _ = hub.Call(sctx, "threads/mode", modeParams)
 			effMode = "plan"
@@ -830,6 +884,9 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 		if effModel != "" && agent.ID != "antigravity" {
 			params["model"] = effModel
 		}
+		if effEffort != "" && agent.ID != "antigravity" {
+			params["effort"] = effEffort
+		}
 		rawTurn, turnErr := hub.Call(sctx, "turn/start", params)
 		var turnID string
 		if turnErr == nil {
@@ -845,6 +902,9 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 		}
 		opened := openThreadStage1(sctx, hub, agent, threadID, workspace, false, effModel, effMode, loadedModels, cachedSlash, nil)
 		opened.gen = gen
+		if opened.effort == "" && effEffort != "" {
+			opened.effort = effEffort
+		}
 		if opened.err != nil {
 			// If turn/start failed on a brand-new thread whose threads/read isn't populated yet, open the empty session cleanly.
 			opened = threadOpenedMsg{
@@ -854,7 +914,9 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 				workspace:  workspace,
 				model:      effModel,
 				mode:       effMode,
+				effort:     effEffort,
 				models:     loadedModels,
+				slashCmds:  cachedSlash,
 				historySeq: hub.LastCursor(),
 			}
 		}
@@ -1003,6 +1065,7 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 	activeTurn := m.activeTurn
 	ag := m.findAgent(agentID)
 	modelID := m.modelID
+	effort := strings.TrimSpace(m.effort)
 	ctx := m.ctx
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
@@ -1025,8 +1088,13 @@ func (m *Model) sendPromptCmd(text string, atts []AttachmentItem) tea.Cmd {
 		if activeTurn != "" && ag.HasCapability("steer") {
 			method = "turn/steer"
 			params["turn_id"] = activeTurn
-		} else if modelID != "" && agentID != "antigravity" {
-			params["model"] = modelID
+		} else {
+			if modelID != "" && agentID != "antigravity" {
+				params["model"] = modelID
+			}
+			if effort != "" && agentID != "antigravity" {
+				params["effort"] = effort
+			}
 		}
 		if _, err := hub.Call(sctx, method, params); err != nil {
 			return rpcNoticeMsg{text: err.Error(), isError: true, restoreGen: gen, restoreThreadID: tid, restoreText: text, restoreAttachments: clonedAtts}
@@ -1120,6 +1188,7 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 	ws := m.workspace
 	ag := m.findAgent(m.agentID)
 	modelID := strings.TrimSpace(firstNonEmpty(m.modelID, defaultModelID(m.models)))
+	effort := strings.TrimSpace(m.effort)
 	ctx := m.ctx
 	if hub == nil {
 		return func() tea.Msg { return modeUpdatedMsg{threadID: tid, mode: targetMode, err: errHubReconnecting} }
@@ -1139,6 +1208,9 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 		params := map[string]any{"thread_id": tid, "workspace": ws, "mode": targetMode}
 		if modelID != "" {
 			params["model"] = modelID
+		}
+		if effort != "" {
+			params["effort"] = effort
 		}
 		_, err := hub.Call(mctx, "threads/mode", params)
 		return modeUpdatedMsg{threadID: tid, mode: targetMode, err: err}
@@ -1165,7 +1237,8 @@ func (m *Model) setOptionCmd(optionID, prevValue, value, label string) tea.Cmd {
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if _, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": optionID, "value": value}); err != nil {
+		raw, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": optionID, "value": value})
+		if err != nil {
 			return optionUpdatedMsg{
 				threadID:  tid,
 				optionID:  optionID,
@@ -1176,11 +1249,86 @@ func (m *Model) setOptionCmd(optionID, prevValue, value, label string) tea.Cmd {
 			}
 		}
 		return optionUpdatedMsg{
-			threadID:  tid,
-			optionID:  optionID,
-			prevValue: prevValue,
-			value:     value,
-			label:     label,
+			threadID:   tid,
+			optionID:   optionID,
+			prevValue:  prevValue,
+			value:      value,
+			label:      label,
+			rawOptions: raw,
+		}
+	}
+}
+
+func (m *Model) loadOlderHistoryCmd() tea.Cmd {
+	hub := m.hub
+	gen := m.openGen
+	tid := m.threadID
+	ws := m.workspace
+	cursor := m.historyCursor
+	ctx := m.ctx
+	if hub == nil || tid == "" || cursor == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		raw, err := hub.Call(rctx, "threads/read", map[string]any{
+			"thread_id":     tid,
+			"workspace":     ws,
+			"include_turns": true,
+			"cursor":        cursor,
+			"limit":         defaultHistoryReadLimit,
+		})
+		if err != nil {
+			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: err}
+		}
+		var hist historyWirePayload
+		if json.Unmarshal(raw, &hist) != nil {
+			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: errors.New("invalid threads/read response")}
+		}
+		return olderHistoryLoadedMsg{
+			gen:        gen,
+			threadID:   tid,
+			messages:   decodeHistoryMessages(hist.Messages),
+			nextCursor: strings.TrimSpace(hist.NextCursor),
+		}
+	}
+}
+
+func (m *Model) loadPermissionsCmd(applyProfile string) tea.Cmd {
+	hub := m.hub
+	gen := m.openGen
+	tid := m.threadID
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil || tid == "" {
+		return func() tea.Msg {
+			return permissionsLoadedMsg{gen: gen, threadID: tid, err: errHubReconnecting}
+		}
+	}
+	return func() tea.Msg {
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		params := map[string]any{"thread_id": tid, "workspace": ws}
+		if strings.TrimSpace(applyProfile) != "" {
+			params["profile"] = strings.TrimSpace(applyProfile)
+		}
+		raw, err := hub.Call(pctx, "threads/permissions", params)
+		if err != nil {
+			return permissionsLoadedMsg{gen: gen, threadID: tid, err: err}
+		}
+		prof, sb, ap, rev, list := parseSessionPermissions(raw)
+		if prof == "" && applyProfile != "" {
+			prof = applyProfile
+		}
+		return permissionsLoadedMsg{
+			gen:               gen,
+			threadID:          tid,
+			profile:           prof,
+			sandbox:           sb,
+			approvalPolicy:    ap,
+			approvalsReviewer: rev,
+			profiles:          list,
 		}
 	}
 }
