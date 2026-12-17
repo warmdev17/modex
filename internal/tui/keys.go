@@ -107,8 +107,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if m.planMode {
 			nextMode = m.defaultNonPlanMode()
 		}
+		prevMode := m.mode
+		m.mode = nextMode
+		m.planMode = strings.EqualFold(nextMode, "plan")
 		m.userSetMode = true
-		return m, m.setModeCmd(nextMode)
+		return m, m.setModeCmd(prevMode, nextMode)
 	}
 
 	if len(m.decisions) > 0 {
@@ -349,6 +352,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
 		m.overlay = OverlayNone
 		m.confirmAction = nil
+		m.orchChainStep = 0
 		return m, nil
 	case tea.KeyUp:
 		if m.ovSelected > 0 {
@@ -436,7 +440,11 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 			} else if md.IsDefault {
 				badge = "default"
 			}
-			opts = append(opts, PickerOption{ID: md.ID, Title: md.DisplayName, Subtitle: "", Badge: badge})
+			sub := ""
+			if isOrchestratorModel(md.ID, md.DisplayName) && m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+				sub = "Configure Planner & Executor next"
+			}
+			opts = append(opts, PickerOption{ID: md.ID, Title: md.DisplayName, Subtitle: sub, Badge: badge})
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayModePicker:
@@ -755,10 +763,31 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		m.modelID = chosen.ID
 		m.userSetModel = true
 		m.syncEffortForSelectedModel()
-		m.toast = "Model selected: " + chosen.Title
 		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+			if isOrchestratorModel(chosen.ID, chosen.Title) {
+				if chosen.ID == prev {
+					if m.plannerOption != nil && len(m.plannerOption.Options) > 0 {
+						m.overlay = OverlayPlannerPicker
+						m.ovSelected = indexOfCurrentChoice(m.plannerOption)
+						m.orchChainStep = 2
+						return m, nil
+					}
+					if m.executorOption != nil && len(m.executorOption.Options) > 0 {
+						m.overlay = OverlayExecutorPicker
+						m.ovSelected = indexOfCurrentChoice(m.executorOption)
+						m.orchChainStep = 0
+						return m, nil
+					}
+				}
+				m.orchChainStep = 1
+				return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
+			}
+			m.orchChainStep = 0
+			m.toast = "Model selected: " + chosen.Title
 			return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
 		}
+		m.orchChainStep = 0
+		m.toast = "Model selected: " + chosen.Title
 		return m, nil
 	case OverlayEffortPicker:
 		prev := m.effort
@@ -771,6 +800,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		return m, nil
 	case OverlayPlannerPicker:
 		if m.turnBlocksOptionChange() {
+			m.orchChainStep = 0
 			return m, m.showNotice("Cannot change planner while a turn is running — press Esc to stop first", true)
 		}
 		prev := ""
@@ -778,8 +808,15 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			prev = m.plannerOption.CurrentValue
 			m.plannerOption.CurrentValue = chosen.ID
 		}
+		if m.orchChainStep == 2 && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+			m.overlay = OverlayExecutorPicker
+			m.ovFilter = ""
+			m.ovSelected = indexOfCurrentChoice(m.executorOption)
+		}
+		m.orchChainStep = 0
 		return m, m.setOptionCmd("orchestrator_planner", prev, chosen.ID, chosen.Title)
 	case OverlayExecutorPicker:
+		m.orchChainStep = 0
 		if m.turnBlocksOptionChange() {
 			return m, m.showNotice("Cannot change executor while a turn is running — press Esc to stop first", true)
 		}
@@ -803,14 +840,14 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		if m.turnBlocksOptionChange() {
 			return m, m.showNotice("Cannot change mode while a turn is running — press Esc to stop first", true)
 		}
+		prevMode := m.mode
+		m.mode = chosen.ID
+		m.planMode = strings.EqualFold(chosen.ID, "plan")
 		m.userSetMode = true
 		if m.threadID == "" {
-			m.mode = chosen.ID
-			m.planMode = strings.EqualFold(chosen.ID, "plan")
-			m.toast = "Mode set to " + chosen.ID
 			return m, nil
 		}
-		return m, m.setModeCmd(chosen.ID)
+		return m, m.setModeCmd(prevMode, chosen.ID)
 	case OverlayAccountsPicker:
 		switch {
 		case chosen.ID == "accounts-refresh":
@@ -1135,14 +1172,14 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				m.overlay = OverlayModePicker
 				return m, nil
 			}
+			prevMode := m.mode
+			m.mode = arg
+			m.planMode = strings.EqualFold(arg, "plan")
 			m.userSetMode = true
 			if m.threadID == "" {
-				m.mode = arg
-				m.planMode = strings.EqualFold(arg, "plan")
-				m.toast = "Mode set to " + arg
 				return m, nil
 			}
-			return m, m.setModeCmd(arg)
+			return m, m.setModeCmd(prevMode, arg)
 		case "usage":
 			m.overlay = OverlayUsage
 			m.usageLoading = true

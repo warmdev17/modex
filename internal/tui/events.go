@@ -1234,7 +1234,7 @@ func (m *Model) interruptCmd() tea.Cmd {
 	}
 }
 
-func (m *Model) setModeCmd(targetMode string) tea.Cmd {
+func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 	hub := m.hub
 	tid := m.threadID
 	ws := m.workspace
@@ -1243,14 +1243,16 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 	effort := strings.TrimSpace(m.effort)
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return modeUpdatedMsg{threadID: tid, mode: targetMode, err: errHubReconnecting} }
+		return func() tea.Msg {
+			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: errHubReconnecting}
+		}
 	}
 	return func() tea.Msg {
 		mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if ag.HasCapability("session_options") {
 			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": "mode", "value": targetMode})
-			return modeUpdatedMsg{threadID: tid, mode: targetMode, err: err}
+			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: err}
 		}
 		if modelID == "" {
 			if rawModels, merr := hub.Call(mctx, "models/list", map[string]any{"agent": ag.ID, "workspace": ws}); merr == nil {
@@ -1265,7 +1267,7 @@ func (m *Model) setModeCmd(targetMode string) tea.Cmd {
 			params["effort"] = effort
 		}
 		_, err := hub.Call(mctx, "threads/mode", params)
-		return modeUpdatedMsg{threadID: tid, mode: targetMode, err: err}
+		return modeUpdatedMsg{threadID: tid, prevMode: prevMode, mode: targetMode, err: err}
 	}
 }
 

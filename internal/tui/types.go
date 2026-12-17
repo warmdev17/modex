@@ -436,6 +436,7 @@ type clipboardPasteMsg struct {
 
 type modeUpdatedMsg struct {
 	threadID string
+	prevMode string
 	mode     string
 	err      error
 }
