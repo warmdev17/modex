@@ -348,6 +348,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
 		m.overlay = OverlayNone
+		m.confirmAction = nil
 		return m, nil
 	case tea.KeyUp:
 		if m.ovSelected > 0 {
@@ -532,6 +533,183 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 			})
 		}
 		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayAccountsPicker:
+		var opts []PickerOption
+		if m.activeLogin != nil && m.activeLogin.Mode == "device_code" && m.activeLogin.LoginID != "" {
+			opts = append(opts, PickerOption{
+				ID:       "login-cancel:" + m.activeLogin.LoginID,
+				Title:    "Cancel active login · " + firstNonEmpty(m.activeLogin.UserCode, m.activeLogin.AccountID),
+				Subtitle: m.activeLogin.VerificationURL,
+				Badge:    "cancel",
+			})
+		}
+		opts = append(opts, PickerOption{
+			ID:       "accounts-refresh",
+			Title:    "Refresh host accounts",
+			Subtitle: "/accounts switch|create|delete|login <agent> <id>",
+			Badge:    "refresh",
+		})
+		for _, sum := range m.accounts {
+			if len(sum.Accounts) == 0 {
+				badge := "unavailable"
+				if sum.Ready {
+					badge = "ready"
+				}
+				opts = append(opts, PickerOption{
+					ID:       "info:" + sum.Agent,
+					Title:    firstNonEmpty(sum.Label, sum.Agent),
+					Subtitle: firstNonEmpty(sum.AuthSummary, sum.Reason, sum.Note),
+					Badge:    badge,
+					Disabled: true,
+				})
+				continue
+			}
+			for _, acc := range sum.Accounts {
+				switchable := !acc.Active && !strings.HasPrefix(acc.ID, "env:") && sum.Agent != "antigravity"
+				switch {
+				case switchable:
+					opts = append(opts, PickerOption{
+						ID:       "switch:" + sum.Agent + "\x00" + acc.ID + "\x00" + acc.Integration,
+						Title:    firstNonEmpty(sum.Label, sum.Agent) + " · " + acc.Label,
+						Subtitle: firstNonEmpty(acc.AuthSummary, "Inactive profile — Enter to switch"),
+						Badge:    "switch",
+					})
+				case sum.Agent != "antigravity":
+					badge := "sign-in"
+					if acc.Active {
+						badge = "active · sign-in"
+					}
+					opts = append(opts, PickerOption{
+						ID:       "login:" + sum.Agent + "\x00" + acc.ID,
+						Title:    firstNonEmpty(sum.Label, sum.Agent) + " · " + acc.Label,
+						Subtitle: firstNonEmpty(acc.AuthSummary, sum.Note, "Start host/device sign-in"),
+						Badge:    badge,
+					})
+				default:
+					opts = append(opts, PickerOption{
+						ID:       "info:" + sum.Agent + ":" + acc.ID,
+						Title:    firstNonEmpty(sum.Label, sum.Agent) + " · " + acc.Label,
+						Subtitle: firstNonEmpty(acc.AuthSummary, sum.Note),
+						Badge:    "host auth",
+						Disabled: true,
+					})
+				}
+			}
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayStashPicker:
+		opts := []PickerOption{{
+			ID:       "stash-save",
+			Title:    "Save working changes (git stash -u)",
+			Subtitle: shortenHome(m.workspace),
+			Badge:    "save",
+		}}
+		for _, st := range m.stashes {
+			opts = append(opts, PickerOption{
+				ID:       "stash-pop:" + st.Ref,
+				Title:    firstNonEmpty(st.Message, st.Ref),
+				Subtitle: st.Ref + " · Enter to pop",
+				Badge:    "pop",
+			})
+			opts = append(opts, PickerOption{
+				ID:       "stash-apply:" + st.Ref,
+				Title:    "Apply " + st.Ref + " (keep stash)",
+				Subtitle: st.Message,
+				Badge:    "apply",
+			})
+			opts = append(opts, PickerOption{
+				ID:       "stash-drop:" + st.Ref,
+				Title:    "Drop " + st.Ref,
+				Subtitle: st.Message,
+				Badge:    "drop",
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayOrchOverview:
+		opts := []PickerOption{{
+			ID:       "orch-refresh",
+			Title:    "Refresh Orchestrator roles & runs",
+			Subtitle: "/orch start <goal> · /orch role <role> <agent> [model]",
+			Badge:    "refresh",
+		}}
+		for _, r := range m.orchRuns {
+			title := firstNonEmpty(r.Title, r.Goal, r.ID)
+			if strings.HasPrefix(r.Status, "awaiting_") {
+				opts = append(opts, PickerOption{
+					ID:       "orch-approve:" + r.ID,
+					Title:    "Approve: " + title,
+					Subtitle: r.Goal,
+					Badge:    "approve",
+				})
+				opts = append(opts, PickerOption{
+					ID:       "orch-reject:" + r.ID,
+					Title:    "Reject: " + title,
+					Subtitle: r.Goal,
+					Badge:    "reject",
+				})
+			} else if r.Status == "failed" || r.Status == "cancelled" {
+				opts = append(opts, PickerOption{
+					ID:       "orch-retry:" + r.ID,
+					Title:    "Retry: " + title,
+					Subtitle: firstNonEmpty(r.Error, r.Goal),
+					Badge:    "retry",
+				})
+			} else if r.Status == "pending" || r.Status == "running" || r.Status == "waiting_decision" {
+				opts = append(opts, PickerOption{
+					ID:       "orch-cancel:" + r.ID,
+					Title:    "Cancel: " + title,
+					Subtitle: r.Goal,
+					Badge:    "stop",
+				})
+			}
+			if (r.Status == "completed" || r.Status == "failed" || r.Status == "cancelled") && r.WorktreePath != "" {
+				opts = append(opts, PickerOption{
+					ID:       "orch-cleanup:" + r.ID,
+					Title:    "Cleanup worktree: " + firstNonEmpty(r.WorktreeBranch, r.WorktreePath),
+					Subtitle: title,
+					Badge:    "cleanup",
+				})
+			}
+		}
+		if m.orchConfig != nil {
+			for _, rr := range m.orchConfig.Roles {
+				modeBadge := "pinned"
+				if rr.IsDefault {
+					modeBadge = "auto"
+				}
+				opts = append(opts, PickerOption{
+					ID:       "orch-role-info:" + rr.Role,
+					Title:    rr.Role + " -> " + firstNonEmpty(rr.AgentLabel, rr.Agent, "unassigned"),
+					Subtitle: firstNonEmpty(rr.Model, rr.AccountLabel, rr.Reason, "Run /orch role "+rr.Role+" <agent>"),
+					Badge:    modeBadge,
+				})
+			}
+		}
+		opts = append(opts, PickerOption{
+			ID:       "orch-auto",
+			Title:    "Reset all Orchestrator roles to Auto defaults",
+			Subtitle: "Uses smart cross-provider routing",
+			Badge:    "auto",
+		})
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayConfirmAction:
+		if m.confirmAction == nil {
+			return nil
+		}
+		return []PickerOption{
+			{
+				ID:       "confirm-yes",
+				Title:    "Confirm: " + firstNonEmpty(m.confirmAction.Title, "Proceed"),
+				Subtitle: m.confirmAction.Subtitle,
+				Badge:    "confirm",
+			},
+			{
+				ID:       "confirm-no",
+				Title:    "Cancel",
+				Subtitle: "Leave current state unchanged",
+				Badge:    "esc",
+			},
+		}
 	}
 	return nil
 }
@@ -625,6 +803,88 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.setModeCmd(chosen.ID)
+	case OverlayAccountsPicker:
+		switch {
+		case chosen.ID == "accounts-refresh":
+			m.overlay = OverlayAccountsPicker
+			return m, m.loadAccountsCmd(true)
+		case strings.HasPrefix(chosen.ID, "login-cancel:"):
+			loginID := strings.TrimPrefix(chosen.ID, "login-cancel:")
+			return m, m.cancelAccountLoginCmd(loginID)
+		case strings.HasPrefix(chosen.ID, "switch:"):
+			parts := strings.SplitN(strings.TrimPrefix(chosen.ID, "switch:"), "\x00", 3)
+			if len(parts) >= 2 {
+				integ := ""
+				if len(parts) == 3 {
+					integ = parts[2]
+				}
+				return m, m.switchAccountCmd(parts[0], parts[1], integ)
+			}
+		case strings.HasPrefix(chosen.ID, "login:"):
+			parts := strings.SplitN(strings.TrimPrefix(chosen.ID, "login:"), "\x00", 2)
+			if len(parts) == 2 {
+				return m, m.startAccountLoginCmd(parts[0], parts[1])
+			}
+		}
+	case OverlayStashPicker:
+		switch {
+		case chosen.ID == "stash-save":
+			return m, m.gitStashCmd("save", "", "", true, false)
+		case strings.HasPrefix(chosen.ID, "stash-pop:"):
+			ref := strings.TrimPrefix(chosen.ID, "stash-pop:")
+			return m, m.gitStashCmd("pop", "", ref, false, false)
+		case strings.HasPrefix(chosen.ID, "stash-apply:"):
+			ref := strings.TrimPrefix(chosen.ID, "stash-apply:")
+			return m, m.gitStashCmd("apply", "", ref, false, false)
+		case strings.HasPrefix(chosen.ID, "stash-drop:"):
+			ref := strings.TrimPrefix(chosen.ID, "stash-drop:")
+			m.confirmAction = &PendingConfirmAction{
+				Kind:     "stash_drop",
+				Title:    "Drop " + ref + "?",
+				Subtitle: "Permanently discard " + ref + " (" + chosen.Subtitle + ")",
+				Target:   ref,
+			}
+			m.overlay = OverlayConfirmAction
+			return m, nil
+		}
+	case OverlayOrchOverview:
+		switch {
+		case chosen.ID == "orch-refresh":
+			m.overlay = OverlayOrchOverview
+			return m, m.loadOrchOverviewCmd()
+		case chosen.ID == "orch-auto":
+			return m, m.setOrchAutoCmd()
+		case strings.HasPrefix(chosen.ID, "orch-approve:"):
+			return m, m.orchRunActionCmd("orchestrator/run/approve", strings.TrimPrefix(chosen.ID, "orch-approve:"), "approve")
+		case strings.HasPrefix(chosen.ID, "orch-reject:"):
+			return m, m.orchRunActionCmd("orchestrator/run/approve", strings.TrimPrefix(chosen.ID, "orch-reject:"), "reject")
+		case strings.HasPrefix(chosen.ID, "orch-retry:"):
+			return m, m.orchRunActionCmd("orchestrator/run/retry", strings.TrimPrefix(chosen.ID, "orch-retry:"), "")
+		case strings.HasPrefix(chosen.ID, "orch-cancel:"):
+			return m, m.orchRunActionCmd("orchestrator/run/cancel", strings.TrimPrefix(chosen.ID, "orch-cancel:"), "")
+		case strings.HasPrefix(chosen.ID, "orch-cleanup:"):
+			return m, m.orchRunActionCmd("orchestrator/run/cleanup", strings.TrimPrefix(chosen.ID, "orch-cleanup:"), "")
+		case strings.HasPrefix(chosen.ID, "orch-role-info:"):
+			role := strings.TrimPrefix(chosen.ID, "orch-role-info:")
+			return m, m.showNotice("Run /orch role "+role+" <codex|claude|opencode|antigravity|auto> [model]", false)
+		}
+	case OverlayConfirmAction:
+		act := m.confirmAction
+		m.confirmAction = nil
+		if chosen.ID != "confirm-yes" || act == nil {
+			m.toast = "Cancelled"
+			return m, nil
+		}
+		switch act.Kind {
+		case "takeover":
+			ag := m.findAgent(act.Agent)
+			m.beginThreadLoading(ag.ID, act.ThreadID, "Taking over session")
+			return m, tea.Batch(m.ensureSpinnerCmd(), m.takeoverThreadCmd(ag, act.ThreadID, act.Workspace))
+		case "stash_drop":
+			return m, m.gitStashCmd("drop", "", act.Target, false, true)
+		case "host_update_apply":
+			return m, m.applyHostUpdateCmd(act.Target)
+		}
 	}
 	return m, nil
 }
@@ -665,6 +925,28 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.overlay = OverlayExecutorPicker
 	case "switch_permissions":
 		return m.openPermissionsOverlay()
+	case "accounts":
+		m.overlay = OverlayAccountsPicker
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadAccountsCmd(false)
+	case "orch":
+		m.overlay = OverlayOrchOverview
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadOrchOverviewCmd()
+	case "stash":
+		if m.threadID == "" || m.workspace == "" {
+			return m, m.showNotice("Open a workspace session first to view stashes", true)
+		}
+		m.overlay = OverlayStashPicker
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadStashesCmd()
+	case "takeover":
+		return m.triggerTakeoverCommand(false)
+	case "update":
+		return m, m.checkHostUpdateCmd()
 	case "load_older":
 		if cmd := m.triggerLoadOlderCommand(); cmd != nil {
 			return m, cmd
@@ -807,6 +1089,16 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			return m.openPermissionsOverlay()
+		case "accounts":
+			return m.handleAccountsSlash(arg)
+		case "orch":
+			return m.handleOrchSlash(arg)
+		case "stash":
+			return m.handleStashSlash(arg)
+		case "takeover":
+			return m.triggerTakeoverCommand(strings.EqualFold(strings.TrimSpace(arg), "confirm"))
+		case "update":
+			return m.handleUpdateSlash(arg)
 		case "older":
 			if cmd := m.triggerLoadOlderCommand(); cmd != nil {
 				return m, cmd
@@ -877,7 +1169,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.copyLastAssistantReply()
 			return m, nil
 		case "help":
-			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /usage · /home · /sessions"
+			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /accounts · /orch · /stash · /takeover · /update · /usage"
 			if m.threadID == "" {
 				m.toast = helpMsg
 			} else {
@@ -994,4 +1286,220 @@ func matchQuestionOption(raw string, opts []QuestionOption) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (m *Model) triggerTakeoverCommand(confirmed bool) (tea.Model, tea.Cmd) {
+	targetID := firstNonEmpty(m.threadID, m.lastBlockedThreadID)
+	targetAgent := firstNonEmpty(m.agentID, m.lastBlockedAgent)
+	targetWS := firstNonEmpty(m.workspace, m.lastBlockedWorkspace)
+	if targetID == "" {
+		return m, m.showNotice("Open or select a session first before running /takeover", true)
+	}
+	ag := m.findAgent(targetAgent)
+	if targetAgent != "" && len(m.agents) > 0 && !ag.HasCapability("takeover") {
+		return m, m.showNotice("Session takeover is unavailable for "+firstNonEmpty(ag.Label, ag.ID, "this runtime"), true)
+	}
+	if confirmed {
+		m.beginThreadLoading(ag.ID, targetID, "Taking over session")
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.takeoverThreadCmd(ag, targetID, targetWS))
+	}
+	m.confirmAction = &PendingConfirmAction{
+		Kind:      "takeover",
+		Title:     "Take over session ownership?",
+		Subtitle:  "Transfer active writer lock for " + targetID + " to this TUI client",
+		Agent:     ag.ID,
+		ThreadID:  targetID,
+		Workspace: targetWS,
+	}
+	m.overlay = OverlayConfirmAction
+	m.ovFilter = ""
+	m.ovSelected = 0
+	return m, nil
+}
+
+func (m *Model) handleAccountsSlash(arg string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(arg)
+	if len(fields) == 0 || fields[0] == "list" {
+		m.overlay = OverlayAccountsPicker
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadAccountsCmd(len(fields) > 0)
+	}
+	switch strings.ToLower(fields[0]) {
+	case "refresh":
+		m.overlay = OverlayAccountsPicker
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadAccountsCmd(true)
+	case "switch":
+		if len(fields) < 3 {
+			return m, m.showNotice("Usage: /accounts switch <agent> <account_id>", true)
+		}
+		return m, m.switchAccountCmd(fields[1], fields[2], "")
+	case "create":
+		if len(fields) < 3 {
+			return m, m.showNotice("Usage: /accounts create <codex|claude> <label>", true)
+		}
+		label := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]+" "+fields[1]))
+		if label == "" {
+			label = fields[2]
+		}
+		return m, m.createAccountCmd(fields[1], label)
+	case "delete":
+		if len(fields) < 3 {
+			return m, m.showNotice("Usage: /accounts delete <agent> <account_id>", true)
+		}
+		return m, m.deleteAccountCmd(fields[1], fields[2])
+	case "login":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /accounts login <agent> [account_id]", true)
+		}
+		accID := "default"
+		if len(fields) >= 3 {
+			accID = fields[2]
+		}
+		return m, m.startAccountLoginCmd(fields[1], accID)
+	case "cancel":
+		loginID := ""
+		if len(fields) >= 2 {
+			loginID = fields[1]
+		} else if m.activeLogin != nil {
+			loginID = m.activeLogin.LoginID
+		}
+		if loginID == "" {
+			return m, m.showNotice("No active login_id to cancel", true)
+		}
+		return m, m.cancelAccountLoginCmd(loginID)
+	default:
+		return m, m.showNotice("Usage: /accounts [refresh|switch|create|delete|login|cancel]", true)
+	}
+}
+
+func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(arg)
+	if len(fields) == 0 || fields[0] == "status" || fields[0] == "list" {
+		m.overlay = OverlayOrchOverview
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadOrchOverviewCmd()
+	}
+	sub := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
+	switch sub {
+	case "auto":
+		return m, m.setOrchAutoCmd()
+	case "start":
+		if rest == "" {
+			return m, m.showNotice("Usage: /orch start <goal>", true)
+		}
+		return m, m.startOrchRunCmd(rest)
+	case "role":
+		if len(fields) < 3 {
+			return m, m.showNotice("Usage: /orch role <planner|implementer|reviewer|deployer> <agent|auto> [model]", true)
+		}
+		model := ""
+		if len(fields) >= 4 {
+			model = fields[3]
+		}
+		return m, m.setOrchRoleCmd(fields[1], fields[2], model)
+	case "approve":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch approve <run_id>", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/approve", fields[1], "approve")
+	case "reject":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch reject <run_id>", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/approve", fields[1], "reject")
+	case "retry":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch retry <run_id>", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/retry", fields[1], "")
+	case "cancel":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch cancel <run_id>", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/cancel", fields[1], "")
+	case "cleanup":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch cleanup <run_id>", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/cleanup", fields[1], "")
+	default:
+		return m, m.showNotice("Usage: /orch [start|role|approve|reject|retry|cancel|cleanup|auto]", true)
+	}
+}
+
+func (m *Model) handleStashSlash(arg string) (tea.Model, tea.Cmd) {
+	if m.threadID == "" || m.workspace == "" {
+		return m, m.showNotice("Open a workspace session first to manage stashes", true)
+	}
+	fields := strings.Fields(arg)
+	if len(fields) == 0 || fields[0] == "list" {
+		m.overlay = OverlayStashPicker
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, m.loadStashesCmd()
+	}
+	sub := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
+	switch sub {
+	case "save", "push":
+		return m, m.gitStashCmd("save", rest, "", true, false)
+	case "pop":
+		ref := firstNonEmpty(rest, "stash@{0}")
+		return m, m.gitStashCmd("pop", "", ref, false, false)
+	case "apply":
+		ref := firstNonEmpty(rest, "stash@{0}")
+		return m, m.gitStashCmd("apply", "", ref, false, false)
+	case "drop":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /stash drop <stash@{n}> [confirm]", true)
+		}
+		ref := fields[1]
+		if len(fields) >= 3 && strings.EqualFold(fields[2], "confirm") {
+			return m, m.gitStashCmd("drop", "", ref, false, true)
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "stash_drop",
+			Title:    "Drop " + ref + "?",
+			Subtitle: "Permanently discard saved stash " + ref,
+			Target:   ref,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	default:
+		return m, m.showNotice("Usage: /stash [list|save [msg]|pop [ref]|apply [ref]|drop <ref>]", true)
+	}
+}
+
+func (m *Model) handleUpdateSlash(arg string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(arg)
+	if len(fields) == 0 || strings.EqualFold(fields[0], "check") {
+		return m, m.checkHostUpdateCmd()
+	}
+	if strings.EqualFold(fields[0], "apply") {
+		ver := ""
+		if m.hostUpdate != nil {
+			ver = m.hostUpdate.LatestVersion
+		}
+		if len(fields) >= 2 && strings.EqualFold(fields[1], "confirm") {
+			return m, m.applyHostUpdateCmd(ver)
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "host_update_apply",
+			Title:    "Apply host update?",
+			Subtitle: "Download signed release binary and queue graceful supervisor reload",
+			Target:   ver,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	}
+	return m, m.showNotice("Usage: /update [check|apply]", true)
 }

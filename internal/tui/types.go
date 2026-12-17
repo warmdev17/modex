@@ -44,6 +44,10 @@ const (
 	OverlayPlannerPicker
 	OverlayExecutorPicker
 	OverlayPermissionsPicker
+	OverlayAccountsPicker
+	OverlayStashPicker
+	OverlayOrchOverview
+	OverlayConfirmAction
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -449,4 +453,166 @@ type sessionsRefreshedMsg struct {
 	gen      uint64
 	sessions []SessionItem
 	err      error
+}
+
+// AccountEntry represents one host-side runtime account/profile option.
+type AccountEntry struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Active      bool   `json:"active"`
+	Ready       bool   `json:"ready"`
+	AuthSummary string `json:"auth_summary,omitempty"`
+	Integration string `json:"integration,omitempty"`
+	Removable   bool   `json:"removable"`
+}
+
+// AccountSummary represents aggregated auth and profile state for one runtime.
+type AccountSummary struct {
+	Agent              string         `json:"agent"`
+	Label              string         `json:"label"`
+	MultiAccount       bool           `json:"multi_account"`
+	Installed          bool           `json:"installed"`
+	Ready              bool           `json:"ready"`
+	AuthSummary        string         `json:"auth_summary,omitempty"`
+	Reason             string         `json:"reason,omitempty"`
+	ActiveAccountID    string         `json:"active_account_id,omitempty"`
+	ActiveAccountLabel string         `json:"active_account_label,omitempty"`
+	Note               string         `json:"note,omitempty"`
+	Accounts           []AccountEntry `json:"accounts"`
+}
+
+// AccountLoginInfo describes an active device-code or host-CLI login flow.
+type AccountLoginInfo struct {
+	LoginID         string `json:"login_id,omitempty"`
+	Mode            string `json:"mode"`
+	Agent           string `json:"agent"`
+	AccountID       string `json:"account_id"`
+	VerificationURL string `json:"verification_url,omitempty"`
+	UserCode        string `json:"user_code,omitempty"`
+	Command         string `json:"command,omitempty"`
+	Note            string `json:"note,omitempty"`
+}
+
+// GitStashItem represents a saved git stash returned by git/stashes.
+type GitStashItem struct {
+	Ref       string `json:"ref"`
+	Message   string `json:"message"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// OrchResolvedRole describes one resolved role assignment in orchestrator/config/get.
+type OrchResolvedRole struct {
+	Role         string `json:"role"`
+	Agent        string `json:"agent"`
+	AgentLabel   string `json:"agent_label,omitempty"`
+	AccountID    string `json:"account_id"`
+	AccountLabel string `json:"account_label,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Ready        bool   `json:"ready"`
+	Reason       string `json:"reason,omitempty"`
+	IsDefault    bool   `json:"is_default"`
+}
+
+// OrchConfig mirrors ResolvedConfig from orchestrator/config/get.
+type OrchConfig struct {
+	Roles                 []OrchResolvedRole `json:"roles"`
+	WorktreeIsolation     bool               `json:"worktree_isolation"`
+	RequirePlanApproval   bool               `json:"require_plan_approval"`
+	RequireDeployApproval bool               `json:"require_deploy_approval"`
+	ReuseRoleThreads      bool               `json:"reuse_role_threads"`
+	SoftTokenBudget       int64              `json:"soft_token_budget,omitempty"`
+}
+
+// OrchRunSummary mirrors a host orchestrator run summary.
+type OrchRunSummary struct {
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Goal           string `json:"goal"`
+	Status         string `json:"status"`
+	Workspace      string `json:"workspace"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
+	WorktreePath   string `json:"worktree_path,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// HostUpdateInfo mirrors host/update/check.
+type HostUpdateInfo struct {
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version"`
+	UpdateAvailable bool   `json:"update_available"`
+	IsDevBuild      bool   `json:"is_dev_build"`
+	Prerelease      bool   `json:"prerelease"`
+	ReleaseURL      string `json:"release_url"`
+	AssetName       string `json:"asset_name,omitempty"`
+	ReloadSupported bool   `json:"reload_supported"`
+}
+
+// HostUpdateApplyInfo mirrors host/update/apply.
+type HostUpdateApplyInfo struct {
+	Updated        bool   `json:"updated"`
+	CurrentVersion string `json:"current_version"`
+	TargetVersion  string `json:"target_version"`
+	ReloadArmed    bool   `json:"reload_armed"`
+	ReloadNote     string `json:"reload_note,omitempty"`
+}
+
+// PendingConfirmAction holds an explicit user confirmation request for OverlayConfirmAction.
+type PendingConfirmAction struct {
+	Kind      string // "takeover" | "stash_drop" | "host_update_apply"
+	Title     string
+	Subtitle  string
+	Agent     string
+	ThreadID  string
+	Workspace string
+	Target    string
+}
+
+type accountsLoadedMsg struct {
+	summaries []AccountSummary
+	err       error
+}
+
+type accountActionMsg struct {
+	toast         string
+	refreshAgents bool
+	login         *AccountLoginInfo
+	clearLogin    bool
+	err           error
+}
+
+type orchLoadedMsg struct {
+	cfg  *OrchConfig
+	runs []OrchRunSummary
+	err  error
+}
+
+type orchActionMsg struct {
+	toast  string
+	reload bool
+	err    error
+}
+
+type stashesLoadedMsg struct {
+	gen      uint64
+	threadID string
+	stashes  []GitStashItem
+	err      error
+}
+
+type stashActionMsg struct {
+	gen      uint64
+	threadID string
+	toast    string
+	err      error
+}
+
+type hostUpdateCheckMsg struct {
+	info HostUpdateInfo
+	err  error
+}
+
+type hostUpdateApplyMsg struct {
+	res HostUpdateApplyInfo
+	err error
 }

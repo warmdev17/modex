@@ -44,6 +44,11 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "planner", Description: "Choose Antigravity Orchestrator planner model", Kind: "builtin", Builtin: true},
 		{Name: "executor", Description: "Choose Antigravity Orchestrator executor model", Kind: "builtin", Builtin: true},
 		{Name: "permissions", Description: "Inspect or switch execution permission profile", Kind: "builtin", Builtin: true},
+		{Name: "accounts", Description: "List, switch, create or sign in host accounts", Kind: "builtin", Builtin: true},
+		{Name: "orch", Description: "Inspect Orchestrator roles & runs (/orch [start|approve|retry|auto])", Kind: "builtin", Builtin: true},
+		{Name: "stash", Description: "Manage Git stashes (/stash [save|pop|apply|drop])", Kind: "builtin", Builtin: true},
+		{Name: "takeover", Description: "Take over active session ownership (/takeover confirm)", Kind: "builtin", Builtin: true},
+		{Name: "update", Description: "Check or apply host update (/update [check|apply])", Kind: "builtin", Builtin: true},
 		{Name: "older", Description: "Load earlier messages in this conversation", Kind: "builtin", Builtin: true},
 		{Name: "usage", Description: "Inspect context window and provider quota limits", Kind: "builtin", Builtin: true},
 		{Name: "paste", Description: "Paste clipboard screenshot/image or text into composer (Ctrl+V)", Kind: "builtin", Builtin: true},
@@ -1603,4 +1608,128 @@ func defaultModelID(models []ModelInfo) string {
 		}
 	}
 	return picked
+}
+
+func isTakeoverErrorText(errText string) bool {
+	lower := strings.ToLower(errText)
+	return strings.Contains(lower, "active_writer") ||
+		strings.Contains(lower, "session_not_owned") ||
+		strings.Contains(lower, "session_busy")
+}
+
+func parseAccountSummaries(raw json.RawMessage) []AccountSummary {
+	var wire struct {
+		Data []AccountSummary `json:"data"`
+	}
+	if json.Unmarshal(raw, &wire) != nil {
+		return nil
+	}
+	for i := range wire.Data {
+		wire.Data[i].Label = hubclient.SanitizeTerminalText(wire.Data[i].Label)
+		wire.Data[i].AuthSummary = hubclient.SanitizeTerminalText(wire.Data[i].AuthSummary)
+		wire.Data[i].Reason = hubclient.SanitizeTerminalText(wire.Data[i].Reason)
+		wire.Data[i].Note = hubclient.SanitizeTerminalText(wire.Data[i].Note)
+		for j := range wire.Data[i].Accounts {
+			wire.Data[i].Accounts[j].Label = hubclient.SanitizeTerminalText(wire.Data[i].Accounts[j].Label)
+			wire.Data[i].Accounts[j].AuthSummary = hubclient.SanitizeTerminalText(wire.Data[i].Accounts[j].AuthSummary)
+		}
+	}
+	return wire.Data
+}
+
+func parseAccountLoginInfo(raw json.RawMessage) *AccountLoginInfo {
+	var info AccountLoginInfo
+	if json.Unmarshal(raw, &info) != nil || strings.TrimSpace(info.Mode) == "" {
+		return nil
+	}
+	info.VerificationURL = hubclient.SanitizeTerminalText(info.VerificationURL)
+	info.UserCode = hubclient.SanitizeTerminalText(info.UserCode)
+	info.Command = hubclient.SanitizeTerminalText(info.Command)
+	info.Note = hubclient.SanitizeTerminalText(info.Note)
+	return &info
+}
+
+func parseOrchConfig(raw json.RawMessage) *OrchConfig {
+	var cfg OrchConfig
+	if json.Unmarshal(raw, &cfg) != nil || len(cfg.Roles) == 0 {
+		return nil
+	}
+	for i := range cfg.Roles {
+		cfg.Roles[i].AgentLabel = hubclient.SanitizeTerminalText(cfg.Roles[i].AgentLabel)
+		cfg.Roles[i].AccountLabel = hubclient.SanitizeTerminalText(cfg.Roles[i].AccountLabel)
+		cfg.Roles[i].Reason = hubclient.SanitizeTerminalText(cfg.Roles[i].Reason)
+	}
+	return &cfg
+}
+
+func parseOrchRunSingle(raw json.RawMessage) *OrchRunSummary {
+	var wrap struct {
+		Run OrchRunSummary `json:"run"`
+	}
+	if json.Unmarshal(raw, &wrap) == nil && wrap.Run.ID != "" {
+		wrap.Run.Title = hubclient.SanitizeTerminalText(wrap.Run.Title)
+		wrap.Run.Goal = hubclient.SanitizeTerminalText(wrap.Run.Goal)
+		wrap.Run.Error = hubclient.SanitizeTerminalText(wrap.Run.Error)
+		return &wrap.Run
+	}
+	var direct OrchRunSummary
+	if json.Unmarshal(raw, &direct) == nil && direct.ID != "" {
+		direct.Title = hubclient.SanitizeTerminalText(direct.Title)
+		direct.Goal = hubclient.SanitizeTerminalText(direct.Goal)
+		direct.Error = hubclient.SanitizeTerminalText(direct.Error)
+		return &direct
+	}
+	return nil
+}
+
+func parseOrchRuns(raw json.RawMessage) []OrchRunSummary {
+	var wire struct {
+		Data []OrchRunSummary `json:"data"`
+	}
+	if json.Unmarshal(raw, &wire) != nil {
+		return nil
+	}
+	for i := range wire.Data {
+		wire.Data[i].Title = hubclient.SanitizeTerminalText(wire.Data[i].Title)
+		wire.Data[i].Goal = hubclient.SanitizeTerminalText(wire.Data[i].Goal)
+		wire.Data[i].Error = hubclient.SanitizeTerminalText(wire.Data[i].Error)
+	}
+	return wire.Data
+}
+
+func parseGitStashes(raw json.RawMessage) []GitStashItem {
+	var wire struct {
+		Stashes []GitStashItem `json:"stashes"`
+	}
+	if json.Unmarshal(raw, &wire) != nil {
+		return nil
+	}
+	for i := range wire.Stashes {
+		wire.Stashes[i].Ref = hubclient.SanitizeTerminalText(wire.Stashes[i].Ref)
+		wire.Stashes[i].Message = hubclient.SanitizeTerminalText(wire.Stashes[i].Message)
+		wire.Stashes[i].CreatedAt = hubclient.SanitizeTerminalText(wire.Stashes[i].CreatedAt)
+	}
+	return wire.Stashes
+}
+
+func parseHostUpdateInfo(raw json.RawMessage) (HostUpdateInfo, error) {
+	var info HostUpdateInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return HostUpdateInfo{}, err
+	}
+	info.CurrentVersion = hubclient.SanitizeTerminalText(info.CurrentVersion)
+	info.LatestVersion = hubclient.SanitizeTerminalText(info.LatestVersion)
+	info.AssetName = hubclient.SanitizeTerminalText(info.AssetName)
+	return info, nil
+}
+
+func parseHostUpdateApplyInfo(raw json.RawMessage) (HostUpdateApplyInfo, error) {
+	var info HostUpdateApplyInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return HostUpdateApplyInfo{}, err
+	}
+	info.CurrentVersion = hubclient.SanitizeTerminalText(info.CurrentVersion)
+	info.TargetVersion = hubclient.SanitizeTerminalText(info.TargetVersion)
+	info.ReloadNote = hubclient.SanitizeTerminalText(info.ReloadNote)
+	return info, nil
 }
