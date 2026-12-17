@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FolderPlus, MessageSquarePlus, Search, Settings, SquareTerminal, SunMoon, X } from 'lucide-react';
+import { FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import type { SettingsTab } from './SettingsModal';
 import type { Dict } from '../i18n/strings';
 import type { AgentInfo, SessionItem } from '../lib/types';
 
@@ -8,7 +9,7 @@ interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'term' | 'theme' | 'settings' | 'agent' | 'session';
+  icon: 'chat' | 'project' | 'term' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session';
   agent?: string;
   run: () => void;
 }
@@ -24,7 +25,7 @@ interface CommandPaletteProps {
   onSelectSession: (s: SessionItem) => void;
   onToggleTerminal: () => void;
   onToggleThemeMode: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
 }
 
 export function CommandPalette({
@@ -56,7 +57,9 @@ export function CommandPalette({
       { id: 'act-proj', label: t.newProject, subtitle: 'Add workspace folder', icon: 'project', run: onNewProject },
       { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: 'Ctrl+`', icon: 'term', run: onToggleTerminal },
       { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
-      { id: 'act-settings', label: t.settings, subtitle: 'Themes, language, host diagnostics', icon: 'settings', run: onOpenSettings },
+      { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
+      { id: 'act-host', label: `${t.hostDiagnostics} & Updates`, subtitle: 'Doctor, storage, host updates', icon: 'host', run: () => onOpenSettings('host') },
+      { id: 'act-settings', label: t.settings, subtitle: 'Themes, language, host diagnostics', icon: 'settings', run: () => onOpenSettings('appearance') },
     ];
     for (const ag of agents) {
       if (ag.ready) {
@@ -150,6 +153,10 @@ export function CommandPalette({
                   <SquareTerminal size={15} />
                 ) : act.icon === 'theme' ? (
                   <SunMoon size={15} />
+                ) : act.icon === 'accounts' ? (
+                  <Users size={15} />
+                ) : act.icon === 'host' ? (
+                  <ShieldCheck size={15} />
                 ) : (
                   <Settings size={15} />
                 )}

@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
+import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../lib/parsers';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
 import type { Dict, Lang } from '../i18n/strings';
+import type { HostUpdateApplyResult, HostUpdateCheck } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+export type SettingsTab = 'appearance' | 'accounts' | 'host';
 
 interface SettingsModalProps {
   t: Dict;
   open: boolean;
+  initialTab?: SettingsTab;
+  workspace?: string;
   client: ModexWSClient | null;
   themeMode: ThemeMode;
   darkThemeId: string;
@@ -18,6 +25,7 @@ interface SettingsModalProps {
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
   onChangeLang: (lang: Lang) => void;
+  onAccountsChanged?: () => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -70,14 +78,6 @@ interface CleanupReport {
   total_bytes_freed: number;
 }
 
-interface UpdateCheckReport {
-  current_version: string;
-  latest_version: string;
-  update_available: boolean;
-  release_url: string;
-  reload_supported: boolean;
-}
-
 function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -93,6 +93,8 @@ function fmtBytes(bytes: number): string {
 export function SettingsModal({
   t,
   open,
+  initialTab = 'appearance',
+  workspace = '',
   client,
   themeMode,
   darkThemeId,
@@ -103,10 +105,11 @@ export function SettingsModal({
   onSelectTheme,
   onSelectAccent,
   onChangeLang,
+  onAccountsChanged,
   onClose,
   onToast,
 }: SettingsModalProps) {
-  const [tab, setTab] = useState<'appearance' | 'host'>('appearance');
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [loadingDoctor, setLoadingDoctor] = useState(false);
   const [storage, setStorage] = useState<StorageStatusReport | null>(null);
@@ -114,8 +117,22 @@ export function SettingsModal({
   const [cleanupPreview, setCleanupPreview] = useState<CleanupReport | null>(null);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const [cleaning, setCleaning] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckReport | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<HostUpdateCheck | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [confirmUpdateApply, setConfirmUpdateApply] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [applyResult, setApplyResult] = useState<HostUpdateApplyResult | null>(null);
+  const [accountsSubDialogOpen, setAccountsSubDialogOpen] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+    } else {
+      setAccountsSubDialogOpen(false);
+      setConfirmCleanup(false);
+      setConfirmUpdateApply(false);
+    }
+  }, [initialTab, open]);
 
   const loadStorage = useCallback(async () => {
     if (!client) return;
@@ -137,16 +154,17 @@ export function SettingsModal({
   }, [loadStorage, open, storage, tab]);
 
   useEffect(() => {
-    if (!open || confirmCleanup) return;
+    if (!open || confirmCleanup || confirmUpdateApply || accountsSubDialogOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [confirmCleanup, onClose, open]);
+  }, [accountsSubDialogOpen, confirmCleanup, confirmUpdateApply, onClose, open]);
 
   if (!open) return null;
 
@@ -190,13 +208,32 @@ export function SettingsModal({
   const checkUpdates = async () => {
     if (!client) return;
     setCheckingUpdate(true);
+    setApplyResult(null);
     try {
-      const res = await client.call<UpdateCheckReport>('host/update/check', {});
-      setUpdateInfo(res);
+      const res = await client.call('host/update/check', {});
+      setUpdateInfo(parseHostUpdateCheck(res));
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Update check failed', true);
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const applyHostUpdate = async () => {
+    if (!client || !updateInfo || applyingUpdate) return;
+    setApplyingUpdate(true);
+    try {
+      const params: Record<string, unknown> = { reload: true };
+      if (updateInfo.latestVersion) params.version = updateInfo.latestVersion;
+      const raw = await client.call('host/update/apply', params, 130_000);
+      const res = parseHostUpdateApplyResult(raw);
+      setApplyResult(res);
+      setConfirmUpdateApply(false);
+      onToast(res.reloadNote || (res.updated ? `Updated host to ${res.targetVersion}` : 'Host is already up to date'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Host update apply failed', true);
+    } finally {
+      setApplyingUpdate(false);
     }
   };
 
@@ -254,6 +291,13 @@ export function SettingsModal({
                 onClick={() => setTab('appearance')}
               >
                 {t.themeMode}
+              </button>
+              <button
+                type="button"
+                className={`mx-seg-item ${tab === 'accounts' ? 'active' : ''}`}
+                onClick={() => setTab('accounts')}
+              >
+                {t.accountsTab}
               </button>
               <button
                 type="button"
@@ -366,6 +410,15 @@ export function SettingsModal({
                 {renderThemeGrid(lightThemes, lightThemeId, false)}
               </div>
             </>
+          ) : tab === 'accounts' ? (
+            <AccountsSection
+              t={t}
+              client={client}
+              workspace={workspace}
+              onAccountsChanged={onAccountsChanged}
+              onSubDialogOpenChange={setAccountsSubDialogOpen}
+              onToast={onToast}
+            />
           ) : (
             <>
               <div className="mx-card">
@@ -459,26 +512,103 @@ export function SettingsModal({
               </div>
 
               <div className="mx-card">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
                     <Download size={15} style={{ color: 'var(--mx-accent)' }} />
                     <span>Modex Release Check</span>
                   </span>
-                  <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={checkingUpdate || !client} onClick={checkUpdates}>
-                    {checkingUpdate ? <RefreshCw size={12} className="mx-spin" /> : 'Check updates'}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-outlined"
+                      disabled={checkingUpdate || applyingUpdate || !client}
+                      onClick={checkUpdates}
+                    >
+                      {checkingUpdate ? <RefreshCw size={12} className="mx-spin" /> : 'Check updates'}
+                    </button>
+                    {updateInfo?.updateAvailable && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-sm mx-btn-primary"
+                        disabled={applyingUpdate || !client}
+                        onClick={() => setConfirmUpdateApply(true)}
+                      >
+                        <Download size={12} />
+                        <span>{applyingUpdate ? t.hostUpdateApplying : t.hostUpdateApply}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {updateInfo && (
-                  <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div className="mono">
-                      Current: {updateInfo.current_version} · Latest: {updateInfo.latest_version} ·{' '}
-                      {updateInfo.update_available ? 'Update available' : 'Up to date'}
+                  <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <span>
+                        Current: {updateInfo.currentVersion} · Latest: {updateInfo.latestVersion} ·{' '}
+                        {updateInfo.updateAvailable ? 'Update available' : 'Up to date'}
+                      </span>
+                      {updateInfo.prerelease && (
+                        <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>prerelease</span>
+                      )}
+                      {updateInfo.reloadSupported && (
+                        <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>live-reload</span>
+                      )}
                     </div>
-                    {updateInfo.release_url && (
-                      <a href={updateInfo.release_url} target="_blank" rel="noreferrer" style={{ color: 'var(--mx-accent)' }}>
-                        {updateInfo.release_url}
+                    {(updateInfo.assetName || updateInfo.publishedAt) && (
+                      <div className="mono tabular" style={{ fontSize: 11.5 }}>
+                        {[
+                          updateInfo.assetName,
+                          updateInfo.assetSize ? fmtBytes(updateInfo.assetSize) : '',
+                          updateInfo.publishedAt,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    )}
+                    {updateInfo.releaseNotes && (
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: '7px 9px',
+                          borderRadius: 8,
+                          background: 'var(--mx-mantle)',
+                          border: '1px solid var(--mx-hairline)',
+                          fontSize: 11.5,
+                          whiteSpace: 'pre-wrap',
+                          maxHeight: 130,
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {updateInfo.releaseNotes}
+                      </pre>
+                    )}
+                    {updateInfo.releaseUrl && (
+                      <a href={updateInfo.releaseUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--mx-accent)' }}>
+                        {updateInfo.releaseUrl}
                       </a>
+                    )}
+                  </div>
+                )}
+
+                {applyResult && (
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 12,
+                      padding: '7px 9px',
+                      borderRadius: 8,
+                      background: 'var(--mx-mantle)',
+                      border: `1px solid ${applyResult.reloadArmed ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
+                      color: 'var(--mx-text)',
+                    }}
+                  >
+                    <div>
+                      Target: {applyResult.targetVersion || updateInfo?.latestVersion} ·{' '}
+                      {applyResult.updated ? 'Binaries updated' : 'Unchanged'}
+                      {applyResult.reloadArmed ? ' · Supervisor reload armed' : ''}
+                    </div>
+                    {applyResult.reloadNote && (
+                      <div style={{ color: 'var(--mx-subtext)', marginTop: 2 }}>{applyResult.reloadNote}</div>
                     )}
                   </div>
                 )}
@@ -498,6 +628,17 @@ export function SettingsModal({
         busy={cleaning}
         onConfirm={() => void runCleanup(false)}
         onCancel={() => setConfirmCleanup(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmUpdateApply}
+        title={t.hostUpdateConfirmTitle}
+        message={`${t.hostUpdateConfirmMsg}${updateInfo?.latestVersion ? ` (${updateInfo.latestVersion})` : ''}`}
+        confirmLabel={applyingUpdate ? t.hostUpdateApplying : t.hostUpdateApply}
+        cancelLabel={t.cancel}
+        busy={applyingUpdate}
+        onConfirm={() => void applyHostUpdate()}
+        onCancel={() => !applyingUpdate && setConfirmUpdateApply(false)}
       />
     </div>
   );

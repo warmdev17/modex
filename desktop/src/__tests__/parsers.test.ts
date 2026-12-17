@@ -2,10 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
   decodeHistoryMessages,
   extractPendingPlanFromHistory,
+  parseAccountLoginUpdate,
+  parseAccountSummaries,
   parseAgentsList,
   parseCheckpointsList,
   parseDecisionEvent,
+  parseGitStashes,
   parseGitStatus,
+  parseHostUpdateApplyResult,
+  parseHostUpdateCheck,
+  parseLoginStartResult,
+  parseOrchestratorConfig,
+  parseOrchestratorRun,
   parseThreadStatus,
   parseThreadsList,
   parseThreadsUpdated,
@@ -163,5 +171,105 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
     expect(toks.some((t) => t.role === 'keyword' && t.text === 'const')).toBe(true);
     expect(toks.some((t) => t.role === 'string')).toBe(true);
     expect(toks.some((t) => t.role === 'comment')).toBe(true);
+  });
+
+  it('parses accounts, orchestrator config/runs, git stashes, and host update reports', () => {
+    const sums = parseAccountSummaries({
+      data: [
+        {
+          agent: 'codex',
+          label: 'Codex',
+          multi_account: true,
+          installed: true,
+          ready: true,
+          auth_status: 'signed_in',
+          accounts: [
+            { id: 'default', label: 'Personal', active: true, ready: true, removable: false },
+            { id: 'work', label: 'Work', active: false, ready: true, removable: true },
+          ],
+        },
+      ],
+    });
+    expect(sums).toHaveLength(1);
+    expect(sums[0].accounts).toHaveLength(2);
+    expect(sums[0].accounts[1].removable).toBe(true);
+
+    const login = parseLoginStartResult({
+      login_id: 'lg-1',
+      mode: 'device_code',
+      agent: 'codex',
+      account_id: 'work',
+      verification_url: 'https://auth.openai.com/device',
+      user_code: 'ABCD-1234',
+    });
+    expect(login.mode).toBe('device_code');
+    expect(login.userCode).toBe('ABCD-1234');
+
+    const upd = parseAccountLoginUpdate({ login_id: 'lg-1', agent: 'codex', account_id: 'work', status: 'completed' });
+    expect(upd?.status).toBe('completed');
+
+    const cfg = parseOrchestratorConfig({
+      version: 1,
+      roles: [
+        { role: 'planner', agent: 'antigravity', account_id: 'default', ready: true, is_default: true },
+        { role: 'implementer', agent: 'codex', account_id: 'work', model: 'gpt-5-codex', ready: true, is_default: false },
+        { role: 'reviewer', agent: 'claude', account_id: 'default', ready: true, is_default: true },
+        { role: 'deployer', agent: 'codex', account_id: 'default', ready: true, is_default: true },
+      ],
+      worktree_isolation: true,
+      require_plan_approval: true,
+      require_deploy_approval: false,
+      reuse_role_threads: true,
+      soft_token_budget: 250000,
+    });
+    expect(cfg.roles.map((r) => r.role)).toEqual(['planner', 'implementer', 'reviewer', 'deployer']);
+    expect(cfg.softTokenBudget).toBe(250000);
+
+    const run = parseOrchestratorRun({
+      run: {
+        id: 'orch_0123456789abcdef',
+        goal: 'Ship parity',
+        status: 'failed',
+        workspace: '/repo',
+        worktree_path: '/repo/.worktrees/orch',
+        worktree_branch: 'orch/ship',
+        error: 'review failed',
+        token_usage: { total_tokens: 4200 },
+        steps: [],
+      },
+    });
+    expect(run?.worktreeBranch).toBe('orch/ship');
+    expect(run?.tokenUsage?.totalTokens).toBe(4200);
+
+    const stashes = parseGitStashes({
+      stashes: [{ ref: 'stash@{0}', message: 'WIP test', created_at: '2026-12-17T00:00:00Z' }],
+    });
+    expect(stashes).toHaveLength(1);
+    expect(stashes[0].ref).toBe('stash@{0}');
+
+    const check = parseHostUpdateCheck({
+      current_version: '0.1.0-dev.98',
+      latest_version: 'v0.1.0-dev.99',
+      update_available: true,
+      prerelease: true,
+      release_url: 'https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.99',
+      asset_size: 15_000_000,
+      reload_supported: true,
+    });
+    expect(check.updateAvailable).toBe(true);
+    expect(check.reloadSupported).toBe(true);
+
+    const applied = parseHostUpdateApplyResult({
+      updated: true,
+      current_version: '0.1.0-dev.98',
+      target_version: 'v0.1.0-dev.99',
+      install_dir: '/home/user/.local/bin',
+      asset_name: 'modex-linux-amd64.tar.gz',
+      sha256: 'abc',
+      reload_supported: true,
+      reload_armed: true,
+      reload_note: 'Host reload armed.',
+    });
+    expect(applied.reloadArmed).toBe(true);
   });
 });

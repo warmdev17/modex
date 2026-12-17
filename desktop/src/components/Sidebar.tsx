@@ -11,17 +11,19 @@ import {
   Pencil,
   Plus,
   Search,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { Dict } from '../i18n/strings';
 import type { ModexWSClient } from '../lib/wsClient';
-import type { ProjectItem, SessionItem } from '../lib/types';
+import type { AgentInfo, ProjectItem, SessionItem } from '../lib/types';
 
 interface SidebarProps {
   t: Dict;
   client: ModexWSClient | null;
+  agents?: AgentInfo[];
   projects: ProjectItem[];
   sessions: SessionItem[];
   activeThreadId: string;
@@ -34,6 +36,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
+  onTakeoverSession?: (session: SessionItem) => Promise<boolean>;
   onRefresh: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -58,6 +61,7 @@ function shortPath(p: string): string {
 export function Sidebar({
   t,
   client,
+  agents = [],
   projects,
   sessions,
   activeThreadId,
@@ -70,6 +74,7 @@ export function Sidebar({
   onNewChat,
   onNewProject,
   onSelectSession,
+  onTakeoverSession,
   onRefresh,
   onToast,
 }: SidebarProps) {
@@ -80,6 +85,7 @@ export function Sidebar({
     y: number;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
+  const [takeoverTarget, setTakeoverTarget] = useState<SessionItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
   const [deleteProjTarget, setDeleteProjTarget] = useState<ProjectItem | null>(null);
   const [busyAction, setBusyAction] = useState(false);
@@ -203,6 +209,17 @@ export function Sidebar({
     }
   };
 
+  const confirmTakeover = async () => {
+    if (!takeoverTarget || !onTakeoverSession) return;
+    setBusyAction(true);
+    try {
+      const ok = await onTakeoverSession(takeoverTarget);
+      if (ok) setTakeoverTarget(null);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const confirmDeleteProject = async () => {
     if (!client || !deleteProjTarget) return;
     setBusyAction(true);
@@ -256,8 +273,8 @@ export function Sidebar({
             const rect = e.currentTarget.getBoundingClientRect();
             setMenuState({
               session: s,
-              x: Math.min(rect.left, window.innerWidth - 190),
-              y: Math.min(rect.bottom + 4, window.innerHeight - 170),
+              x: Math.min(rect.left, window.innerWidth - 210),
+              y: Math.min(rect.bottom + 4, window.innerHeight - 210),
             });
           }}
         >
@@ -437,6 +454,20 @@ export function Sidebar({
             {menuState.session.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
             <span>{menuState.session.archived ? t.unarchive : t.archive}</span>
           </button>
+          {onTakeoverSession && agents.find((a) => a.id === menuState.session.agent)?.capabilities.includes('takeover') && (
+            <button
+              type="button"
+              className="mx-menu-item"
+              onClick={() => {
+                const target = menuState.session;
+                setMenuState(null);
+                setTakeoverTarget(target);
+              }}
+            >
+              <ShieldAlert size={14} />
+              <span>{t.takeoverAction}</span>
+            </button>
+          )}
           <button
             type="button"
             className="mx-menu-item danger"
@@ -462,6 +493,17 @@ export function Sidebar({
         busy={busyAction}
         onConfirm={confirmRename}
         onCancel={() => setRenameTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(takeoverTarget)}
+        title={t.takeoverConfirmTitle}
+        message={`${t.takeoverConfirmMessage} ("${takeoverTarget?.title ?? ''}")`}
+        confirmLabel={t.takeoverAction}
+        cancelLabel={t.cancel}
+        busy={busyAction}
+        onConfirm={() => void confirmTakeover()}
+        onCancel={() => setTakeoverTarget(null)}
       />
 
       <ConfirmDialog

@@ -122,6 +122,7 @@ export function InspectorPane({
             client={client}
             activeThreadId={activeThreadId}
             workspace={effectiveWorkspace}
+            agents={agents}
             onToast={onToast}
           />
         )}

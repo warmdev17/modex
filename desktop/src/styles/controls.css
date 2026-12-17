@@ -4,11 +4,18 @@
   position: relative;
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
+}
+
+.mx-control-wrap.mx-select-full {
+  width: 100%;
 }
 
 .mx-select-trigger {
   width: 100%;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   height: 34px;
   padding: 0 10px;
   border-radius: 10px;
@@ -54,6 +61,7 @@
 }
 
 .mx-select-label {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
