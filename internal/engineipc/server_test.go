@@ -204,12 +204,29 @@ func TestServerRingTruncationSignalsReplayTruncated(t *testing.T) {
 		t.Fatalf("dial late: %v", err)
 	}
 	defer gw.Close()
-	if !ready.ReplayTruncated || ready.CurrentSeq != 5 {
-		t.Fatalf("expected ReplayTruncated=true & CurrentSeq=5, got %+v", ready)
+	if !ready.ReplayTruncated || ready.CurrentSeq != 5 || ready.ReplayCursor != 2 || gw.LastSeq() != 2 {
+		t.Fatalf("expected ReplayTruncated=true, CurrentSeq=5, ReplayCursor=2, LastSeq=2; got ready=%+v lastSeq=%d", ready, gw.LastSeq())
 	}
 	env, err := gw.NextEnvelope()
-	if err != nil || env.Seq != 3 || string(env.Frame) != `{"n":3}` {
-		t.Fatalf("expected oldest retained seq 3, got %+v err=%v", env, err)
+	if err != nil || env.Seq != 3 || string(env.Frame) != `{"n":3}` || gw.LastSeq() != 3 {
+		t.Fatalf("expected oldest retained seq 3, got %+v lastSeq=%d err=%v", env, gw.LastSeq(), err)
+	}
+}
+
+func TestServerStoppingReportsStoppingStatusAndRejectsAttach(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv, ep := startTestServer(t, ctx, cancel, "tok", 16, 4096)
+
+	srv.MarkStopping()
+	st, err := ProbeStatus(context.Background(), ep)
+	if err != nil {
+		t.Fatalf("ProbeStatus during stopping: %v", err)
+	}
+	if st.Ready || !st.Stopping || st.EngineID != ep.EngineID {
+		t.Fatalf("expected Ready=false Stopping=true EngineID=%s, got %+v", ep.EngineID, st)
+	}
+	if _, _, dialErr := Dial(context.Background(), ep, Hello{Token: ep.Token, GatewayID: "gw-late"}); dialErr == nil || !strings.Contains(dialErr.Error(), "stopping") {
+		t.Fatalf("expected stopping rejection on attach, got %v", dialErr)
 	}
 }
 

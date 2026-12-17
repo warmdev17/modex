@@ -25,3 +25,5 @@ func detachSupervisor(cmd *exec.Cmd) {
 func isConnectionRefused(err error) bool {
 	return errors.Is(err, windows.WSAECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "actively refused")
 }
+
+func reapAdoptedEngine(int) {}

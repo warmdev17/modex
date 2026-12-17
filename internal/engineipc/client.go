@@ -65,7 +65,7 @@ func Dial(ctx context.Context, ep Endpoint, hello Hello) (*Client, Ready, error)
 		_ = conn.Close()
 		return nil, ready, errors.New(ready.Error)
 	}
-	if !ready.Ready && !hello.Shutdown {
+	if !ready.Ready && !hello.Shutdown && !(hello.Status && ready.Stopping) {
 		_ = conn.Close()
 		return nil, ready, errors.New("engine attach not acknowledged")
 	}
@@ -73,8 +73,8 @@ func Dial(ctx context.Context, ep Endpoint, hello Hello) (*Client, Ready, error)
 
 	c := &Client{conn: conn, scanner: scanner}
 	initSeq := ready.CurrentSeq
-	if hello.AfterSeq > 0 && !ready.ReplayTruncated && hello.AfterSeq <= ready.CurrentSeq {
-		initSeq = hello.AfterSeq
+	if hello.AfterSeq > 0 || ready.ReplayTruncated {
+		initSeq = ready.ReplayCursor
 	}
 	c.lastSeq.Store(initSeq)
 	return c, ready, nil

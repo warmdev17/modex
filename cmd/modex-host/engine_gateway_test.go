@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,25 +54,28 @@ func TestGatewayHandoffConsumeSingleUseAndStaleRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
+	if got, _ := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
 		t.Fatalf("missing handoff returned %d, want 0", got)
 	}
 
-	// Valid handoff is consumed once and immediately deleted.
+	// Valid handoff is consumed once (preserving push state) and immediately deleted.
+	pushRaw := json.RawMessage(`{"emitted_decisions":{"d1":{"thread_id":"t1"}}}`)
 	if err := writeGatewayHandoff(dir, engineipc.GatewayHandoff{
 		EngineID:  "eng-1",
 		AfterSeq:  42,
 		CreatedAt: time.Now().Unix(),
+		PushState: pushRaw,
 	}); err != nil {
 		t.Fatalf("writeGatewayHandoff: %v", err)
 	}
-	if got := consumeGatewayHandoff(dir, "eng-1"); got != 42 {
-		t.Fatalf("consumeGatewayHandoff=%d want 42", got)
+	gotSeq, gotPush := consumeGatewayHandoff(dir, "eng-1")
+	if gotSeq != 42 || string(gotPush) != string(pushRaw) {
+		t.Fatalf("consumeGatewayHandoff=(%d, %s) want (42, %s)", gotSeq, gotPush, pushRaw)
 	}
 	if _, err := os.Lstat(gatewayHandoffPath(dir)); !os.IsNotExist(err) {
 		t.Fatalf("expected handoff file removed after consumption, stat err=%v", err)
 	}
-	if got := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
+	if got, _ := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
 		t.Fatalf("second consume returned %d, want 0", got)
 	}
 
@@ -83,7 +87,7 @@ func TestGatewayHandoffConsumeSingleUseAndStaleRejected(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := consumeGatewayHandoff(dir, "eng-2"); got != 0 {
+	if got, _ := consumeGatewayHandoff(dir, "eng-2"); got != 0 {
 		t.Fatalf("wrong engine ID returned %d, want 0", got)
 	}
 	if _, err := os.Lstat(gatewayHandoffPath(dir)); !os.IsNotExist(err) {
@@ -99,7 +103,7 @@ func TestGatewayHandoffConsumeSingleUseAndStaleRejected(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if got := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
+		if got, _ := consumeGatewayHandoff(dir, "eng-1"); got != 0 {
 			t.Fatalf("skewed (%v) handoff returned %d, want 0", offset, got)
 		}
 		if _, err := os.Lstat(gatewayHandoffPath(dir)); !os.IsNotExist(err) {

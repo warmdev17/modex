@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/warmdev/modex/internal/engineipc"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type wave3Fixture struct {
@@ -647,4 +651,169 @@ func TestWave3RejectsMismatchedEngineWorkspaceOrBackend(t *testing.T) {
 	}
 	<-sup2Done
 	waitProcessDead(t, st1.EnginePID, 5*time.Second)
+}
+
+func TestWave3GatewayOnlyThenFullReloadUpgradesAdoptedEngine(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	fx := setupWave3Fixture(t, ctx)
+
+	supCmd, supDone, _ := startWave3Supervisor(t, ctx, fx.liveBin, fx.workspace, fx.fakeCodex, fx.stateDir)
+	var eng1PID, eng2PID int
+	t.Cleanup(func() {
+		select {
+		case <-supDone:
+			killPIDIfAlive(eng1PID)
+			killPIDIfAlive(eng2PID)
+			return
+		default:
+		}
+		_ = exec.CommandContext(ctx, fx.liveBin, "--stop", "--state-dir", fx.stateDir).Run()
+		select {
+		case <-supDone:
+		case <-time.After(3 * time.Second):
+			_ = supCmd.Process.Kill()
+			<-supDone
+		}
+		killPIDIfAlive(eng1PID)
+		killPIDIfAlive(eng2PID)
+	})
+
+	_ = waitForEndpoint(t, fx.stateDir, "")
+	st0 := queryReloadStatus(t, ctx, fx.liveBin, fx.stateDir)
+	eng1PID = st0.EnginePID
+
+	stageBin := filepath.Join(filepath.Dir(fx.liveBin), ".modex-host.v2.tmp")
+	copyExecutableFile(t, fx.v2Build, stageBin, 0700)
+	if err := os.Rename(stageBin, fx.liveBin); err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 1: Gateway-only reload leaves Gateway v2 running with adopted Engine v1 (childDone == nil).
+	if out, err := exec.CommandContext(ctx, fx.liveBin, "--reload", "--gateway-only", "--wait", "--timeout", "20s", "--state-dir", fx.stateDir).CombinedOutput(); err != nil {
+		t.Fatalf("gateway-only reload failed: %v: %s", err, out)
+	}
+	stMid := queryReloadStatus(t, ctx, fx.liveBin, fx.stateDir)
+	if stMid.EnginePID != eng1PID || !strings.Contains(stMid.EngineVersion, "w3-v1") {
+		t.Fatalf("expected adopted Engine v1 untouched after gateway-only swap: %+v", stMid)
+	}
+
+	// Step 2: Full reload from Gateway v2 shuts down adopted Engine v1 cleanly and spawns Engine v2.
+	fullOut, err := exec.CommandContext(ctx, fx.liveBin, "--reload", "--wait", "--timeout", "25s", "--state-dir", fx.stateDir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("full reload from adopted gateway failed: %v: %s", err, fullOut)
+	}
+	var resp reloadStatusPayload
+	if err := json.Unmarshal(fullOut, &resp); err != nil {
+		t.Fatalf("decode full reload response %q: %v", fullOut, err)
+	}
+	eng2PID = resp.EnginePID
+	if resp.EnginePID == eng1PID || !strings.Contains(resp.EngineVersion, "w3-v2") {
+		t.Fatalf("expected adopted engine upgraded to v2 with new PID: pre=%+v post=%+v", stMid, resp)
+	}
+	waitProcessDead(t, eng1PID, 5*time.Second)
+
+	if out, err := exec.CommandContext(ctx, fx.liveBin, "--stop", "--state-dir", fx.stateDir).CombinedOutput(); err != nil {
+		t.Fatalf("--stop failed: %v: %s", err, out)
+	}
+	<-supDone
+	waitProcessDead(t, eng2PID, 5*time.Second)
+}
+
+func TestWave3WaitEngineShutdownKillsStuckAdoptedEngine(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	engDir := engineDir(stateDir)
+	if err := hoststate.EnsurePrivateDir(engDir); err != nil {
+		t.Fatal(err)
+	}
+
+	helper := filepath.Join(root, "stuck_engine.py")
+	script := `import fcntl, json, os, signal, socket, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+eng_dir = sys.argv[1]
+ep_path = os.path.join(eng_dir, "engine.json")
+lock_path = os.path.join(eng_dir, "owner.lock")
+fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+os.write(fd, b"modex-flock-v1\n")
+os.fsync(fd)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind(("127.0.0.1", 0))
+srv.listen(4)
+port = srv.getsockname()[1]
+with open(ep_path, "w") as f:
+    os.fchmod(f.fileno(), 0o600)
+    json.dump({
+        "address": f"127.0.0.1:{port}",
+        "token": "tok-stuck",
+        "engine_id": "eng-stuck-1",
+        "pid": os.getpid(),
+        "version": "stuck",
+        "workspace": eng_dir,
+        "backend": "codex",
+        "spec_hash": "abc",
+    }, f)
+print(port, flush=True)
+while True:
+    conn, _ = srv.accept()
+    data = conn.recv(4096)
+    conn.sendall((json.dumps({"ready": False, "stopping": True, "engine_id": "eng-stuck-1", "pid": os.getpid()}) + "\n").encode())
+    conn.close()
+`
+	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(python, helper, engDir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-done
+	})
+
+	portLine, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read stuck engine port: %v", err)
+	}
+	ep := engineipc.Endpoint{
+		Address:  fmt.Sprintf("127.0.0.1:%s", strings.TrimSpace(portLine)),
+		Token:    "tok-stuck",
+		EngineID: "eng-stuck-1",
+		PID:      cmd.Process.Pid,
+	}
+	waitEngineShutdown(stateDir, ep, nil, nil, 250*time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("waitEngineShutdown did not kill stuck adopted engine")
+	}
+	if _, err := os.Lstat(engineEndpointPath(stateDir)); !os.IsNotExist(err) {
+		t.Fatalf("expected stale engine.json cleaned up after killing stuck engine, err=%v", err)
+	}
+	rel, err := hoststate.Acquire(engDir)
+	if err != nil {
+		t.Fatalf("expected engine/owner.lock free after forced shutdown: %v", err)
+	}
+	rel()
 }

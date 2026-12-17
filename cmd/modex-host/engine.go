@@ -182,34 +182,34 @@ func writeGatewayHandoff(dir string, h engineipc.GatewayHandoff) error {
 	return hoststate.WritePrivateFileAtomic(gatewayHandoffPath(dir), buf.Bytes())
 }
 
-func consumeGatewayHandoff(dir, expectedEngineID string) uint64 {
+func consumeGatewayHandoff(dir, expectedEngineID string) (uint64, json.RawMessage) {
 	if err := checkPrivatePath(dir, true); err != nil {
-		return 0
+		return 0, nil
 	}
 	path := gatewayHandoffPath(dir)
 	if _, err := os.Lstat(path); err != nil {
-		return 0
+		return 0, nil
 	}
 	file, err := hoststate.OpenPrivateFile(path, "gateway handoff")
 	if err != nil {
 		_ = os.Remove(path)
-		return 0
+		return 0, nil
 	}
 	var h engineipc.GatewayHandoff
-	decodeErr := json.NewDecoder(io.LimitReader(file, 4096)).Decode(&h)
+	decodeErr := json.NewDecoder(io.LimitReader(file, 1024*1024)).Decode(&h)
 	_ = file.Close()
 	_ = os.Remove(path)
 	if decodeErr != nil {
-		return 0
+		return 0, nil
 	}
 	if h.EngineID == "" || h.EngineID != expectedEngineID || h.AfterSeq == 0 || h.CreatedAt <= 0 {
-		return 0
+		return 0, nil
 	}
 	age := time.Since(time.Unix(h.CreatedAt, 0))
 	if age > 60*time.Second || age < -60*time.Second {
-		return 0
+		return 0, nil
 	}
-	return h.AfterSeq
+	return h.AfterSeq, h.PushState
 }
 
 func runEngineHost(cwd string, b backendSpec, dir string) error {
@@ -272,11 +272,11 @@ func runEngineHost(cwd string, b backendSpec, dir string) error {
 	}
 
 	ipcServer := engineipc.NewServer(ctx, ep.Token, ep, stop)
-	go ipcServer.Serve(ipcListener)
 	go func() {
 		<-ctx.Done()
-		_ = ipcListener.Close()
+		ipcServer.MarkStopping()
 	}()
+	go ipcServer.Serve(ipcListener)
 
 	dynamicExcluded := func() []int {
 		ports := []int{enginePort}

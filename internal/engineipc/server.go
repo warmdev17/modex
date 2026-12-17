@@ -222,6 +222,7 @@ type Server struct {
 		done     chan struct{}
 	}
 	gatewayPort atomic.Int32
+	stopping    atomic.Bool
 	workers     sync.WaitGroup
 }
 
@@ -245,6 +246,10 @@ func (s *Server) Output() io.Writer { return s.output }
 
 // GatewayPort returns the loopback port reported by the currently attached Gateway, or 0 if detached.
 func (s *Server) GatewayPort() int { return int(s.gatewayPort.Load()) }
+
+// MarkStopping marks the Engine IPC server as shutting down so Status probes report
+// Stopping=true and new Gateway attachments are rejected while teardown completes.
+func (s *Server) MarkStopping() { s.stopping.Store(true) }
 
 // Serve accepts connections on listener until listener closes or Engine context finishes.
 func (s *Server) Serve(listener net.Listener) {
@@ -308,11 +313,13 @@ func (s *Server) Handle(conn net.Conn) {
 		return
 	}
 	if hello.Status {
+		stopping := s.stopping.Load()
 		s.mu.Lock()
 		attached := s.active.attached
 		s.mu.Unlock()
 		_ = send(Ready{
-			Ready:           true,
+			Ready:           !stopping,
+			Stopping:        stopping,
 			EngineID:        s.endpoint.EngineID,
 			PID:             s.endpoint.PID,
 			Version:         s.endpoint.Version,
@@ -323,6 +330,7 @@ func (s *Server) Handle(conn net.Conn) {
 		return
 	}
 	if hello.Shutdown {
+		s.stopping.Store(true)
 		_ = send(Ready{
 			Stopping:   true,
 			EngineID:   s.endpoint.EngineID,
@@ -337,7 +345,7 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 
 	s.attachMu.Lock()
-	if connCtx.Err() != nil {
+	if s.stopping.Load() || connCtx.Err() != nil {
 		s.attachMu.Unlock()
 		reject("engine is stopping")
 		return
@@ -360,7 +368,7 @@ func (s *Server) Handle(conn net.Conn) {
 		timer.Stop()
 	}
 	s.mu.Lock()
-	if connCtx.Err() != nil {
+	if s.stopping.Load() || connCtx.Err() != nil {
 		s.mu.Unlock()
 		s.attachMu.Unlock()
 		reject("engine is stopping")
@@ -408,6 +416,7 @@ func (s *Server) Handle(conn net.Conn) {
 		Version:         s.endpoint.Version,
 		NativeSocket:    s.endpoint.NativeSocket,
 		CurrentSeq:      currentSeq,
+		ReplayCursor:    cursor,
 		ReplayTruncated: truncated,
 		GatewayAttached: true,
 	}); err != nil {

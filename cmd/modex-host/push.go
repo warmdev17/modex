@@ -74,6 +74,116 @@ type hostPushEmitter struct {
 	httpClient        *http.Client
 }
 
+type pushDecisionSnapshot struct {
+	ThreadID string `json:"thread_id,omitempty"`
+	TurnID   string `json:"turn_id,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+}
+
+type pushSnapshot struct {
+	EmittedDecisions map[string]pushDecisionSnapshot `json:"emitted_decisions,omitempty"`
+	Titles           map[string]string               `json:"titles,omitempty"`
+	TitleOrder       []string                        `json:"title_order,omitempty"`
+	ThreadAgents     map[string]string               `json:"thread_agents,omitempty"`
+	AgentOrder       []string                        `json:"agent_order,omitempty"`
+	Subagents        []string                        `json:"subagents,omitempty"`
+}
+
+// ExportSnapshot captures deduplication and display metadata so a hot-swapped
+// Gateway does not re-push already-emitted pending decisions or lose thread titles.
+func (e *hostPushEmitter) ExportSnapshot() json.RawMessage {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.emittedDecisions) == 0 && len(e.titles) == 0 && len(e.threadAgents) == 0 && len(e.subagents) == 0 {
+		return nil
+	}
+	snap := pushSnapshot{
+		Titles:       make(map[string]string, len(e.titles)),
+		TitleOrder:   append([]string(nil), e.titleOrder...),
+		ThreadAgents: make(map[string]string, len(e.threadAgents)),
+		AgentOrder:   append([]string(nil), e.agentOrder...),
+	}
+	for k, v := range e.titles {
+		snap.Titles[k] = v
+	}
+	for k, v := range e.threadAgents {
+		snap.ThreadAgents[k] = v
+	}
+	if len(e.emittedDecisions) > 0 {
+		snap.EmittedDecisions = make(map[string]pushDecisionSnapshot, len(e.emittedDecisions))
+		for id, meta := range e.emittedDecisions {
+			snap.EmittedDecisions[id] = pushDecisionSnapshot{
+				ThreadID: meta.threadID,
+				TurnID:   meta.turnID,
+				Agent:    meta.agent,
+			}
+		}
+	}
+	if len(e.subagentOrder) > 0 {
+		snap.Subagents = append([]string(nil), e.subagentOrder...)
+	} else {
+		for id := range e.subagents {
+			snap.Subagents = append(snap.Subagents, id)
+		}
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// RestoreSnapshot merges previously exported deduplication and display metadata into e.
+func (e *hostPushEmitter) RestoreSnapshot(raw json.RawMessage) {
+	if e == nil || len(raw) == 0 {
+		return
+	}
+	var snap pushSnapshot
+	if json.Unmarshal(raw, &snap) != nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, tid := range snap.TitleOrder {
+		if title := snap.Titles[tid]; title != "" {
+			e.setTitleLocked(tid, title)
+		}
+	}
+	for tid, title := range snap.Titles {
+		if _, exists := e.titles[tid]; !exists {
+			e.setTitleLocked(tid, title)
+		}
+	}
+	for _, tid := range snap.AgentOrder {
+		if agent := snap.ThreadAgents[tid]; agent != "" {
+			e.setAgentLocked(tid, agent)
+		}
+	}
+	for tid, agent := range snap.ThreadAgents {
+		if _, exists := e.threadAgents[tid]; !exists {
+			e.setAgentLocked(tid, agent)
+		}
+	}
+	for _, tid := range snap.Subagents {
+		if tid = strings.TrimSpace(tid); tid != "" {
+			rememberSubagentInCap(e.subagents, &e.subagentOrder, tid)
+		}
+	}
+	for id, meta := range snap.EmittedDecisions {
+		if id == "" || len(e.emittedDecisions) >= 512 {
+			continue
+		}
+		e.emittedDecisions[id] = decisionMeta{
+			threadID: meta.ThreadID,
+			turnID:   meta.TurnID,
+			agent:    meta.Agent,
+		}
+	}
+}
+
 func newHostPushEmitter(parent context.Context, stateDir, instanceID, defaultBackend string) *hostPushEmitter {
 	ctx, cancel := context.WithCancel(parent)
 	relayPath := ""

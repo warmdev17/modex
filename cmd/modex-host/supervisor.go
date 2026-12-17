@@ -155,7 +155,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			return exeErr
 		}
 	}
-	engineEP, engineClient, engineChild, engineChildDone, adopted, err := ensureEngine(ctx, self, cwd, b, dir, gatewayID, gatewayPort)
+	engineEP, engineClient, engineChild, engineChildDone, adopted, handoffPushState, err := ensureEngine(ctx, self, cwd, b, dir, gatewayID, gatewayPort)
 	if err != nil {
 		_ = listener.Close()
 		release()
@@ -180,6 +180,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		externalStop.Store(true)
 	}
 	pushEmitter := newHostPushEmitter(context.Background(), dir, endpoint.Instance, b.kind)
+	pushEmitter.RestoreSnapshot(handoffPushState)
 	var cleanupOnce sync.Once
 	cleanupAll := func() {
 		cleanupOnce.Do(func() {
@@ -194,6 +195,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 					EngineID:  engineEP.EngineID,
 					AfterSeq:  lastEngineSeq.Load(),
 					CreatedAt: time.Now().Unix(),
+					PushState: pushEmitter.ExportSnapshot(),
 				})
 				stop()
 				_ = listener.Close()
@@ -594,6 +596,9 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 			if err != nil {
 				if !keepEngineOnExec.Load() {
 					engineLost.Store(true)
+					if adopted {
+						go reapAdoptedEngine(engineEP.PID)
+					}
 					stop()
 				}
 				return
@@ -793,7 +798,24 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 	return nil
 }
 
-func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gatewayID string, gatewayPort int) (engineipc.Endpoint, *engineipc.Client, *exec.Cmd, chan error, bool, error) {
+func terminateSpawnedEngine(child *exec.Cmd, done <-chan error, grace time.Duration) {
+	if child == nil || child.Process == nil {
+		return
+	}
+	if err := child.Process.Signal(os.Interrupt); err == nil && grace > 0 {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
+		}
+	}
+	_ = child.Process.Kill()
+	<-done
+}
+
+func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gatewayID string, gatewayPort int) (engineipc.Endpoint, *engineipc.Client, *exec.Cmd, chan error, bool, json.RawMessage, error) {
 	wantHash := engineSpecHash(cwd, b)
 	staleEngineID := ""
 	existing, readErr := readEngineEndpointWaitable(dir)
@@ -801,11 +823,26 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		st, probeErr := engineipc.ProbeStatus(probeCtx, existing)
 		cancel()
-		if probeErr == nil && st.Ready {
-			if existing.SpecHash != wantHash || existing.Workspace != cwd || existing.Backend != b.kind {
-				return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("running engine in state directory belongs to a different workspace or backend; stop it first")
+		if probeErr == nil && st.Stopping && st.EngineID == existing.EngineID {
+			stopWait := time.Now().Add(5 * time.Second)
+			for time.Now().Before(stopWait) {
+				if ctx.Err() != nil {
+					return engineipc.Endpoint{}, nil, nil, nil, false, nil, ctx.Err()
+				}
+				time.Sleep(50 * time.Millisecond)
+				if _, epWaitErr := readEngineEndpointWaitable(dir); errors.Is(epWaitErr, os.ErrNotExist) {
+					if rel, acqErr := hoststate.Acquire(engineDir(dir)); acqErr == nil {
+						rel()
+						break
+					}
+				}
 			}
-			afterSeq := consumeGatewayHandoff(dir, existing.EngineID)
+			staleEngineID = existing.EngineID
+		} else if probeErr == nil && st.Ready && !st.Stopping && st.EngineID == existing.EngineID {
+			if existing.SpecHash != wantHash || existing.Workspace != cwd || existing.Backend != b.kind {
+				return engineipc.Endpoint{}, nil, nil, nil, false, nil, errors.New("running engine in state directory belongs to a different workspace or backend; stop it first")
+			}
+			afterSeq, handoffPushState := consumeGatewayHandoff(dir, existing.EngineID)
 			client, _, dialErr := engineipc.Dial(ctx, existing, engineipc.Hello{
 				Token:       existing.Token,
 				GatewayID:   gatewayID,
@@ -813,13 +850,14 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 				AfterSeq:    afterSeq,
 			})
 			if dialErr != nil {
-				return engineipc.Endpoint{}, nil, nil, nil, false, dialErr
+				return engineipc.Endpoint{}, nil, nil, nil, false, nil, dialErr
 			}
-			return existing, client, nil, nil, true, nil
+			return existing, client, nil, nil, true, handoffPushState, nil
+		} else {
+			staleEngineID = existing.EngineID
 		}
-		staleEngineID = existing.EngineID
 	} else if !errors.Is(readErr, os.ErrNotExist) {
-		return engineipc.Endpoint{}, nil, nil, nil, false, readErr
+		return engineipc.Endpoint{}, nil, nil, nil, false, nil, readErr
 	}
 
 	child := engineChildCommand(self, cwd, b, dir)
@@ -831,7 +869,7 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 	)
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return engineipc.Endpoint{}, nil, nil, nil, false, err
+		return engineipc.Endpoint{}, nil, nil, nil, false, nil, err
 	}
 	defer null.Close()
 	child.Stdin = null
@@ -839,7 +877,7 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 	child.Stderr = null
 	detachSupervisor(child)
 	if err := child.Start(); err != nil {
-		return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("cannot start persistent engine")
+		return engineipc.Endpoint{}, nil, nil, nil, false, nil, errors.New("cannot start persistent engine")
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
@@ -851,27 +889,20 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 	for {
 		select {
 		case <-ctx.Done():
-			_ = child.Process.Signal(os.Interrupt)
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				_ = child.Process.Kill()
-				<-done
-			}
-			return engineipc.Endpoint{}, nil, nil, nil, false, ctx.Err()
+			terminateSpawnedEngine(child, done, 5*time.Second)
+			return engineipc.Endpoint{}, nil, nil, nil, false, nil, ctx.Err()
 		case <-done:
 			backendName := "Codex"
 			if b.kind == "opencode" {
 				backendName = "opencode"
 			}
-			return engineipc.Endpoint{}, nil, nil, nil, false, fmt.Errorf("persistent engine exited during startup; check state ownership and %s configuration", backendName)
+			return engineipc.Endpoint{}, nil, nil, nil, false, nil, fmt.Errorf("persistent engine exited during startup; check state ownership and %s configuration", backendName)
 		case <-ticker.C:
 			newEP, epErr := readEngineEndpointWaitable(dir)
 			if epErr != nil {
 				if !errors.Is(epErr, os.ErrNotExist) {
-					_ = child.Process.Signal(os.Interrupt)
-					<-done
-					return engineipc.Endpoint{}, nil, nil, nil, false, epErr
+					terminateSpawnedEngine(child, done, 5*time.Second)
+					return engineipc.Endpoint{}, nil, nil, nil, false, nil, epErr
 				}
 				continue
 			}
@@ -886,16 +917,10 @@ func ensureEngine(ctx context.Context, self, cwd string, b backendSpec, dir, gat
 			if dialErr != nil {
 				continue
 			}
-			return newEP, client, child, done, false, nil
+			return newEP, client, child, done, false, nil, nil
 		case <-deadline.C:
-			_ = child.Process.Signal(os.Interrupt)
-			select {
-			case <-done:
-			case <-time.After(7 * time.Second):
-				_ = child.Process.Kill()
-				<-done
-			}
-			return engineipc.Endpoint{}, nil, nil, nil, false, errors.New("persistent engine startup timed out")
+			terminateSpawnedEngine(child, done, 7*time.Second)
+			return engineipc.Endpoint{}, nil, nil, nil, false, nil, errors.New("persistent engine startup timed out")
 		}
 	}
 }
@@ -921,10 +946,11 @@ func waitEngineShutdown(dir string, ep engineipc.Endpoint, child *exec.Cmd, chil
 		if err == nil {
 			_ = os.Remove(engineEndpointPath(dir))
 			rel()
+			reapAdoptedEngine(ep.PID)
 			return
 		}
 		if time.Now().After(deadline) {
-			probeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			probeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 			st, probeErr := engineipc.ProbeStatus(probeCtx, ep)
 			cancel()
 			if probeErr == nil && st.EngineID == ep.EngineID && ep.PID > 0 {
@@ -932,11 +958,20 @@ func waitEngineShutdown(dir string, ep engineipc.Endpoint, child *exec.Cmd, chil
 					_ = proc.Kill()
 				}
 			}
-			if rel2, err2 := hoststate.Acquire(engDir); err2 == nil {
-				_ = os.Remove(engineEndpointPath(dir))
-				rel2()
+			postKillDeadline := time.Now().Add(2 * time.Second)
+			for {
+				if rel2, err2 := hoststate.Acquire(engDir); err2 == nil {
+					_ = os.Remove(engineEndpointPath(dir))
+					rel2()
+					reapAdoptedEngine(ep.PID)
+					return
+				}
+				if time.Now().After(postKillDeadline) {
+					reapAdoptedEngine(ep.PID)
+					return
+				}
+				time.Sleep(25 * time.Millisecond)
 			}
-			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

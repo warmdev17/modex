@@ -48,6 +48,7 @@ type Ready struct {
 	Version         string `json:"version,omitempty"`
 	NativeSocket    string `json:"native_socket,omitempty"`
 	CurrentSeq      uint64 `json:"current_seq,omitempty"`
+	ReplayCursor    uint64 `json:"replay_cursor,omitempty"`
 	ReplayTruncated bool   `json:"replay_truncated,omitempty"`
 	GatewayAttached bool   `json:"gateway_attached,omitempty"`
 }
@@ -59,10 +60,11 @@ type Envelope struct {
 	Frame json.RawMessage `json:"frame"`
 }
 
-// GatewayHandoff records the last Engine sequence observed before a planned Gateway
-// execve replacement so the succeeding Gateway resumes seamlessly.
+// GatewayHandoff records the last Engine sequence and push deduplication state
+// observed before a planned Gateway execve replacement.
 type GatewayHandoff struct {
-	EngineID  string `json:"engine_id"`
-	AfterSeq  uint64 `json:"after_seq"`
-	CreatedAt int64  `json:"created_at"`
+	EngineID  string          `json:"engine_id"`
+	AfterSeq  uint64          `json:"after_seq"`
+	CreatedAt int64           `json:"created_at"`
+	PushState json.RawMessage `json:"push_state,omitempty"`
 }
