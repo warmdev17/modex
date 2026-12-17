@@ -88,13 +88,17 @@ export function Sidebar({
     if (!menuState) return;
     const close = () => setMenuState(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
     };
     window.addEventListener('click', close);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('click', close);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [menuState]);
 
@@ -399,11 +403,11 @@ export function Sidebar({
       </div>
 
       <div className="mx-sidebar-footer">
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
           {hostname || 'localhost'}
         </span>
-        <span className="mono tabular" style={{ fontSize: 11 }}>
-          {versionStr || 'modex'}
+        <span className="mono tabular" style={{ fontSize: 11, flexShrink: 0 }}>
+          {(versionStr || 'modex').replace(/\(([0-9a-f]{7})[0-9a-f]{7,}\)/gi, '($1)')}
         </span>
       </div>
 

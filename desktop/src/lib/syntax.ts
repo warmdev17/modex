@@ -23,6 +23,9 @@ const TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|`(?:\\.|[^`])*`|"(?:\\.|[
 
 export function tokenizeCodeLine(line: string, lang?: string): SyntaxToken[] {
   const normLang = (lang ?? '').trim().toLowerCase();
+  if (!normLang || normLang === 'text' || normLang === 'txt' || normLang === 'plain' || normLang === 'plaintext') {
+    return [{ text: line, role: 'plain' }];
+  }
   if (normLang === 'diff' || normLang === 'patch') {
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
       return [{ text: line, role: 'diffHunk' }];

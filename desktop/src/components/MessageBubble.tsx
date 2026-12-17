@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy, FileText } from 'lucide-react';
+import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
 import { ActivitySteps } from './ActivitySteps';
 import type { Dict } from '../i18n/strings';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
@@ -13,19 +13,24 @@ interface MessageBubbleProps {
   msg: ChatMessage;
   detail: DetailLevel;
   client: ModexWSClient | null;
+  onPreviewImage: (src: string, alt: string) => void;
 }
 
-function AttachmentPreviewChip({
+function ImageAttachmentTile({
   att,
+  index,
   client,
+  onPreviewImage,
 }: {
   att: AttachmentItem;
+  index: number;
   client: ModexWSClient | null;
+  onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string>('');
 
   useEffect(() => {
-    if (att.kind !== 'image' || !client || !att.path) return;
+    if (!client || !att.path) return;
     let cancelled = false;
     let createdUrl = '';
     const ctrl = new AbortController();
@@ -45,17 +50,29 @@ function AttachmentPreviewChip({
       ctrl.abort();
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [att.kind, att.path, client]);
+  }, [att.path, client]);
+
+  const caption = att.name && !att.name.startsWith('clip-') ? att.name : `Image #${index + 1}`;
 
   return (
-    <span className="mx-att-chip" title={att.path || att.name}>
-      {att.kind === 'image' && blobUrl ? (
-        <img className="mx-att-thumb" src={blobUrl} alt={att.name || 'image'} />
+    <button
+      type="button"
+      className="mx-msg-img-tile"
+      title={caption}
+      disabled={!blobUrl}
+      onClick={() => {
+        if (blobUrl) onPreviewImage(blobUrl, caption);
+      }}
+    >
+      {blobUrl ? (
+        <img src={blobUrl} alt={caption} />
       ) : (
-        <FileText size={13} style={{ color: 'var(--mx-accent)' }} />
+        <>
+          <ImageIcon size={18} style={{ color: 'var(--mx-accent)' }} />
+          <span>Image #{index + 1}</span>
+        </>
       )}
-      <span>{att.name || 'Attachment'}</span>
-    </span>
+    </button>
   );
 }
 
@@ -107,7 +124,7 @@ function CodeBlock({
   );
 }
 
-export function MessageBubble({ t, msg, detail, client }: MessageBubbleProps) {
+export function MessageBubble({ t, msg, detail, client, onPreviewImage }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
 
   if (msg.role === 'system' || msg.role === 'error') {
@@ -126,12 +143,30 @@ export function MessageBubble({ t, msg, detail, client }: MessageBubbleProps) {
   }
 
   if (msg.role === 'user') {
+    const imgAtts = msg.attachments.filter((a) => a.kind === 'image');
+    const fileAtts = msg.attachments.filter((a) => a.kind !== 'image');
     return (
       <div className="mx-msg-user">
-        {msg.attachments.length > 0 && (
+        {imgAtts.length > 0 && (
+          <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || msg.text ? 8 : 0 }}>
+            {imgAtts.map((att, idx) => (
+              <ImageAttachmentTile
+                key={`${att.path}-${idx}`}
+                att={att}
+                index={idx}
+                client={client}
+                onPreviewImage={onPreviewImage}
+              />
+            ))}
+          </div>
+        )}
+        {fileAtts.length > 0 && (
           <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
-            {msg.attachments.map((att, idx) => (
-              <AttachmentPreviewChip key={`${att.path}-${idx}`} att={att} client={client} />
+            {fileAtts.map((att, idx) => (
+              <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
+                <FileText size={13} style={{ color: 'var(--mx-accent)' }} />
+                <span>{att.name || 'Attachment'}</span>
+              </span>
             ))}
           </div>
         )}

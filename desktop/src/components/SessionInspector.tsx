@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Target, Trash2 } from 'lucide-react';
+import { QuotaWindowBar, fmtCompactTokens } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, SessionGoal, SessionUsage } from '../lib/types';
+import { formatEffortLabel, permissionProfileLabel } from '../lib/parsers';
+import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface SessionInspectorProps {
@@ -11,29 +13,14 @@ interface SessionInspectorProps {
   activeAgent: string;
   activeWorkspace: string;
   activeModel: string;
+  activeEffort: string;
   activeMode: string;
+  permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   usage: SessionUsage | null;
   goal: SessionGoal | null;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
-}
-
-function fmtCompactTokens(n?: number): string {
-  if (!n || n <= 0) return '0';
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function fmtResetTime(secOrMs?: number): string {
-  if (!secOrMs || secOrMs <= 0) return '';
-  const ms = secOrMs < 1_000_000_000_000 ? secOrMs * 1000 : secOrMs;
-  const diffMin = Math.max(0, Math.round((ms - Date.now()) / 60_000));
-  if (diffMin < 60) return `resets ${diffMin}m`;
-  const hrs = Math.floor(diffMin / 60);
-  if (hrs < 48) return `resets ${hrs}h`;
-  return `resets ${Math.round(hrs / 24)}d`;
 }
 
 export function SessionInspector({
@@ -43,7 +30,9 @@ export function SessionInspector({
   activeAgent,
   activeWorkspace,
   activeModel,
+  activeEffort,
   activeMode,
+  permissionState,
   agents,
   usage,
   goal,
@@ -115,6 +104,21 @@ export function SessionInspector({
             <span style={{ color: activeMode === 'plan' ? 'var(--mx-plan)' : 'var(--mx-text)', fontWeight: 500 }}>
               {activeMode || 'default'}
             </span>
+            {activeEffort && (
+              <>
+                <span style={{ color: 'var(--mx-subtext)' }}>{t.effortLabel}</span>
+                <span>{formatEffortLabel(activeEffort)}</span>
+              </>
+            )}
+            {permissionState?.profile && (
+              <>
+                <span style={{ color: 'var(--mx-subtext)' }}>{t.permissionsLabel}</span>
+                <span>
+                  {permissionProfileLabel(permissionState.profile)}
+                  {permissionState.approvalsReviewer ? ` · reviewer: ${permissionState.approvalsReviewer}` : ''}
+                </span>
+              </>
+            )}
             <span style={{ color: 'var(--mx-subtext)' }}>ID</span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
               {activeThreadId}
@@ -157,62 +161,14 @@ export function SessionInspector({
             ? usage.groups.map((grp) => (
                 <div key={grp.name} style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 4 }}>
                   <div style={{ fontSize: 12, fontWeight: 600 }}>{grp.name}</div>
-                  {grp.primary && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                        <span>5h window</span>
-                        <span className="mono tabular">
-                          {Math.max(0, Math.round(100 - grp.primary.usedPercent))}% left {fmtResetTime(grp.primary.resetsAt)}
-                        </span>
-                      </div>
-                      <div className="mx-progress-track">
-                        <div className="mx-progress-fill" style={{ width: `${Math.min(100, Math.max(0, grp.primary.usedPercent))}%` }} />
-                      </div>
-                    </div>
-                  )}
-                  {grp.secondary && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                        <span>Weekly</span>
-                        <span className="mono tabular">
-                          {Math.max(0, Math.round(100 - grp.secondary.usedPercent))}% left {fmtResetTime(grp.secondary.resetsAt)}
-                        </span>
-                      </div>
-                      <div className="mx-progress-track">
-                        <div className="mx-progress-fill" style={{ width: `${Math.min(100, Math.max(0, grp.secondary.usedPercent))}%` }} />
-                      </div>
-                    </div>
-                  )}
+                  {grp.primary && <QuotaWindowBar label="5h window" window={grp.primary} />}
+                  {grp.secondary && <QuotaWindowBar label="Weekly" window={grp.secondary} />}
                 </div>
               ))
             : (usage.primary || usage.secondary) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {usage.primary && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                        <span>Primary quota</span>
-                        <span className="mono tabular">
-                          {Math.max(0, Math.round(100 - usage.primary.usedPercent))}% left {fmtResetTime(usage.primary.resetsAt)}
-                        </span>
-                      </div>
-                      <div className="mx-progress-track">
-                        <div className="mx-progress-fill" style={{ width: `${Math.min(100, Math.max(0, usage.primary.usedPercent))}%` }} />
-                      </div>
-                    </div>
-                  )}
-                  {usage.secondary && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                        <span>Secondary quota</span>
-                        <span className="mono tabular">
-                          {Math.max(0, Math.round(100 - usage.secondary.usedPercent))}% left {fmtResetTime(usage.secondary.resetsAt)}
-                        </span>
-                      </div>
-                      <div className="mx-progress-track">
-                        <div className="mx-progress-fill" style={{ width: `${Math.min(100, Math.max(0, usage.secondary.usedPercent))}%` }} />
-                      </div>
-                    </div>
-                  )}
+                  {usage.primary && <QuotaWindowBar label="Primary quota" window={usage.primary} />}
+                  {usage.secondary && <QuotaWindowBar label="Secondary quota" window={usage.secondary} />}
                 </div>
               )}
         </div>

@@ -7,9 +7,10 @@ import {
   SquareTerminal,
 } from 'lucide-react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
+import { UsagePopover } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
 import type { HubStatusMsg } from '../lib/wsClient';
-import type { DetailLevel } from '../lib/types';
+import type { DetailLevel, SessionUsage } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
@@ -25,10 +26,8 @@ interface TopBarProps {
   sessionTitle: string;
   activeAgent: string;
   workspacePath: string;
-  activeMode: string;
-  availableModes: string[];
-  supportsPlanMode: boolean;
-  onChangeMode: (nextMode: string) => void;
+  usage: SessionUsage | null;
+  onRefreshUsage: () => void;
   hubStatus: HubStatusMsg;
   onRetryHub: () => void;
   onOpenPalette: () => void;
@@ -49,17 +48,13 @@ export function TopBar({
   sessionTitle,
   activeAgent,
   workspacePath,
-  activeMode,
-  availableModes,
-  supportsPlanMode,
-  onChangeMode,
+  usage,
+  onRefreshUsage,
   hubStatus,
   onRetryHub,
   onOpenPalette,
   onOpenSettings,
 }: TopBarProps) {
-  const isPlan = activeMode === 'plan';
-  const showModeSeg = supportsPlanMode || availableModes.includes('plan');
   const dotClass = hubStatus.connected ? 'ok' : hubStatus.reconnecting ? 'warn' : 'err';
   const statusLabel = hubStatus.connected
     ? t.hostConnected
@@ -95,26 +90,7 @@ export function TopBar({
       </div>
 
       <div className="mx-topbar-right">
-        {showModeSeg && (
-          <div className="mx-seg" role="group" aria-label={t.modeLabel}>
-            <button
-              type="button"
-              className={`mx-seg-item ${!isPlan ? 'active' : ''}`}
-              onClick={() => onChangeMode(availableModes.find((m) => m !== 'plan') || 'default')}
-              aria-pressed={!isPlan}
-            >
-              {t.defaultMode}
-            </button>
-            <button
-              type="button"
-              className={`mx-seg-item ${isPlan ? 'active-plan' : ''}`}
-              onClick={() => onChangeMode('plan')}
-              aria-pressed={isPlan}
-            >
-              {t.plan}
-            </button>
-          </div>
-        )}
+        <UsagePopover t={t} usage={usage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
 
         <div className="mx-seg" role="group" aria-label="Transcript detail">
           <button

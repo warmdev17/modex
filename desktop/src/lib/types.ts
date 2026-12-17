@@ -35,10 +35,66 @@ export interface SessionItem {
   archived?: boolean;
 }
 
+export interface EffortOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
 export interface ModelInfo {
   id: string;
   displayName: string;
   isDefault?: boolean;
+  defaultEffort?: string;
+  supportedEfforts?: EffortOption[];
+}
+
+export interface ModeOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface SessionOptionChoice {
+  value: string;
+  label: string;
+  description?: string;
+  group?: string;
+}
+
+export interface SessionOption {
+  id: string;
+  name: string;
+  category?: string;
+  currentValue: string;
+  options: SessionOptionChoice[];
+}
+
+export interface OrchestratorRoleChoice {
+  value: string;
+  label: string;
+  effort?: string;
+  effortLabel?: string;
+}
+
+export interface OrchestratorRoleGroup {
+  family: string;
+  choices: OrchestratorRoleChoice[];
+}
+
+export interface PermissionProfile {
+  id: string;
+  label: string;
+  description?: string;
+  allowed: boolean;
+}
+
+export interface SessionPermissionState {
+  profile?: string;
+  sandbox?: string;
+  approvalPolicy?: string;
+  approvalsReviewer?: string;
+  profiles: PermissionProfile[];
 }
 
 export interface AttachmentItem {

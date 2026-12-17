@@ -115,6 +115,15 @@ const en = {
   midTurnModeGuard: 'Interrupt the running turn before changing mode or model.',
   newTerminal: 'New Terminal',
   noTerminals: 'Open a live persistent host shell inside this workspace.',
+  effortLabel: 'Effort',
+  thinkingLabel: 'Thinking',
+  permissionsLabel: 'Permissions',
+  permissionModeLabel: 'Start Permissions',
+  usageLabel: 'Usage',
+  plannerLabel: 'Planner',
+  executorLabel: 'Executor',
+  dangerPermWarn: 'Full access skips approval prompts for commands and writes.',
+  noQuotaYet: 'Run or inspect a session to load quota & context metrics.',
 };
 
 const vi: typeof en = {
@@ -232,6 +241,15 @@ const vi: typeof en = {
   midTurnModeGuard: 'Hãy dừng turn đang chạy trước khi đổi mode hoặc model.',
   newTerminal: 'Mở Terminal',
   noTerminals: 'Mở shell PTY bền vững chạy trực tiếp trên host tại workspace này.',
+  effortLabel: 'Effort',
+  thinkingLabel: 'Mức suy luận',
+  permissionsLabel: 'Quyền hạn',
+  permissionModeLabel: 'Quyền khởi tạo',
+  usageLabel: 'Hạn mức',
+  plannerLabel: 'Planner',
+  executorLabel: 'Executor',
+  dangerPermWarn: 'Full access bỏ qua hộp thoại xác nhận khi chạy lệnh và ghi file.',
+  noQuotaYet: 'Mở hoặc chạy phiên để nạp hạn mức & ngữ cảnh.',
 };
 
 export type Dict = typeof en;

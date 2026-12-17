@@ -4,7 +4,7 @@ import { GitPanel } from './GitPanel';
 import { CheckpointsPanel } from './CheckpointsPanel';
 import { OrchestratorPanel } from './OrchestratorPanel';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, InspectorTab, SessionGoal, SessionUsage } from '../lib/types';
+import type { AgentInfo, InspectorTab, SessionGoal, SessionPermissionState, SessionUsage } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface InspectorPaneProps {
@@ -18,7 +18,9 @@ interface InspectorPaneProps {
   activeWorkspace: string;
   homeWorkspace: string;
   activeModel: string;
+  activeEffort: string;
   activeMode: string;
+  permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   usage: SessionUsage | null;
   goal: SessionGoal | null;
@@ -37,7 +39,9 @@ export function InspectorPane({
   activeWorkspace,
   homeWorkspace,
   activeModel,
+  activeEffort,
   activeMode,
+  permissionState,
   agents,
   usage,
   goal,
@@ -84,7 +88,9 @@ export function InspectorPane({
             activeAgent={activeAgent}
             activeWorkspace={effectiveWorkspace}
             activeModel={activeModel}
+            activeEffort={activeEffort}
             activeMode={activeMode}
+            permissionState={permissionState}
             agents={agents}
             usage={usage}
             goal={goal}
