@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { MessageBubble } from './MessageBubble';
 import { SkeletonLines } from './Skeleton';
@@ -32,9 +32,17 @@ export function ChatTranscript({
   onOpenPreviewLink,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
   const prevThreadRef = useRef('');
   const [showJump, setShowJump] = useState(false);
+
+  const handleStreamingAdvance = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && pinnedRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -59,6 +67,19 @@ export function ChatTranscript({
     el.scrollTop = el.scrollHeight;
   }, [messages, loadingThread]);
 
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const el = scrollRef.current;
+      if (el && pinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [threadId]);
+
   const jumpToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -70,7 +91,7 @@ export function ChatTranscript({
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <div className="mx-transcript-scroll" ref={scrollRef} onScroll={handleScroll}>
-        <div className="mx-transcript-inner">
+        <div className="mx-transcript-inner" ref={innerRef}>
           {historyCursor && (
             <div style={{ display: 'flex', justifyContent: 'center' }}>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onLoadOlder}>
@@ -132,6 +153,7 @@ export function ChatTranscript({
                 client={client}
                 onPreviewImage={onPreviewImage}
                 onOpenPreviewLink={onOpenPreviewLink}
+                onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
               />
             ))
           )}

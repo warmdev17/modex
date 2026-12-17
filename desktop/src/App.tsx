@@ -64,6 +64,16 @@ export function App() {
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
 
+  const handlePreviewImage = useCallback((src: string, alt: string) => {
+    setLightbox({ src, alt });
+  }, []);
+
+  const loadOlderRef = useRef(store.loadOlderHistory);
+  loadOlderRef.current = store.loadOlderHistory;
+  const handleLoadOlder = useCallback(() => {
+    void loadOlderRef.current();
+  }, []);
+
   const handleOpenPreviewLink = useCallback(
     (link: { host: string; port: number; path: string }) => {
       if (!store.previewSupported) return;
@@ -387,8 +397,8 @@ export function App() {
                 historyCursor={store.historyCursor}
                 detail={store.prefs.detail}
                 client={store.client}
-                onLoadOlder={() => void store.loadOlderHistory()}
-                onPreviewImage={(src, alt) => setLightbox({ src, alt })}
+                onLoadOlder={handleLoadOlder}
+                onPreviewImage={handlePreviewImage}
                 onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
               />
             ) : (
@@ -542,7 +552,7 @@ export function App() {
               onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
               onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
               onOpenSettings={() => openSettingsModal('appearance')}
-              onPreviewImage={(src, alt) => setLightbox({ src, alt })}
+              onPreviewImage={handlePreviewImage}
               onToast={store.pushToast}
             />
           </div>
