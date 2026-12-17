@@ -6,6 +6,7 @@ import type {
   HostSaveInput,
   HostTestResult,
   ParsedPairURI,
+  PreviewTunnelSession,
   RelayDiscoveredHost,
 } from './types';
 
@@ -388,6 +389,23 @@ export class ModexWSClient {
       body: JSON.stringify(req),
     });
     return Array.isArray(res.hosts) ? res.hosts : [];
+  }
+
+  openPreview(req: { host?: string; port: number; path?: string }): Promise<PreviewTunnelSession> {
+    return this.apiJson<PreviewTunnelSession>('/api/preview/open', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  closePreview(): Promise<{ ok: boolean }> {
+    return this.apiJson<{ ok: boolean }>('/api/preview/close', {
+      method: 'POST',
+    });
+  }
+
+  previewStatus(): Promise<PreviewTunnelSession & { active: boolean }> {
+    return this.apiJson<PreviewTunnelSession & { active: boolean }>('/api/preview/status');
   }
 
   private emitStatus(status: HubStatusMsg): void {

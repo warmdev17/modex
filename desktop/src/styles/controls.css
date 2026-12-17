@@ -689,3 +689,224 @@
   color: var(--mx-accent);
   border-color: color-mix(in srgb, var(--mx-accent) 35%, transparent);
 }
+
+/* Live Preview Studio */
+.mx-preview-splitter {
+  width: 5px;
+  cursor: col-resize;
+  background: var(--mx-hairline);
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+}
+.mx-preview-splitter:hover {
+  background: var(--mx-accent);
+}
+
+.mx-preview-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 340px;
+  min-height: 0;
+  background: var(--mx-base);
+  border-left: 1px solid var(--mx-hairline);
+  position: relative;
+}
+.mx-preview-pane.maximized {
+  flex: 1;
+  width: 100%;
+  border-left: none;
+}
+
+.mx-preview-toolbar {
+  height: 46px;
+  min-height: 46px;
+  padding: 0 10px;
+  background: var(--mx-mantle);
+  border-bottom: 1px solid var(--mx-hairline);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: visible;
+}
+
+.mx-preview-server-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.mx-preview-element-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: var(--mx-mantle);
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.mx-preview-stage {
+  flex: 1;
+  min-height: 0;
+  background: var(--mx-crust);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 12px;
+}
+
+.mx-preview-device-frame {
+  background: #ffffff;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.mx-preview-device-frame.desktop {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+}
+.mx-preview-device-frame.mobile {
+  width: 390px;
+  max-width: 100%;
+  height: min(844px, 100%);
+  border-radius: 14px;
+}
+.mx-preview-device-frame.tablet {
+  width: 768px;
+  max-width: 100%;
+  height: min(1024px, 100%);
+  border-radius: 12px;
+}
+
+.mx-preview-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #ffffff;
+  flex: 1;
+}
+
+.mx-preview-foot {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 12px;
+  background: var(--mx-mantle);
+  border-top: 1px solid var(--mx-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mx-preview-issues-drawer {
+  background: var(--mx-mantle);
+  border-top: 1px solid var(--mx-danger);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mx-preview-return-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--mx-mantle);
+  border-top: 1px solid var(--mx-hairline);
+  font-size: 12.5px;
+}
+
+/* Circle-to-Annotate Overlay */
+.mx-preview-annotate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: var(--mx-crust);
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-preview-annotate-bar {
+  height: 50px;
+  min-height: 50px;
+  padding: 0 12px;
+  background: var(--mx-base);
+  border-bottom: 1px solid var(--mx-hairline);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mx-preview-annotate-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.mx-preview-annotate-frame {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  max-height: 100%;
+  border: 1px solid var(--mx-hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--mx-base);
+}
+
+.mx-preview-annotate-img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 210px);
+  width: auto;
+  height: auto;
+  user-select: none;
+  pointer-events: none;
+}
+
+.mx-preview-inspected-rect {
+  position: absolute;
+  border: 2px dashed var(--mx-accent);
+  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
+  pointer-events: none;
+}
+
+.mx-preview-annotate-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.mx-preview-annotate-dock {
+  background: var(--mx-mantle);
+  border-top: 1px solid var(--mx-hairline);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mx-preview-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid var(--mx-crust);
+  cursor: pointer;
+  padding: 0;
+}
+.mx-preview-swatch.active {
+  outline: 2px solid var(--mx-text);
+  outline-offset: 2px;
+}

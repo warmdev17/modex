@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,7 @@ type Server struct {
 	listener       net.Listener
 	boundAddr      string
 	boundPort      string
+	boundPortInt   int
 	allowedOrigins map[string]struct{}
 
 	ctx    context.Context
@@ -107,6 +109,9 @@ type Server struct {
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
 	hostOpMu     sync.Mutex
+
+	previewMu     sync.Mutex
+	activePreview *previewTunnel
 
 	hubMu           sync.RWMutex
 	hub             HubConn
@@ -205,6 +210,11 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	boundPortInt, convErr := strconv.Atoi(boundPort)
+	if convErr != nil {
+		_ = ln.Close()
+		return nil, convErr
+	}
 	// If configured as 0.0.0.0 isn't allowed, host is loopback; normalize display URL host.
 	if net.ParseIP(host) == nil && strings.EqualFold(host, "localhost") {
 		boundAddr = net.JoinHostPort("127.0.0.1", boundPort)
@@ -265,6 +275,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		listener:        ln,
 		boundAddr:       boundAddr,
 		boundPort:       boundPort,
+		boundPortInt:    boundPortInt,
 		allowedOrigins:  allowedOrigins,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -288,6 +299,9 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/hosts/{id}/connect", s.requireAuth(s.handleConnectHost))
 	mux.HandleFunc("POST /api/hosts/{id}/test", s.requireAuth(s.handleTestHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.requireAuth(s.handleDeleteHost))
+	mux.HandleFunc("POST /api/preview/open", s.requireAuth(s.handleOpenPreview))
+	mux.HandleFunc("POST /api/preview/close", s.requireAuth(s.handleClosePreview))
+	mux.HandleFunc("GET /api/preview/status", s.requireAuth(s.handlePreviewStatus))
 	mux.HandleFunc("GET /api/ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
 	mux.HandleFunc("GET /api/attachment-preview", s.requireAuth(s.handleAttachmentPreview))
@@ -357,6 +371,7 @@ func (s *Server) Serve() error {
 // Close shuts down the HTTP server, active WebSocket clients, and Hub connection.
 func (s *Server) Close() {
 	s.cancel()
+	s.closeActivePreview()
 	_ = s.shutdownHTTP()
 	_ = s.listener.Close()
 

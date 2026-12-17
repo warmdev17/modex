@@ -537,3 +537,80 @@ export interface RelayDiscoveredHost {
   home_pop?: string;
   last_seen?: string;
 }
+
+export type PreviewViewportPreset = 'mobile' | 'tablet' | 'desktop';
+
+export interface PreviewTarget {
+  id: string;
+  url: string;
+  host: string;
+  port: number;
+  label: string;
+  source: 'registered' | 'detected' | string;
+  listening: boolean;
+  workspaceMatch: boolean;
+  process: string;
+  workspace: string;
+}
+
+export interface PreviewTunnelSession {
+  active?: boolean;
+  tunnel_id: string;
+  host_id: string;
+  target_host: string;
+  target_port: number;
+  local_port: number;
+  origin: string;
+  url: string;
+  bridge_token: string;
+}
+
+export interface PreviewConsoleError {
+  message: string;
+  source: string;
+  line: number;
+  timestampMs: number;
+}
+
+export interface PreviewNetworkError {
+  method: string;
+  path: string;
+  statusCode: number;
+  reason: string;
+  timestampMs: number;
+}
+
+export interface PreviewNormalizedBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PreviewInspectedElement {
+  tag: string;
+  selector: string;
+  component: string;
+  source: string;
+  textSnippet: string;
+  bounds: PreviewNormalizedBounds;
+}
+
+export interface PreviewAnnotationStroke {
+  points: Array<{ x: number; y: number }>;
+  colorHex: string;
+  strokeWidthFraction?: number;
+}
+
+export interface InputPart {
+  type: 'text' | 'file_attachment' | 'image_attachment' | 'reference' | 'annotation' | 'voice_note';
+  text?: string;
+  path?: string;
+  kind?: 'file' | 'image';
+  ref?: unknown;
+  bounds?: PreviewNormalizedBounds;
+  viewport?: string;
+  url?: string;
+  transcript?: string;
+  audio_path?: string;
+}

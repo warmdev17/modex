@@ -37,6 +37,7 @@ import type {
   EffortOption,
   HostProfile,
   HostSaveInput,
+  InputPart,
   InspectorTab,
   ModeOption,
   ModelInfo,
@@ -204,6 +205,8 @@ export function useModexStore() {
   const [activeHostTransport, setActiveHostTransport] = useState<string>('local');
   const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
   const [switchingHost, setSwitchingHost] = useState<boolean>(false);
+  const [previewCodeUpdatedNonce, setPreviewCodeUpdatedNonce] = useState<number>(0);
+  const [previewTurnCompletedNonce, setPreviewTurnCompletedNonce] = useState<number>(0);
 
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -980,6 +983,9 @@ export function useModexStore() {
               };
             }),
           );
+          if (itemType === 'fileChange' && status === 'completed') {
+            setPreviewCodeUpdatedNonce((n) => n + 1);
+          }
           break;
         }
         case 'turn/completed': {
@@ -990,6 +996,7 @@ export function useModexStore() {
           setPendingTurn(false);
           setStoppingTurn(false);
           setTurnStartedAt(0);
+          setPreviewTurnCompletedNonce((n) => n + 1);
           setMessages((prev) =>
             prev.map((m) => {
               if (m.role !== 'assistant' || !m.streaming) return m;
@@ -1318,259 +1325,329 @@ export function useModexStore() {
     [draftKey],
   );
 
-  const sendPrompt = useCallback(async () => {
-    const c = clientRef.current;
-    const text = draftText.trim();
-    if (!c || (!text && attachments.length === 0) || stoppingTurn || pendingTurn) return;
-
-    const currentAg = agents.find((a) => a.id === (activeThreadId ? activeAgent : homeAgent));
-    if (activeTurnId && !currentAg?.capabilities.includes('steer')) {
-      pushToast(`${currentAg?.label || activeAgent || 'Agent'} turn is unavailable for steering`, true);
-      return;
-    }
-
-    let targetThread = activeThreadId;
-    let targetAgent = activeAgent;
-    let targetWs = activeWorkspace;
-    let startedModel = '';
-    let startedEffort = '';
-
-    if (!targetThread) {
-      targetAgent = homeAgent;
-      targetWs = homeWorkspace || defaultWorkspace;
-      if (!targetAgent) {
-        pushToast('No ready agent available', true);
-        return;
+  const sendTurnPayload = useCallback(
+    async (opts: {
+      text?: string;
+      parts?: InputPart[];
+      displayText: string;
+      attachments?: AttachmentItem[];
+      clearComposer?: boolean;
+    }): Promise<boolean> => {
+      const c = clientRef.current;
+      const text = (opts.text ?? '').trim();
+      const parts = opts.parts ?? [];
+      const hasParts = parts.length > 0;
+      const attList = [...(opts.attachments ?? [])];
+      const clearComposer = Boolean(opts.clearComposer);
+      if (!c || (!text && !hasParts && attList.length === 0) || stoppingTurn || pendingTurn) {
+        return false;
       }
-      const ag = agents.find((a) => a.id === targetAgent);
-      let startModel = homeModel;
-      if (!startModel && ag?.capabilities.includes('requires_start_model') && models.length > 0) {
-        startModel = models.find((m) => m.isDefault)?.id || models[0].id;
+
+      const currentAg = agents.find((a) => a.id === (activeThreadId ? activeAgent : homeAgent));
+      if (activeTurnId && !currentAg?.capabilities.includes('steer')) {
+        pushToast(`${currentAg?.label || activeAgent || 'Agent'} turn is unavailable for steering`, true);
+        return false;
       }
-      const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
-      if (startModel) startParams.model = startModel;
-      if (homeProjectId) startParams.project_id = homeProjectId;
-      const supportsStartOptions =
-        Boolean(ag?.capabilities.includes('start_options')) && Boolean(ag?.capabilities.includes('session_options'));
-      if (supportsStartOptions) {
-        if (homeEffort) startParams.effort = homeEffort;
-        if (homeMode) startParams.mode = homeMode;
-      } else {
-        if (homePermissionMode && homePermissionMode !== 'host-default' && ag?.capabilities.includes('permission_profiles')) {
-          startParams.permission_mode = homePermissionMode;
+      if (activeTurnId && (hasParts || attList.length > 0) && !currentAg?.capabilities.includes('steer_attachments')) {
+        pushToast(`${currentAg?.label || activeAgent || 'Agent'} does not support visual/file attachments while steering`, true);
+        return false;
+      }
+
+      let targetThread = activeThreadId;
+      let targetAgent = activeAgent;
+      let targetWs = activeWorkspace;
+      let startedModel = '';
+      let startedEffort = '';
+
+      if (!targetThread) {
+        targetAgent = homeAgent;
+        targetWs = homeWorkspace || defaultWorkspace;
+        if (!targetAgent) {
+          pushToast('No ready agent available', true);
+          return false;
         }
-      }
-
-      try {
-        const res = await c.call<Record<string, unknown>>('threads/start', startParams);
-        const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
-        const newId = String(th.id ?? '').trim();
-        if (!newId) throw new Error('Agent returned empty session ID');
-        const effModel =
-          (typeof res.model === 'string' && res.model) ||
-          (typeof th.model === 'string' && th.model) ||
-          startModel;
-        startedModel = effModel;
-        startedEffort = (typeof res.effort === 'string' && res.effort) || homeEffort;
-        let effMode =
-          (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
-          (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
-          (typeof th.mode === 'string' && th.mode) ||
-          (supportsStartOptions ? homeMode || 'default' : 'default');
-        if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
-          const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
-          const abortBeforeTurn = (errText: string) => {
-            pushToast(errText, true);
-            setActiveThreadId(newId);
-            setActiveAgent(targetAgent);
-            setActiveWorkspace(targetWs);
-            setActiveModel(effModel);
-            setActiveEffort(startedEffort);
-            setActiveMode('default');
-            setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
-            scheduleSessionsRefresh(c);
-          };
-          if (!modeModel) {
-            abortBeforeTurn('Model unavailable for switching to Plan mode');
-            return;
+        const ag = agents.find((a) => a.id === targetAgent);
+        let startModel = homeModel;
+        if (!startModel && ag?.capabilities.includes('requires_start_model') && models.length > 0) {
+          startModel = models.find((m) => m.isDefault)?.id || models[0].id;
+        }
+        const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
+        if (startModel) startParams.model = startModel;
+        if (homeProjectId) startParams.project_id = homeProjectId;
+        const supportsStartOptions =
+          Boolean(ag?.capabilities.includes('start_options')) && Boolean(ag?.capabilities.includes('session_options'));
+        if (supportsStartOptions) {
+          if (homeEffort) startParams.effort = homeEffort;
+          if (homeMode) startParams.mode = homeMode;
+        } else {
+          if (homePermissionMode && homePermissionMode !== 'host-default' && ag?.capabilities.includes('permission_profiles')) {
+            startParams.permission_mode = homePermissionMode;
           }
-          try {
-            await c.call('threads/mode', {
-              thread_id: newId,
-              workspace: targetWs,
-              mode: 'plan',
-              model: modeModel,
-              ...(startedEffort ? { effort: startedEffort } : {}),
+        }
+
+        try {
+          const res = await c.call<Record<string, unknown>>('threads/start', startParams);
+          const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
+          const newId = String(th.id ?? '').trim();
+          if (!newId) throw new Error('Agent returned empty session ID');
+          const effModel =
+            (typeof res.model === 'string' && res.model) ||
+            (typeof th.model === 'string' && th.model) ||
+            startModel;
+          startedModel = effModel;
+          startedEffort = (typeof res.effort === 'string' && res.effort) || homeEffort;
+          let effMode =
+            (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
+            (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
+            (typeof th.mode === 'string' && th.mode) ||
+            (supportsStartOptions ? homeMode || 'default' : 'default');
+          if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
+            const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+            const abortBeforeTurn = (errText: string) => {
+              pushToast(errText, true);
+              setActiveThreadId(newId);
+              setActiveAgent(targetAgent);
+              setActiveWorkspace(targetWs);
+              setActiveModel(effModel);
+              setActiveEffort(startedEffort);
+              setActiveMode('default');
+              if (clearComposer) {
+                setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
+              }
+              scheduleSessionsRefresh(c);
+            };
+            if (!modeModel) {
+              abortBeforeTurn('Model unavailable for switching to Plan mode');
+              return false;
+            }
+            try {
+              await c.call('threads/mode', {
+                thread_id: newId,
+                workspace: targetWs,
+                mode: 'plan',
+                model: modeModel,
+                ...(startedEffort ? { effort: startedEffort } : {}),
+              });
+              effMode = 'plan';
+            } catch (modeErr) {
+              abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
+              return false;
+            }
+          } else if (homeMode === 'plan' && ag?.capabilities.includes('session_options')) {
+            effMode = (typeof res.collaboration_mode === 'string' && res.collaboration_mode) || 'plan';
+          }
+          targetThread = newId;
+          setActiveThreadId(newId);
+          setActiveAgent(targetAgent);
+          setActiveWorkspace(targetWs);
+          setActiveModel(effModel);
+          setActiveEffort(startedEffort);
+          setActiveMode(effMode);
+          if (
+            typeof res.permission_profile === 'string' ||
+            typeof res.sandbox === 'string' ||
+            typeof res.approval_policy === 'string' ||
+            typeof res.approvals_reviewer === 'string'
+          ) {
+            setPermissionState({
+              profile: typeof res.permission_profile === 'string' ? res.permission_profile : undefined,
+              sandbox: typeof res.sandbox === 'string' ? res.sandbox : undefined,
+              approvalPolicy: typeof res.approval_policy === 'string' ? res.approval_policy : undefined,
+              approvalsReviewer: typeof res.approvals_reviewer === 'string' ? res.approvals_reviewer : undefined,
+              profiles: [],
             });
-            effMode = 'plan';
-          } catch (modeErr) {
-            abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
-            return;
           }
-        } else if (homeMode === 'plan' && ag?.capabilities.includes('session_options')) {
-          effMode = (typeof res.collaboration_mode === 'string' && res.collaboration_mode) || 'plan';
+          if (ag?.capabilities.includes('session_options')) {
+            void c
+              .call<Record<string, unknown>>('threads/options', { thread_id: newId, workspace: targetWs })
+              .then((optsRes) => {
+                if (activeThreadRef.current === newId) applyParsedOptions(parseSessionOptions(optsRes));
+              })
+              .catch(() => undefined);
+          }
+          if (ag?.capabilities.includes('permission_profiles')) {
+            void c
+              .call<Record<string, unknown>>('threads/permissions', { thread_id: newId, workspace: targetWs })
+              .then((permRes) => {
+                if (activeThreadRef.current !== newId) return;
+                const parsedPerm = parseSessionPermissions(permRes);
+                setPermissionState((prev) => ({
+                  profile: parsedPerm.profile || prev?.profile,
+                  sandbox: parsedPerm.sandbox || prev?.sandbox,
+                  approvalPolicy: parsedPerm.approvalPolicy || prev?.approvalPolicy,
+                  approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
+                  profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
+                }));
+              })
+              .catch(() => undefined);
+          }
+          if (clearComposer) {
+            setDrafts((prev) => ({ ...prev, __home__: '', [newId]: '' }));
+          }
+          scheduleSessionsRefresh(c);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : 'Failed to start session', true);
+          return false;
         }
-        targetThread = newId;
-        setActiveThreadId(newId);
-        setActiveAgent(targetAgent);
-        setActiveWorkspace(targetWs);
-        setActiveModel(effModel);
-        setActiveEffort(startedEffort);
-        setActiveMode(effMode);
-        if (
-          typeof res.permission_profile === 'string' ||
-          typeof res.sandbox === 'string' ||
-          typeof res.approval_policy === 'string' ||
-          typeof res.approvals_reviewer === 'string'
-        ) {
-          setPermissionState({
-            profile: typeof res.permission_profile === 'string' ? res.permission_profile : undefined,
-            sandbox: typeof res.sandbox === 'string' ? res.sandbox : undefined,
-            approvalPolicy: typeof res.approval_policy === 'string' ? res.approval_policy : undefined,
-            approvalsReviewer: typeof res.approvals_reviewer === 'string' ? res.approvals_reviewer : undefined,
-            profiles: [],
-          });
-        }
-        if (ag?.capabilities.includes('session_options')) {
-          void c
-            .call<Record<string, unknown>>('threads/options', { thread_id: newId, workspace: targetWs })
-            .then((optsRes) => {
-              if (activeThreadRef.current === newId) applyParsedOptions(parseSessionOptions(optsRes));
-            })
-            .catch(() => undefined);
-        }
-        if (ag?.capabilities.includes('permission_profiles')) {
-          void c
-            .call<Record<string, unknown>>('threads/permissions', { thread_id: newId, workspace: targetWs })
-            .then((permRes) => {
-              if (activeThreadRef.current !== newId) return;
-              const parsedPerm = parseSessionPermissions(permRes);
-              setPermissionState((prev) => ({
-                profile: parsedPerm.profile || prev?.profile,
-                sandbox: parsedPerm.sandbox || prev?.sandbox,
-                approvalPolicy: parsedPerm.approvalPolicy || prev?.approvalPolicy,
-                approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
-                profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
-              }));
-            })
-            .catch(() => undefined);
-        }
-        setDrafts((prev) => ({ ...prev, __home__: '', [newId]: '' }));
-        scheduleSessionsRefresh(c);
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Failed to start session', true);
-        return;
       }
-    }
 
-    const attList = [...attachments];
-    const params: Record<string, unknown> = {
-      thread_id: targetThread,
-      workspace: targetWs,
-      text,
-    };
-    if (attList.length > 0) {
-      params.attachments = attList.map((a) => ({ path: a.path, kind: a.kind }));
-    }
-
-    const agInfo = agents.find((a) => a.id === targetAgent);
-    const isSteering = Boolean(activeTurnId);
-    if (isSteering) {
-      if (!agInfo?.capabilities.includes('steer')) {
-        pushToast(`${agInfo?.label || targetAgent} turn is unavailable for steering`, true);
-        return;
+      const params: Record<string, unknown> = {
+        thread_id: targetThread,
+        workspace: targetWs,
+      };
+      if (hasParts) {
+        params.parts = parts;
+      } else {
+        params.text = text;
+        if (attList.length > 0) {
+          params.attachments = attList.map((a) => ({ path: a.path, kind: a.kind }));
+        }
       }
-      params.turn_id = activeTurnId;
-      try {
-        await c.call('turn/steer', params);
+
+      const agInfo = agents.find((a) => a.id === targetAgent);
+      const isSteering = Boolean(activeTurnId);
+      if (isSteering) {
+        if (!agInfo?.capabilities.includes('steer')) {
+          pushToast(`${agInfo?.label || targetAgent} turn is unavailable for steering`, true);
+          return false;
+        }
+        params.turn_id = activeTurnId;
+        try {
+          await c.call('turn/steer', params);
+          if (clearComposer) {
+            setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
+            setAttachments([]);
+          }
+          return true;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Steer failed';
+          if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+            setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+          }
+          pushToast(errMsg, true);
+          return false;
+        }
+      }
+
+      const sendModel = activeThreadId ? activeModel : (startedModel || homeModel);
+      const sendEffort = activeThreadId ? activeEffort : (startedEffort || homeEffort);
+      if (sendModel && targetAgent !== 'antigravity') {
+        params.model = sendModel;
+      }
+      if (sendEffort && targetAgent !== 'antigravity') {
+        params.effort = sendEffort;
+      }
+
+      const optMsgId = `user-${Date.now()}`;
+      pendingInterruptRef.current = false;
+      setPendingTurn(true);
+      setTurnStartedAt((prev) => prev || Date.now());
+      if (clearComposer) {
         setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
         setAttachments([]);
+      }
+      setMessages((prev) => [
+        ...prev,
+        { id: optMsgId, role: 'user', text: opts.displayText, attachments: attList, tools: [], createdAt: Date.now() },
+      ]);
+
+      try {
+        const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+        const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
+        if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
+          setActiveTurnId(tObj.id);
+          if (pendingInterruptRef.current) {
+            pendingInterruptRef.current = false;
+            setStoppingTurn(true);
+            void c
+              .call('turn/interrupt', {
+                thread_id: targetThread,
+                workspace: targetWs,
+                turn_id: tObj.id,
+              })
+              .catch(() => setStoppingTurn(false));
+          }
+        }
+        return true;
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Steer failed';
+        pendingInterruptRef.current = false;
+        setPendingTurn(false);
+        setStoppingTurn(false);
+        setTurnStartedAt(0);
+        setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
+        if (clearComposer) {
+          setDrafts((prev) => ({ ...prev, [targetThread]: text }));
+          setAttachments(attList);
+        }
+        const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
         if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
           setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
         }
         pushToast(errMsg, true);
+        return false;
       }
-      return;
-    }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeModel,
+      activeThreadId,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      defaultWorkspace,
+      homeAgent,
+      homeEffort,
+      homeMode,
+      homeModel,
+      homePermissionMode,
+      homeProjectId,
+      homeWorkspace,
+      models,
+      pendingTurn,
+      pushToast,
+      scheduleSessionsRefresh,
+      stoppingTurn,
+    ],
+  );
 
-    const sendModel = activeThreadId ? activeModel : (startedModel || homeModel);
-    const sendEffort = activeThreadId ? activeEffort : (startedEffort || homeEffort);
-    if (sendModel && targetAgent !== 'antigravity') {
-      params.model = sendModel;
-    }
-    if (sendEffort && targetAgent !== 'antigravity') {
-      params.effort = sendEffort;
-    }
+  const sendPrompt = useCallback(async () => {
+    const trimmed = draftText.trim();
+    if (!trimmed && attachments.length === 0) return;
+    await sendTurnPayload({
+      text: trimmed,
+      displayText: trimmed,
+      attachments,
+      clearComposer: true,
+    });
+  }, [attachments, draftText, sendTurnPayload]);
 
-    const optMsgId = `user-${Date.now()}`;
-    pendingInterruptRef.current = false;
-    setPendingTurn(true);
-    setTurnStartedAt((prev) => prev || Date.now());
-    setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
-    setAttachments([]);
-    setMessages((prev) => [
-      ...prev,
-      { id: optMsgId, role: 'user', text, attachments: attList, tools: [], createdAt: Date.now() },
-    ]);
+  const sendStructuredParts = useCallback(
+    async (opts: { parts: InputPart[]; displayText: string; attachments?: AttachmentItem[] }) => {
+      return sendTurnPayload({
+        parts: opts.parts,
+        displayText: opts.displayText,
+        attachments: opts.attachments ?? [],
+        clearComposer: false,
+      });
+    },
+    [sendTurnPayload],
+  );
 
-    try {
-      const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
-      const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
-      if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
-        setActiveTurnId(tObj.id);
-        if (pendingInterruptRef.current) {
-          pendingInterruptRef.current = false;
-          setStoppingTurn(true);
-          void c
-            .call('turn/interrupt', {
-              thread_id: targetThread,
-              workspace: targetWs,
-              turn_id: tObj.id,
-            })
-            .catch(() => setStoppingTurn(false));
-        }
-      }
-    } catch (err) {
-      pendingInterruptRef.current = false;
-      setPendingTurn(false);
-      setStoppingTurn(false);
-      setTurnStartedAt(0);
-      setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
-      setDrafts((prev) => ({ ...prev, [targetThread]: text }));
-      setAttachments(attList);
-      const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
-      if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
-        setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
-      }
-      pushToast(errMsg, true);
-    }
-  }, [
-    activeAgent,
-    activeEffort,
-    activeModel,
-    activeThreadId,
-    activeTurnId,
-    activeWorkspace,
-    agents,
-    applyParsedOptions,
-    attachments,
-    defaultWorkspace,
-    draftText,
-    homeAgent,
-    homeEffort,
-    homeMode,
-    homeModel,
-    homePermissionMode,
-    homeProjectId,
-    homeWorkspace,
-    models,
-    pendingTurn,
-    pushToast,
-    scheduleSessionsRefresh,
-    stoppingTurn,
-  ]);
+  const sendQuickPrompt = useCallback(
+    async (promptText: string) => {
+      const clean = promptText.trim();
+      if (!clean) return false;
+      return sendTurnPayload({
+        text: clean,
+        displayText: clean,
+        attachments: [],
+        clearComposer: false,
+      });
+    },
+    [sendTurnPayload],
+  );
 
   const interruptTurn = useCallback(async () => {
     const c = clientRef.current;
@@ -2111,6 +2188,14 @@ export function useModexStore() {
     resetToHome,
     openThread,
     sendPrompt,
+    sendStructuredParts,
+    sendQuickPrompt,
+    previewSupported:
+      (Array.isArray(hubStatus.ready?.capabilities) &&
+        hubStatus.ready.capabilities.includes('preview_tunnel')) ||
+      agents.some((a) => a.capabilities.includes('preview_tunnel')),
+    previewCodeUpdatedNonce,
+    previewTurnCompletedNonce,
     interruptTurn,
     changeMode,
     changeModel,
