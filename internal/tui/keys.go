@@ -13,8 +13,6 @@ import (
 )
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	m.toast = ""
-
 	if msg.Type == tea.KeyCtrlC {
 		m.quitting = true
 		m.closeHub()
@@ -37,12 +35,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if msg.Type == tea.KeyEsc {
 			if !m.hasOpenedThread {
 				cmd := m.resetToHome()
-				m.toast = "Cancelled opening session"
+				m.setToast("Cancelled opening session")
 				return m, cmd
 			}
 			m.openGen++
 			m.clearThreadLoading()
-			m.toast = "Cancelled opening session"
+			m.setToast("Cancelled opening session")
 		}
 		return m, nil
 	}
@@ -99,9 +97,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.orchReplanMode = !m.orchReplanMode
 			if m.orchReplanMode {
-				m.toast = "Follow-up mode: Re-plan"
+				m.setToast("Follow-up mode: Re-plan")
 			} else {
-				m.toast = "Follow-up mode: Direct"
+				m.setToast("Follow-up mode: Direct")
 			}
 			return m, nil
 		}
@@ -111,7 +109,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			ag, cmd := m.cycleHomeAgent()
 			if ag.ID != "" {
-				m.toast = "Agent: " + firstNonEmpty(ag.Label, ag.ID)
+				m.setToast("Agent: " + firstNonEmpty(ag.Label, ag.ID))
 			}
 			return m, cmd
 		}
@@ -202,8 +200,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.Type {
 	case tea.KeyEsc:
-		if !m.isBusy() && m.noticeText != "" {
+		if !m.isBusy() && (m.noticeText != "" || m.toast != "") {
 			m.clearNotice()
+			m.clearToast()
 			return m, nil
 		}
 		if m.activeOrchRunID != "" {
@@ -223,7 +222,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(m.comp.runes) == 0 && len(m.attachments) > 0 {
 			label := attachmentDisplayLabel(m.attachments, len(m.attachments)-1)
 			m.attachments = m.attachments[:len(m.attachments)-1]
-			m.toast = "Removed " + label
+			m.setToast("Removed " + label)
 			return m, nil
 		}
 		m.comp.Backspace()
@@ -304,7 +303,7 @@ func (m *Model) handleDecisionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if matched, ok := matchQuestionOption(ans, q.Options); ok {
 				val = matched
 			} else if len(q.Options) > 0 && q.AllowOther != nil && !*q.AllowOther {
-				m.toast = fmt.Sprintf("Pick option 1..%d", len(q.Options))
+				m.setToast(fmt.Sprintf("Pick option 1..%d", len(q.Options)))
 				return m, nil
 			} else {
 				key = firstNonEmpty(q.OtherID, q.ID)
@@ -387,7 +386,11 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.confirmAction = nil
 		m.orchChainStep = 0
 		if wasSettings && m.settingsStatus != "" {
-			m.toast = m.settingsStatus
+			if strings.Contains(strings.ToLower(m.settingsStatus), "failed") {
+				m.setErrorToast(m.settingsStatus)
+			} else {
+				m.setToast(m.settingsStatus)
+			}
 			m.settingsStatus = ""
 		}
 		return m, nil
@@ -422,7 +425,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		chosen := items[m.ovSelected]
 		if chosen.Disabled {
-			m.toast = "Unavailable: " + chosen.Subtitle
+			m.setToast("Unavailable: " + chosen.Subtitle)
 			return m, nil
 		}
 		return m.executeOverlayChoice(chosen)
@@ -817,6 +820,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		return m.executePaletteAction(chosen.ID)
 	case OverlayAgentPicker:
 		ag := m.findAgent(chosen.ID)
+		m.homeAgentAutoPicked = false
 		m.beginThreadLoading(ag.ID, "__new__", "New "+firstNonEmpty(ag.Label, ag.ID)+" session")
 		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.orchWorkspace(), true))
 	case OverlaySessionPicker:
@@ -862,17 +866,17 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 				return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
 			}
 			m.orchChainStep = 0
-			m.toast = "Model selected: " + chosen.Title
+			m.setToast("Model selected: " + chosen.Title)
 			return m, m.setOptionCmd("model", prev, chosen.ID, chosen.Title)
 		}
 		m.orchChainStep = 0
-		m.toast = "Model selected: " + chosen.Title
+		m.setToast("Model selected: " + chosen.Title)
 		return m, nil
 	case OverlayEffortPicker:
 		prev := m.effort
 		m.effort = chosen.ID
 		m.userSetEffort = true
-		m.toast = "Effort set to " + chosen.Title
+		m.setToast("Effort set to " + chosen.Title)
 		if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 			return m, m.setOptionCmd("thought_level", prev, chosen.ID, chosen.Title)
 		}
@@ -901,7 +905,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		}
 		if wasChain && m.executorOption != nil && len(m.executorOption.Options) > 0 {
 			m.orchChainStep = 3
-			m.toast = "Updating planner…"
+			m.setToast("Updating planner…")
 		}
 		return m, m.setOptionCmd("orchestrator_planner", prev, chosen.ID, chosen.Title)
 	case OverlayExecutorPicker:
@@ -923,7 +927,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	case OverlayPermissionsPicker:
 		if m.threadID == "" {
 			m.permissionMode = chosen.ID
-			m.toast = "Start permission: " + chosen.Title
+			m.setToast("Start permission: " + chosen.Title)
 			return m, nil
 		}
 		if m.turnBlocksOptionChange() {
@@ -1021,7 +1025,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		act := m.confirmAction
 		m.confirmAction = nil
 		if chosen.ID != "confirm-yes" || act == nil {
-			m.toast = "Cancelled"
+			m.setToast("Cancelled")
 			return m, nil
 		}
 		switch act.Kind {
@@ -1193,7 +1197,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.setOptionCmd("model", prev, arg, arg)
 			}
-			m.toast = "Model set to " + modelDisplayName(arg, m.models)
+			m.setToast("Model set to " + modelDisplayName(arg, m.models))
 			return m, nil
 		case "effort":
 			effs := m.effectiveEffortOptions()
@@ -1210,7 +1214,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.setOptionCmd("thought_level", prev, arg, formatEffortLabel(arg))
 			}
-			m.toast = "Effort set to " + formatEffortLabel(arg)
+			m.setToast("Effort set to " + formatEffortLabel(arg))
 			return m, nil
 		case "planner":
 			if m.plannerOption == nil || len(m.plannerOption.Options) == 0 {
@@ -1255,7 +1259,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				switch arg {
 				case "host-default", "read-only", "workspace-write", "full-access":
 					m.permissionMode = arg
-					m.toast = "Start permission: " + arg
+					m.setToast("Start permission: " + arg)
 				default:
 					return m, m.showNotice("Unknown start permission preset: "+arg, true)
 				}
@@ -1314,7 +1318,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, nil
 		case "clear-attachments":
 			m.attachments = nil
-			m.toast = "Cleared queued attachments"
+			m.setToast("Cleared queued attachments")
 			return m, nil
 		case "detail":
 			if arg == "tech" {
@@ -1355,7 +1359,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				return m, m.showNotice(helpMsg, false)
 			}
 			if m.threadID == "" {
-				m.toast = helpMsg
+				m.setToast(helpMsg)
 			} else {
 				m.appendSystemMsg(helpMsg, false)
 			}
@@ -1366,7 +1370,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	if m.activeOrchRunID != "" {
 		run := m.activeOrchRun()
 		if run == nil {
-			m.toast = "Loading orchestrator run… wait a moment"
+			m.setToast("Loading orchestrator run… wait a moment")
 			return m, nil
 		}
 		if strings.HasPrefix(run.Status, "awaiting_") {
@@ -1388,11 +1392,11 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	if m.threadID == "" {
 		ag := m.homeLaunchAgent()
 		if ag.ID == "" || !ag.Ready {
-			m.toast = "No ready agent runtime available on host."
+			m.setErrorToast("No ready agent runtime available on host.")
 			return m, nil
 		}
 		if len(m.attachments) > 0 && !ag.HasCapability("attachments") {
-			m.toast = "Selected runtime does not advertise attachments capability."
+			m.setErrorToast("Selected runtime does not advertise attachments capability.")
 			return m, nil
 		}
 		m.comp.Clear()
@@ -1407,7 +1411,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	}
 	ag := m.findAgent(m.agentID)
 	if m.stoppingTurn {
-		m.toast = "Turn is stopping… wait a moment then press Enter"
+		m.setToast("Turn is stopping… wait a moment then press Enter")
 		return m, nil
 	}
 	if len(m.attachments) > 0 && !ag.HasCapability("attachments") {
@@ -1491,12 +1495,12 @@ func (m *Model) copyLastAssistantReply() {
 				seq := OSC52Sequence(txt, m.opts.InTmux)
 				if seq != "" && m.opts.ClipboardOut != nil {
 					_, _ = io.WriteString(m.opts.ClipboardOut, seq)
-					m.toast = "Copied orchestrator output via OSC 52"
+					m.setToast("Copied orchestrator output via OSC 52")
 				}
 				return
 			}
 		}
-		m.toast = "No orchestrator output yet to copy"
+		m.setToast("No orchestrator output yet to copy")
 		return
 	}
 	m.flushStreamPacer()
@@ -1505,12 +1509,12 @@ func (m *Model) copyLastAssistantReply() {
 			seq := OSC52Sequence(m.messages[i].Text, m.opts.InTmux)
 			if seq != "" && m.opts.ClipboardOut != nil {
 				_, _ = io.WriteString(m.opts.ClipboardOut, seq)
-				m.toast = "Copied last assistant reply via OSC 52"
+				m.setToast("Copied last assistant reply via OSC 52")
 			}
 			return
 		}
 	}
-	m.toast = "No assistant reply yet to copy"
+	m.setToast("No assistant reply yet to copy")
 }
 
 func (m *Model) turnBlocksOptionChange() bool {
@@ -1641,7 +1645,7 @@ func (m *Model) requestStopTurn() tea.Cmd {
 		return nil
 	}
 	if m.stoppingTurn {
-		m.toast = "Already stopping turn…"
+		m.setToast("Already stopping turn…")
 		return nil
 	}
 	m.stoppingTurn = true
@@ -1942,17 +1946,17 @@ func (m *Model) setHomeRecentConfig(enabled bool) tea.Cmd {
 	if err := saveTUIConfig(m.opts.ConfigPath, m.cfg); err != nil {
 		msg := "Saved in memory only (config write failed: " + err.Error() + ")"
 		m.settingsStatus = msg
-		m.toast = msg
+		m.setToast(msg)
 		return m.showNotice(msg, true)
 	}
 	if strings.TrimSpace(m.opts.ConfigPath) != "" {
 		msg := "Home Recent " + stateLabel + " · saved to " + shortenHome(m.opts.ConfigPath)
 		m.settingsStatus = msg
-		m.toast = msg
+		m.setToast(msg)
 	} else {
 		msg := "Home Recent " + stateLabel
 		m.settingsStatus = msg
-		m.toast = msg
+		m.setToast(msg)
 	}
 	return nil
 }

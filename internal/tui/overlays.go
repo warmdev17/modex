@@ -303,44 +303,149 @@ func renderModalOverlay(title, filter string, items []PickerOption, selected, te
 	return lipgloss.JoinVertical(lipgloss.Left, topRule, box.Render(content))
 }
 
+type toastTone int
+
+const (
+	toastToneSuccess toastTone = iota
+	toastToneWarn
+	toastToneError
+)
+
+func inferToastTone(text string) toastTone {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	switch {
+	case strings.Contains(lower, "failed"),
+		strings.Contains(lower, "error"),
+		strings.Contains(lower, "unavailable"),
+		strings.Contains(lower, "no ready agent"),
+		strings.Contains(lower, "does not advertise"),
+		strings.Contains(lower, "cannot "):
+		return toastToneError
+	case strings.Contains(lower, "warning"),
+		strings.Contains(lower, "saved in memory only"),
+		strings.Contains(lower, "reconnecting"),
+		strings.Contains(lower, "empty"),
+		strings.Contains(lower, "cancelled"),
+		strings.Contains(lower, "canceled"),
+		strings.Contains(lower, "already "),
+		strings.Contains(lower, "wait "),
+		strings.Contains(lower, "stopping"),
+		strings.Contains(lower, "maximum "),
+		strings.Contains(lower, "reached start"),
+		strings.Contains(lower, "open a conversation"),
+		strings.Contains(lower, "pick option"),
+		strings.HasPrefix(lower, "no "):
+		return toastToneWarn
+	default:
+		return toastToneSuccess
+	}
+}
+
 func renderFloatingNotice(text string, isErr bool, width int) string {
+	tone := toastToneSuccess
+	if isErr {
+		tone = toastToneError
+	}
+	return renderFloatingToast(text, tone, width)
+}
+
+func renderFloatingToast(text string, tone toastTone, width int) string {
 	clean := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(text), 0))
 	if clean == "" {
 		return ""
 	}
-	boxW := min(width, 78)
-	if boxW < 24 {
-		boxW = max(16, width)
+	accentFg := colorGreen
+	switch tone {
+	case toastToneWarn:
+		accentFg = colorYellow
+	case toastToneError:
+		accentFg = colorRed
 	}
-	innerW := max(10, boxW-4)
-	borderFg := colorBlue
-	icon := "ℹ"
-	if isErr {
-		borderFg = colorYellow
-		icon = "⚠"
+	maxBoxW := min(max(24, width-6), 54)
+	if maxBoxW > width || width < 24 {
+		maxBoxW = max(12, width)
 	}
-	prefix := icon + " "
-	wrapped := wrapLinesStrict(prefix+clean, innerW)
+	innerW := max(8, maxBoxW-4)
+	textW := max(6, innerW-2)
+
+	wrapped := wrapLinesStrict(clean, textW)
 	if len(wrapped) > 2 {
-		wrapped = append(wrapped[:1], ansi.Truncate(strings.Join(wrapped[1:], " "), max(4, innerW), "…"))
+		wrapped = append(wrapped[:1], ansi.Truncate(strings.Join(wrapped[1:], " "), max(4, textW), "…"))
 	}
 	styled := make([]string, len(wrapped))
 	for i, line := range wrapped {
-		if i == 0 && strings.HasPrefix(line, prefix) {
-			styled[i] = lipgloss.NewStyle().Foreground(borderFg).Background(colorSurface0).Bold(true).Render(prefix) +
-				lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(strings.TrimPrefix(line, prefix))
+		if i == 0 {
+			styled[i] = lipgloss.NewStyle().Foreground(accentFg).Render("● ") +
+				lipgloss.NewStyle().Foreground(colorText).Render(line)
 		} else {
-			styled[i] = lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(line)
+			styled[i] = "  " + lipgloss.NewStyle().Foreground(colorText).Render(line)
 		}
 	}
-	topRule := lipgloss.NewStyle().Foreground(borderFg).Background(colorSurface0).Render(strings.Repeat("━", boxW))
-	body := lipgloss.NewStyle().
-		Background(colorSurface0).
-		Foreground(colorText).
-		Padding(0, 2).
-		Width(boxW).
+	return lipgloss.NewStyle().
+		Border(lipgloss.NormalBorder()).
+		BorderForeground(accentFg).
+		Padding(0, 1).
 		Render(strings.Join(styled, "\n"))
-	return lipgloss.JoinVertical(lipgloss.Left, topRule, body)
+}
+
+func overlayTopRightToast(base, toastBox string, w, h, minX int) string {
+	if base == "" || toastBox == "" || w <= 0 || h <= 0 {
+		return base
+	}
+	baseLines := strings.Split(base, "\n")
+	toastLines := strings.Split(toastBox, "\n")
+	toastW := 0
+	for _, tl := range toastLines {
+		if tw := ansi.StringWidth(tl); tw > toastW {
+			toastW = tw
+		}
+	}
+	if toastW <= 0 {
+		return base
+	}
+	topY := 1
+	if topY+len(toastLines) > len(baseLines) {
+		topY = 0
+	}
+	rightMargin := 2
+	startX := w - rightMargin - toastW
+	if startX < minX {
+		startX = minX
+	}
+	if startX < 0 {
+		startX = 0
+	}
+	for i, tl := range toastLines {
+		rowIdx := topY + i
+		if rowIdx < 0 || rowIdx >= len(baseLines) {
+			continue
+		}
+		line := baseLines[rowIdx]
+		lineW := ansi.StringWidth(line)
+		var left string
+		if lineW <= startX {
+			left = line + "\x1b[0m" + strings.Repeat(" ", startX-lineW)
+		} else {
+			left = ansi.Cut(line, 0, startX) + "\x1b[0m"
+			if lw := ansi.StringWidth(left); lw < startX {
+				left += strings.Repeat(" ", startX-lw)
+			}
+		}
+		endX := startX + toastW
+		right := ""
+		if lineW > endX {
+			right = ansi.Cut(line, endX, lineW)
+			expectedRightW := lineW - endX
+			if rw := ansi.StringWidth(right); rw > expectedRightW {
+				right = ansi.Cut(line, endX+(rw-expectedRightW), lineW)
+			}
+			if rw := ansi.StringWidth(right); rw < expectedRightW {
+				right = strings.Repeat(" ", expectedRightW-rw) + right
+			}
+		}
+		baseLines[rowIdx] = left + tl + "\x1b[0m" + right
+	}
+	return strings.Join(baseLines, "\n")
 }
 
 func renderInlinePopup(title string, items []PickerOption, selected, width int, accent lipgloss.Color) string {

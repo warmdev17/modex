@@ -332,9 +332,6 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 		}
 		bottomParts = append(bottomParts, indentBlock(renderInlinePopup("Commands", opts, m.slashSel, cardW, runAccent)))
 	}
-	if m.noticeText != "" {
-		bottomParts = append(bottomParts, indentBlock(renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW)))
-	}
 
 	isActive := run != nil && orchRunIsActive(run.Status)
 	isExecuting := run != nil && orchRunIsExecuting(run.Status)
@@ -366,11 +363,16 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 		rightHint = "shift+tab mode · ctrl+o step"
 	}
 
+	spinnerFrame := ""
+	if isExecuting || m.orchLoadingRunID != "" {
+		spinnerFrame = spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+	}
 	compMeta := composerMeta{
 		AgentLabel:    "Orchestrator",
 		ModelLabel:    modeLabel,
 		PlanMode:      m.orchReplanMode || isPlanGate,
 		Busy:          isExecuting || m.orchLoadingRunID != "",
+		SpinnerFrame:  spinnerFrame,
 		BeamTick:      m.beamTick,
 		RightHint:     rightHint,
 		MinInputLines: 1,
@@ -404,10 +406,8 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 	footInnerW := max(12, mainW-4)
 	var footerText string
 	if isExecuting || (run == nil && m.orchLoadingRunID != "") {
-		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 		elapsed := orchRunElapsedText(run, time.Now())
-		working := lipgloss.NewStyle().Foreground(runAccent).Render(frame+" ") +
-			lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("Working")
+		working := lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("Working")
 		if elapsed != "" {
 			working += lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · " + elapsed)
 		}
@@ -417,11 +417,6 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 		availRight := footInnerW - lipgloss.Width(pulseLeft) - 2
 		if availRight >= 12 {
 			hintRight := wsFooter
-			if m.toast != "" {
-				hintRight = hubclient.SanitizeTerminalText(m.toast)
-			} else if m.connErr != "" && !m.connected {
-				hintRight = hubclient.SanitizeTerminalText(m.connErr)
-			}
 			footRightSpan := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(hintRight, availRight, "…"))
 			gap := max(1, footInnerW-lipgloss.Width(pulseLeft)-lipgloss.Width(footRightSpan))
 			footerText = pulseLeft + strings.Repeat(" ", gap) + footRightSpan
@@ -429,14 +424,9 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 			footerText = ansi.Truncate(pulseLeft, footInnerW, "…")
 		}
 	} else {
-		hintRight := "ctrl+p palette · ctrl+b sidebar · ctrl+o step · /home"
+		hintRight := "ctrl+p palette · ctrl+b sidebar · /home"
 		if isAwaitingGate {
 			hintRight = "/approve · /revise · /reject · esc stop"
-		}
-		if m.toast != "" {
-			hintRight = hubclient.SanitizeTerminalText(m.toast)
-		} else if m.connErr != "" && !m.connected {
-			hintRight = hubclient.SanitizeTerminalText(m.connErr)
 		}
 		footLeftText := lipgloss.NewStyle().Foreground(colorOverlay0).Render(ansi.Truncate(wsFooter, max(8, footInnerW/2-lipgloss.Width(modeTag)-3), "…"))
 		footLeftSpan := modeTag + lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · ") + footLeftText
@@ -451,7 +441,7 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 	}
 	footer := lipgloss.NewStyle().Width(mainW).Padding(0, 2).Render(footerText)
 
-	bottomBlock := strings.Join(append(bottomParts, footer), "\n")
+	bottomBlock := strings.Join(append(bottomParts, footer, ""), "\n")
 	bottomH := lipgloss.Height(bottomBlock)
 	bodyH := h - headerH - bottomH
 	if bodyH < 3 {
@@ -521,9 +511,7 @@ func (m *Model) buildOrchBodyLines(run *OrchRunSummary, innerW int, runAccent li
 
 	if run == nil {
 		if m.orchLoadingRunID != "" {
-			addLine(lipgloss.NewStyle().Foreground(runAccent).Bold(true).Render(
-				spinnerFrames[m.spinnerIdx%len(spinnerFrames)] + " Loading Orchestrator run…",
-			))
+			addLine(lipgloss.NewStyle().Foreground(runAccent).Bold(true).Render("● Loading Orchestrator run…"))
 			addLine("")
 			for _, frac := range []int{68, 86, 54, 74} {
 				addLine(renderBoneLine(min(innerW, max(10, innerW*frac/100)), ""))
@@ -681,8 +669,7 @@ func (m *Model) buildOrchBodyLines(run *OrchRunSummary, innerW int, runAccent li
 	addLine(timelineHead)
 
 	if len(run.Steps) == 0 {
-		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-		addLine(lipgloss.NewStyle().Foreground(runAccent).Render(frame+" ") +
+		addLine(lipgloss.NewStyle().Foreground(runAccent).Render("● ") +
 			lipgloss.NewStyle().Foreground(colorSubtext).Render("Starting multi-agent pipeline…"))
 		return lines, stepKeys
 	}
