@@ -855,11 +855,12 @@ textarea:focus-visible,
 .mx-composer-pulse {
   width: 100%;
   max-width: 820px;
-  height: 22px;
+  min-height: 24px;
   margin-top: 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   font-size: 12px;
   color: var(--mx-subtext);
   padding: 0 4px;
