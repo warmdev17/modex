@@ -45,7 +45,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "executor", Description: "Choose Antigravity Orchestrator executor model", Kind: "builtin", Builtin: true},
 		{Name: "permissions", Description: "Inspect or switch execution permission profile", Kind: "builtin", Builtin: true},
 		{Name: "accounts", Description: "List, switch, create or sign in host accounts", Kind: "builtin", Builtin: true},
-		{Name: "orch", Description: "Inspect Orchestrator roles & runs (/orch [start|approve|retry|auto])", Kind: "builtin", Builtin: true},
+		{Name: "orch", Description: "Inspect Orchestrator roles & runs (/orch [start|role|followup|cleanup|auto])", Kind: "builtin", Builtin: true},
 		{Name: "stash", Description: "Manage Git stashes (/stash [save|pop|apply|drop])", Kind: "builtin", Builtin: true},
 		{Name: "takeover", Description: "Take over active session ownership (/takeover confirm)", Kind: "builtin", Builtin: true},
 		{Name: "update", Description: "Check or apply host update (/update [check|apply])", Kind: "builtin", Builtin: true},

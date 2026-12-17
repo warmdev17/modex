@@ -559,7 +559,7 @@ type HostUpdateApplyInfo struct {
 
 // PendingConfirmAction holds an explicit user confirmation request for OverlayConfirmAction.
 type PendingConfirmAction struct {
-	Kind      string // "takeover" | "stash_drop" | "host_update_apply"
+	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup"
 	Title     string
 	Subtitle  string
 	Agent     string

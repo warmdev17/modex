@@ -449,14 +449,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearThreadLoading()
 		if msg.err != nil {
-			m.appendSystemMsg("Error opening session: "+msg.err.Error(), true)
-			if isTakeoverErrorText(msg.err.Error()) && msg.threadID != "" {
+			errText := "Error opening session: " + msg.err.Error()
+			m.appendSystemMsg(errText, true)
+			m.toast = errText
+			if isTakeoverErrorText(msg.err.Error()) && msg.threadID != "" && m.agentSupportsTakeover(msg.agent) {
 				m.lastBlockedThreadID = msg.threadID
 				m.lastBlockedAgent = msg.agent
 				m.lastBlockedWorkspace = msg.workspace
 				return m, m.showNotice("Session owned by another client — run /takeover to claim ownership", true)
 			}
-			return m, nil
+			return m, m.showNotice(errText, true)
 		}
 		return m, m.applyOpenedThread(msg)
 
@@ -742,7 +744,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.text != "" {
 			m.appendSystemMsg(msg.text, msg.isError)
-			if msg.isError && isTakeoverErrorText(msg.text) && m.threadID != "" {
+			if msg.isError && isTakeoverErrorText(msg.text) && m.threadID != "" && m.agentSupportsTakeover(m.agentID) {
 				m.lastBlockedThreadID = m.threadID
 				m.lastBlockedAgent = m.agentID
 				m.lastBlockedWorkspace = m.workspace
@@ -1443,6 +1445,9 @@ func (m *Model) clearNotice() {
 	m.noticeText = ""
 	m.noticeIsErr = false
 	m.noticeSeq++
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 }
 
 func (m *Model) setDetailLevel(next DetailLevel) {
@@ -2485,6 +2490,13 @@ func (m *Model) findAgent(id string) AgentInfo {
 		}
 	}
 	return AgentInfo{ID: id, Label: id}
+}
+
+func (m *Model) agentSupportsTakeover(agentID string) bool {
+	if len(m.agents) == 0 {
+		return agentID == "codex"
+	}
+	return m.findAgent(agentID).HasCapability("takeover")
 }
 
 func (m *Model) readyAgents() []AgentInfo {

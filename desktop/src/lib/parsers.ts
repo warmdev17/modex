@@ -61,6 +61,11 @@ export function sanitizeSingleLine(raw: string): string {
   return sanitizeUiText(raw).replace(/\s+/g, ' ').trim();
 }
 
+export function sanitizeHttpUrl(raw: string): string {
+  const clean = sanitizeSingleLine(raw);
+  return /^https?:\/\/[^\s]+$/i.test(clean) ? clean : '';
+}
+
 export function normalizeTimestampMs(...vals: unknown[]): number {
   for (const v of vals) {
     const n = asNum(v);
@@ -1101,7 +1106,7 @@ export function parseLoginStartResult(raw: unknown): AccountLoginSession {
     mode: asStr(o.mode) || 'unsupported',
     agent: asStr(o.agent),
     accountId: asStr(o.account_id) || 'default',
-    verificationUrl: asStr(o.verification_url) || undefined,
+    verificationUrl: sanitizeHttpUrl(asStr(o.verification_url)) || undefined,
     userCode: sanitizeSingleLine(asStr(o.user_code)) || undefined,
     expiresInSec: asNum(o.expires_in_sec),
     command: sanitizeSingleLine(asStr(o.command)) || undefined,
@@ -1148,7 +1153,7 @@ export function parseHostUpdateCheck(raw: unknown): HostUpdateCheck {
     updateAvailable: Boolean(o.update_available),
     isDevBuild: Boolean(o.is_dev_build),
     prerelease: Boolean(o.prerelease),
-    releaseUrl: asStr(o.release_url),
+    releaseUrl: sanitizeHttpUrl(asStr(o.release_url)),
     publishedAt: sanitizeSingleLine(asStr(o.published_at)) || undefined,
     releaseNotes: sanitizeUiText(asStr(o.release_notes)) || undefined,
     assetName: sanitizeSingleLine(asStr(o.asset_name)) || undefined,
@@ -1167,7 +1172,7 @@ export function parseHostUpdateApplyResult(raw: unknown): HostUpdateApplyResult 
     assetName: sanitizeSingleLine(asStr(o.asset_name)),
     sha256: sanitizeSingleLine(asStr(o.sha256)),
     prerelease: Boolean(o.prerelease),
-    releaseUrl: asStr(o.release_url) || undefined,
+    releaseUrl: sanitizeHttpUrl(asStr(o.release_url)) || undefined,
     reloadSupported: Boolean(o.reload_supported),
     reloadArmed: Boolean(o.reload_armed),
     reloadNote: sanitizeUiText(asStr(o.reload_note)) || undefined,

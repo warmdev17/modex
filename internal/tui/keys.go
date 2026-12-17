@@ -574,6 +574,14 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 						Subtitle: firstNonEmpty(acc.AuthSummary, "Inactive profile — Enter to switch"),
 						Badge:    "switch",
 					})
+					if sum.Agent == "codex" || sum.Agent == "claude" || sum.Agent == "opencode" {
+						opts = append(opts, PickerOption{
+							ID:       "login:" + sum.Agent + "\x00" + acc.ID,
+							Title:    firstNonEmpty(sum.Label, sum.Agent) + " · " + acc.Label + " (Sign in)",
+							Subtitle: firstNonEmpty(acc.AuthSummary, sum.Note, "Start host/device sign-in before switching"),
+							Badge:    "sign-in",
+						})
+					}
 				case sum.Agent != "antigravity":
 					badge := "sign-in"
 					if acc.Active {
@@ -863,7 +871,15 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		case strings.HasPrefix(chosen.ID, "orch-cancel:"):
 			return m, m.orchRunActionCmd("orchestrator/run/cancel", strings.TrimPrefix(chosen.ID, "orch-cancel:"), "")
 		case strings.HasPrefix(chosen.ID, "orch-cleanup:"):
-			return m, m.orchRunActionCmd("orchestrator/run/cleanup", strings.TrimPrefix(chosen.ID, "orch-cleanup:"), "")
+			runID := strings.TrimPrefix(chosen.ID, "orch-cleanup:")
+			m.confirmAction = &PendingConfirmAction{
+				Kind:     "orch_cleanup",
+				Title:    "Cleanup orchestrator worktree?",
+				Subtitle: "Force-remove isolated worktree for " + runID + " (" + chosen.Subtitle + ")",
+				Target:   runID,
+			}
+			m.overlay = OverlayConfirmAction
+			return m, nil
 		case strings.HasPrefix(chosen.ID, "orch-role-info:"):
 			role := strings.TrimPrefix(chosen.ID, "orch-role-info:")
 			return m, m.showNotice("Run /orch role "+role+" <codex|claude|opencode|antigravity|auto> [model]", false)
@@ -877,6 +893,9 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		}
 		switch act.Kind {
 		case "takeover":
+			m.lastBlockedThreadID = ""
+			m.lastBlockedAgent = ""
+			m.lastBlockedWorkspace = ""
 			ag := m.findAgent(act.Agent)
 			m.beginThreadLoading(ag.ID, act.ThreadID, "Taking over session")
 			return m, tea.Batch(m.ensureSpinnerCmd(), m.takeoverThreadCmd(ag, act.ThreadID, act.Workspace))
@@ -884,6 +903,10 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.gitStashCmd("drop", "", act.Target, false, true)
 		case "host_update_apply":
 			return m, m.applyHostUpdateCmd(act.Target)
+		case "account_delete":
+			return m, m.deleteAccountCmd(act.Agent, act.Target)
+		case "orch_cleanup":
+			return m, m.orchRunActionCmd("orchestrator/run/cleanup", act.Target, "")
 		}
 	}
 	return m, nil
@@ -1289,17 +1312,26 @@ func matchQuestionOption(raw string, opts []QuestionOption) (string, bool) {
 }
 
 func (m *Model) triggerTakeoverCommand(confirmed bool) (tea.Model, tea.Cmd) {
-	targetID := firstNonEmpty(m.threadID, m.lastBlockedThreadID)
-	targetAgent := firstNonEmpty(m.agentID, m.lastBlockedAgent)
-	targetWS := firstNonEmpty(m.workspace, m.lastBlockedWorkspace)
+	targetID := m.threadID
+	targetAgent := m.agentID
+	targetWS := m.workspace
+	if m.lastBlockedThreadID != "" {
+		targetID = m.lastBlockedThreadID
+		targetAgent = firstNonEmpty(m.lastBlockedAgent, m.agentID)
+		targetWS = firstNonEmpty(m.lastBlockedWorkspace, m.workspace)
+	}
 	if targetID == "" {
 		return m, m.showNotice("Open or select a session first before running /takeover", true)
 	}
-	ag := m.findAgent(targetAgent)
-	if targetAgent != "" && len(m.agents) > 0 && !ag.HasCapability("takeover") {
+	if !m.agentSupportsTakeover(targetAgent) {
+		ag := m.findAgent(targetAgent)
 		return m, m.showNotice("Session takeover is unavailable for "+firstNonEmpty(ag.Label, ag.ID, "this runtime"), true)
 	}
+	ag := m.findAgent(targetAgent)
 	if confirmed {
+		m.lastBlockedThreadID = ""
+		m.lastBlockedAgent = ""
+		m.lastBlockedWorkspace = ""
 		m.beginThreadLoading(ag.ID, targetID, "Taking over session")
 		return m, tea.Batch(m.ensureSpinnerCmd(), m.takeoverThreadCmd(ag, targetID, targetWS))
 	}
@@ -1340,16 +1372,26 @@ func (m *Model) handleAccountsSlash(arg string) (tea.Model, tea.Cmd) {
 		if len(fields) < 3 {
 			return m, m.showNotice("Usage: /accounts create <codex|claude> <label>", true)
 		}
-		label := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]+" "+fields[1]))
-		if label == "" {
-			label = fields[2]
-		}
+		label := strings.Join(fields[2:], " ")
 		return m, m.createAccountCmd(fields[1], label)
 	case "delete":
 		if len(fields) < 3 {
-			return m, m.showNotice("Usage: /accounts delete <agent> <account_id>", true)
+			return m, m.showNotice("Usage: /accounts delete <agent> <account_id> [confirm]", true)
 		}
-		return m, m.deleteAccountCmd(fields[1], fields[2])
+		if len(fields) >= 4 && strings.EqualFold(fields[3], "confirm") {
+			return m, m.deleteAccountCmd(fields[1], fields[2])
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "account_delete",
+			Title:    "Delete host account profile?",
+			Subtitle: fmt.Sprintf("Permanently remove %s profile %q", fields[1], fields[2]),
+			Agent:    fields[1],
+			Target:   fields[2],
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
 	case "login":
 		if len(fields) < 2 {
 			return m, m.showNotice("Usage: /accounts login <agent> [account_id]", true)
@@ -1422,13 +1464,40 @@ func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Usage: /orch cancel <run_id>", true)
 		}
 		return m, m.orchRunActionCmd("orchestrator/run/cancel", fields[1], "")
+	case "followup", "replan":
+		if len(fields) < 3 {
+			return m, m.showNotice("Usage: /orch followup <run_id> [--replan] <message>", true)
+		}
+		runID := fields[1]
+		replan := sub == "replan"
+		msgIdx := 2
+		if fields[2] == "--replan" {
+			replan = true
+			msgIdx = 3
+		}
+		if msgIdx >= len(fields) {
+			return m, m.showNotice("Usage: /orch followup <run_id> [--replan] <message>", true)
+		}
+		return m, m.orchRunFollowUpCmd(runID, strings.Join(fields[msgIdx:], " "), replan)
 	case "cleanup":
 		if len(fields) < 2 {
-			return m, m.showNotice("Usage: /orch cleanup <run_id>", true)
+			return m, m.showNotice("Usage: /orch cleanup <run_id> [confirm]", true)
 		}
-		return m, m.orchRunActionCmd("orchestrator/run/cleanup", fields[1], "")
+		if len(fields) >= 3 && strings.EqualFold(fields[2], "confirm") {
+			return m, m.orchRunActionCmd("orchestrator/run/cleanup", fields[1], "")
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "orch_cleanup",
+			Title:    "Cleanup orchestrator worktree?",
+			Subtitle: "Force-remove isolated worktree for " + fields[1],
+			Target:   fields[1],
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
 	default:
-		return m, m.showNotice("Usage: /orch [start|role|approve|reject|retry|cancel|cleanup|auto]", true)
+		return m, m.showNotice("Usage: /orch [start|role|approve|reject|retry|followup|replan|cancel|cleanup|auto]", true)
 	}
 }
 

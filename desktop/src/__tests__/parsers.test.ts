@@ -271,5 +271,21 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
       reload_note: 'Host reload armed.',
     });
     expect(applied.reloadArmed).toBe(true);
+
+    const unsafeLogin = parseLoginStartResult({
+      mode: 'device_code',
+      agent: 'codex',
+      account_id: 'default',
+      verification_url: 'javascript:alert(1)',
+    });
+    expect(unsafeLogin.verificationUrl).toBeUndefined();
+
+    const unsafeUpdate = parseHostUpdateCheck({
+      current_version: '0.1.0',
+      latest_version: 'v0.2.0',
+      update_available: true,
+      release_url: 'data:text/html,<script>',
+    });
+    expect(unsafeUpdate.releaseUrl).toBe('');
   });
 });

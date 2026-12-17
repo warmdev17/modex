@@ -987,6 +987,9 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	m.openGen++
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 	if ws == "" {
 		ws = m.workspace
 	}
@@ -1707,6 +1710,7 @@ func (m *Model) setOrchAutoCmd() tea.Cmd {
 	ws := m.workspace
 	ctx := m.ctx
 	curCfg := m.orchConfig
+	hasCur := curCfg != nil
 	worktreeIso := true
 	planApp := true
 	deployApp := true
@@ -1726,12 +1730,14 @@ func (m *Model) setOrchAutoCmd() tea.Cmd {
 		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		params := map[string]any{
-			"roles":                   map[string]any{},
-			"worktree_isolation":      worktreeIso,
-			"require_plan_approval":   planApp,
-			"require_deploy_approval": deployApp,
-			"reuse_role_threads":      reuseThreads,
-			"soft_token_budget":       budget,
+			"roles": map[string]any{},
+		}
+		if hasCur {
+			params["worktree_isolation"] = worktreeIso
+			params["require_plan_approval"] = planApp
+			params["require_deploy_approval"] = deployApp
+			params["reuse_role_threads"] = reuseThreads
+			params["soft_token_budget"] = budget
 		}
 		if ws != "" {
 			params["workspace"] = ws
@@ -1798,28 +1804,32 @@ func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 			if ws != "" {
 				getParams["workspace"] = ws
 			}
-			if raw, gerr := hub.Call(octx, "orchestrator/config/get", getParams); gerr == nil {
-				if parsed := parseOrchConfig(raw); parsed != nil {
-					worktreeIso = parsed.WorktreeIsolation
-					planApp = parsed.RequirePlanApproval
-					deployApp = parsed.RequireDeployApproval
-					reuseThreads = parsed.ReuseRoleThreads
-					budget = parsed.SoftTokenBudget
-					for _, rr := range parsed.Roles {
-						if !rr.IsDefault && rr.Agent != "" {
-							entry := map[string]any{"agent": rr.Agent}
-							if rr.AccountID != "" {
-								entry["account_id"] = rr.AccountID
-							}
-							if rr.Model != "" {
-								entry["model"] = rr.Model
-							}
-							if rr.Effort != "" {
-								entry["effort"] = rr.Effort
-							}
-							rolesSnapshot[rr.Role] = entry
-						}
+			raw, gerr := hub.Call(octx, "orchestrator/config/get", getParams)
+			if gerr != nil {
+				return orchActionMsg{err: fmt.Errorf("failed reading current orchestrator config: %w", gerr)}
+			}
+			parsed := parseOrchConfig(raw)
+			if parsed == nil {
+				return orchActionMsg{err: errors.New("invalid current orchestrator config response")}
+			}
+			worktreeIso = parsed.WorktreeIsolation
+			planApp = parsed.RequirePlanApproval
+			deployApp = parsed.RequireDeployApproval
+			reuseThreads = parsed.ReuseRoleThreads
+			budget = parsed.SoftTokenBudget
+			for _, rr := range parsed.Roles {
+				if !rr.IsDefault && rr.Agent != "" {
+					entry := map[string]any{"agent": rr.Agent}
+					if rr.AccountID != "" {
+						entry["account_id"] = rr.AccountID
 					}
+					if rr.Model != "" {
+						entry["model"] = rr.Model
+					}
+					if rr.Effort != "" {
+						entry["effort"] = rr.Effort
+					}
+					rolesSnapshot[rr.Role] = entry
 				}
 			}
 		}
@@ -1896,6 +1906,35 @@ func (m *Model) orchRunActionCmd(method, runID, approveAction string) tea.Cmd {
 			return orchActionMsg{err: err}
 		}
 		return orchActionMsg{toast: "Orchestrator updated: " + method, reload: true}
+	}
+}
+
+func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	cleanRunID := strings.TrimSpace(runID)
+	cleanMsg := strings.TrimSpace(message)
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	if cleanRunID == "" || cleanMsg == "" {
+		return func() tea.Msg { return orchActionMsg{err: errors.New("run_id and follow-up message are required")} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := hub.Call(octx, "orchestrator/run/followup", map[string]any{
+			"run_id":  cleanRunID,
+			"message": cleanMsg,
+			"replan":  replan,
+		}); err != nil {
+			return orchActionMsg{err: err}
+		}
+		label := "Follow-up sent to " + cleanRunID
+		if replan {
+			label = "Replan follow-up sent to " + cleanRunID
+		}
+		return orchActionMsg{toast: label, reload: true}
 	}
 }
 

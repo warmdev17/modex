@@ -43,6 +43,7 @@ export function AccountsSection({
   } | null>(null);
   const [activeLogin, setActiveLogin] = useState<AccountLoginSession | null>(null);
   const mountedRef = useRef(true);
+  const loadGenRef = useRef(0);
   const activeLoginRef = useRef<AccountLoginSession | null>(null);
   const onAccountsChangedRef = useRef(onAccountsChanged);
   const onToastRef = useRef(onToast);
@@ -54,6 +55,7 @@ export function AccountsSection({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadGenRef.current++;
       onSubDialogOpenChange?.(false);
     };
   }, [onSubDialogOpenChange]);
@@ -65,19 +67,20 @@ export function AccountsSection({
   const loadAccounts = useCallback(
     async (refresh = false) => {
       if (!client) return;
+      const gen = ++loadGenRef.current;
       setLoading(true);
       try {
         const params: Record<string, unknown> = {};
         if (workspace) params.workspace = workspace;
         if (refresh) params.refresh = true;
         const res = await client.call('accounts/list', params);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || gen !== loadGenRef.current) return;
         setSummaries(parseAccountSummaries(res));
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || gen !== loadGenRef.current) return;
         onToastRef.current(err instanceof Error ? err.message : 'Failed loading accounts', true);
       } finally {
-        if (mountedRef.current) setLoading(false);
+        if (mountedRef.current && gen === loadGenRef.current) setLoading(false);
       }
     },
     [client, workspace],
@@ -138,11 +141,13 @@ export function AccountsSection({
       const params: Record<string, unknown> = { agent, account_id: acc.id };
       if (acc.integration) params.integration = acc.integration;
       await client.call('accounts/switch', params);
+      if (!mountedRef.current) return;
       await loadAccounts(true);
-      onAccountsChanged?.();
-      onToast(`Switched ${agent} to ${acc.label}`);
+      if (!mountedRef.current) return;
+      onAccountsChangedRef.current?.();
+      onToastRef.current(`Switched ${agent} to ${acc.label}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Account switch failed', true);
+      if (mountedRef.current) onToastRef.current(err instanceof Error ? err.message : 'Account switch failed', true);
     } finally {
       if (mountedRef.current) setBusyKey('');
     }
@@ -157,12 +162,14 @@ export function AccountsSection({
         agent: target.agent,
         label: label.trim(),
       });
+      if (!mountedRef.current) return;
       setCreateAgent(null);
       await loadAccounts(true);
-      onAccountsChanged?.();
-      onToast(`Created ${target.label} profile`);
+      if (!mountedRef.current) return;
+      onAccountsChangedRef.current?.();
+      onToastRef.current(`Created ${target.label} profile`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Create profile failed', true);
+      if (mountedRef.current) onToastRef.current(err instanceof Error ? err.message : 'Create profile failed', true);
     } finally {
       if (mountedRef.current) setBusyKey('');
     }
@@ -177,12 +184,14 @@ export function AccountsSection({
         agent,
         account_id: account.id,
       });
+      if (!mountedRef.current) return;
       setDeleteTarget(null);
       await loadAccounts(true);
-      onAccountsChanged?.();
-      onToast(`Deleted ${account.label}`);
+      if (!mountedRef.current) return;
+      onAccountsChangedRef.current?.();
+      onToastRef.current(`Deleted ${account.label}`);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Delete profile failed', true);
+      if (mountedRef.current) onToastRef.current(err instanceof Error ? err.message : 'Delete profile failed', true);
     } finally {
       if (mountedRef.current) setBusyKey('');
     }
@@ -197,20 +206,21 @@ export function AccountsSection({
         agent,
         account_id: accountId,
       });
+      if (!mountedRef.current) return;
       const sess = parseLoginStartResult(raw);
       if (sess.mode === 'completed') {
         setActiveLogin(null);
-        onToast(sess.note || 'Profile is already signed in');
+        onToastRef.current(sess.note || 'Profile is already signed in');
         await loadAccounts(true);
-        onAccountsChanged?.();
+        if (mountedRef.current) onAccountsChangedRef.current?.();
       } else if (sess.mode === 'unsupported') {
         setActiveLogin(null);
-        onToast(sess.note || 'Host login is managed externally');
+        onToastRef.current(sess.note || 'Host login is managed externally');
       } else {
         setActiveLogin(sess);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed starting sign-in', true);
+      if (mountedRef.current) onToastRef.current(err instanceof Error ? err.message : 'Failed starting sign-in', true);
     } finally {
       if (mountedRef.current) setBusyKey('');
     }
@@ -225,10 +235,11 @@ export function AccountsSection({
     setBusyKey(`cancel:${id}`);
     try {
       await client.call('accounts/login/cancel', { login_id: id });
+      if (!mountedRef.current) return;
       setActiveLogin(null);
-      onToast('Sign-in cancelled');
+      onToastRef.current('Sign-in cancelled');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Cancel sign-in failed', true);
+      if (mountedRef.current) onToastRef.current(err instanceof Error ? err.message : 'Cancel sign-in failed', true);
     } finally {
       if (mountedRef.current) setBusyKey('');
     }

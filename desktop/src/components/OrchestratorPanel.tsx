@@ -121,15 +121,33 @@ export function OrchestratorPanel({
   const [cleanupTarget, setCleanupTarget] = useState<OrchestratorRun | null>(null);
 
   const fetchedModelAgentsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const runsGenRef = useRef(0);
+  const configGenRef = useRef(0);
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runsGenRef.current++;
+      configGenRef.current++;
+    };
+  }, []);
+
+  const sameWorkspace = (ws: string) => mountedRef.current && workspaceRef.current === ws;
 
   const ensureModelsForAgent = useCallback(
     async (agentId: string) => {
       if (!client || !agentId || fetchedModelAgentsRef.current.has(agentId)) return;
       fetchedModelAgentsRef.current.add(agentId);
+      const reqWs = workspace;
       try {
         const params: Record<string, unknown> = { agent: agentId };
-        if (workspace) params.workspace = workspace;
+        if (reqWs) params.workspace = reqWs;
         const res = await client.call('models/list', params);
+        if (!sameWorkspace(reqWs)) return;
         const list = parseModelsList(res);
         setModelsByAgent((prev) => ({ ...prev, [agentId]: list }));
       } catch {
@@ -141,29 +159,36 @@ export function OrchestratorPanel({
 
   const loadRuns = useCallback(async () => {
     if (!client) return;
+    const gen = ++runsGenRef.current;
+    const reqWs = workspace;
     setLoading(true);
     try {
       const params: Record<string, unknown> = {};
-      if (workspace) params.workspace = workspace;
+      if (reqWs) params.workspace = reqWs;
       const res = await client.call('orchestrator/run/list', params);
+      if (gen !== runsGenRef.current || !sameWorkspace(reqWs)) return;
       setRuns(parseOrchestratorRuns(res));
     } catch (err) {
+      if (gen !== runsGenRef.current || !sameWorkspace(reqWs)) return;
       onToast(err instanceof Error ? err.message : 'Failed loading orchestrator runs', true);
     } finally {
-      setLoading(false);
+      if (gen === runsGenRef.current && sameWorkspace(reqWs)) setLoading(false);
     }
   }, [client, onToast, workspace]);
 
   const loadConfigAndAccounts = useCallback(async () => {
     if (!client) return;
+    const gen = ++configGenRef.current;
+    const reqWs = workspace;
     setLoadingConfig(true);
     try {
       const params: Record<string, unknown> = {};
-      if (workspace) params.workspace = workspace;
+      if (reqWs) params.workspace = reqWs;
       const [cfgRes, accRes] = await Promise.all([
         client.call('orchestrator/config/get', params),
         client.call('accounts/list', params).catch(() => null),
       ]);
+      if (gen !== configGenRef.current || !sameWorkspace(reqWs)) return;
       const parsedCfg = parseOrchestratorConfig(cfgRes);
       setConfig(parsedCfg);
       const { roles, policy } = draftFromConfig(parsedCfg);
@@ -174,23 +199,31 @@ export function OrchestratorPanel({
         if (!r.isDefault && r.agent) void ensureModelsForAgent(r.agent);
       }
     } catch (err) {
+      if (gen !== configGenRef.current || !sameWorkspace(reqWs)) return;
       onToast(err instanceof Error ? err.message : 'Failed loading orchestrator config', true);
     } finally {
-      setLoadingConfig(false);
+      if (gen === configGenRef.current && sameWorkspace(reqWs)) setLoadingConfig(false);
     }
   }, [client, ensureModelsForAgent, onToast, workspace]);
 
   useEffect(() => {
     void loadRuns();
+    return () => {
+      runsGenRef.current++;
+    };
   }, [loadRuns]);
 
   useEffect(() => {
     void loadConfigAndAccounts();
+    return () => {
+      configGenRef.current++;
+    };
   }, [loadConfigAndAccounts]);
 
   useEffect(() => {
     fetchedModelAgentsRef.current.clear();
     setConfig(null);
+    setCleanupTarget(null);
   }, [workspace]);
 
   useEffect(() => {
@@ -226,64 +259,70 @@ export function OrchestratorPanel({
 
   const startRun = async () => {
     if (!client || !goalText.trim() || !workspace) return;
+    const reqWs = workspace;
     setBusy(true);
     try {
       const params: Record<string, unknown> = {
         goal: goalText.trim(),
-        workspace,
+        workspace: reqWs,
       };
       if (activeThreadId) params.source_thread_id = activeThreadId;
       await client.call('orchestrator/run/start', params);
+      if (!sameWorkspace(reqWs)) return;
       setGoalText('');
       await loadRuns();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed starting orchestrator run', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Failed starting orchestrator run', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const approveRun = async (runId: string, action: 'approve' | 'reject') => {
     if (!client) return;
+    const reqWs = workspace;
     setBusy(true);
     try {
       await client.call('orchestrator/run/approve', { run_id: runId, action });
-      await loadRuns();
+      if (sameWorkspace(reqWs)) await loadRuns();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Approval action failed', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Approval action failed', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const cancelRun = async (runId: string) => {
     if (!client) return;
+    const reqWs = workspace;
     setBusy(true);
     try {
       await client.call('orchestrator/run/cancel', { run_id: runId });
-      await loadRuns();
+      if (sameWorkspace(reqWs)) await loadRuns();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Cancel run failed', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Cancel run failed', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const retryRun = async (runId: string) => {
     if (!client) return;
+    const reqWs = workspace;
     setBusy(true);
     try {
       await client.call('orchestrator/run/retry', { run_id: runId });
-      await loadRuns();
+      if (sameWorkspace(reqWs)) await loadRuns();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Retry run failed', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Retry run failed', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const sendFollowUp = async (runId: string) => {
     if (!client) return;
+    const reqWs = workspace;
     const draft = followUpDrafts[runId];
     const msg = draft?.text.trim() ?? '';
     if (!msg) return;
@@ -294,32 +333,37 @@ export function OrchestratorPanel({
         message: msg,
         replan: Boolean(draft?.replan),
       });
+      if (!sameWorkspace(reqWs)) return;
       setFollowUpDrafts((prev) => ({ ...prev, [runId]: { text: '', replan: Boolean(draft?.replan) } }));
       await loadRuns();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Follow-up failed', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Follow-up failed', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const confirmCleanupWorktree = async () => {
     if (!client || !cleanupTarget) return;
+    const reqWs = workspace;
+    const runId = cleanupTarget.id;
     setBusy(true);
     try {
-      await client.call('orchestrator/run/cleanup', { run_id: cleanupTarget.id });
+      await client.call('orchestrator/run/cleanup', { run_id: runId });
+      if (!sameWorkspace(reqWs)) return;
       setCleanupTarget(null);
       await loadRuns();
-      onToast('Cleaned orchestrator worktree');
+      if (sameWorkspace(reqWs)) onToast('Cleaned orchestrator worktree');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Worktree cleanup failed', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Worktree cleanup failed', true);
     } finally {
-      setBusy(false);
+      if (sameWorkspace(reqWs)) setBusy(false);
     }
   };
 
   const saveConfig = async (resetToAuto = false) => {
-    if (!client || savingConfig) return;
+    if (!client || savingConfig || loadingConfig || !config) return;
+    const reqWs = workspace;
     setSavingConfig(true);
     try {
       const rolesPayload: Record<string, Record<string, string>> = {};
@@ -345,8 +389,9 @@ export function OrchestratorPanel({
         reuse_role_threads: policyDraft.reuseRoleThreads,
         soft_token_budget: budget,
       };
-      if (workspace) params.workspace = workspace;
+      if (reqWs) params.workspace = reqWs;
       const res = await client.call('orchestrator/config/set', params);
+      if (!sameWorkspace(reqWs)) return;
       const parsedCfg = parseOrchestratorConfig(res);
       setConfig(parsedCfg);
       const { roles, policy } = draftFromConfig(parsedCfg);
@@ -354,9 +399,9 @@ export function OrchestratorPanel({
       setPolicyDraft(policy);
       onToast(resetToAuto ? 'Reset orchestrator roles to Auto' : 'Saved orchestrator configuration');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed saving orchestrator config', true);
+      if (sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Failed saving orchestrator config', true);
     } finally {
-      setSavingConfig(false);
+      if (sameWorkspace(reqWs)) setSavingConfig(false);
     }
   };
 
@@ -594,7 +639,7 @@ export function OrchestratorPanel({
                 type="button"
                 className="mx-btn mx-btn-sm mx-btn-primary"
                 style={{ flex: 1 }}
-                disabled={!client || savingConfig}
+                disabled={!client || savingConfig || loadingConfig || !config}
                 onClick={() => void saveConfig(false)}
               >
                 <Save size={12} />
@@ -603,7 +648,7 @@ export function OrchestratorPanel({
               <button
                 type="button"
                 className="mx-btn mx-btn-sm mx-btn-outlined"
-                disabled={!client || savingConfig}
+                disabled={!client || savingConfig || loadingConfig || !config}
                 onClick={() => void saveConfig(true)}
               >
                 <span>{t.orchResetRoles}</span>
