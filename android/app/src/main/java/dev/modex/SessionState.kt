@@ -310,9 +310,17 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                     if (target.isNotBlank() && id in executions && currentTurn != target) return
                     // A terminal turn stays terminal even when its late item arrives after activity was cleared.
                     if (target.isNotBlank() && id !in executions && messages.any { it.turnId == target && it.status in listOf("completed", "interrupted", "failed") }) return
-                    messages = messages.map { if (it.turnId == target && it.notice?.retrying == true) it.copy(notice = null) else it }
-                    messages = updateChat(messages, method, params.apply { if (optString("turnId").isBlank()) put("turnId", currentTurn) })
-                        .map { if (it.role == "You" && it.status == "inProgress" && it.startedAtMs == null) it.copy(startedAtMs = now()) else it }
+                    val clearedNotice = if (messages.any { it.turnId == target && it.notice?.retrying == true }) {
+                        messages.map { if (it.turnId == target && it.notice?.retrying == true) it.copy(notice = null) else it }
+                    } else {
+                        messages
+                    }
+                    val updated = updateChat(clearedNotice, method, params.apply { if (optString("turnId").isBlank()) put("turnId", currentTurn) })
+                    messages = if (updated.any { it.role == "You" && it.status == "inProgress" && it.startedAtMs == null }) {
+                        updated.map { if (it.role == "You" && it.status == "inProgress" && it.startedAtMs == null) it.copy(startedAtMs = now()) else it }
+                    } else {
+                        updated
+                    }
                     changed(id)
                 }
         }
