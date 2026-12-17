@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Loader2, XCircle } from 'lucide-react';
 import type { Dict } from '../i18n/strings';
+import { formatWorkDuration } from '../lib/parsers';
 import type { DetailLevel, ToolEvent } from '../lib/types';
 
 interface ActivityStepsProps {
@@ -22,7 +23,8 @@ const KIND_LABELS: Record<ToolEvent['kind'], string> = {
 function fmtDuration(ms?: number): string {
   if (!ms || ms < 50) return '';
   if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return formatWorkDuration(ms);
 }
 
 export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProps) {

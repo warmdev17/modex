@@ -3243,3 +3243,65 @@ func TestTUIIdleHistorySettlesStaleRunningToolsAndStopsSpinner(t *testing.T) {
 		t.Fatalf("expected prependOlderMessages to settle stale running tools too, added=%d busy=%v runningTool=%v", added, m.isBusy(), m.hasRunningTool())
 	}
 }
+
+func TestTUIActiveTurnElapsedTimerSyncsWithHostRead(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	elapsedMs := int64(7_676_000) // 127m 56s
+	userElapsedMs := int64(95_000)
+	asstElapsedMs := int64(10_000)
+	userStartSec := int64(1_699_999_800)
+
+	// 1. active_turn_elapsed_ms takes top precedence.
+	got := resolveActiveTurnStartedAt(historyWirePayload{
+		Active:              true,
+		ActiveID:            "turn-1",
+		ActiveTurnElapsedMs: &elapsedMs,
+	}, now)
+	if !got.Equal(now.Add(-7_676_000 * time.Millisecond)) {
+		t.Fatalf("expected active_turn_elapsed_ms start %v, got %v", now.Add(-7_676_000*time.Millisecond), got)
+	}
+
+	// 2. Falls back to user message elapsed_ms ahead of assistant elapsed_ms.
+	got = resolveActiveTurnStartedAt(historyWirePayload{
+		Active: true,
+		Messages: []historyWireMsg{
+			{Role: "user", Status: "inProgress", ElapsedMs: &userElapsedMs},
+			{Role: "assistant", Status: "inProgress", ElapsedMs: &asstElapsedMs},
+		},
+	}, now)
+	if !got.Equal(now.Add(-95_000 * time.Millisecond)) {
+		t.Fatalf("expected user elapsed_ms start, got %v", got)
+	}
+
+	// 3. Falls back to user started_at_ms (seconds or ms normalized).
+	got = resolveActiveTurnStartedAt(historyWirePayload{
+		ActiveID: "turn-2",
+		Messages: []historyWireMsg{
+			{Role: "user", TurnID: "turn-2", StartedAtMs: &userStartSec},
+		},
+	}, now)
+	if !got.Equal(time.Unix(userStartSec, 0)) {
+		t.Fatalf("expected Unix sec normalized start, got %v", got)
+	}
+
+	// 4. Opening an active thread via applyOpenedThread renders host elapsed duration in status line.
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.width = 120
+	m.height = 36
+	m.connected = true
+	m.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}}
+
+	m.applyOpenedThread(threadOpenedMsg{
+		threadID:            "cx-long",
+		agent:               "codex",
+		workspace:           "/repo/modex",
+		activeTurn:          "turn-long",
+		activeTurnStartedAt: time.Now().Add(-7_676_000 * time.Millisecond),
+		messages:            []ChatMessage{{ID: "u1", Role: "user", Text: "long turn"}},
+	})
+	plain := ansi.Strip(m.View())
+	if !strings.Contains(plain, "127m 56s") {
+		t.Fatalf("expected TUI footer timer to match host elapsed (127m 56s), got:\n%s", plain)
+	}
+}
