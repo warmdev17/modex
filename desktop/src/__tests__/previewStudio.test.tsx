@@ -1,5 +1,7 @@
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MessageBubble } from '../components/MessageBubble';
 import { PreviewAnnotationOverlay } from '../components/PreviewAnnotationOverlay';
 import { PreviewStudioPane } from '../components/PreviewStudioPane';
 import { stringsFor } from '../i18n/strings';
@@ -192,35 +194,47 @@ describe('Live Preview Studio model & components', () => {
     fireEvent.click(screen.getByRole('button', { name: t.previewDesktop }));
     expect(view.container.querySelector('.mx-preview-device-frame.desktop')).toBeTruthy();
 
-    // Spoofed origin or wrong bridge_token MUST be ignored.
+    // Spoofed origin, wrong bridge_token, OR wrong ev.source MUST be ignored.
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: 'http://evil.example',
+          source: iframe.contentWindow,
           data: { __modexPreview: true, token: 'tok-bridge-xyz', type: 'console_error', message: 'spoofed origin' },
         }),
       );
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: 'http://127.0.0.1:45123',
+          source: iframe.contentWindow,
           data: { __modexPreview: true, token: 'wrong-token', type: 'console_error', message: 'wrong token' },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'http://127.0.0.1:45123',
+          source: window,
+          data: { __modexPreview: true, token: 'tok-bridge-xyz', type: 'console_error', message: 'wrong source window' },
         }),
       );
     });
     expect(screen.queryByText(/spoofed origin/)).toBeNull();
+    expect(screen.queryByText(/wrong source window/)).toBeNull();
     expect(screen.queryByRole('button', { name: /Issues/i })).toBeNull();
 
-    // Valid origin & token updates telemetry & Tap-to-Inspect selection.
+    // Valid origin, ev.source & token updates telemetry & Tap-to-Inspect selection.
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: 'http://127.0.0.1:45123',
+          source: iframe.contentWindow,
           data: { __modexPreview: true, token: 'tok-bridge-xyz', type: 'console_error', message: 'TypeError: boom' },
         }),
       );
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: 'http://127.0.0.1:45123',
+          source: iframe.contentWindow,
           data: {
             __modexPreview: true,
             token: 'tok-bridge-xyz',
@@ -234,6 +248,7 @@ describe('Live Preview Studio model & components', () => {
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: 'http://127.0.0.1:45123',
+          source: iframe.contentWindow,
           data: {
             __modexPreview: true,
             token: 'tok-bridge-xyz',
@@ -310,27 +325,45 @@ describe('Live Preview Studio model & components', () => {
       const onSendAnnotation = vi.fn(async (_parts: InputPart[], _displayText: string, _att: AttachmentItem) => true);
 
       render(
-        <PreviewAnnotationOverlay
-          t={t}
-          client={fakeClient}
-          connected={true}
-          workspace="/ws"
-          initialImageSrc="data:image/png;base64,iVBORw0KGgo="
-          pageUrl="http://127.0.0.1:5173/cart"
-          viewport="mobile"
-          inspectedElement={null}
-          consoleErrors={[{ message: 'Uncaught crash', source: '', line: 0, timestampMs: 1 }]}
-          networkErrors={[]}
-          onClose={vi.fn()}
-          onSendAnnotation={onSendAnnotation}
-        />,
+        <StrictMode>
+          <PreviewAnnotationOverlay
+            t={t}
+            client={fakeClient}
+            connected={true}
+            workspace="/ws"
+            initialImageSrc="data:image/png;base64,iVBORw0KGgo="
+            pageUrl="http://127.0.0.1:5173/cart"
+            viewport="mobile"
+            inspectedElement={null}
+            consoleErrors={[{ message: 'Uncaught crash', source: '', line: 0, timestampMs: 1 }]}
+            networkErrors={[]}
+            onClose={vi.fn()}
+            onSendAnnotation={onSendAnnotation}
+          />
+        </StrictMode>,
       );
 
       const canvas = screen.getByLabelText('Annotation canvas');
       canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0, toJSON: () => ({}) });
-      fireEvent.pointerDown(canvas, { clientX: 80, clientY: 60, pointerId: 1 });
-      fireEvent.pointerMove(canvas, { clientX: 200, clientY: 150, pointerId: 1 });
+
+      // Single draw under StrictMode must commit exactly 1 stroke so 1 Undo disables Undo again.
+      fireEvent.pointerDown(canvas, { clientX: 40, clientY: 50, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 120, clientY: 90, pointerId: 1 });
       fireEvent.pointerUp(canvas, { pointerId: 1 });
+      const undoBtn = screen.getByRole('button', { name: /Undo/i }) as HTMLButtonElement;
+      expect(undoBtn.disabled).toBe(false);
+      fireEvent.click(undoBtn);
+      expect(undoBtn.disabled).toBe(true);
+
+      // pointerCancel cleans up active stroke without leaving pointer stuck.
+      fireEvent.pointerDown(canvas, { clientX: 50, clientY: 60, pointerId: 2 });
+      fireEvent.pointerMove(canvas, { clientX: 90, clientY: 110, pointerId: 2 });
+      fireEvent.pointerCancel(canvas, { pointerId: 2 });
+      expect(undoBtn.disabled).toBe(false);
+
+      fireEvent.pointerDown(canvas, { clientX: 80, clientY: 60, pointerId: 3 });
+      fireEvent.pointerMove(canvas, { clientX: 200, clientY: 150, pointerId: 3 });
+      fireEvent.pointerUp(canvas, { pointerId: 3 });
 
       fireEvent.change(screen.getByPlaceholderText(t.previewAnnotateNotePlaceholder), {
         target: { value: 'Fix button overlap' },
@@ -353,6 +386,159 @@ describe('Live Preview Studio model & components', () => {
       vi.stubGlobal('Image', origImage);
       HTMLCanvasElement.prototype.getContext = origGetContext;
       HTMLCanvasElement.prototype.toBlob = origToBlob;
+    }
+  });
+
+  it('guards stale openTargetTunnel races, clears capture timer on disconnect, disconnects removed active target, and routes localhost chat links', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSlowA!: (v: PreviewTunnelSession) => void;
+      const openPreview = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<PreviewTunnelSession>((res) => {
+              resolveSlowA = res;
+            }),
+        )
+        .mockResolvedValueOnce({
+          active: true,
+          tunnel_id: 'tun-B',
+          host_id: 'local',
+          target_host: 'localhost',
+          target_port: 3001,
+          local_port: 46002,
+          origin: 'http://127.0.0.1:46002',
+          url: 'http://127.0.0.1:46002/',
+          bridge_token: 'tok-B',
+        });
+
+      const fakeClient = {
+        call: vi.fn(async (method: string) => {
+          if (method === 'preview/list') {
+            return {
+              targets: [
+                { id: 'tA', host: 'localhost', port: 3000, label: 'AppA', source: 'registered', listening: true },
+                { id: 'tB', host: 'localhost', port: 3001, label: 'AppB', source: 'detected', listening: true },
+              ],
+            };
+          }
+          if (method === 'preview/unregister') return { removed: true };
+          return {};
+        }),
+        openPreview,
+        closePreview: vi.fn(async () => ({ ok: true })),
+      } as unknown as ModexWSClient;
+
+      render(
+        <PreviewStudioPane
+          t={t}
+          open={true}
+          client={fakeClient}
+          connected={true}
+          activeThreadId="th-1"
+          workspace="/ws"
+          codeUpdatedNonce={0}
+          maximized={false}
+          onToggleMaximize={vi.fn()}
+          onClosePane={vi.fn()}
+          onSendAnnotation={vi.fn(async () => true)}
+          onSendQuickPrompt={vi.fn(async () => true)}
+          onToast={vi.fn()}
+        />,
+      );
+
+      // Flush preview/list microtasks and click AppA (slow open) then AppB (fast open).
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getAllByRole('button', { name: t.previewServers })[0]);
+      fireEvent.click(screen.getByText('AppA'));
+      fireEvent.click(screen.getByText('AppB'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect((screen.getByTitle('AppB') as HTMLIFrameElement).src).toBe('http://127.0.0.1:46002/');
+
+      // Stale openA resolving later MUST NOT clobber AppB.
+      await act(async () => {
+        resolveSlowA({
+          active: true,
+          tunnel_id: 'tun-A',
+          host_id: 'local',
+          target_host: 'localhost',
+          target_port: 3000,
+          local_port: 46001,
+          origin: 'http://127.0.0.1:46001',
+          url: 'http://127.0.0.1:46001/',
+          bridge_token: 'tok-A',
+        });
+        await Promise.resolve();
+      });
+      expect(screen.getByTitle('AppB')).toBeTruthy();
+      expect(screen.queryByTitle('AppA')).toBeNull();
+
+      // Start Annotate capture, then disconnect before 3s timer -> overlay MUST NOT open afterward.
+      fireEvent.click(screen.getByRole('button', { name: t.previewAnnotate }));
+      fireEvent.click(screen.getByRole('button', { name: /Disconnect tunnel/i }));
+      await act(async () => {
+        vi.advanceTimersByTime(3500);
+        await Promise.resolve();
+      });
+      expect(screen.queryByLabelText('Annotation canvas')).toBeNull();
+
+      // Re-open AppA (registered) via fresh openPreview mock and verify removing AppA disconnects active tunnel.
+      openPreview.mockResolvedValueOnce({
+        active: true,
+        tunnel_id: 'tun-A2',
+        host_id: 'local',
+        target_host: 'localhost',
+        target_port: 3000,
+        local_port: 46003,
+        origin: 'http://127.0.0.1:46003',
+        url: 'http://127.0.0.1:46003/',
+        bridge_token: 'tok-A2',
+      });
+      fireEvent.click(screen.getAllByRole('button', { name: t.previewServers })[0]);
+      fireEvent.click(screen.getByText('AppA'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByTitle('AppA')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: ':3000' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remove AppA' }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByTitle('AppA')).toBeNull();
+
+      // MessageBubble clickable localhost preview link vs external link.
+      const onOpenPreviewLink = vi.fn();
+      render(
+        <MessageBubble
+          t={t}
+          detail="vibe"
+          client={null}
+          onPreviewImage={vi.fn()}
+          onOpenPreviewLink={onOpenPreviewLink}
+          msg={{
+            id: 'm-link',
+            role: 'assistant',
+            text: 'Check [local app](http://localhost:5173/cart?x=1) or [docs](https://example.com)',
+            tools: [],
+            attachments: [],
+            createdAt: 1,
+          }}
+        />,
+      );
+      const localAnchor = screen.getByRole('link', { name: 'local app' });
+      const extAnchor = screen.getByRole('link', { name: 'docs' });
+      expect(extAnchor.getAttribute('target')).toBe('_blank');
+      fireEvent.click(localAnchor);
+      expect(onOpenPreviewLink).toHaveBeenCalledWith({ host: 'localhost', port: 5173, path: '/cart?x=1' });
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

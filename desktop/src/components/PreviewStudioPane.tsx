@@ -147,11 +147,22 @@ export function PreviewStudioPane({
   const serverWrapRef = useRef<HTMLDivElement | null>(null);
   const tunnelRef = useRef<PreviewTunnelSession | null>(null);
   tunnelRef.current = tunnel;
+  const openGenRef = useRef(0);
   const captureReqRef = useRef<{
     reqId: string;
     timer: number;
     pageUrl: string;
   } | null>(null);
+
+  const clearPendingCapture = useCallback(() => {
+    if (captureReqRef.current) {
+      window.clearTimeout(captureReqRef.current.timer);
+      captureReqRef.current = null;
+    }
+    setCapturing(false);
+  }, []);
+
+  useEffect(() => () => clearPendingCapture(), [clearPendingCapture]);
 
   const totalIssues = consoleErrors.length + networkErrors.length;
 
@@ -208,6 +219,8 @@ export function PreviewStudioPane({
   const openTargetTunnel = useCallback(
     async (target: PreviewTarget, initialPath = '/') => {
       if (!client || !connected) return;
+      const gen = ++openGenRef.current;
+      clearPendingCapture();
       setConnecting(true);
       setTunnelErr('');
       setInspectActive(false);
@@ -221,6 +234,7 @@ export function PreviewStudioPane({
           port: target.port,
           path: cleanPath,
         });
+        if (gen !== openGenRef.current) return;
         setActiveTarget(target);
         setTunnel(session);
         setIframeSrc(`${session.origin}${cleanPath}`);
@@ -230,12 +244,13 @@ export function PreviewStudioPane({
         setReloadNonce((n) => n + 1);
         setServersOpen(false);
       } catch (err) {
+        if (gen !== openGenRef.current) return;
         setTunnelErr(explainPreviewError(err instanceof Error ? err.message : ''));
       } finally {
-        setConnecting(false);
+        if (gen === openGenRef.current) setConnecting(false);
       }
     },
-    [client, connected],
+    [clearPendingCapture, client, connected],
   );
 
   useEffect(() => {
@@ -265,7 +280,8 @@ export function PreviewStudioPane({
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const tun = tunnelRef.current;
-      if (!tun || ev.origin !== tun.origin) return;
+      const win = iframeRef.current?.contentWindow;
+      if (!tun || !win || ev.source !== win || ev.origin !== tun.origin) return;
       const d = ev.data as Record<string, unknown> | null;
       if (!d || d.__modexPreview !== true || d.token !== tun.bridge_token) return;
       const typ = String(d.type ?? '');
@@ -350,17 +366,10 @@ export function PreviewStudioPane({
     }
   };
 
-  const handleUnregister = async (id: string) => {
-    if (!client || !connected) return;
-    try {
-      await client.call('preview/unregister', { id });
-      setTargets((prev) => prev.filter((x) => x.id !== id));
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed removing preview server', true);
-    }
-  };
-
-  const handleDisconnectTunnel = async () => {
+  const handleDisconnectTunnel = useCallback(async () => {
+    ++openGenRef.current;
+    clearPendingCapture();
+    setConnecting(false);
     if (client) {
       try {
         await client.closePreview();
@@ -374,10 +383,27 @@ export function PreviewStudioPane({
     setInspectActive(false);
     setInspectedElement(null);
     setCodeUpdated(false);
+  }, [clearPendingCapture, client]);
+
+  const handleUnregister = async (id: string) => {
+    if (!client || !connected) return;
+    const removedTarget = targets.find((x) => x.id === id);
+    try {
+      await client.call('preview/unregister', { id });
+      setTargets((prev) => prev.filter((x) => x.id !== id));
+      if (activeTarget && (activeTarget.id === id || (removedTarget && activeTarget.port === removedTarget.port))) {
+        await handleDisconnectTunnel();
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed removing preview server', true);
+    }
   };
 
   useEffect(() => {
     if (closeSignal > 0) {
+      ++openGenRef.current;
+      clearPendingCapture();
+      setConnecting(false);
       setTunnel(null);
       setActiveTarget(null);
       setIframeSrc('');
@@ -385,7 +411,7 @@ export function PreviewStudioPane({
       setInspectedElement(null);
       setCodeUpdated(false);
     }
-  }, [closeSignal]);
+  }, [clearPendingCapture, closeSignal]);
 
   const startAnnotateCapture = () => {
     if (!tunnel || !activeTarget || capturing) return;

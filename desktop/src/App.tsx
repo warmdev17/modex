@@ -64,6 +64,30 @@ export function App() {
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
 
+  const handleOpenPreviewLink = useCallback(
+    (link: { host: string; port: number; path: string }) => {
+      if (!store.previewSupported) return;
+      setPreviewOpenReq({
+        target: {
+          id: `link-${link.host}-${link.port}`,
+          url: `http://${link.host === '::1' ? '[::1]' : link.host}:${link.port}`,
+          host: link.host,
+          port: link.port,
+          label: `localhost:${link.port}`,
+          source: 'link',
+          listening: true,
+          workspaceMatch: true,
+          process: '',
+          workspace: effectiveWorkspace,
+        },
+        initialPath: link.path,
+      });
+      setAutoSuggestion(null);
+      setPreviewOpen(true);
+    },
+    [effectiveWorkspace, store.previewSupported],
+  );
+
   const cycleModeList = useMemo(() => {
     if (store.activeThreadId && store.modeOptions.length > 0) {
       return store.modeOptions.map((m) => m.id);
@@ -123,7 +147,7 @@ export function App() {
         store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }));
         return;
       }
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'l' && !inTerminal && store.previewSupported) {
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'l' && !anyModalOpen && !inTerminal && store.previewSupported) {
         e.preventDefault();
         setPreviewOpen((v) => !v);
         return;
@@ -166,6 +190,10 @@ export function App() {
     previewOpen,
   ]);
 
+  const dismissedPreviewPortsRef = useRef(dismissedPreviewPorts);
+  dismissedPreviewPortsRef.current = dismissedPreviewPorts;
+  const lastProbedTurnNonceRef = useRef(0);
+
   useEffect(() => {
     setPreviewOpen(false);
     setPreviewMaximized(false);
@@ -173,11 +201,14 @@ export function App() {
     setPreviewOpenReq(null);
     setAutoSuggestion(null);
     setDismissedPreviewPorts(new Set());
+    lastProbedTurnNonceRef.current = store.previewTurnCompletedNonce;
   }, [store.activeHostId]);
 
   useEffect(() => {
+    const nonce = store.previewTurnCompletedNonce;
     if (
-      store.previewTurnCompletedNonce === 0 ||
+      nonce === 0 ||
+      nonce <= lastProbedTurnNonceRef.current ||
       !store.previewSupported ||
       !store.hubStatus.connected ||
       !store.client ||
@@ -189,6 +220,7 @@ export function App() {
     const threadId = store.activeThreadId;
     const ws = effectiveWorkspace;
     const timer = window.setTimeout(() => {
+      lastProbedTurnNonceRef.current = nonce;
       const params: Record<string, unknown> = {};
       if (threadId) params.thread_id = threadId;
       if (ws) params.workspace = ws;
@@ -197,13 +229,12 @@ export function App() {
         .then((res) => {
           const parsed = parsePreviewTargets(res);
           const recentLinks = latestAssistantPreviewLinks(messagesRef.current);
-          setAutoSuggestion(resolveAutoPreviewSuggestion(parsed, null, dismissedPreviewPorts, recentLinks));
+          setAutoSuggestion(resolveAutoPreviewSuggestion(parsed, null, dismissedPreviewPortsRef.current, recentLinks));
         })
         .catch(() => undefined);
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [
-    dismissedPreviewPorts,
     effectiveWorkspace,
     livePreview,
     store.activeThreadId,
@@ -358,6 +389,7 @@ export function App() {
                 client={store.client}
                 onLoadOlder={() => void store.loadOlderHistory()}
                 onPreviewImage={(src, alt) => setLightbox({ src, alt })}
+                onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
               />
             ) : (
               <HomeLaunchView

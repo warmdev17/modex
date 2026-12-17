@@ -710,6 +710,7 @@
   background: var(--mx-base);
   border-left: 1px solid var(--mx-hairline);
   position: relative;
+  overflow: hidden;
 }
 .mx-preview-pane.maximized {
   flex: 1;
@@ -718,13 +719,14 @@
 }
 
 .mx-preview-toolbar {
-  height: 46px;
   min-height: 46px;
-  padding: 0 10px;
+  height: auto;
+  padding: 6px 10px;
   background: var(--mx-mantle);
   border-bottom: 1px solid var(--mx-hairline);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   overflow: visible;
 }

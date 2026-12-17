@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +34,33 @@ var (
 	bodyCloseTagRe = regexp.MustCompile(`(?i)</body>`)
 )
 
+type trackedPreviewConn struct {
+	net.Conn
+	tunnel    *previewTunnel
+	closeOnce sync.Once
+}
+
+func (c *trackedPreviewConn) Close() error {
+	var err error
+	c.closeOnce.Do(func() {
+		c.tunnel.untrackConn(c)
+		err = c.Conn.Close()
+	})
+	return err
+}
+
+type compositeReadCloser struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (c *compositeReadCloser) Close() error {
+	if c.closer == nil {
+		return nil
+	}
+	return c.closer.Close()
+}
+
 type previewTunnel struct {
 	id          string
 	hostID      string
@@ -46,7 +75,46 @@ type previewTunnel struct {
 	tr          *http.Transport
 	ctx         context.Context
 	cancel      context.CancelFunc
+	connMu      sync.Mutex
+	conns       map[*trackedPreviewConn]struct{}
+	connsClosed bool
 	closeOnce   sync.Once
+}
+
+func (t *previewTunnel) trackConn(nc net.Conn) (net.Conn, error) {
+	tc := &trackedPreviewConn{Conn: nc, tunnel: t}
+	t.connMu.Lock()
+	if t.connsClosed {
+		t.connMu.Unlock()
+		_ = nc.Close()
+		return nil, context.Canceled
+	}
+	if t.conns == nil {
+		t.conns = make(map[*trackedPreviewConn]struct{})
+	}
+	t.conns[tc] = struct{}{}
+	t.connMu.Unlock()
+	return tc, nil
+}
+
+func (t *previewTunnel) untrackConn(tc *trackedPreviewConn) {
+	t.connMu.Lock()
+	delete(t.conns, tc)
+	t.connMu.Unlock()
+}
+
+func (t *previewTunnel) closeAllConns() {
+	t.connMu.Lock()
+	t.connsClosed = true
+	pending := make([]*trackedPreviewConn, 0, len(t.conns))
+	for c := range t.conns {
+		pending = append(pending, c)
+	}
+	t.conns = nil
+	t.connMu.Unlock()
+	for _, c := range pending {
+		_ = c.Close()
+	}
 }
 
 func (t *previewTunnel) close() {
@@ -54,6 +122,7 @@ func (t *previewTunnel) close() {
 		return
 	}
 	t.closeOnce.Do(func() {
+		t.closeAllConns()
 		if t.cancel != nil {
 			t.cancel()
 		}
@@ -128,21 +197,112 @@ func normalizePreviewHostParam(raw string) (string, bool) {
 	}
 }
 
-func stripFrameAncestorsCSP(raw string) string {
+func directiveAllowsArbitraryInline(tokens []string) bool {
+	hasUnsafeInline := false
+	for _, tok := range tokens {
+		low := strings.ToLower(tok)
+		if low == "'unsafe-inline'" {
+			hasUnsafeInline = true
+		} else if low == "'strict-dynamic'" ||
+			strings.HasPrefix(low, "'nonce-") ||
+			strings.HasPrefix(low, "'sha256-") ||
+			strings.HasPrefix(low, "'sha384-") ||
+			strings.HasPrefix(low, "'sha512-") {
+			return false
+		}
+	}
+	return hasUnsafeInline
+}
+
+func appendCSPScriptHash(name string, tokens []string, scriptHashToken string) string {
+	kept := make([]string, 0, len(tokens)+1)
+	seenHash := false
+	for _, tok := range tokens {
+		if strings.EqualFold(tok, "'none'") {
+			continue
+		}
+		if tok == scriptHashToken {
+			seenHash = true
+		}
+		kept = append(kept, tok)
+	}
+	if !seenHash {
+		kept = append(kept, scriptHashToken)
+	}
+	return name + " " + strings.Join(kept, " ")
+}
+
+func rewritePreviewCSP(raw, scriptHashToken string) string {
 	parts := strings.Split(raw, ";")
-	kept := make([]string, 0, len(parts))
+	directives := make([]string, 0, len(parts)+1)
+	scriptElemIdx := -1
+	scriptSrcIdx := -1
+	defaultSrcIdx := -1
+	var defaultSrcTokens []string
+	var scriptElemTokens []string
+	var scriptSrcTokens []string
+
 	for _, p := range parts {
 		trimmed := strings.TrimSpace(p)
 		if trimmed == "" {
 			continue
 		}
 		fields := strings.Fields(trimmed)
-		if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
+		if len(fields) == 0 {
 			continue
 		}
-		kept = append(kept, trimmed)
+		name := strings.ToLower(fields[0])
+		if name == "frame-ancestors" {
+			continue
+		}
+		idx := len(directives)
+		directives = append(directives, trimmed)
+		switch name {
+		case "script-src-elem":
+			scriptElemIdx = idx
+			scriptElemTokens = fields[1:]
+		case "script-src":
+			scriptSrcIdx = idx
+			scriptSrcTokens = fields[1:]
+		case "default-src":
+			defaultSrcIdx = idx
+			defaultSrcTokens = fields[1:]
+		}
 	}
-	return strings.Join(kept, "; ")
+
+	if scriptHashToken != "" && len(directives) > 0 {
+		if scriptElemIdx >= 0 && !directiveAllowsArbitraryInline(scriptElemTokens) {
+			fields := strings.Fields(directives[scriptElemIdx])
+			directives[scriptElemIdx] = appendCSPScriptHash(fields[0], fields[1:], scriptHashToken)
+		}
+		if scriptSrcIdx >= 0 && !directiveAllowsArbitraryInline(scriptSrcTokens) {
+			fields := strings.Fields(directives[scriptSrcIdx])
+			directives[scriptSrcIdx] = appendCSPScriptHash(fields[0], fields[1:], scriptHashToken)
+		}
+		if scriptElemIdx < 0 && scriptSrcIdx < 0 && defaultSrcIdx >= 0 && !directiveAllowsArbitraryInline(defaultSrcTokens) {
+			directives = append(directives, appendCSPScriptHash("script-src", defaultSrcTokens, scriptHashToken))
+		}
+	}
+
+	return strings.Join(directives, "; ")
+}
+
+func rewriteCSPHeaderValues(values []string, scriptHashToken string) []string {
+	out := make([]string, 0, len(values))
+	for _, rawVal := range values {
+		// Per CSP3 grammar, one header field may combine comma-separated policies.
+		subPolicies := strings.Split(rawVal, ",")
+		rewrittenSubs := make([]string, 0, len(subPolicies))
+		for _, sub := range subPolicies {
+			if cleaned := rewritePreviewCSP(sub, scriptHashToken); cleaned != "" {
+				rewrittenSubs = append(rewrittenSubs, cleaned)
+			}
+		}
+		if len(rewrittenSubs) > 0 {
+			out = append(out, strings.Join(rewrittenSubs, ", "))
+		}
+	}
+	return out
 }
 
 func rewriteLoopbackRedirectLocation(loc string, targetPort, localPort int) string {
@@ -182,7 +342,7 @@ func marshalScriptSafeJSON(v any) string {
 	return r.Replace(string(raw))
 }
 
-func buildPreviewBridgeScriptTag(bridgeToken string, parentOrigins []string) string {
+func buildPreviewBridgeScriptTag(bridgeToken string, parentOrigins []string) (string, string) {
 	sorted := append([]string(nil), parentOrigins...)
 	sort.Strings(sorted)
 	tokenJS := marshalScriptSafeJSON(bridgeToken)
@@ -644,7 +804,10 @@ func buildPreviewBridgeScriptTag(bridgeToken string, parentOrigins []string) str
 		"__ALLOWED_ORIGINS__", originsJS,
 	).Replace(scriptTemplate)
 
-	return `<script data-modex-preview="1">` + scriptBody + `</script>`
+	sum := sha256.Sum256([]byte(scriptBody))
+	scriptHashToken := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+
+	return `<script data-modex-preview="1">` + scriptBody + `</script>`, scriptHashToken
 }
 
 func injectPreviewScriptHTML(htmlBytes []byte, scriptTag string) []byte {
@@ -731,14 +894,28 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 	dialHost := reqHost
 
 	if hostID != "" && hostID != remotehub.LocalProfileID {
-		rc, isRemote := hc.(RemoteConn)
+		_, isRemote := hc.(RemoteConn)
 		if hc == nil || !isRemote {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "remote host is disconnected"})
 			return
 		}
+		expectedHostID := hostID
+		expectedHostGen := hostGen
 		targetPort := in.Port
 		dialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
-			return rc.DialLoopback(dctx, reqHost, targetPort)
+			s.hubMu.RLock()
+			curID := s.activeHostID
+			curGen := s.hostGen
+			curHC := s.hub
+			s.hubMu.RUnlock()
+			if curID != expectedHostID || curGen != expectedHostGen {
+				return nil, errors.New("active host changed")
+			}
+			rcNow, ok := curHC.(RemoteConn)
+			if !ok || rcNow == nil {
+				return nil, errors.New("remote host is disconnected")
+			}
+			return rcNow.DialLoopback(dctx, reqHost, targetPort)
 		}
 	} else {
 		probedHost, _ := preview.ProbeLoopback(r.Context(), reqHost, in.Port)
@@ -796,13 +973,30 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 	upstreamHostHeader := net.JoinHostPort("localhost", strconv.Itoa(in.Port))
 	targetOriginForUpstream := "http://" + upstreamHostHeader
 
+	var tunPtrMu sync.Mutex
+	var tunPtr *previewTunnel
+
 	tr := &http.Transport{
 		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			if tunCtx.Err() != nil {
+				return nil, tunCtx.Err()
+			}
 			ctxDial, cancelDial := context.WithTimeout(dctx, 15*time.Second)
 			defer cancelDial()
 			stopCancel := context.AfterFunc(tunCtx, cancelDial)
 			defer stopCancel()
-			return dialContext(ctxDial, network, addr)
+			nc, derr := dialContext(ctxDial, network, addr)
+			if derr != nil {
+				return nil, derr
+			}
+			tunPtrMu.Lock()
+			tRef := tunPtr
+			tunPtrMu.Unlock()
+			if tRef == nil {
+				_ = nc.Close()
+				return nil, context.Canceled
+			}
+			return tRef.trackConn(nc)
 		},
 		ForceAttemptHTTP2:   false,
 		MaxIdleConns:        32,
@@ -810,7 +1004,7 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
 
-	scriptTag := buildPreviewBridgeScriptTag(bridgeToken, s.allowedParentOriginsList())
+	scriptTag, scriptHashToken := buildPreviewBridgeScriptTag(bridgeToken, s.allowedParentOriginsList())
 
 	rp := &httputil.ReverseProxy{
 		Transport: tr,
@@ -832,26 +1026,29 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 			if resp.StatusCode == http.StatusSwitchingProtocols || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotModified {
 				return nil
 			}
+			isHead := resp.Request != nil && resp.Request.Method == http.MethodHead
 			ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 			if !strings.HasPrefix(ct, "text/html") {
 				return nil
 			}
 			resp.Header.Del("X-Frame-Options")
-			if csp := resp.Header.Get("Content-Security-Policy"); csp != "" {
-				cleaned := stripFrameAncestorsCSP(csp)
-				if cleaned == "" {
-					resp.Header.Del("Content-Security-Policy")
-				} else {
-					resp.Header.Set("Content-Security-Policy", cleaned)
+			hashTok := scriptHashToken
+			if isHead {
+				hashTok = ""
+			}
+			for _, hdrName := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+				vals := resp.Header.Values(hdrName)
+				if len(vals) == 0 {
+					continue
+				}
+				patchedVals := rewriteCSPHeaderValues(vals, hashTok)
+				resp.Header.Del(hdrName)
+				for _, v := range patchedVals {
+					resp.Header.Add(hdrName, v)
 				}
 			}
-			if cspRO := resp.Header.Get("Content-Security-Policy-Report-Only"); cspRO != "" {
-				cleaned := stripFrameAncestorsCSP(cspRO)
-				if cleaned == "" {
-					resp.Header.Del("Content-Security-Policy-Report-Only")
-				} else {
-					resp.Header.Set("Content-Security-Policy-Report-Only", cleaned)
-				}
+			if isHead {
+				return nil
 			}
 
 			enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
@@ -860,11 +1057,11 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 			}
 			rawRead, rErr := io.ReadAll(io.LimitReader(resp.Body, maxPreviewHTMLBytes+1))
 			if rErr != nil {
-				resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(rawRead), resp.Body))
+				resp.Body = &compositeReadCloser{Reader: io.MultiReader(bytes.NewReader(rawRead), resp.Body), closer: resp.Body}
 				return nil
 			}
 			if int64(len(rawRead)) > maxPreviewHTMLBytes {
-				resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(rawRead), resp.Body))
+				resp.Body = &compositeReadCloser{Reader: io.MultiReader(bytes.NewReader(rawRead), resp.Body), closer: resp.Body}
 				return nil
 			}
 			_ = resp.Body.Close()
@@ -906,9 +1103,37 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	isUpgradeRequest := func(req *http.Request) bool {
+		if strings.TrimSpace(req.Header.Get("Upgrade")) != "" {
+			return true
+		}
+		for _, val := range req.Header.Values("Connection") {
+			for _, tok := range strings.Split(val, ",") {
+				if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	tunHandler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if !isLoopbackHostHeader(req.Host) {
 			http.Error(rw, "forbidden host", http.StatusForbidden)
+			return
+		}
+		reqOrigin := strings.TrimSpace(req.Header.Get("Origin"))
+		if isUpgradeRequest(req) {
+			if reqOrigin != "" && !strings.EqualFold(reqOrigin, proxyOrigin) {
+				http.Error(rw, "forbidden websocket origin", http.StatusForbidden)
+				return
+			}
+		} else if reqOrigin != "" &&
+			req.Method != http.MethodGet &&
+			req.Method != http.MethodHead &&
+			req.Method != http.MethodOptions &&
+			!strings.EqualFold(reqOrigin, proxyOrigin) {
+			http.Error(rw, "forbidden origin", http.StatusForbidden)
 			return
 		}
 		rp.ServeHTTP(rw, req)
@@ -932,17 +1157,9 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 			ReadHeaderTimeout: 10 * time.Second,
 		},
 	}
-
-	go func() {
-		err := tun.httpSrv.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) && s.ctx.Err() == nil {
-			s.previewMu.Lock()
-			if s.activePreview == tun {
-				s.activePreview = nil
-			}
-			s.previewMu.Unlock()
-		}
-	}()
+	tunPtrMu.Lock()
+	tunPtr = tun
+	tunPtrMu.Unlock()
 
 	s.previewMu.Lock()
 	if s.ctx.Err() != nil {
@@ -953,6 +1170,18 @@ func (s *Server) handleOpenPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	old := s.activePreview
 	s.activePreview = tun
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		err := tun.httpSrv.Serve(ln)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && s.ctx.Err() == nil {
+			s.previewMu.Lock()
+			if s.activePreview == tun {
+				s.activePreview = nil
+			}
+			s.previewMu.Unlock()
+		}
+	}()
 	s.previewMu.Unlock()
 
 	if old != nil {

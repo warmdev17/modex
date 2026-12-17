@@ -16,6 +16,7 @@ interface ChatTranscriptProps {
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
+  onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
 }
 
 export function ChatTranscript({
@@ -28,6 +29,7 @@ export function ChatTranscript({
   client,
   onLoadOlder,
   onPreviewImage,
+  onOpenPreviewLink,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
@@ -129,6 +131,7 @@ export function ChatTranscript({
                 detail={detail}
                 client={client}
                 onPreviewImage={onPreviewImage}
+                onOpenPreviewLink={onOpenPreviewLink}
               />
             ))
           )}

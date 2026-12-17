@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +61,30 @@ func TestPreviewProxyLocalGzipHTMLWebSocketAndSecurityGuards(t *testing.T) {
 				_ = conn.Write(r.Context(), typ, append([]byte("hmr:"), msg...))
 			}
 			_ = conn.Close(websocket.StatusNormalClosure, "ok")
+		case "/ws-hold":
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			for {
+				if _, _, rErr := conn.Read(r.Context()); rErr != nil {
+					return
+				}
+			}
+		case "/csp-strict":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; frame-ancestors 'none'")
+			_, _ = io.WriteString(w, "<html><head></head><body>StrictCSP</body></html>")
+		case "/csp-unsafe":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+			_, _ = io.WriteString(w, "<html><head></head><body>UnsafeCSP</body></html>")
+		case "/csp-multi":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Add("Content-Security-Policy", "frame-ancestors 'none'")
+			w.Header().Add("Content-Security-Policy", "default-src 'self'; script-src 'self', style-src 'self'")
+			_, _ = io.WriteString(w, "<html><head></head><body>MultiCSP</body></html>")
 		case "/gzip":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Content-Encoding", "gzip")
@@ -237,7 +264,109 @@ func TestPreviewProxyLocalGzipHTMLWebSocketAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected rewritten WS Origin, got %q", seenWSOrigin)
 	}
 
-	// Opening a second tunnel replaces and shuts down the first listener; close tears down active tunnel.
+	// CSWSH guard: foreign WebSocket Origin must be rejected with 403 Forbidden.
+	_, cswshResp, cswshErr := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": {"https://evil.example"}},
+	})
+	if cswshErr == nil || cswshResp == nil || cswshResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 CSWSH rejection, got resp=%v err=%v", cswshResp, cswshErr)
+	}
+
+	// Foreign unsafe POST must also be rejected with 403 Forbidden.
+	csrfReq, _ := http.NewRequest(http.MethodPost, openOut.Origin+"/submit", strings.NewReader("x=1"))
+	csrfReq.Header.Set("Origin", "https://evil.example")
+	csrfResp, csrfErr := noFollow.Do(csrfReq)
+	if csrfErr != nil {
+		t.Fatal(csrfErr)
+	}
+	_ = csrfResp.Body.Close()
+	if csrfResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 foreign POST, got %d", csrfResp.StatusCode)
+	}
+
+	// Strict CSP gets matching sha256 script hash; unsafe-inline CSP stays hash-free.
+	cspStrictResp, err := http.Get(openOut.Origin + "/csp-strict")
+	if err != nil {
+		t.Fatal(err)
+	}
+	strictHTML, _ := io.ReadAll(cspStrictResp.Body)
+	_ = cspStrictResp.Body.Close()
+	marker := `<script data-modex-preview="1">`
+	sIdx := strings.Index(string(strictHTML), marker)
+	eIdx := -1
+	if sIdx >= 0 {
+		eIdx = strings.Index(string(strictHTML[sIdx+len(marker):]), `</script>`)
+	}
+	if sIdx < 0 || eIdx < 0 {
+		t.Fatalf("missing bridge script in strict CSP HTML")
+	}
+	scriptInner := string(strictHTML[sIdx+len(marker) : sIdx+len(marker)+eIdx])
+	sum := sha256.Sum256([]byte(scriptInner))
+	wantHash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	strictCSPHeader := cspStrictResp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(strictCSPHeader, wantHash) || !strings.Contains(strictCSPHeader, "script-src 'self'") {
+		t.Fatalf("expected strict CSP with %s, got %q", wantHash, strictCSPHeader)
+	}
+
+	cspUnsafeResp, err := http.Get(openOut.Origin + "/csp-unsafe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(cspUnsafeResp.Body)
+	_ = cspUnsafeResp.Body.Close()
+	unsafeCSPHeader := cspUnsafeResp.Header.Get("Content-Security-Policy")
+	if strings.Contains(unsafeCSPHeader, "'sha256-") || !strings.Contains(unsafeCSPHeader, "'unsafe-inline'") {
+		t.Fatalf("expected unsafe-inline CSP preserved without hash, got %q", unsafeCSPHeader)
+	}
+
+	// Multiple CSP headers + comma-separated policies rewrite cleanly without dropping secondary policies.
+	cspMultiResp, err := http.Get(openOut.Origin + "/csp-multi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiHTML, _ := io.ReadAll(cspMultiResp.Body)
+	_ = cspMultiResp.Body.Close()
+	mIdx := strings.Index(string(multiHTML), marker)
+	meIdx := -1
+	if mIdx >= 0 {
+		meIdx = strings.Index(string(multiHTML[mIdx+len(marker):]), `</script>`)
+	}
+	if mIdx < 0 || meIdx < 0 {
+		t.Fatalf("missing bridge script in multi CSP HTML")
+	}
+	multiSum := sha256.Sum256([]byte(string(multiHTML[mIdx+len(marker) : mIdx+len(marker)+meIdx])))
+	wantMultiHash := "'sha256-" + base64.StdEncoding.EncodeToString(multiSum[:]) + "'"
+	multiCSPVals := strings.Join(cspMultiResp.Header.Values("Content-Security-Policy"), ", ")
+	if strings.Contains(strings.ToLower(multiCSPVals), "frame-ancestors") || !strings.Contains(multiCSPVals, "style-src 'self'") || !strings.Contains(multiCSPVals, wantMultiHash) {
+		t.Fatalf("expected multi-header CSP with style-src preserved and %s, got %q", wantMultiHash, multiCSPVals)
+	}
+
+	// HEAD response strips X-Frame-Options without injecting HTML bytes.
+	headReq, _ := http.NewRequest(http.MethodHead, openOut.Origin+"/", nil)
+	headResp, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headBody, _ := io.ReadAll(headResp.Body)
+	_ = headResp.Body.Close()
+	if headResp.Header.Get("X-Frame-Options") != "" || len(headBody) != 0 {
+		t.Fatalf("unexpected HEAD response: XFO=%q bodyLen=%d", headResp.Header.Get("X-Frame-Options"), len(headBody))
+	}
+
+	// Active hijacked WebSocket MUST terminate promptly when /api/preview/close runs.
+	holdWS, _, err := websocket.Dial(wsCtx, strings.Replace(openOut.Origin, "http://", "ws://", 1)+"/ws-hold", &websocket.DialOptions{HTTPHeader: wsHdr})
+	if err != nil {
+		t.Fatalf("dial /ws-hold: %v", err)
+	}
+	holdClosed := make(chan error, 1)
+	go func() {
+		_, _, rErr := holdWS.Read(context.Background())
+		holdClosed <- rErr
+	}()
+	// Give upstream time to upgrade before closing tunnel.
+	time.Sleep(40 * time.Millisecond)
+
+	// Opening a second tunnel replaces and shuts down the first listener & active hijacked WS.
 	openResp2 := authedReq(t, http.MethodPost, st.URL+"/api/preview/open", st.Token, map[string]any{
 		"port": targetPort,
 		"path": "/",
@@ -253,11 +382,37 @@ func TestPreviewProxyLocalGzipHTMLWebSocketAndSecurityGuards(t *testing.T) {
 	if _, err := http.Get(openOut.Origin + "/"); err == nil {
 		t.Fatal("expected first preview proxy listener to be closed after replacement")
 	}
+	select {
+	case <-holdClosed:
+	case <-time.After(2 * time.Second):
+		_ = holdWS.CloseNow()
+		t.Fatal("active hijacked WebSocket leaked after tunnel replacement")
+	}
+
+	// Active hijacked WS also closes promptly on /api/preview/close.
+	holdWS2, _, err := websocket.Dial(wsCtx, strings.Replace(openOut2.Origin, "http://", "ws://", 1)+"/ws-hold", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": {openOut2.Origin}},
+	})
+	if err != nil {
+		t.Fatalf("dial /ws-hold 2: %v", err)
+	}
+	holdClosed2 := make(chan error, 1)
+	go func() {
+		_, _, rErr := holdWS2.Read(context.Background())
+		holdClosed2 <- rErr
+	}()
+	time.Sleep(40 * time.Millisecond)
 
 	closeResp := authedReq(t, http.MethodPost, st.URL+"/api/preview/close", st.Token, nil)
 	_ = closeResp.Body.Close()
 	if closeResp.StatusCode != http.StatusOK {
 		t.Fatalf("close preview HTTP %d", closeResp.StatusCode)
+	}
+	select {
+	case <-holdClosed2:
+	case <-time.After(2 * time.Second):
+		_ = holdWS2.CloseNow()
+		t.Fatal("active hijacked WebSocket leaked after /api/preview/close")
 	}
 	stResp := authedReq(t, http.MethodGet, st.URL+"/api/preview/status", st.Token, nil)
 	var statusOut map[string]any
@@ -400,4 +555,63 @@ func TestPreviewProxyRemoteDialLoopbackDisconnectedAndHostSwitchTeardown(t *test
 	if disconnResp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when remote host is disconnected, got %d", disconnResp.StatusCode)
 	}
+}
+
+func TestPreviewConcurrentOpenCloseAndSwitchRace(t *testing.T) {
+	baseTmp := t.TempDir()
+	stateDir := filepath.Join(baseTmp, "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	distDir := filepath.Join(baseTmp, "dist")
+	if err := os.MkdirAll(distDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(distDir, "index.html"), []byte("<html></html>"), 0644)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>ok</body></html>")
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	targetPort, _ := strconv.Atoi(u.Port())
+
+	localHub := newFakeHubConn("inst-race")
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		AssetsDir:  distDir,
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return localHub, supervisor.Endpoint{Instance: "inst-race"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	go func() { _ = srv.Serve() }()
+	st := srv.Startup()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 6; i++ {
+				switch (id + i) % 3 {
+				case 0:
+					r := authedReq(t, http.MethodPost, st.URL+"/api/preview/open", st.Token, map[string]any{"port": targetPort})
+					_ = r.Body.Close()
+				case 1:
+					r := authedReq(t, http.MethodGet, st.URL+"/api/preview/status", st.Token, nil)
+					_ = r.Body.Close()
+				default:
+					r := authedReq(t, http.MethodPost, st.URL+"/api/preview/close", st.Token, nil)
+					_ = r.Body.Close()
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

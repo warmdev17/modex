@@ -51,6 +51,7 @@ type SpeechRecCtor = new () => {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 };
 
 function getSpeechRecCtor(): SpeechRecCtor | null {
@@ -89,6 +90,20 @@ export function PreviewAnnotationOverlay({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const activeStrokeRef = useRef<PreviewAnnotationStroke | null>(null);
+  const speechRecRef = useRef<InstanceType<SpeechRecCtor> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecRef.current?.abort?.();
+        speechRecRef.current?.stop?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+      speechRecRef.current = null;
+    };
+  }, []);
 
   const hasSpeechRec = useMemo(() => (typeof window !== 'undefined' ? Boolean(getSpeechRecCtor()) : false), []);
   const hasDisplayMedia = useMemo(
@@ -196,6 +211,17 @@ export function PreviewAnnotationOverlay({
     return { x: nx, y: ny };
   };
 
+  const finishStroke = () => {
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+    const finished = activeStrokeRef.current;
+    activeStrokeRef.current = null;
+    setActiveStroke(null);
+    if (finished && finished.points.length > 0) {
+      setStrokes((prev) => [...prev, finished]);
+    }
+  };
+
   const handleCaptureScreen = async () => {
     if (!hasDisplayMedia || sending) return;
     setError('');
@@ -227,6 +253,7 @@ export function PreviewAnnotationOverlay({
       rec.lang = 'en-US';
       rec.interimResults = false;
       rec.maxAlternatives = 1;
+      speechRecRef.current = rec;
       setDictating(true);
       rec.onresult = (ev) => {
         const spoken = String(ev.results?.[0]?.[0]?.transcript ?? '').trim();
@@ -234,10 +261,17 @@ export function PreviewAnnotationOverlay({
           setVoiceTranscript((cur) => (cur ? `${cur} ${spoken}` : spoken));
         }
       };
-      rec.onerror = () => setDictating(false);
-      rec.onend = () => setDictating(false);
+      rec.onerror = () => {
+        if (speechRecRef.current === rec) speechRecRef.current = null;
+        setDictating(false);
+      };
+      rec.onend = () => {
+        if (speechRecRef.current === rec) speechRecRef.current = null;
+        setDictating(false);
+      };
       rec.start();
     } catch {
+      speechRecRef.current = null;
       setDictating(false);
     }
   };
@@ -357,23 +391,22 @@ export function PreviewAnnotationOverlay({
               drawingRef.current = true;
               e.currentTarget.setPointerCapture?.(e.pointerId);
               const pt = pointFromEvent(e);
-              setActiveStroke({ points: [pt], colorHex: selectedColor });
+              const initial: PreviewAnnotationStroke = { points: [pt], colorHex: selectedColor };
+              activeStrokeRef.current = initial;
+              setActiveStroke(initial);
             }}
             onPointerMove={(e) => {
-              if (!drawingRef.current) return;
+              if (!drawingRef.current || !activeStrokeRef.current) return;
               const pt = pointFromEvent(e);
-              setActiveStroke((cur) => (cur ? { ...cur, points: [...cur.points, pt] } : null));
+              const updated: PreviewAnnotationStroke = {
+                ...activeStrokeRef.current,
+                points: [...activeStrokeRef.current.points, pt],
+              };
+              activeStrokeRef.current = updated;
+              setActiveStroke(updated);
             }}
-            onPointerUp={() => {
-              if (!drawingRef.current) return;
-              drawingRef.current = false;
-              setActiveStroke((cur) => {
-                if (cur && cur.points.length > 0) {
-                  setStrokes((prev) => [...prev, cur]);
-                }
-                return null;
-              });
-            }}
+            onPointerUp={finishStroke}
+            onPointerCancel={finishStroke}
           />
         </div>
       </div>
