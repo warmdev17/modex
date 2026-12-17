@@ -6,8 +6,8 @@ Start here for the product and current support. Detailed implementation and oper
 
 ## Product guides
 
-- [Architecture](architecture.md) — Android, SSH, host supervisor, runtimes, and providers.
-- [Agent support](agents.md) — capability-specific support for Codex, OpenCode, and Antigravity.
+- [Architecture](architecture.md) — Android, TUI/CLI, Desktop/Web UI, multi-client host supervisor, runtimes, and providers.
+- [Agent support](agents.md) — capability-specific support for Codex, Claude Code, OpenCode, and Antigravity.
 - [Current status](status.md) — preview scope and known limits.
 - [Roadmap](roadmap.md) — current direction and future-only work.
 

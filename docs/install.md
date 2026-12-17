@@ -41,7 +41,7 @@ To inspect first or pin a specific version/destination:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.91
+sh install.sh --version v0.1.0-dev.98
 # Optional: --prefix /absolute/path/to/bin
 
 modex doctor
@@ -99,8 +99,9 @@ modex service uninstall
 # Uninstall removes registration, not state, attachments, Codex history or keys.
 ```
 
-For a source build upgrade, build/install both binaries with `make build`, then
-run `modex service restart` when idle. Restart preserves the installed configuration
+For a source build upgrade, build/install both binaries and run
+`modex service reload` for zero-downtime replacement (drains active turns and
+replaces the running supervisor PID cleanly) or `modex service restart` when idle. Restart preserves the installed configuration
 and state directory; it does not build or install binaries. On Linux it uses
 `systemctl --user restart` without changing enablement; on macOS it uses
 `launchctl kickstart -k` and requires the LaunchAgent to be loaded (use
@@ -146,7 +147,7 @@ modex service start
 modex service status
 ```
 
-Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.91`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
+Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.98`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -171,3 +172,24 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
   PowerShell (including `--native` for Claude Code). Codex uses `unix://` AF_UNIX
   when supported by the installed Codex binary and otherwise falls back cleanly
   to Modex's shared CLI relay. WSL2 remains optional for Linux toolchains.
+
+## Modex TUI, Scriptable CLI & Local Desktop UI (`main` source)
+
+Builds from `main` ahead of the next release add the unified Bubble Tea TUI, scriptable `--json` orchestration CLI, Local Cockpit Web UI (`modex ui`), and Tauri v2 Desktop shell (`modex-desktop`):
+
+```sh
+# Interactive borderless TUI & scriptable automation
+modex
+modex sessions list --json
+modex worktrees list --json
+modex term list --json
+
+# Build and install Web UI assets + native Tauri v2 Desktop app from source
+# Requires Go 1.23+, Node.js + pnpm, and Rust/Tauri system dependencies
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop build
+mkdir -p ~/.local/share/modex && cp -a desktop/dist ~/.local/share/modex/ui
+pnpm --dir desktop tauri build --no-bundle
+```
+
+Once built, run `modex ui` to open the browser cockpit (serves `~/.local/share/modex/ui` over `127.0.0.1`) or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor.

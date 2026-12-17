@@ -6,8 +6,8 @@ Bắt đầu từ phần giới thiệu sản phẩm và phạm vi hỗ trợ hi
 
 ## Hướng dẫn sản phẩm
 
-- [Kiến trúc](architecture.md) — Android, SSH, host supervisor, runtime và provider.
-- [Hỗ trợ agent](agents.md) — khả năng riêng của Codex, OpenCode và Antigravity.
+- [Kiến trúc](architecture.md) — Android, TUI/CLI, Desktop/Web UI, host supervisor đa client, runtime và provider.
+- [Hỗ trợ agent](agents.md) — khả năng riêng của Codex, Claude Code, OpenCode và Antigravity.
 - [Trạng thái hiện tại](status.md) — phạm vi bản xem trước và các giới hạn đã biết.
 - [Lộ trình](roadmap.md) — định hướng hiện tại và các công việc chỉ dành cho tương lai.
 
