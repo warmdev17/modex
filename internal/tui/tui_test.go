@@ -66,7 +66,7 @@ func (f *fakeHubTransport) LastCursor() uint64 {
 }
 
 func (f *fakeHubTransport) Events() <-chan supervisor.HubEvent { return f.events }
-func (f *fakeHubTransport) Done() <-chan struct{}            { return f.done }
+func (f *fakeHubTransport) Done() <-chan struct{}              { return f.done }
 
 func (f *fakeHubTransport) Close() error {
 	f.mu.Lock()
@@ -200,15 +200,20 @@ func TestTUIStreamingVibeTechPaletteAndDecisionLifecycle(t *testing.T) {
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cc:t1","turn":{"id":"turn-9","status":"completed"}}`)}})
 
 	vibeView := m.View()
-	if !strings.Contains(vibeView, "1 step completed") || strings.Contains(vibeView, "go test ./...") {
-		t.Fatalf("Vibe mode should summarize completed step cleanly without verbose command; got:\n%s", vibeView)
+	if strings.Contains(vibeView, "1 step completed") || strings.Contains(vibeView, "go test ./...") {
+		t.Fatalf("Vibe mode should hide completed steps cleanly; got:\n%s", vibeView)
 	}
 
-	// Ctrl+D switches to Tech detail showing clean ✓ $ tool command without bracket clutter.
+	// Ctrl+D switches to Tech detail collapsed by default, then Ctrl+O expands clean '✓ $ tool command'.
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techCollapsed := m.View()
+	if !strings.Contains(techCollapsed, "1 step completed") || strings.Contains(techCollapsed, "✓ $ go test ./...") {
+		t.Fatalf("Tech mode should start collapsed with summary only; got:\n%s", techCollapsed)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
 	techView := m.View()
 	if !strings.Contains(techView, "✓ $ go test ./...") || strings.Contains(techView, "[command]") {
-		t.Fatalf("Tech mode should show clean '✓ $ go test ./...' details; got:\n%s", techView)
+		t.Fatalf("Tech Ctrl+O expand should show clean '✓ $ go test ./...' details; got:\n%s", techView)
 	}
 
 	// Narrow width adapts smoothly (hides sidebar automatically).
@@ -1014,7 +1019,7 @@ func TestTUIReviewFixesFastTurnSpinnerLongTokenWrapAndOpenCodeMode(t *testing.T)
 		t.Fatalf("expected left accent bar '┃ ' preserved across every wrapped line of user card & composer, count=%d\n%s", userCardBarCount, plainView)
 	}
 
-	mdNarrow := renderMarkdown("        - " + longToken + "\n> *tiếng* quote", 16, colorBlue)
+	mdNarrow := renderMarkdown("        - "+longToken+"\n> *tiếng* quote", 16, colorBlue)
 	if !strings.Contains(mdNarrow, "38;2;186;194;222mtiếng") {
 		t.Fatalf("expected UTF-8 *italic* + blockquote subtext foreground, got %q", mdNarrow)
 	}
@@ -1128,14 +1133,21 @@ func TestTUITranscriptCacheAndHistoryToolFolding(t *testing.T) {
 	opened := openThreadSnapshot(context.Background(), fake, AgentInfo{ID: "codex", Ready: true}, "cx:heavy", "/repo/modex", false, nil)
 	m.Update(opened)
 
-	// Vibe view must fold all tool events cleanly without leaking raw command stdout.
+	// Vibe view must hide completed tools cleanly without leaking raw command stdout; Tech shows collapsed summary.
 	initialView := ansi.Strip(m.View())
 	if strings.Contains(initialView, "RAW_STDOUT_DO_NOT_LEAK_LINE") {
 		t.Fatal("raw command stdout leaked into Vibe transcript")
 	}
-	if !strings.Contains(initialView, "steps completed") {
-		t.Fatalf("expected folded step summary in Vibe view, got:\n%s", initialView)
+	if strings.Contains(initialView, "steps completed") {
+		t.Fatalf("expected completed steps hidden in Vibe view, got:\n%s", initialView)
 	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techFolded := ansi.Strip(m.View())
+	if !strings.Contains(techFolded, "steps completed") || strings.Contains(techFolded, "RAW_STDOUT_DO_NOT_LEAK_LINE") {
+		t.Fatalf("expected collapsed step summary in Tech view without raw stdout, got:\n%s", techFolded)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	_ = m.View()
 
 	// Simulate 30+ Vietnamese IME keystrokes (including Backspace bursts) -> ZERO transcript message re-renders.
 	initialRenders := m.txCache.renderCount
@@ -1178,11 +1190,16 @@ func TestTUITranscriptCacheAndHistoryToolFolding(t *testing.T) {
 	}
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 14, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cx:heavy","turn":{"status":"completed"}}`)}})
 
-	// Toggle Tech mode (Ctrl+D) -> invalidates cache cleanly & shows compact $ command rows without stdout blobs.
+	// Toggle Tech mode (Ctrl+D) -> starts collapsed; Ctrl+O expands clean '$ golangci-lint run' row without stdout blobs.
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techCollapsed := ansi.Strip(m.View())
+	if !strings.Contains(techCollapsed, "1 step completed") || strings.Contains(techCollapsed, "$ golangci-lint run") {
+		t.Fatalf("expected collapsed Tech step summary before Ctrl+O, got:\n%s", techCollapsed)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
 	techView := ansi.Strip(m.View())
 	if !strings.Contains(techView, "$ golangci-lint run") || strings.Contains(techView, "RAW_STDOUT_DO_NOT_LEAK_LINE") {
-		t.Fatalf("unexpected Tech view after toggle:\n%s", techView)
+		t.Fatalf("unexpected Tech view after Ctrl+O expand:\n%s", techView)
 	}
 }
 
@@ -1916,24 +1933,44 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 14, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","turn":{"id":"turn-1","status":"completed"}}`)}})
 
 	vibeDone := ansi.Strip(m.View())
-	if !strings.Contains(vibeDone, "▸ 6 steps completed (1 thought, 1 read, 1 search, 2 commands, 1 edit) · ctrl+d expand") ||
-		strings.Contains(vibeDone, "go test ./internal/tui/...") {
-		t.Fatalf("expected structured Vibe summary hiding verbose tool rows, got:\n%s", vibeDone)
+	if strings.Contains(vibeDone, "steps completed") || strings.Contains(vibeDone, "go test ./internal/tui/...") {
+		t.Fatalf("expected completed Vibe steps completely hidden, got:\n%s", vibeDone)
 	}
 
-	// Toggle Ctrl+D to Tech: ONLY messages with tools re-render, markdown is NOT reparsed!
+	// Toggle Ctrl+D to Tech (collapsed by default): ONLY messages with tools re-render, markdown is NOT reparsed!
 	rendersBeforeToggle := m.txCache.renderCount
 	mdBeforeToggle := m.txCache.mdRenderCount
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
-	techDone := ansi.Strip(m.View())
+	techCollapsed := ansi.Strip(m.View())
 	if m.txCache.mdRenderCount != mdBeforeToggle {
 		t.Fatalf("expected ZERO markdown reparses on Ctrl+D Vibe->Tech toggle, got %d -> %d", mdBeforeToggle, m.txCache.mdRenderCount)
 	}
 	if m.txCache.renderCount != rendersBeforeToggle+1 {
 		t.Fatalf("expected only 1 tool-bearing message re-rendered on Ctrl+D (skipping toolless messages), got %d -> %d", rendersBeforeToggle, m.txCache.renderCount)
 	}
+	if !strings.Contains(techCollapsed, "6 steps completed (1 thought, 1 read, 1 search, 2 commands, 1 edit) · click or ctrl+o expand") ||
+		strings.Contains(techCollapsed, "✓ $ go test ./internal/tui/...") {
+		t.Fatalf("expected collapsed summary row in Tech before Ctrl+O/click, got:\n%s", techCollapsed)
+	}
+
+	// Click header row via MouseMsg -> expands step details with ZERO markdown reparses; Ctrl+O collapses/expands too.
+	stepY := -1
+	for y, k := range m.stepHitRows {
+		if k != "" {
+			stepY = y
+			break
+		}
+	}
+	if stepY < 0 {
+		t.Fatalf("expected clickable step row registered in stepHitRows, got %+v", m.stepHitRows)
+	}
+	m.Update(tea.MouseMsg{X: 4, Y: stepY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	techDone := ansi.Strip(m.View())
+	if m.txCache.mdRenderCount != mdBeforeToggle {
+		t.Fatalf("expected ZERO markdown reparses on step click expand, got %d -> %d", mdBeforeToggle, m.txCache.mdRenderCount)
+	}
 	for _, want := range []string{
-		"▾ 6 steps (1 thought, 1 read, 1 search, 2 commands, 1 edit) · ctrl+d collapse",
+		"▾ 6 steps (1 thought, 1 read, 1 search, 2 commands, 1 edit) · click or ctrl+o collapse",
 		"│ Thought",
 		"│ Checking modal alignment in overlays.go",
 		"✓ → Read internal/tui/overlays.go",
@@ -1942,7 +1979,7 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 		"✓ edit internal/tui/overlays.go",
 	} {
 		if !strings.Contains(techDone, want) {
-			t.Fatalf("expected Tech view to contain %q, got:\n%s", want, techDone)
+			t.Fatalf("expected expanded Tech view to contain %q, got:\n%s", want, techDone)
 		}
 	}
 
@@ -2021,9 +2058,14 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 			Text: "\n\nFirst prose line immediately below steps.\n\n\nSecond paragraph cleanly separated.\n\n",
 		},
 	}
-	vibeLines := strings.Split(ansi.Strip(m.View()), "\n")
+	vibePlain := ansi.Strip(m.View())
+	if strings.Contains(vibePlain, "2 steps completed") || !strings.Contains(vibePlain, "First prose line") {
+		t.Fatalf("expected Vibe mode to hide completed steps cleanly while preserving prose, got:\n%s", vibePlain)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	techLines := strings.Split(ansi.Strip(m.View()), "\n")
 	stepIdx, proseIdx, secondIdx := -1, -1, -1
-	for i, l := range vibeLines {
+	for i, l := range techLines {
 		tr := strings.TrimSpace(l)
 		if strings.Contains(tr, "2 steps completed") {
 			stepIdx = i
@@ -2034,14 +2076,15 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 		}
 	}
 	if stepIdx < 0 || proseIdx != stepIdx+1 {
-		t.Fatalf("expected prose immediately below step summary in Vibe mode (step=%d prose=%d), got:\n%s", stepIdx, proseIdx, strings.Join(vibeLines, "\n"))
+		t.Fatalf("expected prose immediately below step summary in Tech collapsed view (step=%d prose=%d), got:\n%s", stepIdx, proseIdx, strings.Join(techLines, "\n"))
 	}
 	if secondIdx != proseIdx+2 {
-		t.Fatalf("expected collapsed single blank line between paragraphs (prose=%d second=%d), got:\n%s", proseIdx, secondIdx, strings.Join(vibeLines, "\n"))
+		t.Fatalf("expected collapsed single blank line between paragraphs (prose=%d second=%d), got:\n%s", proseIdx, secondIdx, strings.Join(techLines, "\n"))
 	}
-	if stepIdx < 2 || strings.TrimSpace(vibeLines[stepIdx-1]) != "" || !strings.Contains(vibeLines[stepIdx-2], "Previous reply") {
-		t.Fatalf("expected single blank separator between previous reply and next step block (step=%d), got:\n%s", stepIdx, strings.Join(vibeLines, "\n"))
+	if stepIdx < 2 || strings.TrimSpace(techLines[stepIdx-1]) != "" || !strings.Contains(techLines[stepIdx-2], "Previous reply") {
+		t.Fatalf("expected single blank separator between previous reply and next step block (step=%d), got:\n%s", stepIdx, strings.Join(techLines, "\n"))
 	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 
 	// 2. Live agentActivity start->complete ID normalization & live status:"failed" with exitCode:null.
 	m.messages = nil
@@ -2062,6 +2105,7 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	}
 	m.detail = DetailTech
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"agy:space","turn":{"id":"turn-act","status":"completed"}}`)}})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
 	techFailView := ansi.Strip(m.View())
 	if !strings.Contains(techFailView, "✗ $ make check") {
 		t.Fatalf("expected red/failed glyph for status=failed exitCode=nil command, got:\n%s", techFailView)
@@ -2156,10 +2200,10 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 
 	longThought := strings.Repeat("Detailed reasoning token segment wrapping well past six visual lines. ", 8)
 	m.messages = []ChatMessage{{
-		ID:     "a-th",
-		Role:   "assistant",
-		Tools:  []ToolEvent{{ID: "th1", Kind: "thought", Title: "Thought", Detail: longThought, Status: "completed"}},
-		Text:   "Done.",
+		ID:    "a-th",
+		Role:  "assistant",
+		Tools: []ToolEvent{{ID: "th1", Kind: "thought", Title: "Thought", Detail: longThought, Status: "completed"}},
+		Text:  "Done.",
 	}}
 	m.detail = DetailTech
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 30})
@@ -2193,7 +2237,7 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	}
 }
 
-func ptrInt64(v int64) *int64     { return &v }
+func ptrInt64(v int64) *int64       { return &v }
 func ptrFloat64(v float64) *float64 { return &v }
 
 func TestTUIRealtimeThreadsUpdatedAndCrossThreadRecency(t *testing.T) {
@@ -3143,4 +3187,59 @@ func TestTUIModelEffortCleanBarOrchChainAndQuietMode(t *testing.T) {
 		t.Fatalf("expected zero option RPCs on unchanged planner/executor selections, before=%d after=%d (%+v)", setsBeforeReopen, setsAfterReopen, optionSets)
 	}
 	_ = modeSets
+}
+
+func TestTUIIdleHistorySettlesStaleRunningToolsAndStopsSpinner(t *testing.T) {
+	var wire historyWirePayload
+	if err := json.Unmarshal([]byte(`{
+		"active_turn": false,
+		"active_turn_id": "",
+		"messages": [
+			{"id":"u1","role":"user","text":"Check workspace"},
+			{"id":"cmd-idle-stale","role":"command","command":"cargo check","status":"inProgress"},
+			{"id":"r-idle-stale","role":"reasoning","text":"Checking deps","status":"running"},
+			{"id":"act-idle-stale","role":"agent_activity","activity_item":{"action":"started","targets":[{"id":"sub-x","label":"Helper","status":"running"}]},"status":"running"},
+			{"id":"a1","role":"assistant","text":"Done checking."}
+		]
+	}`), &wire); err != nil {
+		t.Fatalf("unmarshal idle fixture: %v", err)
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.width = 120
+	m.height = 36
+	m.connected = true
+	m.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}}
+
+	cmd := m.applyOpenedThread(threadOpenedMsg{
+		threadID:   "cx-idle-stale",
+		agent:      "codex",
+		workspace:  "/repo/modex",
+		activeTurn: wire.ActiveID,
+		messages:   decodeHistoryMessages(wire.Messages),
+	})
+	_ = cmd
+
+	if m.isBusy() || m.spinnerOn || m.hasRunningTool() {
+		t.Fatalf("expected idle Codex thread with stale running tools to settle cleanly, busy=%v spin=%v runningTool=%v", m.isBusy(), m.spinnerOn, m.hasRunningTool())
+	}
+	viewPlain := ansi.Strip(m.View())
+	if strings.Contains(viewPlain, "esc interrupt") {
+		t.Fatalf("expected zero phantom 'esc interrupt' spinner on idle Codex thread, got:\n%s", viewPlain)
+	}
+
+	added := m.prependOlderMessages([]ChatMessage{
+		{
+			ID:   "older-a1",
+			Role: "assistant",
+			Tools: []ToolEvent{
+				{ID: "old-cmd", Kind: "command", Title: "git status", Status: "running"},
+			},
+			Text: "Older check",
+		},
+	})
+	if added != 1 || m.isBusy() || m.hasRunningTool() {
+		t.Fatalf("expected prependOlderMessages to settle stale running tools too, added=%d busy=%v runningTool=%v", added, m.isBusy(), m.hasRunningTool())
+	}
 }
