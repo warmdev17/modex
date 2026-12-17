@@ -535,10 +535,7 @@ export function useModexStore() {
             .then((cmds) => {
               if (gen === openGenRef.current) setSlashCommands(parseSlashCommands(cmds));
             })
-            .catch(() => undefined)
-            .finally(() => {
-              if (gen === openGenRef.current) setLoadingUsage(false);
-            }),
+            .catch(() => undefined),
         ];
         if (supportsPermissions) {
           stage2.push(
@@ -555,10 +552,7 @@ export function useModexStore() {
                   profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
                 }));
               })
-              .catch(() => undefined)
-            .finally(() => {
-              if (gen === openGenRef.current) setLoadingUsage(false);
-            }),
+              .catch(() => undefined),
           );
         }
         if (
@@ -574,10 +568,7 @@ export function useModexStore() {
                   setModels((prev) => (prev.length === 0 ? list : mergeModelMetadata(prev, list)));
                 }
               })
-              .catch(() => undefined)
-            .finally(() => {
-              if (gen === openGenRef.current) setLoadingUsage(false);
-            }),
+              .catch(() => undefined),
           );
         }
         if (supportsGoals) {
@@ -587,10 +578,7 @@ export function useModexStore() {
               .then((gRes) => {
                 if (gen === openGenRef.current) setGoal(parseGoal(gRes));
               })
-              .catch(() => undefined)
-            .finally(() => {
-              if (gen === openGenRef.current) setLoadingUsage(false);
-            }),
+              .catch(() => undefined),
           );
         }
         void Promise.allSettled(stage2);
@@ -1082,6 +1070,8 @@ export function useModexStore() {
             if (st.instance_changed && activeThreadRef.current) {
               void openThreadRef.current(activeThreadRef.current);
             }
+          } else if (Boolean(st.error) || !st.reconnecting) {
+            setLoadingCatalogue(false);
           }
         });
 
@@ -1093,6 +1083,7 @@ export function useModexStore() {
       })
       .catch((err) => {
         if (mounted) {
+          setLoadingCatalogue(false);
           setBridgeError(err instanceof Error ? err.message : 'Failed initializing Modex Desktop bridge');
         }
       });

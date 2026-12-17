@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy, FileText } from 'lucide-react';
+import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
 import { ActivitySteps } from './ActivitySteps';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -29,9 +29,15 @@ function ImageAttachmentTile({
   onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string>('');
+  const [failed, setFailed] = useState<boolean>(!client || !att.path);
 
   useEffect(() => {
-    if (!client || !att.path) return;
+    setBlobUrl('');
+    if (!client || !att.path) {
+      setFailed(true);
+      return;
+    }
+    setFailed(false);
     let cancelled = false;
     let createdUrl = '';
     const ctrl = new AbortController();
@@ -45,7 +51,9 @@ function ImageAttachmentTile({
         createdUrl = u;
         setBlobUrl(u);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
     return () => {
       cancelled = true;
       ctrl.abort();
@@ -67,6 +75,11 @@ function ImageAttachmentTile({
     >
       {blobUrl ? (
         <img src={blobUrl} alt={caption} />
+      ) : failed ? (
+        <>
+          <ImageIcon size={18} style={{ color: 'var(--mx-subtext)' }} />
+          <span>{caption}</span>
+        </>
       ) : (
         <Skeleton width="100%" height="100%" radius={8} />
       )}

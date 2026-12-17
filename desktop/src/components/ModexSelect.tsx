@@ -50,7 +50,6 @@ export function ModexSelect({
   const [resolvedPlacement, setResolvedPlacement] = useState<'up' | 'down'>(placement);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({
     position: 'fixed',
-    zIndex: 115,
     top: 0,
     left: 0,
   });
@@ -84,11 +83,14 @@ export function ModexSelect({
         setOpen(false);
       }
     };
+    const onExternalClose = () => setOpen(false);
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('modex:close-popovers', onExternalClose);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('modex:close-popovers', onExternalClose);
     };
   }, [open, value]);
 
@@ -103,7 +105,6 @@ export function ModexSelect({
         setResolvedPlacement(placement);
         setMenuStyle({
           position: 'fixed',
-          zIndex: 115,
           left: 0,
           ...(placement === 'up' ? { bottom: 0 } : { top: 0 }),
           minWidth: minMenuWidth ?? 220,
@@ -136,7 +137,6 @@ export function ModexSelect({
       setResolvedPlacement(chosen);
       setMenuStyle({
         position: 'fixed',
-        zIndex: 115,
         left,
         ...(chosen === 'up'
           ? { bottom: Math.max(8, vh - rect.top + 6) }

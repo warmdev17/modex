@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Eye, History, RefreshCw, RotateCcw } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Skeleton, SkeletonLines } from './Skeleton';
@@ -23,35 +23,62 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
   const [preview, setPreview] = useState<CheckpointPreview | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<CheckpointItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const loadGenRef = useRef(0);
+  const scopeRef = useRef({ threadId: activeThreadId, workspace });
+  scopeRef.current = { threadId: activeThreadId, workspace };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current++;
+    };
+  }, []);
+
+  const sameScope = (tid: string, ws: string) =>
+    mountedRef.current && scopeRef.current.threadId === tid && scopeRef.current.workspace === ws;
 
   const loadList = useCallback(async () => {
     if (!client || !activeThreadId) {
       setLoading(false);
       return;
     }
+    const gen = ++loadGenRef.current;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
     setLoading(true);
     setReason('');
     try {
       const res = await client.call<Record<string, unknown>>('checkpoints/list', {
-        thread_id: activeThreadId,
-        workspace,
+        thread_id: reqTid,
+        workspace: reqWs,
         limit: 30,
       });
+      if (gen !== loadGenRef.current || !sameScope(reqTid, reqWs)) return;
       setItems(parseCheckpointsList(res));
       setCurrentId(typeof res.current_checkpoint_id === 'string' ? res.current_checkpoint_id : '');
       if (typeof res.unsupported_reason === 'string' && res.unsupported_reason) {
         setReason(res.unsupported_reason);
       }
     } catch (err) {
+      if (gen !== loadGenRef.current || !sameScope(reqTid, reqWs)) return;
       onToast(err instanceof Error ? err.message : 'Checkpoints load failed', true);
     } finally {
-      setLoading(false);
+      if (gen === loadGenRef.current && sameScope(reqTid, reqWs)) setLoading(false);
     }
   }, [activeThreadId, client, onToast, workspace]);
 
   useEffect(() => {
     setPreview(null);
+    setItems([]);
+    setCurrentId('');
+    setReason('');
+    setRestoreTarget(null);
     void loadList();
+    return () => {
+      loadGenRef.current++;
+    };
   }, [loadList]);
 
   const doPreview = async (cp: CheckpointItem) => {

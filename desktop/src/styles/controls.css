@@ -150,7 +150,7 @@
 
 .mx-popover.mx-popover-portal {
   position: fixed;
-  z-index: 115;
+  z-index: 75;
   top: auto;
   right: auto;
   bottom: auto;

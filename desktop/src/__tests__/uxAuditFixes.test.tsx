@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ActivitySteps } from '../components/ActivitySteps';
 import { ChatTranscript } from '../components/ChatTranscript';
 import { CheckpointsPanel } from '../components/CheckpointsPanel';
 import { CommandPalette } from '../components/CommandPalette';
 import { Composer } from '../components/Composer';
 import { GitPanel } from '../components/GitPanel';
+import { MessageBubble } from '../components/MessageBubble';
 import { ModexSelect } from '../components/ModexSelect';
 import { OrchestratorPanel } from '../components/OrchestratorPanel';
 import { SettingsModal } from '../components/SettingsModal';
+import { UsagePopover } from '../components/UsagePopover';
 import { stringsFor } from '../i18n/strings';
 import type { ToolEvent } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -241,5 +243,91 @@ describe('ModexSelect Portal, Activity Vibe/Tech, Ctrl+M Shortcut, and Shimmer S
     // Switch Settings to Accounts -> renders Accounts skeletons while pending
     fireEvent.click(screen.getByRole('button', { name: t.accountsTab }));
     expect(screen.getByLabelText('Loading accounts').querySelectorAll('.mx-skeleton').length).toBeGreaterThan(0);
+  });
+
+  it('replaces failed ImageAttachmentTile skeleton with static fallback and keeps CheckpointsPanel skeleton across stale thread switch', async () => {
+    const failingClient = pendingClient();
+    (failingClient.fetchAttachmentObjectUrl as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error('not found'),
+    );
+
+    const { container } = render(
+      <>
+        <MessageBubble
+          t={t}
+          detail="vibe"
+          client={failingClient}
+          onPreviewImage={vi.fn()}
+          msg={{
+            id: 'u-img',
+            role: 'user',
+            text: 'check img',
+            tools: [],
+            attachments: [{ kind: 'image', path: '/missing/img.png', name: 'shot.png' }],
+            createdAt: 1,
+          }}
+        />
+        <UsagePopover t={t} usage={null} loading activeThreadId="th-1" onRefresh={vi.fn()} />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('.mx-msg-img-tile .mx-skeleton')).toBeNull();
+    });
+    expect(screen.getByText('shot.png')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Usage/i }));
+    expect(screen.getByLabelText('Loading usage').querySelectorAll('.mx-skeleton').length).toBeGreaterThan(0);
+
+    // Rapid thread switch in CheckpointsPanel: stale rejection on th-a must NOT clear th-b's skeleton.
+    let rejectA!: (err: Error) => void;
+    const staleClient = pendingClient({
+      'checkpoints/list': (p) => {
+        const tid = (p as { thread_id?: string })?.thread_id;
+        if (tid === 'th-a') {
+          return new Promise((_, rej) => {
+            rejectA = rej;
+          });
+        }
+        return new Promise(() => {});
+      },
+    });
+
+    const cpView = render(
+      <CheckpointsPanel t={t} client={staleClient} activeThreadId="th-a" workspace="/repo" onToast={vi.fn()} />,
+    );
+    expect(cpView.getByLabelText('Loading checkpoints')).toBeTruthy();
+
+    cpView.rerender(
+      <CheckpointsPanel t={t} client={staleClient} activeThreadId="th-b" workspace="/repo" onToast={vi.fn()} />,
+    );
+    rejectA(new Error('stale thread aborted'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cpView.getByLabelText('Loading checkpoints')).toBeTruthy();
+    expect(cpView.queryByText(t.checkpointsEmpty)).toBeNull();
+  });
+
+  it('closes ModexSelect portal on modex:close-popovers event and leaves z-index to CSS', () => {
+    render(
+      <ModexSelect
+        value="a"
+        ariaLabel="Selector"
+        options={[
+          { value: 'a', label: 'Alpha' },
+          { value: 'b', label: 'Beta' },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Selector' }));
+    const portal = document.body.querySelector('.mx-popover.mx-popover-portal') as HTMLElement | null;
+    expect(portal).not.toBeNull();
+    expect(portal?.style.zIndex).toBe('');
+
+    fireEvent(window, new Event('modex:close-popovers'));
+    expect(document.body.querySelector('.mx-popover.mx-popover-portal')).toBeNull();
   });
 });

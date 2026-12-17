@@ -75,12 +75,16 @@ export function App() {
       );
       const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
+      const inTerminal =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Element &&
+        Boolean(document.activeElement.closest('.mx-term-drawer'));
       const isCtrlM = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
       const isAltM = e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
       const isShiftTab = (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey;
 
       if (isCtrlM || isAltM || isShiftTab) {
-        if (anyModalOpen) return;
+        if (anyModalOpen || inTerminal) return;
         if (cycleModeList.length > 0) {
           e.preventDefault();
           e.stopPropagation();
@@ -122,6 +126,19 @@ export function App() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [cycleMode, cycleModeList.length, lightbox, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
+
+  useEffect(() => {
+    window.dispatchEvent(new Event('modex:close-popovers'));
+  }, [
+    paletteOpen,
+    projectModalOpen,
+    settingsOpen,
+    takeoverConfirmOpen,
+    lightbox,
+    store.prefs.sidebarOpen,
+    store.prefs.inspectorOpen,
+    store.prefs.terminalOpen,
+  ]);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
