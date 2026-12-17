@@ -3883,8 +3883,10 @@ func TestTUIAgentsLocalCacheStaleWhileRevalidateAndFastHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected cache file written at %s: %v", cachePath, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected 0600 cache permissions, got %o", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected 0600 cache permissions, got %o", perm)
+		}
 	}
 	rawCache, err := os.ReadFile(cachePath)
 	if err != nil {
