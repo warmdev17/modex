@@ -1,0 +1,488 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderPlus,
+  GitBranch,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { AgentIcon } from './icons/BrandIcons';
+import { ConfirmDialog } from './ConfirmDialog';
+import type { Dict } from '../i18n/strings';
+import type { ModexWSClient } from '../lib/wsClient';
+import type { ProjectItem, SessionItem } from '../lib/types';
+
+interface SidebarProps {
+  t: Dict;
+  client: ModexWSClient | null;
+  projects: ProjectItem[];
+  sessions: SessionItem[];
+  activeThreadId: string;
+  showArchived: boolean;
+  expandedProjects: string[];
+  hostname: string;
+  versionStr: string;
+  onSetShowArchived: (val: boolean) => void;
+  onToggleProject: (projectId: string) => void;
+  onNewChat: () => void;
+  onNewProject: () => void;
+  onSelectSession: (session: SessionItem) => void;
+  onRefresh: () => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+function formatRelTime(tsMs: number): string {
+  if (!tsMs) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (diffSec < 60) return 'now';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  return `${Math.floor(hr / 24)}d`;
+}
+
+function shortPath(p: string): string {
+  if (!p) return '';
+  const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.length <= 2 ? p : `…/${parts.slice(-2).join('/')}`;
+}
+
+export function Sidebar({
+  t,
+  client,
+  projects,
+  sessions,
+  activeThreadId,
+  showArchived,
+  expandedProjects,
+  hostname,
+  versionStr,
+  onSetShowArchived,
+  onToggleProject,
+  onNewChat,
+  onNewProject,
+  onSelectSession,
+  onRefresh,
+  onToast,
+}: SidebarProps) {
+  const [filter, setFilter] = useState('');
+  const [menuState, setMenuState] = useState<{
+    session: SessionItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
+  const [deleteProjTarget, setDeleteProjTarget] = useState<ProjectItem | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+
+  useEffect(() => {
+    if (!menuState) return;
+    const close = () => setMenuState(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuState]);
+
+  const query = filter.trim().toLowerCase();
+  const filteredSessions = useMemo(() => {
+    if (!query) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(query) ||
+        s.workspace.toLowerCase().includes(query) ||
+        s.agent.toLowerCase().includes(query),
+    );
+  }, [query, sessions]);
+
+  const projectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
+
+  const groupedByProject = useMemo(() => {
+    const map = new Map<string, SessionItem[]>();
+    for (const p of projects) map.set(p.id, []);
+    const recents: SessionItem[] = [];
+    for (const s of filteredSessions) {
+      if (s.projectId && projectIds.has(s.projectId)) {
+        map.get(s.projectId)!.push(s);
+      } else {
+        const matchedProj = projects.find(
+          (p) => p.root && s.workspace && (s.workspace === p.root || p.roots.includes(s.workspace)),
+        );
+        if (matchedProj) {
+          map.get(matchedProj.id)!.push(s);
+        } else {
+          recents.push(s);
+        }
+      }
+    }
+    return { map, recents };
+  }, [filteredSessions, projectIds, projects]);
+
+  const handleFork = async (s: SessionItem) => {
+    if (!client) return;
+    setMenuState(null);
+    try {
+      const res = await client.call<Record<string, unknown>>('threads/fork', {
+        thread_id: s.id,
+        workspace: s.workspace,
+      });
+      const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
+      const forkedId = String(th.id ?? '').trim();
+      onRefresh();
+      if (forkedId) {
+        onSelectSession({ ...s, id: forkedId, title: `${s.title} (fork)` });
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Fork failed', true);
+    }
+  };
+
+  const handleArchiveToggle = async (s: SessionItem) => {
+    if (!client) return;
+    setMenuState(null);
+    const method = s.archived ? 'threads/unarchive' : 'threads/archive';
+    try {
+      await client.call(method, { thread_id: s.id, workspace: s.workspace });
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Archive toggle failed', true);
+    }
+  };
+
+  const confirmRename = async (nextTitle?: string) => {
+    if (!client || !renameTarget || !nextTitle) return;
+    setBusyAction(true);
+    try {
+      await client.call('threads/rename', {
+        thread_id: renameTarget.id,
+        workspace: renameTarget.workspace,
+        name: nextTitle,
+      });
+      setRenameTarget(null);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Rename failed', true);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const confirmDeleteSession = async () => {
+    if (!client || !deleteTarget) return;
+    setBusyAction(true);
+    try {
+      await client.call('threads/delete', {
+        thread_id: deleteTarget.id,
+        workspace: deleteTarget.workspace,
+        confirm: true,
+      });
+      setDeleteTarget(null);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Delete failed', true);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const confirmDeleteProject = async () => {
+    if (!client || !deleteProjTarget) return;
+    setBusyAction(true);
+    try {
+      await client.call('projects/delete', {
+        project_id: deleteProjTarget.id,
+        confirm: true,
+      });
+      setDeleteProjTarget(null);
+      onRefresh();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Delete project failed', true);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const renderSessionRow = (s: SessionItem) => {
+    const active = s.id === activeThreadId;
+    const rel = formatRelTime(s.updatedAt);
+    return (
+      <div
+        key={s.id}
+        className={`mx-session-row ${active ? 'active' : ''}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => onSelectSession(s)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelectSession(s);
+          }
+        }}
+      >
+        <AgentIcon agent={s.agent} size={16} />
+        <div className="mx-session-meta">
+          <div className="mx-session-title">{s.title}</div>
+          <div className="mx-session-sub">
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortPath(s.workspace)}</span>
+            {rel && <span className="tabular">· {rel}</span>}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="mx-btn mx-btn-icon mx-session-menu-btn"
+          style={{ width: 26, height: 26 }}
+          aria-label="Session actions"
+          aria-expanded={menuState?.session.id === s.id}
+          onClick={(e) => {
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenuState({
+              session: s,
+              x: Math.min(rect.left, window.innerWidth - 190),
+              y: Math.min(rect.bottom + 4, window.innerHeight - 170),
+            });
+          }}
+        >
+          <MoreHorizontal size={14} />
+        </button>
+      </div>
+    );
+  };
+
+  return (
+    <aside className="mx-sidebar" aria-label={t.sessions}>
+      <div className="mx-sidebar-header">
+        <div className="mx-sidebar-actions">
+          <button type="button" className="mx-btn mx-btn-primary" onClick={onNewChat}>
+            <Plus size={15} />
+            <span>{t.newChat}</span>
+          </button>
+          <button type="button" className="mx-btn mx-btn-outlined" onClick={onNewProject}>
+            <FolderPlus size={15} />
+            <span>{t.newProject}</span>
+          </button>
+        </div>
+
+        <div className="mx-sidebar-controls">
+          <div style={{ position: 'relative', flex: 1 }}>
+            <Search
+              size={13}
+              style={{
+                position: 'absolute',
+                left: 9,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--mx-subtext)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              type="text"
+              className="mx-input"
+              style={{ paddingLeft: 28, height: 30, fontSize: 12.5 }}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={t.searchSessions}
+            />
+          </div>
+          <div className="mx-seg">
+            <button
+              type="button"
+              className={`mx-seg-item ${!showArchived ? 'active' : ''}`}
+              style={{ padding: '0 8px', height: 24, fontSize: 11.5 }}
+              onClick={() => onSetShowArchived(false)}
+            >
+              {t.activeTab}
+            </button>
+            <button
+              type="button"
+              className={`mx-seg-item ${showArchived ? 'active' : ''}`}
+              style={{ padding: '0 8px', height: 24, fontSize: 11.5 }}
+              onClick={() => onSetShowArchived(true)}
+            >
+              {t.archivedTab}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="mx-sidebar-scroll">
+        {!showArchived && projects.length > 0 && (
+          <div>
+            <div className="mx-section-label">
+              <span>{t.projectsSection}</span>
+              <span className="tabular">{projects.length}</span>
+            </div>
+            {projects.map((p) => {
+              const children = groupedByProject.map.get(p.id) ?? [];
+              const expanded = query ? children.length > 0 : expandedProjects.includes(p.id);
+              return (
+                <div key={p.id} className="mx-project-group">
+                  <div
+                    className="mx-project-row"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onToggleProject(p.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onToggleProject(p.id);
+                      }
+                    }}
+                  >
+                    {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    <Folder size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                    <span className="mx-project-name" title={p.root}>
+                      {p.name}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
+                      {children.length}
+                    </span>
+                    {p.source === 'custom' && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-icon"
+                        style={{ width: 22, height: 22 }}
+                        title={t.deleteAction}
+                        aria-label={`${t.deleteAction} ${p.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteProjTarget(p);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                  {expanded && (
+                    <div className="mx-project-children">
+                      {children.length > 0 ? (
+                        children.map(renderSessionRow)
+                      ) : (
+                        <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>
+                          {t.noSessions}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div>
+          <div className="mx-section-label">
+            <span>{showArchived ? t.archivedSection : t.recentsSection}</span>
+            <span className="tabular">{showArchived ? filteredSessions.length : groupedByProject.recents.length}</span>
+          </div>
+          {(showArchived ? filteredSessions : groupedByProject.recents).length > 0 ? (
+            (showArchived ? filteredSessions : groupedByProject.recents).map(renderSessionRow)
+          ) : (
+            <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.noSessions}</div>
+          )}
+        </div>
+      </div>
+
+      <div className="mx-sidebar-footer">
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {hostname || 'localhost'}
+        </span>
+        <span className="mono tabular" style={{ fontSize: 11 }}>
+          {versionStr || 'modex'}
+        </span>
+      </div>
+
+      {menuState && (
+        <div
+          className="mx-menu-popover"
+          style={{ left: menuState.x, top: menuState.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="mx-menu-item"
+            onClick={() => {
+              const target = menuState.session;
+              setMenuState(null);
+              setRenameTarget(target);
+            }}
+          >
+            <Pencil size={14} />
+            <span>{t.rename}</span>
+          </button>
+          <button type="button" className="mx-menu-item" onClick={() => handleFork(menuState.session)}>
+            <GitBranch size={14} />
+            <span>{t.fork}</span>
+          </button>
+          <button type="button" className="mx-menu-item" onClick={() => handleArchiveToggle(menuState.session)}>
+            {menuState.session.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+            <span>{menuState.session.archived ? t.unarchive : t.archive}</span>
+          </button>
+          <button
+            type="button"
+            className="mx-menu-item danger"
+            onClick={() => {
+              const target = menuState.session;
+              setMenuState(null);
+              setDeleteTarget(target);
+            }}
+          >
+            <Trash2 size={14} />
+            <span>{t.deleteAction}</span>
+          </button>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(renameTarget)}
+        title={t.rename}
+        message={renameTarget?.title ?? ''}
+        confirmLabel={t.save}
+        cancelLabel={t.cancel}
+        inputValue={renameTarget?.title ?? ''}
+        busy={busyAction}
+        onConfirm={confirmRename}
+        onCancel={() => setRenameTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={t.deleteAction}
+        message={`Delete "${deleteTarget?.title ?? ''}"?`}
+        confirmLabel={t.deleteAction}
+        cancelLabel={t.cancel}
+        danger
+        busy={busyAction}
+        onConfirm={confirmDeleteSession}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteProjTarget)}
+        title={t.deleteAction}
+        message={`Delete project "${deleteProjTarget?.name ?? ''}" and unlink/delete its conversations?`}
+        confirmLabel={t.deleteAction}
+        cancelLabel={t.cancel}
+        danger
+        busy={busyAction}
+        onConfirm={confirmDeleteProject}
+        onCancel={() => setDeleteProjTarget(null)}
+      />
+    </aside>
+  );
+}

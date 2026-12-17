@@ -1,0 +1,323 @@
+import { useEffect, useMemo, useState } from 'react';
+import { RefreshCw, WifiOff } from 'lucide-react';
+import { TopBar } from './components/TopBar';
+import { Sidebar } from './components/Sidebar';
+import { HomeLaunchView } from './components/HomeLaunchView';
+import { ChatTranscript } from './components/ChatTranscript';
+import { DecisionPanel } from './components/DecisionPanel';
+import { Composer } from './components/Composer';
+import { InspectorPane } from './components/InspectorPane';
+import { TerminalDrawer } from './components/TerminalDrawer';
+import { CommandPalette } from './components/CommandPalette';
+import { ProjectModal } from './components/ProjectModal';
+import { SettingsModal } from './components/SettingsModal';
+import { ToastBanner } from './components/ToastBanner';
+import { useModexStore } from './state/useModexStore';
+
+export function App() {
+  const store = useModexStore();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const activeSession = useMemo(
+    () => store.sessions.find((s) => s.id === store.activeThreadId),
+    [store.activeThreadId, store.sessions],
+  );
+
+  const effectiveAgent = store.activeThreadId ? store.activeAgent : store.homeAgent;
+  const effectiveWorkspace = store.activeWorkspace || store.homeWorkspace || store.defaultWorkspace;
+  const effectiveMode = store.activeThreadId ? store.activeMode : store.homeMode;
+  const effectiveModel = store.activeThreadId ? store.activeModel : store.homeModel;
+  const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
+  const supportsPlanMode = effectiveAgentInfo?.capabilities.includes('plan_mode') ?? false;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen;
+
+      if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'p')) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }));
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }));
+        return;
+      }
+      if (mod && e.key === '`') {
+        e.preventDefault();
+        store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }));
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'n' && !anyModalOpen) {
+        e.preventDefault();
+        store.resetToHome();
+        return;
+      }
+      if (e.key === 'Escape' && !anyModalOpen && (store.activeTurnId || store.pendingTurn)) {
+        e.preventDefault();
+        void store.interruptTurn();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paletteOpen, projectModalOpen, settingsOpen, store]);
+
+  const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
+
+  return (
+    <div className="mx-shell">
+      <TopBar
+        t={store.t}
+        sidebarOpen={store.prefs.sidebarOpen}
+        onToggleSidebar={() => store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
+        inspectorOpen={store.prefs.inspectorOpen}
+        onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
+        terminalOpen={store.prefs.terminalOpen}
+        onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
+        detail={store.prefs.detail}
+        onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
+        activeThreadId={store.activeThreadId}
+        sessionTitle={activeSession?.title ?? ''}
+        activeAgent={effectiveAgent}
+        workspacePath={effectiveWorkspace}
+        activeMode={effectiveMode}
+        availableModes={store.availableModes}
+        supportsPlanMode={supportsPlanMode}
+        onChangeMode={(m) => void store.changeMode(m)}
+        hubStatus={store.hubStatus}
+        onRetryHub={() => void store.retryHostConnection()}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <div className="mx-workspace-body">
+        {store.prefs.sidebarOpen && (
+          <Sidebar
+            t={store.t}
+            client={store.client}
+            projects={store.projects}
+            sessions={store.sessions}
+            activeThreadId={store.activeThreadId}
+            showArchived={store.showArchived}
+            expandedProjects={store.prefs.expandedProjects}
+            hostname={store.hostname}
+            versionStr={store.versionStr}
+            onSetShowArchived={store.setShowArchived}
+            onToggleProject={store.toggleProjectExpanded}
+            onNewChat={() => store.resetToHome()}
+            onNewProject={() => setProjectModalOpen(true)}
+            onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+            onRefresh={() => void store.refreshAll()}
+            onToast={store.pushToast}
+          />
+        )}
+
+        <main className="mx-main-col">
+          <div className="mx-chat-stage">
+            {showOfflineBanner && (
+              <div
+                style={{
+                  padding: '7px 14px',
+                  background: 'var(--mx-error-container)',
+                  borderBottom: '1px solid var(--mx-danger)',
+                  color: 'var(--mx-danger)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  fontSize: 12.5,
+                }}
+                role="status"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <WifiOff size={14} />
+                  <span>{store.bridgeError || store.hubStatus.error || store.t.hostOfflineBanner}</span>
+                </span>
+                <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
+                  <RefreshCw size={12} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {store.activeThreadId ? (
+              <ChatTranscript
+                t={store.t}
+                threadId={store.activeThreadId}
+                messages={store.messages}
+                loadingThread={store.loadingThread}
+                historyCursor={store.historyCursor}
+                detail={store.prefs.detail}
+                client={store.client}
+                onLoadOlder={() => void store.loadOlderHistory()}
+              />
+            ) : (
+              <HomeLaunchView
+                t={store.t}
+                agents={store.agents}
+                projects={store.projects}
+                models={store.models}
+                homeAgent={store.homeAgent}
+                homeWorkspace={store.homeWorkspace}
+                homeProjectId={store.homeProjectId}
+                homeModel={store.homeModel}
+                homeMode={store.homeMode}
+                defaultWorkspace={store.defaultWorkspace}
+                onSelectAgent={store.setHomeAgent}
+                onSelectProject={store.setHomeProjectId}
+                onChangeWorkspace={store.setHomeWorkspace}
+                onSelectModel={store.setHomeModel}
+                onSelectMode={store.setHomeMode}
+                onNewProject={() => setProjectModalOpen(true)}
+              />
+            )}
+
+            <DecisionPanel
+              t={store.t}
+              client={store.client}
+              activeThreadId={store.activeThreadId}
+              activeWorkspace={effectiveWorkspace}
+              decisions={store.decisions}
+              pendingPlan={store.pendingPlan}
+              onDecisionResolved={store.dismissDecision}
+              onPlanResolved={(nextThreadId) => {
+                store.clearPendingPlan();
+                if (nextThreadId) {
+                  void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
+                }
+              }}
+              onToast={store.pushToast}
+            />
+
+            <Composer
+              t={store.t}
+              client={store.client}
+              activeThreadId={store.activeThreadId}
+              activeAgent={effectiveAgent}
+              agents={store.agents}
+              workspace={effectiveWorkspace}
+              models={store.models}
+              activeModel={effectiveModel}
+              activeMode={effectiveMode}
+              availableModes={store.availableModes}
+              activeTurnId={store.activeTurnId}
+              turnStartedAt={store.turnStartedAt}
+              pendingTurn={store.pendingTurn}
+              stoppingTurn={store.stoppingTurn}
+              draftText={store.draftText}
+              attachments={store.attachments}
+              slashCommands={store.slashCommands}
+              onChangeDraft={store.setDraftText}
+              onChangeAttachments={store.setAttachments}
+              onSend={() => void store.sendPrompt()}
+              onInterrupt={() => void store.interruptTurn()}
+              onChangeModel={(m) => void store.changeModel(m)}
+              onChangeMode={(m) => void store.changeMode(m)}
+              onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
+              onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
+              onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onToast={store.pushToast}
+            />
+          </div>
+
+          <TerminalDrawer
+            t={store.t}
+            open={store.prefs.terminalOpen}
+            client={store.client}
+            workspace={effectiveWorkspace}
+            palette={store.palette}
+            syntax={store.syntax}
+            onClose={() => store.setPrefs((p) => ({ ...p, terminalOpen: false }))}
+            onToast={store.pushToast}
+          />
+        </main>
+
+        {store.prefs.inspectorOpen && (
+          <InspectorPane
+            t={store.t}
+            tab={store.prefs.inspectorTab}
+            onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
+            onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
+            client={store.client}
+            activeThreadId={store.activeThreadId}
+            activeAgent={effectiveAgent}
+            activeWorkspace={effectiveWorkspace}
+            homeWorkspace={store.homeWorkspace}
+            activeModel={effectiveModel}
+            activeMode={effectiveMode}
+            agents={store.agents}
+            usage={store.usage}
+            goal={store.goal}
+            onGoalChanged={store.setGoal}
+            onToast={store.pushToast}
+          />
+        )}
+      </div>
+
+      <CommandPalette
+        t={store.t}
+        open={paletteOpen}
+        agents={store.agents}
+        sessions={store.sessions}
+        onClose={() => setPaletteOpen(false)}
+        onNewChat={(agentId) => {
+          store.resetToHome();
+          if (agentId) store.setHomeAgent(agentId);
+        }}
+        onNewProject={() => setProjectModalOpen(true)}
+        onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+        onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
+        onToggleThemeMode={() =>
+          store.setPrefs((p) => ({
+            ...p,
+            themeMode: p.themeMode === 'light' ? 'dark' : 'light',
+          }))
+        }
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <ProjectModal
+        t={store.t}
+        open={projectModalOpen}
+        client={store.client}
+        defaultWorkspace={store.defaultWorkspace}
+        onClose={() => setProjectModalOpen(false)}
+        onCreated={() => void store.refreshAll()}
+        onToast={store.pushToast}
+      />
+
+      <SettingsModal
+        t={store.t}
+        open={settingsOpen}
+        client={store.client}
+        themeMode={store.prefs.themeMode}
+        darkThemeId={store.prefs.darkThemeId}
+        lightThemeId={store.prefs.lightThemeId}
+        accentId={store.prefs.accentId}
+        lang={store.prefs.lang}
+        onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
+        onSelectTheme={(id, isDark) =>
+          store.setPrefs((p) =>
+            isDark ? { ...p, darkThemeId: id, themeMode: p.themeMode === 'light' ? 'dark' : p.themeMode } : { ...p, lightThemeId: id, themeMode: p.themeMode === 'dark' ? 'light' : p.themeMode },
+          )
+        }
+        onSelectAccent={(accentId) => store.setPrefs((p) => ({ ...p, accentId }))}
+        onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
+        onClose={() => setSettingsOpen(false)}
+        onToast={store.pushToast}
+      />
+
+      <ToastBanner toasts={store.toasts} />
+    </div>
+  );
+}

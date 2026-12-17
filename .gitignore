@@ -10,3 +10,7 @@ android/app/google-services.json
 PROJECT_STATE.md
 WORKPLAN.json
 docs/learning/
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

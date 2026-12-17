@@ -1,0 +1,1350 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { stringsFor, type Lang } from '../i18n/strings';
+import { applyThemeVariables } from '../theme/applyTheme';
+import { resolveActiveThemeId, resolveThemeAndSyntax, type ThemeMode } from '../theme/catalog';
+import { resolveBridgeConfig, restartTauriBridge, isTauriRuntime } from '../lib/bridgeConfig';
+import {
+  decodeHistoryMessages,
+  extractPendingPlanFromHistory,
+  isSubagentOrInternalEvent,
+  parseAgentsList,
+  parseAttachments,
+  parseDecisionEvent,
+  parseGoal,
+  parseModelsList,
+  parseProjectsList,
+  parseRateLimits,
+  parseSessionOptions,
+  parseSlashCommands,
+  parseThreadsList,
+  parseThreadStatus,
+  parseThreadsUpdated,
+  normalizeAgentActivityId,
+  normalizeToolStatus,
+  classifyCommandTool,
+  sanitizeSingleLine,
+  sanitizeUiText,
+} from '../lib/parsers';
+import { ModexWSClient, type HubEventMsg, type HubStatusMsg } from '../lib/wsClient';
+import type {
+  AgentInfo,
+  AttachmentItem,
+  ChatMessage,
+  DecisionItem,
+  DetailLevel,
+  InspectorTab,
+  ModelInfo,
+  PendingPlanItem,
+  ProjectItem,
+  SessionGoal,
+  SessionItem,
+  SessionUsage,
+  SlashCommand,
+  ToastItem,
+  ToolEvent,
+} from '../lib/types';
+
+interface PersistedPrefs {
+  themeMode: ThemeMode;
+  darkThemeId: string;
+  lightThemeId: string;
+  accentId: string;
+  lang: Lang;
+  detail: DetailLevel;
+  sidebarOpen: boolean;
+  inspectorOpen: boolean;
+  inspectorTab: InspectorTab;
+  terminalOpen: boolean;
+  expandedProjects: string[];
+}
+
+const PREFS_KEY = 'modex_desktop_prefs_v1';
+
+function loadPrefs(): PersistedPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<PersistedPrefs>;
+      return {
+        themeMode: p.themeMode === 'light' || p.themeMode === 'dark' || p.themeMode === 'system' ? p.themeMode : 'dark',
+        darkThemeId: typeof p.darkThemeId === 'string' ? p.darkThemeId : 'catppuccin-mocha',
+        lightThemeId: typeof p.lightThemeId === 'string' ? p.lightThemeId : 'catppuccin-latte',
+        accentId: typeof p.accentId === 'string' ? p.accentId : 'theme',
+        lang: p.lang === 'vi' ? 'vi' : 'en',
+        detail: p.detail === 'tech' ? 'tech' : 'vibe',
+        sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : true,
+        inspectorOpen: typeof p.inspectorOpen === 'boolean' ? p.inspectorOpen : false,
+        inspectorTab: p.inspectorTab === 'git' || p.inspectorTab === 'checkpoints' || p.inspectorTab === 'orch' ? p.inspectorTab : 'session',
+        terminalOpen: typeof p.terminalOpen === 'boolean' ? p.terminalOpen : false,
+        expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
+      };
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return {
+    themeMode: 'dark',
+    darkThemeId: 'catppuccin-mocha',
+    lightThemeId: 'catppuccin-latte',
+    accentId: 'theme',
+    lang: 'en',
+    detail: 'vibe',
+    sidebarOpen: true,
+    inspectorOpen: false,
+    inspectorTab: 'session',
+    terminalOpen: false,
+    expandedProjects: [],
+  };
+}
+
+export function applyThreadsUpdatedToSessionList(
+  prev: SessionItem[],
+  ev: { action: string; threadId: string; title: string; deletedThreads: string[] },
+  showingArchived: boolean,
+): SessionItem[] {
+  if (ev.action === 'renamed' && ev.threadId && ev.title) {
+    return prev.map((s) => (s.id === ev.threadId ? { ...s, title: ev.title } : s));
+  }
+  if (ev.action === 'deleted') {
+    return prev.filter((s) => s.id !== ev.threadId);
+  }
+  if (ev.action === 'archived' && !showingArchived) {
+    return prev.filter((s) => s.id !== ev.threadId);
+  }
+  if (ev.action === 'unarchived' && showingArchived) {
+    return prev.filter((s) => s.id !== ev.threadId);
+  }
+  if (ev.action === 'project_deleted' && ev.deletedThreads.length > 0) {
+    const doomed = new Set(ev.deletedThreads);
+    return prev.filter((s) => !doomed.has(s.id));
+  }
+  return prev;
+}
+
+export function useModexStore() {
+  const [prefs, setPrefs] = useState<PersistedPrefs>(loadPrefs);
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true,
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  const activeThemeId = useMemo(
+    () => resolveActiveThemeId(prefs.themeMode, prefs.darkThemeId, prefs.lightThemeId, systemDark),
+    [prefs.themeMode, prefs.darkThemeId, prefs.lightThemeId, systemDark],
+  );
+
+  const { palette, syntax } = useMemo(
+    () => resolveThemeAndSyntax(activeThemeId, prefs.accentId),
+    [activeThemeId, prefs.accentId],
+  );
+
+  useEffect(() => {
+    applyThemeVariables(palette, syntax);
+  }, [palette, syntax]);
+
+  const t = useMemo(() => stringsFor(prefs.lang), [prefs.lang]);
+
+  const [client, setClient] = useState<ModexWSClient | null>(null);
+  const [bridgeError, setBridgeError] = useState<string>('');
+  const [hubStatus, setHubStatus] = useState<HubStatusMsg>({ connected: false, reconnecting: true });
+  const [defaultWorkspace, setDefaultWorkspace] = useState<string>('');
+  const [hostname, setHostname] = useState<string>('');
+  const [versionStr, setVersionStr] = useState<string>('');
+
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [showArchived, setShowArchived] = useState<boolean>(false);
+
+  const [homeAgent, setHomeAgent] = useState<string>('');
+  const [homeWorkspace, setHomeWorkspace] = useState<string>('');
+  const [homeProjectId, setHomeProjectId] = useState<string>('');
+  const [homeModel, setHomeModel] = useState<string>('');
+  const [homeMode, setHomeMode] = useState<string>('default');
+
+  const [activeThreadId, setActiveThreadId] = useState<string>('');
+  const [activeAgent, setActiveAgent] = useState<string>('');
+  const [activeWorkspace, setActiveWorkspace] = useState<string>('');
+  const [activeModel, setActiveModel] = useState<string>('');
+  const [activeMode, setActiveMode] = useState<string>('default');
+  const [availableModes, setAvailableModes] = useState<string[]>(['default', 'plan']);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState<boolean>(false);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [activeTurnId, setActiveTurnId] = useState<string>('');
+  const [turnStartedAt, setTurnStartedAt] = useState<number>(0);
+  const [pendingTurn, setPendingTurn] = useState<boolean>(false);
+  const [stoppingTurn, setStoppingTurn] = useState<boolean>(false);
+
+  const [decisions, setDecisions] = useState<DecisionItem[]>([]);
+  const [pendingPlan, setPendingPlan] = useState<PendingPlanItem | null>(null);
+  const [usage, setUsage] = useState<SessionUsage | null>(null);
+  const [goal, setGoal] = useState<SessionGoal | null>(null);
+
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const toastSeqRef = useRef(1);
+  const clientRef = useRef<ModexWSClient | null>(null);
+  const openGenRef = useRef(1);
+  const refreshTimerRef = useRef<number | null>(null);
+  const refreshGenRef = useRef(1);
+  const activeThreadRef = useRef('');
+  const loadingThreadRef = useRef('');
+  const sessionsRef = useRef<SessionItem[]>([]);
+  const agentsRef = useRef<AgentInfo[]>([]);
+  const showArchivedRef = useRef(false);
+  const workspaceRef = useRef('');
+  const activeAgentRef = useRef('');
+  const activeWorkspaceRef = useRef('');
+  const activeTurnIdRef = useRef('');
+  const pendingInterruptRef = useRef(false);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const homeAgentRef = useRef('');
+
+  const pushToast = useCallback((text: string, isError = false) => {
+    const id = toastSeqRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, text, isError }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((x) => x.id !== id));
+    }, 4200);
+  }, []);
+
+  const pushToastRef = useRef(pushToast);
+
+  activeThreadRef.current = activeThreadId;
+  sessionsRef.current = sessions;
+  agentsRef.current = agents;
+  showArchivedRef.current = showArchived;
+  workspaceRef.current = defaultWorkspace;
+  activeAgentRef.current = activeAgent;
+  activeWorkspaceRef.current = activeWorkspace;
+  activeTurnIdRef.current = activeTurnId;
+  messagesRef.current = messages;
+  homeAgentRef.current = homeAgent;
+  pushToastRef.current = pushToast;
+
+  const refreshCatalogueAndSessions = useCallback(
+    async (wsClient: ModexWSClient, archivedFlag = showArchivedRef.current, includeAgents = false) => {
+      const gen = ++refreshGenRef.current;
+      let agentList = agentsRef.current;
+      if (includeAgents || agentList.length === 0) {
+        try {
+          const agRaw = await wsClient.call('agents/list', workspaceRef.current ? { workspace: workspaceRef.current } : {});
+          if (gen !== refreshGenRef.current) return;
+          agentList = parseAgentsList(agRaw);
+          setAgents(agentList);
+          setHomeAgent((cur) => {
+            if (cur && agentList.some((a) => a.id === cur && a.ready)) return cur;
+            return agentList.find((a) => a.ready)?.id ?? agentList[0]?.id ?? '';
+          });
+        } catch {
+          // Keep existing agents
+        }
+      }
+
+      const [projRes, ...threadPages] = await Promise.allSettled([
+        wsClient.call('projects/list', { limit: 100 }),
+        ...agentList
+          .filter((a) => a.ready)
+          .map((a) =>
+            wsClient
+              .call('threads/list', {
+                agent: a.id,
+                all_workspaces: true,
+                archived: archivedFlag,
+                limit: 30,
+              })
+              .then((res) => parseThreadsList(res, a.id, archivedFlag)),
+          ),
+      ]);
+      if (gen !== refreshGenRef.current) return;
+
+      if (projRes.status === 'fulfilled') {
+        setProjects(parseProjectsList(projRes.value));
+      }
+      const merged = new Map<string, SessionItem>();
+      for (const p of threadPages) {
+        if (p.status === 'fulfilled') {
+          for (const item of p.value) {
+            merged.set(item.id, item);
+          }
+        }
+      }
+      const sorted = Array.from(merged.values()).sort((a, b) => {
+        if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+        return a.id.localeCompare(b.id);
+      });
+      setSessions(sorted);
+    },
+    [],
+  );
+
+  const scheduleSessionsRefresh = useCallback(
+    (wsClient: ModexWSClient) => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        void refreshCatalogueAndSessions(wsClient, showArchivedRef.current, false);
+      }, 150);
+    },
+    [refreshCatalogueAndSessions],
+  );
+
+  const resetToHome = useCallback(() => {
+    openGenRef.current++;
+    loadingThreadRef.current = '';
+    pendingInterruptRef.current = false;
+    setLoadingThread(false);
+    setActiveThreadId('');
+    setMessages([]);
+    setHistoryCursor(null);
+    setActiveTurnId('');
+    setTurnStartedAt(0);
+    setPendingTurn(false);
+    setStoppingTurn(false);
+    setPendingPlan(null);
+    setGoal(null);
+    setUsage(null);
+    setAttachments([]);
+  }, []);
+
+  const openThread = useCallback(
+    async (threadId: string, opts?: { agent?: string; workspace?: string }) => {
+      const c = clientRef.current;
+      if (!c) return;
+      const gen = ++openGenRef.current;
+      const sess = sessionsRef.current.find((s) => s.id === threadId);
+      const agent = opts?.agent || sess?.agent || activeAgentRef.current || homeAgentRef.current;
+      const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
+      loadingThreadRef.current = threadId;
+      pendingInterruptRef.current = false;
+      setLoadingThread(true);
+      setActiveThreadId(threadId);
+      setActiveAgent(agent);
+      setActiveWorkspace(ws);
+      setMessages([]);
+      setHistoryCursor(null);
+      setActiveTurnId('');
+      setTurnStartedAt(0);
+      setPendingTurn(false);
+      setStoppingTurn(false);
+      setPendingPlan(null);
+      setGoal(null);
+      setUsage(null);
+      setSlashCommands([]);
+      setModels([]);
+      setAttachments([]);
+
+      const agInfo = agentsRef.current.find((a) => a.id === agent);
+      const supportsOptions = agInfo?.capabilities.includes('session_options') ?? false;
+      const supportsGoals = agInfo?.capabilities.includes('goals') ?? false;
+
+      try {
+        const readP = c.call<Record<string, unknown>>('threads/read', {
+          thread_id: threadId,
+          workspace: ws,
+          include_turns: true,
+          limit: 25,
+        });
+        const optsP = supportsOptions
+          ? c.call<Record<string, unknown>>('threads/options', { thread_id: threadId, workspace: ws }).catch(() => null)
+          : Promise.resolve(null);
+        const [readRes, optsRes] = await Promise.all([readP, optsP]);
+        if (gen !== openGenRef.current) return;
+
+        const decoded = decodeHistoryMessages(readRes.messages);
+        setMessages(decoded);
+        setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
+        setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
+        const turnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id : '';
+        setActiveTurnId(turnId);
+        setTurnStartedAt(turnId ? Date.now() : 0);
+
+        const threadObj = (readRes.thread && typeof readRes.thread === 'object' ? readRes.thread : {}) as Record<string, unknown>;
+        const resolvedAgent = (typeof threadObj.agent === 'string' && threadObj.agent) || agent;
+        setActiveAgent(resolvedAgent);
+
+        let nextModel = (typeof readRes.model === 'string' && readRes.model) || (typeof threadObj.model === 'string' ? threadObj.model : '');
+        let nextMode = (typeof readRes.mode === 'string' && readRes.mode) || (typeof threadObj.mode === 'string' ? threadObj.mode : 'default');
+        let nextModels: ModelInfo[] = [];
+        let nextModes = ['default', 'plan'];
+
+        if (optsRes) {
+          const parsedOpts = parseSessionOptions(optsRes);
+          if (parsedOpts.model) nextModel = parsedOpts.model;
+          if (parsedOpts.mode) nextMode = parsedOpts.mode;
+          if (parsedOpts.models.length > 0) nextModels = parsedOpts.models;
+          if (parsedOpts.modes.length > 0) nextModes = parsedOpts.modes;
+        }
+        setActiveModel(nextModel);
+        setActiveMode(nextMode);
+        setAvailableModes(nextModes);
+        if (nextModels.length > 0) setModels(nextModels);
+        loadingThreadRef.current = '';
+        setLoadingThread(false);
+
+        // Background Stage 2 hydration (status, models if needed, slash commands, goal)
+        const stage2: Promise<void>[] = [
+          c
+            .call<Record<string, unknown>>('threads/status', { thread_id: threadId, workspace: ws })
+            .then((st) => {
+              if (gen !== openGenRef.current) return;
+              const parsed = parseThreadStatus(st);
+              if (parsed.model) setActiveModel(parsed.model);
+              if (parsed.mode) setActiveMode(parsed.mode);
+              if (parsed.availableModes.length > 0) setAvailableModes(parsed.availableModes);
+              if (parsed.usage) setUsage(parsed.usage);
+            })
+            .catch(() => undefined),
+          c
+            .call<Record<string, unknown>>('threads/commands', { thread_id: threadId, workspace: ws })
+            .then((cmds) => {
+              if (gen === openGenRef.current) setSlashCommands(parseSlashCommands(cmds));
+            })
+            .catch(() => undefined),
+        ];
+        if (nextModels.length === 0 && resolvedAgent) {
+          stage2.push(
+            c
+              .call<Record<string, unknown>>('models/list', { agent: resolvedAgent, workspace: ws })
+              .then((mRes) => {
+                if (gen === openGenRef.current) {
+                  const list = parseModelsList(mRes);
+                  setModels(list);
+                }
+              })
+              .catch(() => undefined),
+          );
+        }
+        if (supportsGoals) {
+          stage2.push(
+            c
+              .call<Record<string, unknown>>('threads/goal/get', { thread_id: threadId, workspace: ws })
+              .then((gRes) => {
+                if (gen === openGenRef.current) setGoal(parseGoal(gRes));
+              })
+              .catch(() => undefined),
+          );
+        }
+        void Promise.allSettled(stage2);
+      } catch (err) {
+        if (gen !== openGenRef.current) return;
+        loadingThreadRef.current = '';
+        setLoadingThread(false);
+        pushToastRef.current(err instanceof Error ? err.message : 'Failed to open session', true);
+      }
+    },
+    [],
+  );
+
+  const handleHubEvent = useCallback(
+    (ev: HubEventMsg, wsClient: ModexWSClient) => {
+      const p = ev.params;
+      const evThread = String(p.threadId ?? p.thread_id ?? '').trim();
+
+      if (ev.event === 'threads/updated') {
+        const upd = parseThreadsUpdated(p);
+        if (!upd) return;
+        setSessions((prev) => applyThreadsUpdatedToSessionList(prev, upd, showArchivedRef.current));
+        const curActive = activeThreadRef.current;
+        const curLoading = loadingThreadRef.current;
+        if (
+          (upd.action === 'deleted' || upd.action === 'archived') &&
+          upd.threadId &&
+          (curActive === upd.threadId || curLoading === upd.threadId)
+        ) {
+          resetToHome();
+          pushToast(upd.action === 'archived' ? t.remoteArchivedToast : t.remoteDeletedToast, true);
+        } else if (
+          upd.action === 'project_deleted' &&
+          upd.deletedThreads.some((id) => id === curActive || id === curLoading)
+        ) {
+          resetToHome();
+          pushToast(t.remoteProjectDeletedToast, true);
+        }
+        if (upd.action !== 'renamed') {
+          scheduleSessionsRefresh(wsClient);
+        }
+        return;
+      }
+
+      if (ev.event === 'thread/name/updated') {
+        const name = sanitizeSingleLine(String(p.threadName ?? ''));
+        if (evThread && name) {
+          setSessions((prev) => prev.map((s) => (s.id === evThread ? { ...s, title: name } : s)));
+        }
+        return;
+      }
+
+      if (ev.event === 'decision/required') {
+        const dec = parseDecisionEvent(p);
+        if (dec) {
+          setDecisions((prev) => (prev.some((d) => d.id === dec.id) ? prev : [...prev, dec]));
+        }
+        return;
+      }
+
+      if (ev.event === 'decision/resolved') {
+        const decId = String(p.decision_id ?? '').trim();
+        if (decId) setDecisions((prev) => prev.filter((d) => d.id !== decId));
+        return;
+      }
+
+      if (ev.event === 'decision/reset') {
+        setDecisions([]);
+        return;
+      }
+
+      if (ev.event === 'plan/resolved') {
+        const pk = String(p.plan_key ?? '').trim();
+        setPendingPlan((cur) => (cur && (!pk || cur.planKey === pk) ? null : cur));
+        return;
+      }
+
+      if (ev.event === 'account/rateLimits/updated') {
+        const rl = parseRateLimits(p.rateLimits ?? p.rate_limits);
+        if (rl) {
+          setUsage((prev) => ({ ...(prev ?? { groups: [] }), ...rl }));
+        }
+        return;
+      }
+
+      if ((ev.event === 'turn/started' || ev.event === 'turn/completed') && evThread && !isSubagentOrInternalEvent(evThread, p)) {
+        setSessions((prev) => {
+          const idx = prev.findIndex((s) => s.id === evThread);
+          if (idx <= 0) return prev;
+          const next = [...prev];
+          const [item] = next.splice(idx, 1);
+          next.unshift({ ...item, updatedAt: Date.now() });
+          return next;
+        });
+      }
+
+      if (!activeThreadRef.current || (evThread && evThread !== activeThreadRef.current)) {
+        return;
+      }
+
+      switch (ev.event) {
+        case 'thread/options/updated': {
+          const parsed = parseSessionOptions(p);
+          if (parsed.model) setActiveModel(parsed.model);
+          if (parsed.mode) setActiveMode(parsed.mode);
+          if (parsed.models.length > 0) setModels(parsed.models);
+          if (parsed.modes.length > 0) setAvailableModes(parsed.modes);
+          break;
+        }
+        case 'thread/settings/updated': {
+          const ts = (p.threadSettings && typeof p.threadSettings === 'object' ? p.threadSettings : {}) as Record<string, unknown>;
+          if (typeof ts.model === 'string' && ts.model) setActiveModel(ts.model);
+          const cm = (ts.collaborationMode && typeof ts.collaborationMode === 'object' ? ts.collaborationMode : {}) as Record<string, unknown>;
+          if (typeof cm.mode === 'string' && cm.mode) setActiveMode(cm.mode);
+          break;
+        }
+        case 'thread/tokenUsage/updated': {
+          const tu = (p.tokenUsage && typeof p.tokenUsage === 'object' ? p.tokenUsage : null) as Record<string, unknown> | null;
+          setUsage((prev) => {
+            if (!tu) {
+              return prev ? { ...prev, contextTokens: undefined, contextWindow: undefined } : prev;
+            }
+            const last = (tu.last && typeof tu.last === 'object' ? tu.last : {}) as Record<string, unknown>;
+            const total = (tu.total && typeof tu.total === 'object' ? tu.total : {}) as Record<string, unknown>;
+            return {
+              ...(prev ?? { groups: [] }),
+              contextTokens: typeof last.totalTokens === 'number' ? last.totalTokens : prev?.contextTokens,
+              contextWindow: typeof tu.modelContextWindow === 'number' ? tu.modelContextWindow : prev?.contextWindow,
+              totalTokens: typeof total.totalTokens === 'number' ? total.totalTokens : prev?.totalTokens,
+            };
+          });
+          break;
+        }
+        case 'thread/goal/updated': {
+          const g = parseGoal(p);
+          if (g) setGoal(g);
+          break;
+        }
+        case 'thread/goal/cleared':
+          setGoal(null);
+          break;
+        case 'turn/started': {
+          const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
+          const tid = String(turnObj.id ?? p.turnId ?? '').trim();
+          setPendingTurn(false);
+          setActiveTurnId(tid || 'active');
+          setTurnStartedAt((prev) => prev || Date.now());
+          if (pendingInterruptRef.current && tid && activeThreadRef.current) {
+            pendingInterruptRef.current = false;
+            setStoppingTurn(true);
+            void wsClient
+              .call('turn/interrupt', {
+                thread_id: activeThreadRef.current,
+                workspace: activeWorkspaceRef.current,
+                turn_id: tid,
+              })
+              .catch(() => setStoppingTurn(false));
+          } else {
+            setStoppingTurn(false);
+          }
+          break;
+        }
+        case 'item/agentMessage/delta': {
+          const delta = sanitizeUiText(String(p.delta ?? ''));
+          const itemId = String(p.itemId ?? 'stream');
+          if (!delta) break;
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === 'assistant' && last.streaming) {
+              return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
+            }
+            return [
+              ...prev,
+              { id: itemId, role: 'assistant', text: delta, attachments: [], tools: [], streaming: true, createdAt: Date.now() },
+            ];
+          });
+          break;
+        }
+        case 'item/reasoning/summaryTextDelta': {
+          const delta = sanitizeUiText(String(p.delta ?? ''));
+          const itemId = String(p.itemId ?? 'thought');
+          if (!delta) break;
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            const updateThought = (tools: ToolEvent[]): ToolEvent[] => {
+              const idx = tools.findIndex((x) => x.kind === 'thought' && x.id === itemId);
+              if (idx >= 0) {
+                const nextDetail = (tools[idx].detail ?? '') + delta;
+                const updated = [...tools];
+                updated[idx] = { ...tools[idx], detail: nextDetail, title: sanitizeSingleLine(nextDetail).slice(0, 96) };
+                return updated;
+              }
+              return [
+                ...tools,
+                { id: itemId, kind: 'thought', title: sanitizeSingleLine(delta).slice(0, 96), detail: delta, status: 'running', startedAt: Date.now() },
+              ];
+            };
+            if (last && last.role === 'assistant' && last.streaming) {
+              return [...prev.slice(0, -1), { ...last, tools: updateThought(last.tools) }];
+            }
+            return [
+              ...prev,
+              {
+                id: `turn-${Date.now()}`,
+                role: 'assistant',
+                text: '',
+                attachments: [],
+                tools: updateThought([]),
+                streaming: true,
+                createdAt: Date.now(),
+              },
+            ];
+          });
+          break;
+        }
+        case 'item/started': {
+          const item = (p.item && typeof p.item === 'object' ? p.item : {}) as Record<string, unknown>;
+          const itemType = String(item.type ?? '');
+          let normId = String(item.id ?? `tool-${Date.now()}`);
+          let tool: ToolEvent | null = null;
+          if (itemType === 'reasoning') {
+            tool = { id: normId, kind: 'thought', title: 'Thinking…', status: 'running', startedAt: Date.now() };
+          } else if (itemType === 'commandExecution') {
+            const { kind, title } = classifyCommandTool(String(item.command ?? ''), Array.isArray(item.commandActions) ? item.commandActions : []);
+            tool = { id: normId, kind, title, status: 'running', startedAt: Date.now() };
+          } else if (itemType === 'fileChange') {
+            const ch = Array.isArray(item.changes) ? item.changes : [];
+            const title = ch.map((c) => String((c as Record<string, unknown>).path ?? '')).filter(Boolean).join(', ') || 'file change';
+            tool = { id: normId, kind: 'file', title: sanitizeSingleLine(title), status: 'running', startedAt: Date.now() };
+          } else if (itemType === 'webSearch') {
+            tool = { id: normId, kind: 'search', title: sanitizeSingleLine(String(item.query ?? 'web search')), status: 'running', startedAt: Date.now() };
+          } else if (itemType === 'agentActivity') {
+            const targets = Array.isArray(item.targets) ? (item.targets as Array<{ id?: string; label?: string }>) : [];
+            normId = normalizeAgentActivityId(normId, targets);
+            const labels = targets.map((tg) => sanitizeSingleLine(tg.label || tg.id || '')).filter(Boolean);
+            tool = { id: normId, kind: 'tool', title: labels.join(', ') || 'agent activity', status: 'running', startedAt: Date.now() };
+          }
+          if (!tool) break;
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.role === 'assistant' && last.streaming) {
+              if (last.tools.some((x) => x.id === tool!.id)) return prev;
+              return [...prev.slice(0, -1), { ...last, tools: [...last.tools, tool!] }];
+            }
+            return [
+              ...prev,
+              { id: `turn-${Date.now()}`, role: 'assistant', text: '', attachments: [], tools: [tool!], streaming: true, createdAt: Date.now() },
+            ];
+          });
+          break;
+        }
+        case 'item/completed': {
+          const item = (p.item && typeof p.item === 'object' ? p.item : {}) as Record<string, unknown>;
+          const itemType = String(item.type ?? '');
+          const rawId = String(item.id ?? '');
+          if (itemType === 'userMessage') {
+            const parts = Array.isArray(item.content) ? (item.content as Array<Record<string, unknown>>) : [];
+            const textParts: string[] = [];
+            const partAtts: AttachmentItem[] = [];
+            for (const part of parts) {
+              if (!part || typeof part !== 'object') continue;
+              const pType = String(part.type ?? 'text');
+              if (pType === 'text' && typeof part.text === 'string') {
+                textParts.push(part.text);
+              } else if (pType === 'localImage' && typeof part.path === 'string' && part.path.trim()) {
+                const pth = part.path.trim();
+                partAtts.push({ path: pth, name: pth.split(/[\\/]/).pop() ?? pth, kind: 'image' });
+              }
+            }
+            const msgAtts = [...parseAttachments(item.attachments), ...partAtts];
+            const userText = sanitizeUiText(textParts.join('\n')).trim();
+            if (userText || msgAtts.length > 0) {
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.role === 'user' && last.text.trim() === userText && (userText !== '' || last.attachments.length === msgAtts.length)) {
+                  return prev;
+                }
+                // Also avoid duplicate if trailing user message was immediately followed by an empty/streaming assistant placeholder
+                if (prev.length >= 2) {
+                  const prevUser = prev[prev.length - 2];
+                  if (prevUser && prevUser.role === 'user' && prevUser.text.trim() === userText && (userText !== '' || prevUser.attachments.length === msgAtts.length)) {
+                    return prev;
+                  }
+                }
+                return [
+                  ...prev,
+                  {
+                    id: rawId || `user-${Date.now()}`,
+                    role: 'user',
+                    text: userText,
+                    attachments: msgAtts,
+                    tools: [],
+                    createdAt: Date.now(),
+                  },
+                ];
+              });
+            }
+            break;
+          }
+          if (itemType === 'plan') {
+            const planText = sanitizeUiText(String(item.text ?? ''));
+            const turnId = String(p.turnId ?? activeTurnIdRef.current);
+            if (planText.trim()) {
+              setPendingPlan({
+                threadId: activeThreadRef.current,
+                turnId,
+                itemId: rawId,
+                planKey: `${turnId}:${rawId}`,
+                text: planText,
+              });
+            }
+          }
+          if (itemType === 'agentMessage') {
+            const fullText = sanitizeUiText(String(item.text ?? ''));
+            if (fullText) {
+              setMessages((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.role === 'assistant' && last.streaming) {
+                  return [...prev.slice(0, -1), { ...last, id: rawId || last.id, text: fullText.length >= last.text.length ? fullText : last.text }];
+                }
+                return [...prev, { id: rawId || `msg-${Date.now()}`, role: 'assistant', text: fullText, attachments: [], tools: [], createdAt: Date.now() }];
+              });
+            }
+            break;
+          }
+          const targets = Array.isArray(item.targets) ? (item.targets as Array<{ id?: string }>) : undefined;
+          const normId = itemType === 'agentActivity' ? normalizeAgentActivityId(rawId, targets) : rawId;
+          const ec = typeof item.exitCode === 'number' ? item.exitCode : null;
+          const status = normalizeToolStatus(item.status, ec) === 'failed' ? 'failed' : 'completed';
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (!m.tools.some((tool) => tool.id === normId)) return m;
+              return {
+                ...m,
+                tools: m.tools.map((tool) =>
+                  tool.id === normId
+                    ? {
+                        ...tool,
+                        status,
+                        exitCode: ec,
+                        durationMs: tool.startedAt ? Date.now() - tool.startedAt : tool.durationMs,
+                      }
+                    : tool,
+                ),
+              };
+            }),
+          );
+          break;
+        }
+        case 'turn/completed': {
+          const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
+          const turnStatus = String(turnObj.status ?? '');
+          pendingInterruptRef.current = false;
+          setActiveTurnId('');
+          setPendingTurn(false);
+          setStoppingTurn(false);
+          setTurnStartedAt(0);
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.role !== 'assistant' || !m.streaming) return m;
+              return {
+                ...m,
+                streaming: false,
+                tools: m.tools.map((tl) =>
+                  tl.status === 'running'
+                    ? {
+                        ...tl,
+                        status: turnStatus === 'failed' ? 'failed' : 'completed',
+                        durationMs: tl.startedAt ? Date.now() - tl.startedAt : tl.durationMs,
+                      }
+                    : tl,
+                ),
+              };
+            }),
+          );
+          const notifCtx = (p.notification_context && typeof p.notification_context === 'object' ? p.notification_context : {}) as Record<string, unknown>;
+          const pp = (notifCtx.pending_plan && typeof notifCtx.pending_plan === 'object' ? notifCtx.pending_plan : {}) as Record<string, unknown>;
+          const ppItemId = String(pp.item_id ?? '').trim();
+          if (ppItemId) {
+            const ppTurnId = String(pp.turn_id ?? turnObj.id ?? '').trim();
+            const lastAssistant = [...messagesRef.current].reverse().find((m) => m.role === 'assistant' && m.text.trim());
+            const planText = sanitizeUiText(String(pp.text ?? lastAssistant?.text ?? notifCtx.preview ?? '')).trim();
+            if (planText) {
+              setPendingPlan({
+                threadId: activeThreadRef.current,
+                turnId: ppTurnId || undefined,
+                itemId: ppItemId,
+                planKey: `${ppTurnId}:${ppItemId}`,
+                text: planText,
+              });
+            }
+          }
+          if (activeThreadRef.current) {
+            void wsClient
+              .call<Record<string, unknown>>('threads/status', {
+                thread_id: activeThreadRef.current,
+                workspace: activeWorkspaceRef.current,
+              })
+              .then((st) => {
+                const parsed = parseThreadStatus(st);
+                if (parsed.usage) setUsage(parsed.usage);
+              })
+              .catch(() => undefined);
+          }
+          break;
+        }
+        case 'error':
+          pushToastRef.current(sanitizeSingleLine(String(p.message ?? 'Runtime error')), true);
+          break;
+      }
+    },
+    [resetToHome, scheduleSessionsRefresh, t.remoteArchivedToast, t.remoteDeletedToast, t.remoteProjectDeletedToast],
+  );
+
+  const handleHubEventRef = useRef(handleHubEvent);
+  const openThreadRef = useRef(openThread);
+  handleHubEventRef.current = handleHubEvent;
+  openThreadRef.current = openThread;
+
+  // Initialize bridge client once
+  useEffect(() => {
+    let mounted = true;
+    let wsInstance: ModexWSClient | null = null;
+    void resolveBridgeConfig()
+      .then((cfg) => {
+        if (!mounted) return;
+        const c = new ModexWSClient(cfg);
+        wsInstance = c;
+        clientRef.current = c;
+        setClient(c);
+
+        c.onStatus((st) => {
+          if (!mounted) return;
+          setHubStatus(st);
+          if (st.workspace) {
+            setDefaultWorkspace((cur) => cur || st.workspace!);
+            setHomeWorkspace((cur) => cur || st.workspace!);
+          }
+          if (st.hostname) setHostname(st.hostname);
+          if (st.version) setVersionStr(st.version);
+          if (st.connected) {
+            void refreshCatalogueAndSessions(c, showArchivedRef.current, true);
+            if (st.instance_changed && activeThreadRef.current) {
+              void openThreadRef.current(activeThreadRef.current);
+            }
+          }
+        });
+
+        c.onEvent((ev) => {
+          if (mounted) handleHubEventRef.current(ev, c);
+        });
+
+        c.connect();
+      })
+      .catch((err) => {
+        if (mounted) {
+          setBridgeError(err instanceof Error ? err.message : 'Failed initializing Modex Desktop bridge');
+        }
+      });
+
+    return () => {
+      mounted = false;
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+      wsInstance?.close();
+    };
+  }, [refreshCatalogueAndSessions]);
+
+  useEffect(() => {
+    const c = clientRef.current;
+    if (!c || !hubStatus.connected || activeThreadId || !homeAgent) return;
+    const ws = homeWorkspace || defaultWorkspace;
+    let cancelled = false;
+    c.call<Record<string, unknown>>('models/list', { agent: homeAgent, ...(ws ? { workspace: ws } : {}) })
+      .then((res) => {
+        if (cancelled) return;
+        const list = parseModelsList(res);
+        setModels(list);
+        setHomeModel((cur) => {
+          if (cur && list.some((m) => m.id === cur)) return cur;
+          return list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? '';
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId, defaultWorkspace, homeAgent, homeWorkspace, hubStatus.connected]);
+
+  const draftKey = activeThreadId || '__home__';
+  const draftText = drafts[draftKey] ?? '';
+  const setDraftText = useCallback(
+    (next: string) => {
+      setDrafts((prev) => ({ ...prev, [draftKey]: next }));
+    },
+    [draftKey],
+  );
+
+  const sendPrompt = useCallback(async () => {
+    const c = clientRef.current;
+    const text = draftText.trim();
+    if (!c || (!text && attachments.length === 0) || stoppingTurn || pendingTurn) return;
+
+    const currentAg = agents.find((a) => a.id === (activeThreadId ? activeAgent : homeAgent));
+    if (activeTurnId && !currentAg?.capabilities.includes('steer')) {
+      pushToast(`${currentAg?.label || activeAgent || 'Agent'} turn is unavailable for steering`, true);
+      return;
+    }
+
+    let targetThread = activeThreadId;
+    let targetAgent = activeAgent;
+    let targetWs = activeWorkspace;
+    let startedModel = '';
+
+    if (!targetThread) {
+      targetAgent = homeAgent;
+      targetWs = homeWorkspace || defaultWorkspace;
+      if (!targetAgent) {
+        pushToast('No ready agent available', true);
+        return;
+      }
+      const ag = agents.find((a) => a.id === targetAgent);
+      let startModel = homeModel;
+      if (!startModel && ag?.capabilities.includes('requires_start_model') && models.length > 0) {
+        startModel = models.find((m) => m.isDefault)?.id || models[0].id;
+      }
+      const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
+      if (startModel) startParams.model = startModel;
+      if (homeProjectId) startParams.project_id = homeProjectId;
+      if (homeMode && homeMode !== 'default' && ag?.capabilities.includes('session_options')) {
+        startParams.mode = homeMode;
+      }
+
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/start', startParams);
+        const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
+        const newId = String(th.id ?? '').trim();
+        if (!newId) throw new Error('Agent returned empty session ID');
+        const effModel =
+          (typeof res.model === 'string' && res.model) ||
+          (typeof th.model === 'string' && th.model) ||
+          startModel;
+        startedModel = effModel;
+        let effMode =
+          (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
+          (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
+          (typeof th.mode === 'string' && th.mode) ||
+          'default';
+        if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
+          const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+          const abortBeforeTurn = (errText: string) => {
+            pushToast(errText, true);
+            setActiveThreadId(newId);
+            setActiveAgent(targetAgent);
+            setActiveWorkspace(targetWs);
+            setActiveModel(effModel);
+            setActiveMode('default');
+            setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
+            scheduleSessionsRefresh(c);
+          };
+          if (!modeModel) {
+            abortBeforeTurn('Model unavailable for switching to Plan mode');
+            return;
+          }
+          try {
+            await c.call('threads/mode', { thread_id: newId, workspace: targetWs, mode: 'plan', model: modeModel });
+            effMode = 'plan';
+          } catch (modeErr) {
+            abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
+            return;
+          }
+        } else if (homeMode === 'plan' && ag?.capabilities.includes('session_options')) {
+          effMode = (typeof res.collaboration_mode === 'string' && res.collaboration_mode) || 'plan';
+        }
+        targetThread = newId;
+        setActiveThreadId(newId);
+        setActiveAgent(targetAgent);
+        setActiveWorkspace(targetWs);
+        setActiveModel(effModel);
+        setActiveMode(effMode);
+        setDrafts((prev) => ({ ...prev, __home__: '', [newId]: '' }));
+        scheduleSessionsRefresh(c);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Failed to start session', true);
+        return;
+      }
+    }
+
+    const attList = [...attachments];
+    const params: Record<string, unknown> = {
+      thread_id: targetThread,
+      workspace: targetWs,
+      text,
+    };
+    if (attList.length > 0) {
+      params.attachments = attList.map((a) => ({ path: a.path, kind: a.kind }));
+    }
+
+    const agInfo = agents.find((a) => a.id === targetAgent);
+    const isSteering = Boolean(activeTurnId);
+    if (isSteering) {
+      if (!agInfo?.capabilities.includes('steer')) {
+        pushToast(`${agInfo?.label || targetAgent} turn is unavailable for steering`, true);
+        return;
+      }
+      params.turn_id = activeTurnId;
+      try {
+        await c.call('turn/steer', params);
+        setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
+        setAttachments([]);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Steer failed', true);
+      }
+      return;
+    }
+
+    const sendModel = activeThreadId ? activeModel : (startedModel || homeModel);
+    if (sendModel && targetAgent !== 'antigravity') {
+      params.model = sendModel;
+    }
+
+    const optMsgId = `user-${Date.now()}`;
+    pendingInterruptRef.current = false;
+    setPendingTurn(true);
+    setTurnStartedAt((prev) => prev || Date.now());
+    setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
+    setAttachments([]);
+    setMessages((prev) => [
+      ...prev,
+      { id: optMsgId, role: 'user', text, attachments: attList, tools: [], createdAt: Date.now() },
+    ]);
+
+    try {
+      const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+      const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
+      if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
+        setActiveTurnId(tObj.id);
+        if (pendingInterruptRef.current) {
+          pendingInterruptRef.current = false;
+          setStoppingTurn(true);
+          void c
+            .call('turn/interrupt', {
+              thread_id: targetThread,
+              workspace: targetWs,
+              turn_id: tObj.id,
+            })
+            .catch(() => setStoppingTurn(false));
+        }
+      }
+    } catch (err) {
+      pendingInterruptRef.current = false;
+      setPendingTurn(false);
+      setStoppingTurn(false);
+      setTurnStartedAt(0);
+      setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
+      setDrafts((prev) => ({ ...prev, [targetThread]: text }));
+      setAttachments(attList);
+      pushToast(err instanceof Error ? err.message : 'Failed to start turn', true);
+    }
+  }, [
+    activeAgent,
+    activeModel,
+    activeThreadId,
+    activeTurnId,
+    activeWorkspace,
+    agents,
+    attachments,
+    defaultWorkspace,
+    draftText,
+    homeAgent,
+    homeMode,
+    homeModel,
+    homeProjectId,
+    homeWorkspace,
+    models,
+    pendingTurn,
+    pushToast,
+    scheduleSessionsRefresh,
+    stoppingTurn,
+  ]);
+
+  const interruptTurn = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId || (!activeTurnId && !pendingTurn) || stoppingTurn) return;
+    setStoppingTurn(true);
+    if (!activeTurnId && pendingTurn) {
+      pendingInterruptRef.current = true;
+      return;
+    }
+    try {
+      await c.call('turn/interrupt', {
+        thread_id: activeThreadId,
+        workspace: activeWorkspace,
+        turn_id: activeTurnId,
+      });
+    } catch (err) {
+      setStoppingTurn(false);
+      const msg = err instanceof Error ? err.message : 'Failed stopping turn';
+      if (msg.toLowerCase().includes('no longer active') || msg.toLowerCase().includes('unavailable')) {
+        setActiveTurnId('');
+        setPendingTurn(false);
+        setTurnStartedAt(0);
+      } else {
+        pushToast(msg, true);
+      }
+    }
+  }, [activeThreadId, activeTurnId, activeWorkspace, pendingTurn, pushToast, stoppingTurn]);
+
+  const changeMode = useCallback(
+    async (nextMode: string) => {
+      if (activeThreadId && (activeTurnId || pendingTurn)) {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      if (!activeThreadId) {
+        setHomeMode(nextMode);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const ag = agents.find((a) => a.id === activeAgent);
+      const modeModel = activeModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+      if (!ag?.capabilities.includes('session_options') && !modeModel) {
+        pushToast('Model must be loaded before switching mode', true);
+        return;
+      }
+      const prevMode = activeMode;
+      setActiveMode(nextMode);
+      try {
+        if (ag?.capabilities.includes('session_options')) {
+          await c.call('threads/options/set', { thread_id: activeThreadId, workspace: activeWorkspace, id: 'mode', value: nextMode });
+        } else {
+          await c.call('threads/mode', { thread_id: activeThreadId, workspace: activeWorkspace, mode: nextMode, model: modeModel });
+        }
+      } catch (err) {
+        setActiveMode(prevMode);
+        pushToast(err instanceof Error ? err.message : 'Failed changing mode', true);
+      }
+    },
+    [activeAgent, activeMode, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, models, pendingTurn, pushToast, t.midTurnModeGuard],
+  );
+
+  const changeModel = useCallback(
+    async (nextModel: string) => {
+      if (activeThreadId && (activeTurnId || pendingTurn)) {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      if (!activeThreadId) {
+        setHomeModel(nextModel);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const ag = agents.find((a) => a.id === activeAgent);
+      const prevModel = activeModel;
+      setActiveModel(nextModel);
+      try {
+        if (ag?.capabilities.includes('session_options')) {
+          await c.call('threads/options/set', { thread_id: activeThreadId, workspace: activeWorkspace, id: 'model', value: nextModel });
+        }
+      } catch (err) {
+        setActiveModel(prevModel);
+        pushToast(err instanceof Error ? err.message : 'Failed changing model', true);
+      }
+    },
+    [activeAgent, activeModel, activeThreadId, activeTurnId, activeWorkspace, agents, pendingTurn, pushToast, t.midTurnModeGuard],
+  );
+
+  const toggleProjectExpanded = useCallback((projectId: string) => {
+    setPrefs((prev) => {
+      const exists = prev.expandedProjects.includes(projectId);
+      return {
+        ...prev,
+        expandedProjects: exists
+          ? prev.expandedProjects.filter((id) => id !== projectId)
+          : [...prev.expandedProjects, projectId],
+      };
+    });
+  }, []);
+
+  const retryHostConnection = useCallback(async () => {
+    if (isTauriRuntime()) {
+      try {
+        const nextCfg = await restartTauriBridge();
+        clientRef.current?.updateConfig(nextCfg);
+        return;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Bridge restart failed', true);
+      }
+    }
+    clientRef.current?.reconnectNow();
+  }, [pushToast]);
+
+  const setHomeProjectAndWorkspace = useCallback(
+    (projectId: string) => {
+      setHomeProjectId(projectId);
+      if (projectId) {
+        const proj = projects.find((p) => p.id === projectId);
+        if (proj?.root) {
+          setHomeWorkspace(proj.root);
+        }
+      } else if (defaultWorkspace) {
+        setHomeWorkspace(defaultWorkspace);
+      }
+    },
+    [defaultWorkspace, projects],
+  );
+
+  return {
+    t,
+    prefs,
+    setPrefs,
+    activeThemeId,
+    palette,
+    syntax,
+    client,
+    bridgeError,
+    hubStatus,
+    defaultWorkspace,
+    hostname,
+    versionStr,
+    agents,
+    projects,
+    sessions,
+    showArchived,
+    setShowArchived: (val: boolean) => {
+      setShowArchived(val);
+      if (clientRef.current) {
+        void refreshCatalogueAndSessions(clientRef.current, val, false);
+      }
+    },
+    homeAgent,
+    setHomeAgent,
+    homeWorkspace,
+    setHomeWorkspace,
+    homeProjectId,
+    setHomeProjectId: setHomeProjectAndWorkspace,
+    homeModel,
+    setHomeModel,
+    homeMode,
+    setHomeMode,
+    activeThreadId,
+    activeAgent,
+    activeWorkspace,
+    activeModel,
+    activeMode,
+    availableModes,
+    models,
+    slashCommands,
+    messages,
+    loadingThread,
+    historyCursor,
+    activeTurnId,
+    turnStartedAt,
+    pendingTurn,
+    stoppingTurn,
+    decisions,
+    pendingPlan,
+    usage,
+    goal,
+    setGoal,
+    dismissDecision: (id: string) => setDecisions((prev) => prev.filter((d) => d.id !== id)),
+    clearPendingPlan: () => setPendingPlan(null),
+    draftText,
+    setDraftText,
+    attachments,
+    setAttachments,
+    toasts,
+    pushToast,
+    resetToHome,
+    openThread,
+    sendPrompt,
+    interruptTurn,
+    changeMode,
+    changeModel,
+    toggleProjectExpanded,
+    retryHostConnection,
+    refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
+    loadOlderHistory: async () => {
+      const c = clientRef.current;
+      if (!c || !activeThreadId || !historyCursor) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/read', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          include_turns: true,
+          cursor: historyCursor,
+          limit: 25,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        const older = decodeHistoryMessages(res.messages);
+        if (older.length > 0) {
+          setMessages((prev) => [...older, ...prev]);
+        }
+        setHistoryCursor(typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
+      }
+    },
+  };
+}

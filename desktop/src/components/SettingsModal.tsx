@@ -1,0 +1,504 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Activity, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
+import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
+import type { Dict, Lang } from '../i18n/strings';
+import type { ModexWSClient } from '../lib/wsClient';
+
+interface SettingsModalProps {
+  t: Dict;
+  open: boolean;
+  client: ModexWSClient | null;
+  themeMode: ThemeMode;
+  darkThemeId: string;
+  lightThemeId: string;
+  accentId: string;
+  lang: Lang;
+  onChangeThemeMode: (mode: ThemeMode) => void;
+  onSelectTheme: (id: string, isDark: boolean) => void;
+  onSelectAccent: (id: string) => void;
+  onChangeLang: (lang: Lang) => void;
+  onClose: () => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+interface DoctorReport {
+  modex_version: string;
+  host_version?: string;
+  os: string;
+  arch: string;
+  summary: {
+    passed: number;
+    warnings: number;
+    failed: number;
+    ready_agents: number;
+    total_agents: number;
+  };
+  agents: Array<{
+    id: string;
+    label: string;
+    installed: boolean;
+    ready: boolean;
+    auth_status: string;
+    auth_summary?: string;
+    version?: string;
+    reason?: string;
+    fix?: string;
+  }>;
+  checks: Array<{
+    id: string;
+    name: string;
+    status: string;
+    summary: string;
+    fix?: string;
+  }>;
+}
+
+interface StorageStatusReport {
+  state_dir: string;
+  total_bytes: number;
+  opencode_bytes: number;
+  attachments: { bytes: number; count: number };
+  checkpoints: { available: boolean; bytes: number; checkpoint_count: number; workspace_count: number; orphan_repo_count: number };
+}
+
+interface CleanupReport {
+  dry_run: boolean;
+  attachments_removed: number;
+  checkpoints_removed: number;
+  orphan_repos_removed: number;
+  total_bytes_freed: number;
+}
+
+interface UpdateCheckReport {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  reload_supported: boolean;
+}
+
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val < 10 && idx > 0 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
+}
+
+export function SettingsModal({
+  t,
+  open,
+  client,
+  themeMode,
+  darkThemeId,
+  lightThemeId,
+  accentId,
+  lang,
+  onChangeThemeMode,
+  onSelectTheme,
+  onSelectAccent,
+  onChangeLang,
+  onClose,
+  onToast,
+}: SettingsModalProps) {
+  const [tab, setTab] = useState<'appearance' | 'host'>('appearance');
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [loadingDoctor, setLoadingDoctor] = useState(false);
+  const [storage, setStorage] = useState<StorageStatusReport | null>(null);
+  const [loadingStorage, setLoadingStorage] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<CleanupReport | null>(null);
+  const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckReport | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const loadStorage = useCallback(async () => {
+    if (!client) return;
+    setLoadingStorage(true);
+    try {
+      const res = await client.call<StorageStatusReport>('storage/status', {});
+      setStorage(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed loading host storage status', true);
+    } finally {
+      setLoadingStorage(false);
+    }
+  }, [client, onToast]);
+
+  useEffect(() => {
+    if (open && tab === 'host' && !storage) {
+      void loadStorage();
+    }
+  }, [loadStorage, open, storage, tab]);
+
+  useEffect(() => {
+    if (!open || confirmCleanup) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmCleanup, onClose, open]);
+
+  if (!open) return null;
+
+  const darkThemes = MODEX_THEMES.filter((x) => x.palette.isDark);
+  const lightThemes = MODEX_THEMES.filter((x) => !x.palette.isDark);
+
+  const runDoctor = async () => {
+    if (!client) return;
+    setLoadingDoctor(true);
+    try {
+      const rep = await client.call<DoctorReport>('host/doctor', {});
+      setDoctor(rep);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Host doctor failed', true);
+    } finally {
+      setLoadingDoctor(false);
+    }
+  };
+
+  const runCleanup = async (dryRun: boolean) => {
+    if (!client) return;
+    setCleaning(true);
+    try {
+      const params = dryRun
+        ? { dry_run: true, prune_orphan_checkpoints: true }
+        : { dry_run: false, prune_orphan_checkpoints: true, run_checkpoint_gc: true };
+      const res = await client.call<CleanupReport>('storage/cleanup', params);
+      setCleanupPreview(res);
+      if (!dryRun) {
+        setConfirmCleanup(false);
+        await loadStorage();
+        onToast(`Freed ${fmtBytes(res.total_bytes_freed)}`);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Storage cleanup failed', true);
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const checkUpdates = async () => {
+    if (!client) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await client.call<UpdateCheckReport>('host/update/check', {});
+      setUpdateInfo(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Update check failed', true);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const renderThemeGrid = (list: typeof MODEX_THEMES, activeId: string, isDark: boolean) => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 8 }}>
+      {list.map((spec) => {
+        const selected = spec.id === activeId;
+        return (
+          <button
+            key={spec.id}
+            type="button"
+            className={`mx-agent-card ${selected ? 'selected' : ''}`}
+            style={{ padding: '9px 10px', flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
+            onClick={() => onSelectTheme(spec.id, isDark)}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {lang === 'vi' ? spec.nameVi : spec.nameEn}
+              </span>
+              {selected && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {lang === 'vi' ? spec.subtitleVi : spec.subtitleEn}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
+              {[spec.palette.base, spec.palette.mantle, spec.palette.accent, spec.palette.planAccent].map((hex, i) => (
+                <span
+                  key={i}
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 4,
+                    background: hex,
+                    border: '1px solid var(--mx-hairline)',
+                  }}
+                />
+              ))}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div className="mx-modal-backdrop" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={t.settings}>
+      <div className="mx-modal-card" style={{ maxWidth: 760 }} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="mx-modal-head">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <h3 className="mx-modal-title">{t.settings}</h3>
+            <div className="mx-seg">
+              <button
+                type="button"
+                className={`mx-seg-item ${tab === 'appearance' ? 'active' : ''}`}
+                onClick={() => setTab('appearance')}
+              >
+                {t.themeMode}
+              </button>
+              <button
+                type="button"
+                className={`mx-seg-item ${tab === 'host' ? 'active' : ''}`}
+                onClick={() => setTab('host')}
+              >
+                Host
+              </button>
+            </div>
+          </div>
+          <button type="button" className="mx-btn mx-btn-icon" onClick={onClose} aria-label={t.close}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="mx-modal-body">
+          {tab === 'appearance' ? (
+            <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.themeMode}</span>
+                  <div className="mx-seg">
+                    {(
+                      [
+                        ['system', t.modeSystem],
+                        ['dark', t.modeDark],
+                        ['light', t.modeLight],
+                      ] as Array<[ThemeMode, string]>
+                    ).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`mx-seg-item ${themeMode === m ? 'active' : ''}`}
+                        onClick={() => onChangeThemeMode(m)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.language}</span>
+                  <div className="mx-seg">
+                    <button
+                      type="button"
+                      className={`mx-seg-item ${lang === 'en' ? 'active' : ''}`}
+                      onClick={() => onChangeLang('en')}
+                    >
+                      English
+                    </button>
+                    <button
+                      type="button"
+                      className={`mx-seg-item ${lang === 'vi' ? 'active' : ''}`}
+                      onClick={() => onChangeLang('vi')}
+                    >
+                      Tiếng Việt
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.accentColor}</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {ACCENT_PRESETS.map((preset) => {
+                    const active = preset.id === accentId;
+                    const swatch =
+                      preset.id === 'theme'
+                        ? active
+                          ? 'var(--mx-on-accent)'
+                          : 'var(--mx-accent)'
+                        : themeMode === 'light'
+                          ? preset.lightColor
+                          : preset.darkColor;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`mx-btn mx-btn-sm ${active ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                        onClick={() => onSelectAccent(preset.id)}
+                      >
+                        <span
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: '50%',
+                            background: swatch,
+                            border: active ? '1.5px solid var(--mx-on-accent)' : '1px solid var(--mx-hairline)',
+                          }}
+                        />
+                        <span>{lang === 'vi' ? preset.nameVi : preset.nameEn}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+                  {t.modeDark} ({darkThemes.length})
+                </span>
+                {renderThemeGrid(darkThemes, darkThemeId, true)}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+                  {t.modeLight} ({lightThemes.length})
+                </span>
+                {renderThemeGrid(lightThemes, lightThemeId, false)}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mx-card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+                    <ShieldCheck size={15} style={{ color: 'var(--mx-accent)' }} />
+                    <span>{t.hostDiagnostics}</span>
+                  </span>
+                  <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={loadingDoctor || !client} onClick={runDoctor}>
+                    <Activity size={13} className={loadingDoctor ? 'mx-spin' : ''} />
+                    <span>{t.runDoctor}</span>
+                  </button>
+                </div>
+
+                {doctor && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+                      {doctor.os}/{doctor.arch} · CLI {doctor.modex_version}
+                      {doctor.host_version ? ` · Host ${doctor.host_version}` : ''} · {doctor.summary.passed} pass /{' '}
+                      {doctor.summary.warnings} warn / {doctor.summary.failed} fail · {doctor.summary.ready_agents}/
+                      {doctor.summary.total_agents} agents ready
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 170, overflowY: 'auto' }}>
+                      {doctor.agents.map((ag) => (
+                        <div key={ag.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '3px 0' }}>
+                          <span>
+                            <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} style={{ display: 'inline-block', marginRight: 6 }} />
+                            <strong>{ag.label}</strong> {ag.version ? <span className="mono" style={{ color: 'var(--mx-subtext)' }}>({ag.version})</span> : null}
+                          </span>
+                          <span style={{ color: 'var(--mx-subtext)' }}>{ag.ready ? ag.auth_summary || t.ready : ag.reason || t.unavailable}</span>
+                        </div>
+                      ))}
+                      {doctor.checks.map((ck) => (
+                        <div key={ck.id} style={{ fontSize: 12, color: ck.status === 'fail' ? 'var(--mx-danger)' : ck.status === 'warn' ? 'var(--mx-warning)' : 'var(--mx-subtext)' }}>
+                          <strong>[{ck.status}]</strong> {ck.name}: {ck.summary}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="mx-card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+                    <HardDrive size={15} style={{ color: 'var(--mx-accent)' }} />
+                    <span>{t.hostStorage}</span>
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="mx-btn mx-btn-icon" style={{ width: 28, height: 28 }} onClick={loadStorage} disabled={loadingStorage}>
+                      <RefreshCw size={12} className={loadingStorage ? 'mx-spin' : ''} />
+                    </button>
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={cleaning || !client} onClick={() => runCleanup(true)}>
+                      {t.pruneStorage}
+                    </button>
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" disabled={cleaning || !client} onClick={() => setConfirmCleanup(true)}>
+                      <Trash2 size={12} />
+                      <span>{t.applyCleanup}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {storage && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, fontSize: 12 }}>
+                    <div>
+                      <div style={{ color: 'var(--mx-subtext)' }}>Total State</div>
+                      <strong className="mono tabular">{fmtBytes(storage.total_bytes)}</strong>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--mx-subtext)' }}>Attachments ({storage.attachments.count})</div>
+                      <strong className="mono tabular">{fmtBytes(storage.attachments.bytes)}</strong>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--mx-subtext)' }}>Checkpoints ({storage.checkpoints.checkpoint_count})</div>
+                      <strong className="mono tabular">{fmtBytes(storage.checkpoints.bytes)}</strong>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--mx-subtext)' }}>OpenCode</div>
+                      <strong className="mono tabular">{fmtBytes(storage.opencode_bytes)}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {cleanupPreview && (
+                  <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+                    {cleanupPreview.dry_run ? 'Dry-run:' : 'Cleaned:'} {cleanupPreview.attachments_removed} attachments ·{' '}
+                    {cleanupPreview.checkpoints_removed} checkpoints · {cleanupPreview.orphan_repos_removed} orphan repos ·{' '}
+                    {fmtBytes(cleanupPreview.total_bytes_freed)}
+                  </div>
+                )}
+              </div>
+
+              <div className="mx-card">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+                    <Download size={15} style={{ color: 'var(--mx-accent)' }} />
+                    <span>Modex Release Check</span>
+                  </span>
+                  <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={checkingUpdate || !client} onClick={checkUpdates}>
+                    {checkingUpdate ? <RefreshCw size={12} className="mx-spin" /> : 'Check updates'}
+                  </button>
+                </div>
+
+                {updateInfo && (
+                  <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div className="mono">
+                      Current: {updateInfo.current_version} · Latest: {updateInfo.latest_version} ·{' '}
+                      {updateInfo.update_available ? 'Update available' : 'Up to date'}
+                    </div>
+                    {updateInfo.release_url && (
+                      <a href={updateInfo.release_url} target="_blank" rel="noreferrer" style={{ color: 'var(--mx-accent)' }}>
+                        {updateInfo.release_url}
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmCleanup}
+        title={t.applyCleanup}
+        message="Remove expired attachments, stale checkpoints, and orphan checkpoint repos? In-flight turns and active attachments are preserved."
+        confirmLabel={t.applyCleanup}
+        cancelLabel={t.cancel}
+        danger
+        busy={cleaning}
+        onConfirm={() => void runCleanup(false)}
+        onCancel={() => setConfirmCleanup(false)}
+      />
+    </div>
+  );
+}
