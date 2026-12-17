@@ -17,6 +17,7 @@ import type {
   SlashCommand,
   WorkspaceFile,
 } from '../lib/types';
+import { formatWorkDuration } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ComposerProps {
@@ -189,7 +190,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
 
@@ -254,11 +255,11 @@ export function Composer({
 
   useEffect(() => {
     if (!isBusy) {
-      setElapsedSec(0);
+      setElapsedMs(0);
       return;
     }
     const base = turnStartedAt || Date.now();
-    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
@@ -698,7 +699,7 @@ export function Composer({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
                 <Loader2 size={12} className="mx-spin" />
                 <span className="tabular">
-                  {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${elapsedSec}s`}
+                  {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${formatWorkDuration(elapsedMs)}`}
                 </span>
               </span>
             </span>

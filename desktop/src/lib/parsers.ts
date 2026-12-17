@@ -1211,3 +1211,59 @@ export function parseGoal(raw: unknown): SessionGoal | null {
     tokensUsed: asNum(go.tokensUsed) ?? asNum(go.tokens_used),
   };
 }
+
+/** Formats durations < 60s as `Xs` and >= 60s as `Xm Ys` (matching Android `formatWorkDuration`). */
+export function formatWorkDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
+}
+
+/** Resolves authoritative active turn start timestamp (ms) from a `threads/read` response. */
+export function resolveActiveTurnStartedAt(readRes: Record<string, unknown>, now = Date.now()): number {
+  const turnId = asStr(readRes.active_turn_id).trim();
+  const isActive = Boolean(turnId) || readRes.active_turn === true;
+  if (!isActive) return 0;
+
+  const topElapsed = asNum(readRes.active_turn_elapsed_ms);
+  if (topElapsed !== undefined && topElapsed > 0) {
+    return Math.max(0, now - Math.round(topElapsed));
+  }
+
+  const msgs = Array.isArray(readRes.messages) ? readRes.messages : [];
+  const matchesTurn = (m: Record<string, unknown>): boolean => {
+    const mTurnId = asStr(m.turn_id).trim();
+    const status = asStr(m.status).trim();
+    const turnStatus = asStr(m.turn_status).trim();
+    return Boolean((turnId && mTurnId === turnId) || status === 'inProgress' || turnStatus === 'inProgress');
+  };
+  const extractStart = (m: Record<string, unknown>): number => {
+    const elapsed = asNum(m.elapsed_ms);
+    if (elapsed !== undefined && elapsed > 0) {
+      return Math.max(0, now - Math.round(elapsed));
+    }
+    const startedAt = normalizeTimestampMs(m.started_at_ms);
+    return startedAt > 0 ? startedAt : 0;
+  };
+
+  let fallback = 0;
+  for (const item of msgs) {
+    const m = asObj(item);
+    if (!matchesTurn(m)) continue;
+    const candidate = extractStart(m);
+    if (candidate <= 0) continue;
+    if (asStr(m.role).trim() === 'user') return candidate;
+    fallback = candidate;
+  }
+  return fallback > 0 ? fallback : now;
+}
+
+/** Extracts an optional turn start timestamp (ms) from a `turn/started` event payload. */
+export function resolveTurnStartedAtFromEvent(params: Record<string, unknown>, now = Date.now()): number {
+  const elapsed = asNum(params.elapsed_ms);
+  if (elapsed !== undefined && elapsed > 0) {
+    return Math.max(0, now - Math.round(elapsed));
+  }
+  const turnObj = asObj(params.turn);
+  return normalizeTimestampMs(params.started_at_ms, params.started_at, turnObj.startedAt, turnObj.started_at_ms);
+}

@@ -622,7 +622,11 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 		msg.err = errors.New("invalid threads/read response")
 		return msg
 	}
-	msg.activeTurn = hist.ActiveID
+	msg.activeTurn = strings.TrimSpace(hist.ActiveID)
+	if msg.activeTurn == "" && hist.Active {
+		msg.activeTurn = "active"
+	}
+	msg.activeTurnStartedAt = resolveActiveTurnStartedAt(hist, time.Now())
 	if msg.agent == "" && hist.Thread.Agent != "" {
 		agent.ID = hist.Thread.Agent
 		msg.agent = hist.Thread.Agent
@@ -804,6 +808,10 @@ type historyWireMsg struct {
 	Command     string  `json:"command"`
 	Query       string  `json:"query"`
 	Status      string  `json:"status"`
+	TurnID      string  `json:"turn_id"`
+	TurnStatus  string  `json:"turn_status"`
+	ElapsedMs   *int64  `json:"elapsed_ms"`
+	StartedAtMs *int64  `json:"started_at_ms"`
 	ExitCode    *int    `json:"exit_code"`
 	Changes     []struct {
 		Path string `json:"path"`
@@ -825,17 +833,60 @@ type historyWireMsg struct {
 }
 
 type historyWirePayload struct {
-	Active     bool             `json:"active_turn"`
-	ActiveID   string           `json:"active_turn_id"`
-	NextCursor string           `json:"next_cursor"`
-	Mode       string           `json:"mode"`
-	Model      string           `json:"model"`
-	Thread     struct {
+	Active              bool             `json:"active_turn"`
+	ActiveID            string           `json:"active_turn_id"`
+	ActiveTurnElapsedMs *int64           `json:"active_turn_elapsed_ms"`
+	NextCursor          string           `json:"next_cursor"`
+	Mode                string           `json:"mode"`
+	Model               string           `json:"model"`
+	Thread              struct {
 		Agent string `json:"agent"`
 		Model string `json:"model"`
 		Mode  string `json:"mode"`
 	} `json:"thread"`
 	Messages []historyWireMsg `json:"messages"`
+}
+
+func resolveActiveTurnStartedAt(hist historyWirePayload, now time.Time) time.Time {
+	activeID := strings.TrimSpace(hist.ActiveID)
+	if activeID == "" && !hist.Active {
+		return time.Time{}
+	}
+	if hist.ActiveTurnElapsedMs != nil && *hist.ActiveTurnElapsedMs > 0 {
+		started := now.Add(-time.Duration(*hist.ActiveTurnElapsedMs) * time.Millisecond)
+		if !started.Before(time.UnixMilli(0)) {
+			return started
+		}
+		return time.UnixMilli(0)
+	}
+	var fallback time.Time
+	for _, m := range hist.Messages {
+		matches := (activeID != "" && strings.TrimSpace(m.TurnID) == activeID) ||
+			strings.TrimSpace(m.Status) == "inProgress" ||
+			strings.TrimSpace(m.TurnStatus) == "inProgress"
+		if !matches {
+			continue
+		}
+		var candidate time.Time
+		if m.ElapsedMs != nil && *m.ElapsedMs > 0 {
+			candidate = now.Add(-time.Duration(*m.ElapsedMs) * time.Millisecond)
+		} else if m.StartedAtMs != nil && *m.StartedAtMs > 0 {
+			raw := *m.StartedAtMs
+			if raw < 1_000_000_000_000 {
+				candidate = time.Unix(raw, 0)
+			} else {
+				candidate = time.UnixMilli(raw)
+			}
+		}
+		if candidate.IsZero() {
+			continue
+		}
+		if strings.TrimSpace(m.Role) == "user" {
+			return candidate
+		}
+		fallback = candidate
+	}
+	return fallback
 }
 
 func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {

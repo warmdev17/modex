@@ -1101,7 +1101,9 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 
 	var cmds []tea.Cmd
 	if m.activeTurn != "" {
-		if m.turnStartedAt.IsZero() {
+		if !msg.activeTurnStartedAt.IsZero() {
+			m.turnStartedAt = msg.activeTurnStartedAt
+		} else if m.turnStartedAt.IsZero() {
 			m.turnStartedAt = time.Now()
 		}
 		if c := m.ensureSpinnerCmd(); c != nil {

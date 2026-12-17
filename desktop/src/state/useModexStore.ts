@@ -20,6 +20,8 @@ import {
   parseThreadsList,
   parseThreadStatus,
   parseThreadsUpdated,
+  resolveActiveTurnStartedAt,
+  resolveTurnStartedAtFromEvent,
   normalizeAgentActivityId,
   normalizeToolStatus,
   classifyCommandTool,
@@ -476,13 +478,15 @@ export function useModexStore() {
         const [readRes, optsRes] = await Promise.all([readP, optsP]);
         if (gen !== openGenRef.current) return;
 
-        const turnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id : '';
-        const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), Boolean(turnId));
+        const rawTurnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id.trim() : '';
+        const isActiveTurn = Boolean(rawTurnId) || readRes.active_turn === true;
+        const turnId = rawTurnId || (isActiveTurn ? 'active' : '');
+        const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
         setMessages(decoded);
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
         setActiveTurnId(turnId);
-        setTurnStartedAt(turnId ? Date.now() : 0);
+        setTurnStartedAt(resolveActiveTurnStartedAt(readRes));
 
         const threadObj = (readRes.thread && typeof readRes.thread === 'object' ? readRes.thread : {}) as Record<string, unknown>;
         const resolvedAgent = (typeof threadObj.agent === 'string' && threadObj.agent) || agent;
@@ -780,9 +784,10 @@ export function useModexStore() {
         case 'turn/started': {
           const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
           const tid = String(turnObj.id ?? p.turnId ?? '').trim();
+          const evStartedAt = resolveTurnStartedAtFromEvent(p);
           setPendingTurn(false);
           setActiveTurnId(tid || 'active');
-          setTurnStartedAt((prev) => prev || Date.now());
+          setTurnStartedAt((prev) => evStartedAt || prev || Date.now());
           if (pendingInterruptRef.current && tid && activeThreadRef.current) {
             pendingInterruptRef.current = false;
             setStoppingTurn(true);

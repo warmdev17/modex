@@ -329,10 +329,11 @@ type threadOpenedMsg struct {
 	permissionSandbox string
 	approvalPolicy    string
 	approvalsReviewer string
-	messages          []ChatMessage
-	historyCursor     string
-	activeTurn        string
-	historySeq        uint64
+	messages            []ChatMessage
+	historyCursor       string
+	activeTurn          string
+	activeTurnStartedAt time.Time
+	historySeq          uint64
 	models            []ModelInfo
 	slashCmds         []SlashItem
 	decisions         []DecisionItem

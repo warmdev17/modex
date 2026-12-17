@@ -223,14 +223,18 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	}
 
 	var p struct {
-		ThreadID string `json:"threadId"`
-		Thread   string `json:"thread_id"`
-		TurnID   string `json:"turnId"`
-		ItemID   string `json:"itemId"`
-		Delta    string `json:"delta"`
-		Turn     struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+		ThreadID    string `json:"threadId"`
+		Thread      string `json:"thread_id"`
+		TurnID      string `json:"turnId"`
+		ItemID      string `json:"itemId"`
+		Delta       string `json:"delta"`
+		ElapsedMs   *int64 `json:"elapsed_ms"`
+		StartedAtMs *int64 `json:"started_at_ms"`
+		StartedAt   *int64 `json:"started_at"`
+		Turn        struct {
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			StartedAt *int64 `json:"startedAt"`
 		} `json:"turn"`
 		Item struct {
 			ID             string                  `json:"id"`
@@ -342,8 +346,22 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		m.pendingTurn = false
 		m.stoppingTurn = false
 		m.activeTurn = firstNonEmpty(p.Turn.ID, p.TurnID)
-		if m.turnStartedAt.IsZero() {
-			m.turnStartedAt = time.Now()
+		if p.ElapsedMs != nil && *p.ElapsedMs > 0 {
+			m.turnStartedAt = time.Now().Add(-time.Duration(*p.ElapsedMs) * time.Millisecond)
+		} else {
+			for _, candidate := range []*int64{p.StartedAtMs, p.StartedAt, p.Turn.StartedAt} {
+				if candidate != nil && *candidate > 0 {
+					if *candidate < 1_000_000_000_000 {
+						m.turnStartedAt = time.Unix(*candidate, 0)
+					} else {
+						m.turnStartedAt = time.UnixMilli(*candidate)
+					}
+					break
+				}
+			}
+			if m.turnStartedAt.IsZero() {
+				m.turnStartedAt = time.Now()
+			}
 		}
 		return m.ensureSpinnerCmd()
 	case "item/agentMessage/delta":
