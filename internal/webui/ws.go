@@ -142,13 +142,16 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	info := s.infoSnapshot()
 	authOK := mustMarshalJSON(map[string]any{
-		"type":      "auth_ok",
-		"connected": info["hub_connected"],
-		"hub_error": info["hub_error"],
-		"ready":     info["ready"],
-		"workspace": info["workspace"],
-		"hostname":  info["hostname"],
-		"version":   info["version"],
+		"type":           "auth_ok",
+		"connected":      info["hub_connected"],
+		"hub_error":      info["hub_error"],
+		"ready":          info["ready"],
+		"workspace":      info["workspace"],
+		"hostname":       info["hostname"],
+		"version":        info["version"],
+		"host_id":        info["host_id"],
+		"host_name":      info["host_name"],
+		"host_transport": info["host_transport"],
 	})
 
 	s.registerWSClient(client)

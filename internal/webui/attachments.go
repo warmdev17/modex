@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/remotehub"
 )
 
 const (
@@ -95,9 +97,36 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 				safeName = strings.TrimSuffix(safeName, filepath.Ext(safeName)) + imageExt
 			}
 		} else if extLooksLikeImage(safeName) {
-			// Image extension whose content bytes failed magic sniffing -> treat safely as generic file or reject mismatch?
-			// Allow up to file cap as "file" only if valid, or reject corrupt image? Treating as file avoids blocking weird screenshots while preview restricts to verified image magic.
+			// Treat non-matching image extensions safely as generic files.
 			kind = "file"
+		}
+
+		// When attached to a remote host, stream directly over SFTP into its attachments dir.
+		if hc, _ := s.currentHub(); hc != nil {
+			if rc, isRemote := hc.(RemoteConn); isRemote {
+				dstPath, totalWritten, upErr := rc.UploadAttachment(r.Context(), safeName, head, part, maxBytes)
+				_ = part.Close()
+				if upErr != nil {
+					if strings.Contains(strings.ToLower(upErr.Error()), "exceeds size limit") {
+						limitMsg := "file exceeds 100 MiB limit"
+						if kind == "image" {
+							limitMsg = "image exceeds 20 MiB limit"
+						}
+						http.Error(w, limitMsg, http.StatusRequestEntityTooLarge)
+						return
+					}
+					http.Error(w, "failed uploading remote attachment", http.StatusBadGateway)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"path": dstPath,
+					"name": safeName,
+					"kind": kind,
+					"size": totalWritten,
+					"mime": detectedMIME,
+				})
+				return
+			}
 		}
 
 		prefix, err := randomHexToken(8)
@@ -158,9 +187,56 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+func isAbsoluteAnyOSPath(p string) bool {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") {
+		return true
+	}
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return false
+}
+
 func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request) {
 	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if reqPath == "" || !filepath.IsAbs(reqPath) || strings.ContainsAny(reqPath, "\r\n\x00") {
+	if reqPath == "" || strings.ContainsAny(reqPath, "\r\n\x00") || !isAbsoluteAnyOSPath(reqPath) {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+
+	if hc, _ := s.currentHub(); hc != nil {
+		if rc, isRemote := hc.(RemoteConn); isRemote {
+			data, err := rc.ReadAttachment(r.Context(), reqPath, maxImageUploadBytes)
+			if err != nil {
+				if errors.Is(err, remotehub.ErrForbiddenPath) {
+					http.Error(w, "forbidden attachment path", http.StatusForbidden)
+					return
+				}
+				if strings.Contains(strings.ToLower(err.Error()), "exceeds") {
+					http.Error(w, "attachment exceeds size limit", http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, "attachment not found", http.StatusNotFound)
+				return
+			}
+			head := data
+			if len(head) > 512 {
+				head = head[:512]
+			}
+			detected := http.DetectContentType(head)
+			if _, ok := allowedImageExtForMIME(detected); !ok {
+				http.Error(w, "unsupported preview media type", http.StatusUnsupportedMediaType)
+				return
+			}
+			w.Header().Set("Content-Type", detected)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			http.ServeContent(w, r, filepath.Base(strings.ReplaceAll(reqPath, `\`, `/`)), time.Time{}, bytes.NewReader(data))
+			return
+		}
+	}
+
+	if !filepath.IsAbs(reqPath) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}

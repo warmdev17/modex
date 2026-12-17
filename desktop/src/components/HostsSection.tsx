@@ -1,0 +1,753 @@
+import { useState } from 'react';
+import {
+  Activity,
+  Check,
+  Edit3,
+  Globe,
+  KeyRound,
+  Laptop,
+  Link2,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+} from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
+import { Skeleton, SkeletonLines } from './Skeleton';
+import type { Dict } from '../i18n/strings';
+import type {
+  HostPlatform,
+  HostProfile,
+  HostSaveInput,
+  HostTestResult,
+  ParsedPairURI,
+  RelayDiscoveredHost,
+} from '../lib/types';
+
+interface HostsSectionProps {
+  t: Dict;
+  hosts: HostProfile[];
+  activeHostId: string;
+  loading: boolean;
+  switchingHost: boolean;
+  onConnectHost: (id: string) => Promise<void>;
+  onSaveHost: (input: HostSaveInput) => Promise<HostProfile>;
+  onDeleteHost: (id: string) => Promise<{ ok: boolean; active_host_id: string }>;
+  onTestHost: (id: string) => Promise<HostTestResult>;
+  onParsePairUri: (uri: string) => Promise<ParsedPairURI>;
+  onDiscoverRelayHosts: (req: {
+    relay_url: string;
+    relay_tls_pin?: string;
+    relay_token: string;
+  }) => Promise<RelayDiscoveredHost[]>;
+  onSubDialogChange?: (open: boolean) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+interface HostDraft {
+  id?: string;
+  name: string;
+  mode: 'direct' | 'relay' | 'auto';
+  platform: HostPlatform;
+  host: string;
+  port: string;
+  user: string;
+  host_fingerprint: string;
+  host_binary: string;
+  state_dir: string;
+  keyMode: 'path' | 'paste';
+  identity_path: string;
+  private_key_pem: string;
+  relay_url: string;
+  relay_tls_pin: string;
+  relay_host_id: string;
+  relay_token: string;
+  has_key: boolean;
+  has_relay_token: boolean;
+}
+
+function emptyDraft(): HostDraft {
+  return {
+    name: '',
+    mode: 'direct',
+    platform: 'posix',
+    host: '',
+    port: '22',
+    user: '',
+    host_fingerprint: '',
+    host_binary: '',
+    state_dir: '',
+    keyMode: 'path',
+    identity_path: '~/.ssh/id_ed25519',
+    private_key_pem: '',
+    relay_url: 'https://relay.modex.io.vn',
+    relay_tls_pin: '',
+    relay_host_id: '',
+    relay_token: '',
+    has_key: false,
+    has_relay_token: false,
+  };
+}
+
+function draftFromProfile(p: HostProfile): HostDraft {
+  const mode: 'direct' | 'relay' | 'auto' =
+    p.mode === 'relay' || p.mode === 'auto' ? p.mode : 'direct';
+  const platform: HostPlatform = p.platform === 'windows' ? 'windows' : 'posix';
+  return {
+    id: p.id,
+    name: p.name,
+    mode,
+    platform,
+    host: p.host ?? '',
+    port: p.port ? String(p.port) : '22',
+    user: p.user ?? '',
+    host_fingerprint: p.host_fingerprint ?? '',
+    host_binary: p.host_binary ?? '',
+    state_dir: p.state_dir ?? '',
+    keyMode: p.key_source === 'managed' ? 'paste' : 'path',
+    identity_path: p.identity_path ?? '',
+    private_key_pem: '',
+    relay_url: p.relay_url ?? 'https://relay.modex.io.vn',
+    relay_tls_pin: p.relay_tls_pin ?? '',
+    relay_host_id: p.relay_host_id ?? '',
+    relay_token: '',
+    has_key: p.has_key,
+    has_relay_token: p.has_relay_token,
+  };
+}
+
+function modeBadge(t: Dict, mode: string): string {
+  switch (mode) {
+    case 'local':
+      return 'Local';
+    case 'relay':
+      return t.hostModeRelay;
+    case 'auto':
+      return t.hostModeAuto;
+    default:
+      return t.hostModeDirect;
+  }
+}
+
+export function HostsSection({
+  t,
+  hosts,
+  activeHostId,
+  loading,
+  switchingHost,
+  onConnectHost,
+  onSaveHost,
+  onDeleteHost,
+  onTestHost,
+  onParsePairUri,
+  onDiscoverRelayHosts,
+  onSubDialogChange,
+  onToast,
+}: HostsSectionProps) {
+  const [editing, setEditing] = useState<HostDraft | null>(null);
+  const [pairUriInput, setPairUriInput] = useState('');
+  const [pairBusy, setPairBusy] = useState(false);
+  const [discoverBusy, setDiscoverBusy] = useState(false);
+  const [discovered, setDiscovered] = useState<RelayDiscoveredHost[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState('');
+  const [testingId, setTestingId] = useState<string>('');
+  const [testResults, setTestResults] = useState<Record<string, HostTestResult>>({});
+  const [deleteTarget, setDeleteTarget] = useState<HostProfile | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const openConfirmDelete = (prof: HostProfile | null) => {
+    setDeleteTarget(prof);
+    onSubDialogChange?.(Boolean(prof));
+  };
+
+  const runTest = async (id: string) => {
+    setTestingId(id);
+    try {
+      const res = await onTestHost(id);
+      setTestResults((prev) => ({ ...prev, [id]: res }));
+      if (res.ok) {
+        onToast(`${res.remote_version || 'Host reachable'} (${res.latency_ms} ms)`);
+      } else {
+        onToast(res.error || 'Connection test failed', true);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Host test failed', true);
+    } finally {
+      setTestingId('');
+    }
+  };
+
+  const handleImportPair = async () => {
+    if (!pairUriInput.trim() || !editing) return;
+    setPairBusy(true);
+    setFormErr('');
+    try {
+      const p = await onParsePairUri(pairUriInput.trim());
+      setEditing((cur) =>
+        cur
+          ? {
+              ...cur,
+              name: cur.name || p.name || p.host,
+              host: p.host,
+              port: String(p.port || 22),
+              user: p.user,
+              host_fingerprint: p.host_fingerprint,
+              platform: p.platform,
+              host_binary: p.host_binary ?? cur.host_binary,
+              state_dir: p.state_dir ?? cur.state_dir,
+            }
+          : cur,
+      );
+      setPairUriInput('');
+      onToast('Imported modex://pair host parameters');
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : 'Invalid modex://pair URI');
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const handleDiscoverRelay = async () => {
+    if (!editing) return;
+    setDiscoverBusy(true);
+    setFormErr('');
+    try {
+      const list = await onDiscoverRelayHosts({
+        relay_url: editing.relay_url.trim(),
+        relay_tls_pin: editing.relay_tls_pin.trim() || undefined,
+        relay_token: editing.relay_token.trim(),
+      });
+      setDiscovered(list);
+      if (list.length === 0) {
+        onToast('No hosts found for this Cloud Relay token');
+      }
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : 'Relay discovery failed');
+    } finally {
+      setDiscoverBusy(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing || saving) return;
+    setSaving(true);
+    setFormErr('');
+    try {
+      const portNum = Number.parseInt(editing.port.trim() || '22', 10);
+      const payload: HostSaveInput = {
+        id: editing.id,
+        name: editing.name.trim(),
+        mode: editing.mode,
+        platform: editing.platform,
+        host: editing.host.trim() || undefined,
+        port: Number.isFinite(portNum) ? portNum : 22,
+        user: editing.user.trim(),
+        host_fingerprint: editing.host_fingerprint.trim(),
+        host_binary: editing.host_binary.trim() || undefined,
+        state_dir: editing.state_dir.trim() || undefined,
+        identity_path: editing.keyMode === 'path' ? editing.identity_path.trim() || undefined : '',
+        private_key_pem:
+          editing.keyMode === 'paste' && editing.private_key_pem.trim()
+            ? editing.private_key_pem.trim()
+            : undefined,
+        clear_managed_key: editing.keyMode === 'path' && !editing.private_key_pem.trim(),
+        relay_url: editing.relay_url.trim() || undefined,
+        relay_tls_pin: editing.relay_tls_pin.trim() || undefined,
+        relay_host_id: editing.relay_host_id.trim() || undefined,
+        relay_token: editing.relay_token.trim() || undefined,
+      };
+      const saved = await onSaveHost(payload);
+      setEditing(null);
+      setDiscovered([]);
+      onToast(`Saved host "${saved.name}"`);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : 'Failed saving host profile');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await onDeleteHost(deleteTarget.id);
+      onToast(`Removed host "${deleteTarget.name}"`);
+      openConfirmDelete(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed deleting host', true);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.hostsSubtitle}</p>
+        {!editing && (
+          <button
+            type="button"
+            className="mx-btn mx-btn-sm mx-btn-primary"
+            onClick={() => {
+              setFormErr('');
+              setDiscovered([]);
+              setEditing(emptyDraft());
+            }}
+          >
+            <Plus size={13} />
+            <span>{t.addHost}</span>
+          </button>
+        )}
+      </div>
+
+      {editing ? (
+        <form onSubmit={(e) => void handleSave(e)} className="mx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>{editing.id ? `Edit host: ${editing.name}` : t.addHost}</strong>
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm"
+              onClick={() => {
+                setEditing(null);
+                setFormErr('');
+                setDiscovered([]);
+              }}
+            >
+              {t.cancel}
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="text"
+              className="mx-input"
+              placeholder="modex://pair/v1?..."
+              value={pairUriInput}
+              onChange={(e) => setPairUriInput(e.target.value)}
+              aria-label={t.importPairUri}
+            />
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
+              disabled={!pairUriInput.trim() || pairBusy}
+              onClick={() => void handleImportPair()}
+            >
+              <Link2 size={12} />
+              <span>{t.importPairUri}</span>
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Display name</span>
+              <input
+                type="text"
+                className="mx-input"
+                placeholder="Workstation"
+                value={editing.name}
+                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+              />
+            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Platform</span>
+              <div className="mx-seg" role="group" aria-label="Host platform">
+                {(
+                  [
+                    ['posix', 'Linux / macOS'],
+                    ['windows', 'Windows'],
+                  ] as Array<[HostPlatform, string]>
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`mx-seg-item ${editing.platform === val ? 'active' : ''}`}
+                    onClick={() => setEditing({ ...editing, platform: val })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Transport mode</span>
+            <div className="mx-seg" role="group" aria-label="Transport mode">
+              {(
+                [
+                  ['direct', t.hostModeDirect],
+                  ['relay', t.hostModeRelay],
+                  ['auto', t.hostModeAuto],
+                ] as Array<['direct' | 'relay' | 'auto', string]>
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={`mx-seg-item ${editing.mode === val ? 'active' : ''}`}
+                  onClick={() => setEditing({ ...editing, mode: val })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(editing.mode === 'relay' || editing.mode === 'auto') && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 10, background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                  <Globe size={13} style={{ color: 'var(--mx-accent)' }} />
+                  <span>Zero-Trust Cloud Relay</span>
+                </span>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={discoverBusy || !editing.relay_url.trim() || !editing.relay_token.trim()}
+                  onClick={() => void handleDiscoverRelay()}
+                >
+                  {discoverBusy ? <RefreshCw size={12} className="mx-spin" /> : <Server size={12} />}
+                  <span>{t.discoverRelay}</span>
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay URL</span>
+                  <input
+                    type="text"
+                    className="mx-input mono"
+                    value={editing.relay_url}
+                    onChange={(e) => setEditing({ ...editing, relay_url: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay Host ID</span>
+                  <input
+                    type="text"
+                    className="mx-input mono"
+                    placeholder="host-id"
+                    value={editing.relay_host_id}
+                    onChange={(e) => setEditing({ ...editing, relay_host_id: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+                    Relay token {editing.has_relay_token ? '(leave blank to keep saved)' : ''}
+                  </span>
+                  <input
+                    type="password"
+                    className="mx-input mono"
+                    placeholder={editing.has_relay_token ? 'Saved on local host' : 'Bearer token'}
+                    value={editing.relay_token}
+                    onChange={(e) => setEditing({ ...editing, relay_token: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay TLS pin (optional)</span>
+                  <input
+                    type="text"
+                    className="mx-input mono"
+                    placeholder="SHA256:..."
+                    value={editing.relay_tls_pin}
+                    onChange={(e) => setEditing({ ...editing, relay_tls_pin: e.target.value })}
+                  />
+                </label>
+              </div>
+              {discovered.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {discovered.map((dh) => (
+                    <button
+                      key={dh.host_id}
+                      type="button"
+                      className="mx-popover-item"
+                      style={{ justifyContent: 'space-between', border: '1px solid var(--mx-hairline)' }}
+                      onClick={() =>
+                        setEditing({
+                          ...editing,
+                          name: editing.name || dh.name || dh.host_id,
+                          relay_host_id: dh.host_id,
+                          user: dh.ssh_user || editing.user,
+                          host_fingerprint: dh.ssh_host_pin || editing.host_fingerprint,
+                          state_dir: dh.state_dir || editing.state_dir,
+                          platform: dh.kind === 'windows' ? 'windows' : editing.platform,
+                        })
+                      }
+                    >
+                      <span>
+                        <strong>{dh.name || dh.host_id}</strong>{' '}
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
+                          ({dh.host_id})
+                        </span>
+                      </span>
+                      <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
+                        <span className={`mx-dot ${dh.online ? 'ok' : 'err'}`} />
+                        <span>{dh.online ? 'online' : 'offline'}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: editing.mode === 'relay' ? '1fr 1fr' : '1.4fr 0.6fr 1fr', gap: 8 }}>
+            {editing.mode !== 'relay' && (
+              <>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>SSH host / Tailscale IP</span>
+                  <input
+                    type="text"
+                    className="mx-input mono"
+                    placeholder="100.80.1.2"
+                    value={editing.host}
+                    onChange={(e) => setEditing({ ...editing, host: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Port</span>
+                  <input
+                    type="number"
+                    className="mx-input mono"
+                    value={editing.port}
+                    onChange={(e) => setEditing({ ...editing, port: e.target.value })}
+                  />
+                </label>
+              </>
+            )}
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>SSH username</span>
+              <input
+                type="text"
+                className="mx-input mono"
+                placeholder="warmdev"
+                value={editing.user}
+                onChange={(e) => setEditing({ ...editing, user: e.target.value })}
+              />
+            </label>
+          </div>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Pinned SSH host fingerprint</span>
+            <input
+              type="text"
+              className="mx-input mono"
+              placeholder="SHA256:..."
+              value={editing.host_fingerprint}
+              onChange={(e) => setEditing({ ...editing, host_fingerprint: e.target.value })}
+            />
+          </label>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+                <KeyRound size={12} />
+                <span>Unencrypted SSH private key (stored 0600 locally)</span>
+              </span>
+              <div className="mx-seg" role="group" aria-label="SSH key input mode">
+                {(
+                  [
+                    ['path', 'Key file path'],
+                    ['paste', 'Paste key'],
+                  ] as Array<['path' | 'paste', string]>
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={`mx-seg-item ${editing.keyMode === val ? 'active' : ''}`}
+                    onClick={() => setEditing({ ...editing, keyMode: val })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {editing.keyMode === 'path' ? (
+              <input
+                type="text"
+                className="mx-input mono"
+                placeholder="~/.ssh/id_ed25519"
+                value={editing.identity_path}
+                onChange={(e) => setEditing({ ...editing, identity_path: e.target.value })}
+              />
+            ) : (
+              <textarea
+                rows={3}
+                className="mx-input mono"
+                style={{ minHeight: 72, resize: 'vertical' }}
+                placeholder={
+                  editing.has_key
+                    ? 'Managed key saved locally — paste only to replace'
+                    : '-----BEGIN OPENSSH PRIVATE KEY-----'
+                }
+                value={editing.private_key_pem}
+                onChange={(e) => setEditing({ ...editing, private_key_pem: e.target.value })}
+              />
+            )}
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Remote modex-host path (optional)</span>
+              <input
+                type="text"
+                className="mx-input mono"
+                placeholder="Default (~/.local/bin/modex-host)"
+                value={editing.host_binary}
+                onChange={(e) => setEditing({ ...editing, host_binary: e.target.value })}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Remote state dir (optional)</span>
+              <input
+                type="text"
+                className="mx-input mono"
+                placeholder="Default (~/.local/state/modex-phone)"
+                value={editing.state_dir}
+                onChange={(e) => setEditing({ ...editing, state_dir: e.target.value })}
+              />
+            </label>
+          </div>
+
+          {formErr && (
+            <div style={{ fontSize: 12.5, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 8, background: 'var(--mx-error-container)' }}>
+              {formErr}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="submit" className="mx-btn mx-btn-sm mx-btn-primary" disabled={saving}>
+              {saving ? <RefreshCw size={12} className="mx-spin" /> : <Check size={12} />}
+              <span>{t.save}</span>
+            </button>
+          </div>
+        </form>
+      ) : loading && hosts.length === 0 ? (
+        <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading hosts">
+          <SkeletonLines widths={['58%', '84%', '70%']} height={12} gap={10} />
+          <Skeleton width="35%" height={11} />
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {hosts.map((h) => {
+            const isActive = h.id === activeHostId;
+            const res = testResults[h.id];
+            const isTesting = testingId === h.id;
+            return (
+              <div key={h.id} className="mx-card" style={{ gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    {h.local ? (
+                      <Laptop size={15} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                    ) : (
+                      <Server size={15} style={{ color: isActive ? 'var(--mx-accent)' : 'var(--mx-subtext)', flexShrink: 0 }} />
+                    )}
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 13 }}>{h.local ? t.hostLocal : h.name}</strong>
+                        <span className="mx-host-transport-badge">{modeBadge(t, h.mode)}</span>
+                        {isActive && (
+                          <span className="mx-pill" style={{ height: 20, fontSize: 10.5, borderColor: 'var(--mx-accent)', color: 'var(--mx-accent)' }}>
+                            {t.activeAccountBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {h.local
+                          ? h.platform
+                          : (() => {
+                              const target = h.user ? `${h.user}@${h.host || h.relay_host_id || ''}` : h.host || h.relay_host_id;
+                              const endpoint = target && h.port && h.mode !== 'relay' ? `${target}:${h.port}` : target;
+                              return [endpoint, h.platform].filter(Boolean).join(' · ');
+                            })()}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-outlined"
+                      disabled={isTesting}
+                      onClick={() => void runTest(h.id)}
+                    >
+                      {isTesting ? <RefreshCw size={12} className="mx-spin" /> : <Activity size={12} />}
+                      <span>{t.testHost}</span>
+                    </button>
+                    {!isActive && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-sm mx-btn-primary"
+                        disabled={switchingHost}
+                        onClick={() => void onConnectHost(h.id)}
+                      >
+                        <span>{t.connectHost}</span>
+                      </button>
+                    )}
+                    {!h.local && (
+                      <>
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-icon"
+                          aria-label={`Edit ${h.name}`}
+                          onClick={() => {
+                            setFormErr('');
+                            setDiscovered([]);
+                            setEditing(draftFromProfile(h));
+                          }}
+                        >
+                          <Edit3 size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-icon"
+                          aria-label={`Delete ${h.name}`}
+                          onClick={() => openConfirmDelete(h)}
+                        >
+                          <Trash2 size={14} style={{ color: 'var(--mx-danger)' }} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {res && (
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      padding: '5px 8px',
+                      borderRadius: 8,
+                      background: res.ok ? 'var(--mx-mantle)' : 'var(--mx-error-container)',
+                      color: res.ok ? 'var(--mx-text)' : 'var(--mx-danger)',
+                      border: `1px solid ${res.ok ? 'var(--mx-hairline)' : 'var(--mx-danger)'}`,
+                    }}
+                  >
+                    {res.ok
+                      ? `OK · ${res.transport || h.mode} · ${res.latency_ms} ms${res.remote_version ? ` · ${res.remote_version}` : ''}`
+                      : `FAIL · ${res.error || 'Connection error'}`}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Remove host "${deleteTarget?.name ?? ''}"?`}
+        message="Remove this saved remote profile and its locally stored SSH key? Files on the remote computer are untouched."
+        confirmLabel={t.deleteAction}
+        cancelLabel={t.cancel}
+        danger
+        busy={deleting}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => !deleting && openConfirmDelete(null)}
+      />
+    </div>
+  );
+}

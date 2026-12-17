@@ -2,14 +2,23 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
+import { HostsSection } from './HostsSection';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../lib/parsers';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
 import type { Dict, Lang } from '../i18n/strings';
-import type { HostUpdateApplyResult, HostUpdateCheck } from '../lib/types';
+import type {
+  HostProfile,
+  HostSaveInput,
+  HostTestResult,
+  HostUpdateApplyResult,
+  HostUpdateCheck,
+  ParsedPairURI,
+  RelayDiscoveredHost,
+} from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
-export type SettingsTab = 'appearance' | 'accounts' | 'host';
+export type SettingsTab = 'appearance' | 'accounts' | 'hosts' | 'host';
 
 interface SettingsModalProps {
   t: Dict;
@@ -17,6 +26,20 @@ interface SettingsModalProps {
   initialTab?: SettingsTab;
   workspace?: string;
   client: ModexWSClient | null;
+  hosts?: HostProfile[];
+  activeHostId?: string;
+  loadingHosts?: boolean;
+  switchingHost?: boolean;
+  onConnectHost?: (id: string) => Promise<void>;
+  onSaveHost?: (input: HostSaveInput) => Promise<HostProfile>;
+  onDeleteHost?: (id: string) => Promise<{ ok: boolean; active_host_id: string }>;
+  onTestHost?: (id: string) => Promise<HostTestResult>;
+  onParsePairUri?: (uri: string) => Promise<ParsedPairURI>;
+  onDiscoverRelayHosts?: (req: {
+    relay_url: string;
+    relay_tls_pin?: string;
+    relay_token: string;
+  }) => Promise<RelayDiscoveredHost[]>;
   themeMode: ThemeMode;
   darkThemeId: string;
   lightThemeId: string;
@@ -97,6 +120,16 @@ export function SettingsModal({
   initialTab = 'appearance',
   workspace = '',
   client,
+  hosts = [],
+  activeHostId = 'local',
+  loadingHosts = false,
+  switchingHost = false,
+  onConnectHost,
+  onSaveHost,
+  onDeleteHost,
+  onTestHost,
+  onParsePairUri,
+  onDiscoverRelayHosts,
   themeMode,
   darkThemeId,
   lightThemeId,
@@ -302,6 +335,13 @@ export function SettingsModal({
               </button>
               <button
                 type="button"
+                className={`mx-seg-item ${tab === 'hosts' ? 'active' : ''}`}
+                onClick={() => setTab('hosts')}
+              >
+                {t.hostsTab}
+              </button>
+              <button
+                type="button"
                 className={`mx-seg-item ${tab === 'host' ? 'active' : ''}`}
                 onClick={() => setTab('host')}
               >
@@ -418,6 +458,22 @@ export function SettingsModal({
               workspace={workspace}
               onAccountsChanged={onAccountsChanged}
               onSubDialogOpenChange={setAccountsSubDialogOpen}
+              onToast={onToast}
+            />
+          ) : tab === 'hosts' ? (
+            <HostsSection
+              t={t}
+              hosts={hosts}
+              activeHostId={activeHostId}
+              loading={loadingHosts}
+              switchingHost={switchingHost}
+              onConnectHost={onConnectHost ?? (async () => undefined)}
+              onSaveHost={onSaveHost ?? (async () => { throw new Error('Bridge unavailable'); })}
+              onDeleteHost={onDeleteHost ?? (async () => ({ ok: false, active_host_id: activeHostId }))}
+              onTestHost={onTestHost ?? (async () => ({ ok: false, latency_ms: 0, error: 'Bridge unavailable' }))}
+              onParsePairUri={onParsePairUri ?? (async () => { throw new Error('Bridge unavailable'); })}
+              onDiscoverRelayHosts={onDiscoverRelayHosts ?? (async () => [])}
+              onSubDialogChange={setAccountsSubDialogOpen}
               onToast={onToast}
             />
           ) : (

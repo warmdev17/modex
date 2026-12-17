@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
 )
@@ -37,8 +38,23 @@ type HubConn interface {
 	Close() error
 }
 
+// RemoteConn captures optional SSH/Relay attachment, tunnel, and transport hooks
+// implemented by remotehub.RemoteHubClient.
+type RemoteConn interface {
+	Transport() string
+	UploadAttachment(ctx context.Context, safeName string, head []byte, rest io.Reader, maxBytes int64) (string, int64, error)
+	ReadAttachment(ctx context.Context, reqPath string, maxBytes int64) ([]byte, error)
+	DialLoopback(ctx context.Context, host string, port int) (net.Conn, error)
+}
+
 // Dialer dials the local modex-host supervisor Hub.
 type Dialer func(ctx context.Context, stateDir string, opts supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error)
+
+// RemoteDialer dials a saved remote Modex host profile.
+type RemoteDialer func(ctx context.Context, profile remotehub.HostProfile, instance string, opts supervisor.HubDialOptions) (HubConn, error)
+
+// RemoteTester tests SSH/Relay connectivity and remote modex-host readiness.
+type RemoteTester func(ctx context.Context, profile remotehub.HostProfile) remotehub.TestResult
 
 // Config configures a local Modex Web/Desktop bridge server instance.
 type Config struct {
@@ -51,6 +67,9 @@ type Config struct {
 	ExitOnStdinEOF bool
 	Stdin          io.Reader
 	Dialer         Dialer
+	HostStore      *remotehub.Store
+	RemoteDialer   RemoteDialer
+	RemoteTester   RemoteTester
 }
 
 // StartupInfo captures resolved URLs and bearer token for headless/UI callers.
@@ -83,12 +102,22 @@ type Server struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	hubMu       sync.RWMutex
-	hub         HubConn
-	hubReady    supervisor.HubReady
-	hubErr      string
-	lastCursor  uint64
-	lastInst    string
+	hostStore    *remotehub.Store
+	remoteDialer RemoteDialer
+	remoteTester RemoteTester
+	hostWakeCh   chan struct{}
+
+	hubMu           sync.RWMutex
+	hub             HubConn
+	hubReady        supervisor.HubReady
+	hubErr          string
+	lastCursor      uint64
+	lastInst        string
+	activeHostID    string
+	activeHostName  string
+	activeTransport string
+	hostGen         uint64
+	dialCancel      context.CancelFunc
 
 	wsMu      sync.Mutex
 	wsClients map[*wsClient]struct{}
@@ -195,30 +224,69 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		allowedOrigins[devOrigin] = struct{}{}
 	}
 
+	hostStore := cfg.HostStore
+	if hostStore == nil {
+		hostStore = remotehub.NewStore(stateDir)
+	}
+	remoteDialer := cfg.RemoteDialer
+	if remoteDialer == nil {
+		remoteDialer = func(ctx context.Context, p remotehub.HostProfile, instance string, opts supervisor.HubDialOptions) (HubConn, error) {
+			keyBytes, err := hostStore.LoadKeyBytes(p)
+			if err != nil {
+				return nil, err
+			}
+			return remotehub.DialProfile(ctx, p, keyBytes, instance, opts)
+		}
+	}
+	remoteTester := cfg.RemoteTester
+	if remoteTester == nil {
+		remoteTester = func(ctx context.Context, p remotehub.HostProfile) remotehub.TestResult {
+			keyBytes, err := hostStore.LoadKeyBytes(p)
+			if err != nil {
+				return remotehub.TestResult{OK: false, Error: err.Error()}
+			}
+			return remotehub.TestProfile(ctx, p, keyBytes)
+		}
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 	s := &Server{
-		cfg:            cfg,
-		token:          token,
-		clientID:       hubclient.NewClientID(),
-		clientKind:     clientKind,
-		stateDir:       stateDir,
-		workspace:      workspace,
-		hostname:       hostname,
-		versionStr:     version.String("modex"),
-		assetsDir:      assetsDir,
-		devOrigin:      devOrigin,
-		listener:       ln,
-		boundAddr:      boundAddr,
-		boundPort:      boundPort,
-		allowedOrigins: allowedOrigins,
-		ctx:            ctx,
-		cancel:         cancel,
-		wsClients:      make(map[*wsClient]struct{}),
+		cfg:             cfg,
+		token:           token,
+		clientID:        hubclient.NewClientID(),
+		clientKind:      clientKind,
+		stateDir:        stateDir,
+		workspace:       workspace,
+		hostname:        hostname,
+		versionStr:      version.String("modex"),
+		assetsDir:       assetsDir,
+		devOrigin:       devOrigin,
+		listener:        ln,
+		boundAddr:       boundAddr,
+		boundPort:       boundPort,
+		allowedOrigins:  allowedOrigins,
+		ctx:             ctx,
+		cancel:          cancel,
+		hostStore:       hostStore,
+		remoteDialer:    remoteDialer,
+		remoteTester:    remoteTester,
+		hostWakeCh:      make(chan struct{}, 1),
+		activeHostID:    remotehub.LocalProfileID,
+		activeHostName:  "This computer",
+		activeTransport: "local",
+		wsClients:       make(map[*wsClient]struct{}),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
+	mux.HandleFunc("GET /api/hosts", s.requireAuth(s.handleListHosts))
+	mux.HandleFunc("POST /api/hosts", s.requireAuth(s.handleSaveHost))
+	mux.HandleFunc("POST /api/hosts/parse-pair", s.requireAuth(s.handleParsePairURI))
+	mux.HandleFunc("POST /api/hosts/discover-relay", s.requireAuth(s.handleDiscoverRelayHosts))
+	mux.HandleFunc("POST /api/hosts/{id}/connect", s.requireAuth(s.handleConnectHost))
+	mux.HandleFunc("POST /api/hosts/{id}/test", s.requireAuth(s.handleTestHost))
+	mux.HandleFunc("DELETE /api/hosts/{id}", s.requireAuth(s.handleDeleteHost))
 	mux.HandleFunc("GET /api/ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
 	mux.HandleFunc("GET /api/attachment-preview", s.requireAuth(s.handleAttachmentPreview))
@@ -302,6 +370,10 @@ func (s *Server) Close() {
 	}
 
 	s.hubMu.Lock()
+	if s.dialCancel != nil {
+		s.dialCancel()
+		s.dialCancel = nil
+	}
 	if s.hub != nil {
 		_ = s.hub.Close()
 		s.hub = nil
@@ -416,7 +488,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", normOrigin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -461,15 +533,21 @@ func (s *Server) infoSnapshot() map[string]any {
 	connected := s.hub != nil
 	hubErr := s.hubErr
 	ready := s.hubReady
+	hostID := s.activeHostID
+	hostName := s.activeHostName
+	hostTransport := s.activeTransport
 	s.hubMu.RUnlock()
 	return map[string]any{
-		"hostname":      s.hostname,
-		"workspace":     s.workspace,
-		"version":       s.versionStr,
-		"platform":      runtime.GOOS + "/" + runtime.GOARCH,
-		"hub_connected": connected,
-		"hub_error":     hubErr,
-		"ready":         ready,
+		"hostname":       s.hostname,
+		"workspace":      s.workspace,
+		"version":        s.versionStr,
+		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
+		"hub_connected":  connected,
+		"hub_error":      hubErr,
+		"ready":          ready,
+		"host_id":        hostID,
+		"host_name":      hostName,
+		"host_transport": hostTransport,
 	}
 }
 
@@ -483,54 +561,100 @@ func (s *Server) currentHub() (HubConn, string) {
 	return s.hub, s.hubErr
 }
 
+func (s *Server) dialTarget(
+	dialCtx context.Context,
+	hostID string,
+	cursor uint64,
+	prevInst string,
+) (HubConn, string, error) {
+	opts := supervisor.HubDialOptions{
+		Cursor:      cursor,
+		ClientID:    s.clientID,
+		ClientKind:  s.clientKind,
+		Heartbeat:   true,
+		EventBuffer: 1024,
+	}
+	if hostID == "" || hostID == remotehub.LocalProfileID {
+		hc, _, err := s.cfg.Dialer(dialCtx, s.stateDir, opts)
+		if err != nil && cursor > 0 && strings.Contains(err.Error(), "instance") {
+			opts.Cursor = 0
+			hc, _, err = s.cfg.Dialer(dialCtx, s.stateDir, opts)
+		}
+		return hc, "local", err
+	}
+	prof, err := s.hostStore.Get(hostID)
+	if err != nil {
+		return nil, "", err
+	}
+	hc, err := s.remoteDialer(dialCtx, prof, prevInst, opts)
+	if err != nil && cursor > 0 && strings.Contains(err.Error(), "instance") {
+		opts.Cursor = 0
+		hc, err = s.remoteDialer(dialCtx, prof, "", opts)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	tr := prof.Mode
+	if rc, ok := hc.(RemoteConn); ok && strings.TrimSpace(rc.Transport()) != "" {
+		tr = rc.Transport()
+	}
+	return hc, tr, nil
+}
+
 func (s *Server) runHubLoop() {
 	defer s.wg.Done()
 	backoff := 500 * time.Millisecond
 	const maxBackoff = 3 * time.Second
+	var lastGen uint64
 
 	for {
 		if s.ctx.Err() != nil {
 			return
 		}
 
-		s.hubMu.RLock()
+		s.hubMu.Lock()
+		gen := s.hostGen
+		if gen != lastGen {
+			backoff = 500 * time.Millisecond
+			lastGen = gen
+		}
+		hostID := s.activeHostID
+		hostName := s.activeHostName
+		hostTransport := s.activeTransport
 		cursor := s.lastCursor
 		prevInst := s.lastInst
-		s.hubMu.RUnlock()
+		dialCtx, dialCancel := context.WithTimeout(s.ctx, 18*time.Second)
+		s.dialCancel = dialCancel
+		s.hubMu.Unlock()
 
-		dialCtx, cancelDial := context.WithTimeout(s.ctx, 5*time.Second)
-		hc, _, err := s.cfg.Dialer(dialCtx, s.stateDir, supervisor.HubDialOptions{
-			Cursor:      cursor,
-			ClientID:    s.clientID,
-			ClientKind:  s.clientKind,
-			Heartbeat:   true,
-			EventBuffer: 1024,
-		})
-		cancelDial()
+		hc, resolvedTransport, err := s.dialTarget(dialCtx, hostID, cursor, prevInst)
+		dialCancel()
 
-		// Retry from cursor=0 if instance mismatch occurred after a host reload.
-		if err != nil && cursor > 0 && strings.Contains(err.Error(), "instance") {
-			dialCtx2, cancelDial2 := context.WithTimeout(s.ctx, 5*time.Second)
-			hc, _, err = s.cfg.Dialer(dialCtx2, s.stateDir, supervisor.HubDialOptions{
-				Cursor:      0,
-				ClientID:    s.clientID,
-				ClientKind:  s.clientKind,
-				Heartbeat:   true,
-				EventBuffer: 1024,
-			})
-			cancelDial2()
+		s.hubMu.Lock()
+		if s.dialCancel != nil {
+			s.dialCancel = nil
+		}
+		switchedWhileDialing := s.hostGen != gen
+		if switchedWhileDialing {
+			s.hubMu.Unlock()
+			if hc != nil {
+				_ = hc.Close()
+			}
+			continue
 		}
 
 		if err != nil {
-			s.hubMu.Lock()
 			s.hub = nil
 			s.hubErr = err.Error()
 			s.hubMu.Unlock()
 			s.broadcastWS(mustMarshalJSON(map[string]any{
-				"type":         "hub_status",
-				"connected":    false,
-				"reconnecting": true,
-				"error":        err.Error(),
+				"type":           "hub_status",
+				"connected":      false,
+				"reconnecting":   true,
+				"error":          err.Error(),
+				"host_id":        hostID,
+				"host_name":      hostName,
+				"host_transport": hostTransport,
 			}), false)
 
 			timer := time.NewTimer(backoff)
@@ -538,6 +662,9 @@ func (s *Server) runHubLoop() {
 			case <-s.ctx.Done():
 				timer.Stop()
 				return
+			case <-s.hostWakeCh:
+				timer.Stop()
+				continue
 			case <-timer.C:
 			}
 			backoff *= 2
@@ -550,11 +677,13 @@ func (s *Server) runHubLoop() {
 		backoff = 500 * time.Millisecond
 		ready := hc.Ready()
 		instanceChanged := prevInst != "" && ready.Instance != "" && prevInst != ready.Instance
-
-		s.hubMu.Lock()
 		s.hub = hc
 		s.hubReady = ready
 		s.hubErr = ""
+		if resolvedTransport != "" {
+			s.activeTransport = resolvedTransport
+			hostTransport = resolvedTransport
+		}
 		if ready.Instance != "" {
 			s.lastInst = ready.Instance
 		}
@@ -570,6 +699,9 @@ func (s *Server) runHubLoop() {
 			"instance":         ready.Instance,
 			"instance_changed": instanceChanged,
 			"ready":            ready,
+			"host_id":          hostID,
+			"host_name":        hostName,
+			"host_transport":   hostTransport,
 		}), false)
 
 	readEvents:
@@ -582,12 +714,14 @@ func (s *Server) runHubLoop() {
 				if !ok {
 					break readEvents
 				}
-				if ev.Seq > 0 {
-					s.hubMu.Lock()
-					if ev.Seq > s.lastCursor {
-						s.lastCursor = ev.Seq
-					}
-					s.hubMu.Unlock()
+				s.hubMu.Lock()
+				stale := s.hostGen != gen
+				if !stale && ev.Seq > 0 && ev.Seq > s.lastCursor {
+					s.lastCursor = ev.Seq
+				}
+				s.hubMu.Unlock()
+				if stale {
+					break readEvents
 				}
 				s.broadcastWS(mustMarshalJSON(map[string]any{
 					"type":      "event",
@@ -602,14 +736,23 @@ func (s *Server) runHubLoop() {
 
 		_ = hc.Close()
 		s.hubMu.Lock()
-		s.hub = nil
-		s.hubErr = "disconnected from modex-host; reconnecting"
+		stale := s.hostGen != gen
+		if !stale {
+			s.hub = nil
+			s.hubErr = "disconnected from modex-host; reconnecting"
+		}
 		s.hubMu.Unlock()
+		if stale {
+			continue
+		}
 		s.broadcastWS(mustMarshalJSON(map[string]any{
-			"type":         "hub_status",
-			"connected":    false,
-			"reconnecting": true,
-			"error":        "disconnected from modex-host; reconnecting",
+			"type":           "hub_status",
+			"connected":      false,
+			"reconnecting":   true,
+			"error":          "disconnected from modex-host; reconnecting",
+			"host_id":        hostID,
+			"host_name":      hostName,
+			"host_transport": hostTransport,
 		}), false)
 	}
 }

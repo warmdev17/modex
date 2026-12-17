@@ -165,6 +165,19 @@ const en = {
   hostUpdateApplying: 'Updating host…',
   hostUpdateConfirmTitle: 'Apply host update?',
   hostUpdateConfirmMsg: 'Download and verify the signed host binaries, then trigger a graceful zero-downtime supervisor reload after active turns settle.',
+  hostsTab: 'Hosts',
+  hostsSubtitle: 'Connect to this computer or saved remote hosts via Direct SSH or Zero-Trust Cloud Relay.',
+  hostLocal: 'This computer',
+  addHost: 'Add remote host',
+  manageHosts: 'Manage hosts…',
+  connectHost: 'Connect',
+  testHost: 'Test',
+  importPairUri: 'Import modex://pair URI',
+  discoverRelay: 'Discover hosts on Cloud Relay',
+  hostModeDirect: 'Direct SSH',
+  hostModeRelay: 'Cloud Relay',
+  hostModeAuto: 'Auto (LAN -> Relay)',
+  hostRemoteBadge: 'Remote',
 };
 
 const vi: typeof en = {
@@ -332,6 +345,19 @@ const vi: typeof en = {
   hostUpdateApplying: 'Đang cập nhật host…',
   hostUpdateConfirmTitle: 'Cập nhật modex-host?',
   hostUpdateConfirmMsg: 'Tải và kiểm tra chữ ký SHA-256 gói host mới rồi tự động reload supervisor mượt mà sau khi các turn đang chạy hoàn tất.',
+  hostsTab: 'Máy chủ',
+  hostsSubtitle: 'Kết nối máy cục bộ này hoặc các máy chủ từ xa qua Direct SSH hay Zero-Trust Cloud Relay.',
+  hostLocal: 'Máy này (Local)',
+  addHost: 'Thêm máy chủ từ xa',
+  manageHosts: 'Quản lý máy chủ…',
+  connectHost: 'Kết nối',
+  testHost: 'Kiểm tra',
+  importPairUri: 'Nhập URI modex://pair',
+  discoverRelay: 'Dò máy chủ trên Cloud Relay',
+  hostModeDirect: 'SSH trực tiếp',
+  hostModeRelay: 'Cloud Relay',
+  hostModeAuto: 'Tự động (LAN -> Relay)',
+  hostRemoteBadge: 'Từ xa',
 };
 
 export type Dict = typeof en;
