@@ -96,8 +96,9 @@ pub fn candidate_modex_paths(
         "modex-bridge"
     };
     if let Some(exe_dir) = current_exe.and_then(|p| p.parent()) {
-        candidates.push(exe_dir.join(bin_name));
+        // Prefer bundled `modex-bridge` sidecar over sibling CLI `modex` (e.g. shared /usr/bin/ on Linux).
         candidates.push(exe_dir.join(sidecar_name));
+        candidates.push(exe_dir.join(bin_name));
     }
     if let Some(home) = home_dir {
         candidates.push(home.join(".local").join("bin").join(bin_name));
@@ -304,17 +305,17 @@ mod tests {
         assert_eq!(
             list[1],
             PathBuf::from(if cfg!(windows) {
-                "/opt/modex/modex.exe"
+                "/opt/modex/modex-bridge.exe"
             } else {
-                "/opt/modex/modex"
+                "/opt/modex/modex-bridge"
             })
         );
         assert_eq!(
             list[2],
             PathBuf::from(if cfg!(windows) {
-                "/opt/modex/modex-bridge.exe"
+                "/opt/modex/modex.exe"
             } else {
-                "/opt/modex/modex-bridge"
+                "/opt/modex/modex"
             })
         );
         assert_eq!(

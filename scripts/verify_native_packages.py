@@ -3,9 +3,9 @@ from pathlib import Path
 import argparse
 import json
 import os
-import select
 import tarfile
 import tempfile
+import threading
 import urllib.request
 import zipfile
 import subprocess
@@ -37,11 +37,18 @@ def _verify_embedded_web_ui(linux_amd64_tar: Path) -> None:
         )
         try:
             assert proc.stdout is not None and proc.stdin is not None
-            ready, _, _ = select.select([proc.stdout], [], [], 10.0)
-            if not ready:
+            lines: list[str] = []
+
+            def _read_first_line() -> None:
+                assert proc.stdout is not None
+                lines.append(proc.stdout.readline().strip())
+
+            reader = threading.Thread(target=_read_first_line, daemon=True)
+            reader.start()
+            reader.join(timeout=10.0)
+            if reader.is_alive() or not lines:
                 raise TimeoutError("timed out waiting for embedded modex ui handshake")
-            line = proc.stdout.readline().strip()
-            cfg = json.loads(line)
+            cfg = json.loads(lines[0])
             url = str(cfg.get("url") or "").rstrip("/")
             if not url.startswith("http://127.0.0.1:"):
                 raise ValueError(f"unexpected embedded modex ui URL: {url!r}")

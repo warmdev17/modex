@@ -113,3 +113,64 @@ class VerifyNativePackagesTests(unittest.TestCase):
             (dist / 'modex-cloud_0.1.0-test_darwin_arm64.tar.gz').write_bytes(b'stray')
             with self.assertRaises(ValueError):
                 verify_native_packages.verify(dist)
+
+    def test_verify_embedded_web_ui_positive_and_negative(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._populate_dist(root)
+            tar_path = root / 'modex_0.1.0-test_linux_amd64.tar.gz'
+
+            serve_body = b'<!doctype html><html><body><div id="root">ok</div></body></html>'
+
+            class _Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(serve_body)
+
+                def log_message(self, *args):
+                    pass
+
+            srv = HTTPServer(('127.0.0.1', 0), _Handler)
+            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                url = f'http://127.0.0.1:{srv.server_address[1]}'
+
+                class _FakeProc:
+                    def __init__(self, rc=0):
+                        self.stdout = io.StringIO(json.dumps({'url': url}) + '\n')
+                        self.stdin = io.StringIO()
+                        self.stderr = io.StringIO('boom')
+                        self._rc = rc
+                        self._polled = None
+
+                    def poll(self):
+                        return self._polled
+
+                    def wait(self, timeout=None):
+                        self._polled = self._rc
+                        return self._rc
+
+                    def kill(self):
+                        self._polled = -9
+
+                with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(0)):
+                    verify_native_packages._verify_embedded_web_ui(tar_path)
+
+                serve_body = b'<html><body><h1>Modex UI assets not built yet</h1></body></html>'
+                with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(0)):
+                    with self.assertRaises(ValueError):
+                        verify_native_packages._verify_embedded_web_ui(tar_path)
+
+                serve_body = b'<!doctype html><html><body><div id="root">ok</div></body></html>'
+                with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(1)):
+                    with self.assertRaises(ValueError):
+                        verify_native_packages._verify_embedded_web_ui(tar_path)
+            finally:
+                srv.shutdown()
+                srv.server_close()

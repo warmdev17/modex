@@ -59,9 +59,15 @@ Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.98`, `-Prefix C
 - **Windows OpenSSH Server:** Nếu tài khoản Windows nằm trong nhóm `Administrators`, OpenSSH đọc `%PROGRAMDATA%\ssh\administrators_authorized_keys` (trừ khi bạn bỏ block `Match Group administrators` trong `sshd_config`). Kết nối host Windows từ Android cần Modex `v0.1.0-dev.91` trở lên.
 - **Desktop CLI (`modex cli`):** Hỗ trợ trực tiếp PowerShell / Windows Terminal (kèm `--native` cho Claude Code).
 
-## Modex TUI, CLI Script Hóa & Desktop UI cục bộ (`main`)
+## Modex TUI, CLI Script Hóa & Ứng dụng Desktop đa nền tảng
 
-Bản build từ nhánh `main` (trước đợt phát hành kế tiếp) bổ sung giao diện terminal Bubble Tea không viền, CLI xuất `--json`, Web UI cục bộ (`modex ui`) và ứng dụng Tauri v2 (`modex-desktop`):
+- **Web UI tự cấp (`modex ui`):** Các bản build `modex` phát hành sẵn đã nhúng trực tiếp Web UI (`-tags embed_webui`). Chạy `modex ui` trên Linux, macOS hoặc Windows không cần tải thêm asset ngoài (cờ `--assets-dir` hoặc thư mục `~/.local/share/modex/ui` vẫn ghi đè bản nhúng khi cần).
+- **Ứng dụng Tauri v2 Desktop (`modex-desktop`):** Tải bộ cài cùng tệp `checksums.txt` trong cùng GitHub Release:
+  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, hoặc bản portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Gói Linux cài `/usr/bin/modex-desktop` và sidecar `/usr/bin/modex-bridge` dưới tên gói `modex-desktop`, hoàn toàn không xung đột với `modex` / `modex-host`.
+  - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (ký ad-hoc / chưa công chứng Apple).
+  - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (trình cài NSIS, chưa ký Authenticode).
+
+Để tự build Web UI + Desktop + `modex` tự cấp từ mã nguồn (cần Go 1.23+, Node.js + pnpm và toolchain Rust/Tauri):
 
 ```sh
 # TUI không viền & CLI xuất JSON cho automation
@@ -70,15 +76,17 @@ modex sessions list --json
 modex worktrees list --json
 modex term list --json
 
-# Build Web UI & ứng dụng Tauri v2 Desktop từ mã nguồn
-# Yêu cầu Go 1.23+, Node.js + pnpm và toolchain Rust/Tauri
+# Build Web UI và nhúng trực tiếp vào modex CLI
 pnpm --dir desktop install --frozen-lockfile
 pnpm --dir desktop build
-mkdir -p ~/.local/share/modex && cp -a desktop/dist ~/.local/share/modex/ui
+python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
+
+# Tùy chọn: build shell Tauri v2 Desktop không tạo bộ cài
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Sau khi build, chạy `modex ui` để mở Web Cockpit trên trình duyệt (phục vụ `~/.local/share/modex/ui` qua `127.0.0.1`) hoặc chạy thẳng binary `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn.
+Sau khi build, chạy `modex ui` để mở Web Cockpit qua `127.0.0.1` hoặc chạy thẳng `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn (hoặc kết nối qua Direct SSH / Cloud Relay).
 
 ## Chẩn đoán môi trường (`modex doctor`)
 

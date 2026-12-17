@@ -13,6 +13,8 @@ def _normalize_pkg_path(raw: str) -> str:
     clean = raw.strip()
     if clean.startswith("./"):
         clean = clean[1:]
+    elif not clean.startswith("/"):
+        clean = "/" + clean
     return clean
 
 

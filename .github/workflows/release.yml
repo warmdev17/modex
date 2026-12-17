@@ -168,6 +168,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.23.12'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -195,32 +198,36 @@ jobs:
         run: |
           set -eu
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid tag: $RELEASE_TAG"; exit 1; }
+          if [ "$TARGET_OS" = "windows" ]; then
+            PYTHON_BIN=python
+            BRIDGE_EXT=".exe"
+          else
+            PYTHON_BIN=python3
+            BRIDGE_EXT=""
+          fi
+          "$PYTHON_BIN" --version
           RELEASE_VER="${RELEASE_TAG#v}"
-          GIT_COMMIT=$(git rev-parse --short HEAD)
+          GIT_COMMIT=$(git rev-parse --short HEAD | tr -d '\r')
           pnpm --dir desktop install --frozen-lockfile
           pnpm --dir desktop typecheck
           pnpm --dir desktop test
           pnpm --dir desktop build
-          python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+          "$PYTHON_BIN" scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
           mkdir -p .modex/ci/out
-          BRIDGE_EXT=""
-          if [ "$TARGET_OS" = "windows" ]; then
-            BRIDGE_EXT=".exe"
-          fi
           BRIDGE_BIN=".modex/ci/modex-bridge${BRIDGE_EXT}"
           CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath -tags embed_webui \
             -ldflags "-s -w -X github.com/warmdev/modex/internal/version.Version=$RELEASE_VER -X github.com/warmdev/modex/internal/version.Commit=$GIT_COMMIT" \
             -o "$BRIDGE_BIN" ./cmd/modex
           cargo test --manifest-path desktop/src-tauri/Cargo.toml
-          TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
-          python3 scripts/prepare_tauri_release.py stage-sidecar \
+          TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }' | tr -d '\r')
+          "$PYTHON_BIN" scripts/prepare_tauri_release.py stage-sidecar \
             --version "$RELEASE_VER" \
             --triple "$TRIPLE" \
             --bridge-bin "$BRIDGE_BIN" \
             --tauri-dir desktop/src-tauri \
             --config-out .modex/ci/tauri-overlay.json
           pnpm --dir desktop tauri build --ci --config ../.modex/ci/tauri-overlay.json --bundles "$TAURI_BUNDLES"
-          python3 scripts/prepare_tauri_release.py collect-bundles \
+          "$PYTHON_BIN" scripts/prepare_tauri_release.py collect-bundles \
             --bundle-dir desktop/src-tauri/target/release/bundle \
             --binary-dir desktop/src-tauri/target/release \
             --bridge-bin "$BRIDGE_BIN" \
@@ -229,7 +236,7 @@ jobs:
             --version "$RELEASE_VER" \
             --out-dir .modex/ci/out \
             --icon-path desktop/src-tauri/icons/128x128.png
-          python3 scripts/verify_desktop_packages.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --version "$RELEASE_VER" .modex/ci/out
+          "$PYTHON_BIN" scripts/verify_desktop_packages.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --version "$RELEASE_VER" .modex/ci/out
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}

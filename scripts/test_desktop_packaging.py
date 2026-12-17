@@ -47,6 +47,15 @@ class DesktopPackagingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 swa.stage_assets(sym_src, dest)
 
+            # Non-"dist" destination and symlinked destination fail safely.
+            with self.assertRaises(ValueError):
+                swa.stage_assets(src, root / "other-dir")
+            sym_dest = root / "sym-wrap" / "dist"
+            sym_dest.parent.mkdir(parents=True)
+            os.symlink(str(root), sym_dest)
+            with self.assertRaises(ValueError):
+                swa.stage_assets(src, sym_dest)
+
     def test_stage_sidecar_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -138,7 +147,7 @@ class DesktopPackagingTests(unittest.TestCase):
                 if cmd[:2] == ["dpkg-deb", "-c"]:
                     return "-rwxr-xr-x ./usr/bin/modex-desktop\n-rwxr-xr-x ./usr/bin/modex-bridge\n"
                 if cmd[0] == "bsdtar":
-                    return "/usr/bin/modex-desktop\n/usr/bin/modex-bridge\n"
+                    return "usr/bin/modex-desktop\nusr/bin/modex-bridge\n"
                 raise AssertionError(f"unexpected cmd: {cmd}")
 
             with mock.patch("verify_desktop_packages.subprocess.check_output", side_effect=fake_subproc_ok):
