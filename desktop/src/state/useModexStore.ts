@@ -257,6 +257,7 @@ export function useModexStore() {
   const toastSeqRef = useRef(1);
   const clientRef = useRef<ModexWSClient | null>(null);
   const openGenRef = useRef(1);
+  const hostSwitchSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshGenRef = useRef(1);
   const activeThreadRef = useRef('');
@@ -1053,13 +1054,16 @@ export function useModexStore() {
     async (explicitClient?: ModexWSClient) => {
       const c = explicitClient ?? clientRef.current;
       if (!c) return;
+      const seq = hostSwitchSeqRef.current;
       setLoadingHosts(true);
       try {
         const res = await c.listHosts();
         setHosts(res.hosts ?? []);
-        if (res.active_host_id) setActiveHostId(res.active_host_id);
-        if (res.active_host_name) setActiveHostName(res.active_host_name);
-        if (res.active_host_transport) setActiveHostTransport(res.active_host_transport);
+        if (seq === hostSwitchSeqRef.current) {
+          if (res.active_host_id) setActiveHostId(res.active_host_id);
+          if (res.active_host_name) setActiveHostName(res.active_host_name);
+          if (res.active_host_transport) setActiveHostTransport(res.active_host_transport);
+        }
       } catch (err) {
         if (!explicitClient) {
           pushToast(err instanceof Error ? err.message : 'Failed loading saved hosts', true);
@@ -1088,10 +1092,19 @@ export function useModexStore() {
       setActiveWorkspace('');
       setHomeAgent('');
       setHomeProjectId('');
+      setHomeModel('');
+      setHomeEffort('');
+      setDrafts((prev) => {
+        if (!('__home__' in prev)) return prev;
+        const next = { ...prev };
+        delete next.__home__;
+        return next;
+      });
       setDefaultWorkspace('');
       setHomeWorkspace('');
       setHostname('');
       setVersionStr('');
+      activeHostRef.current = nextId || 'local';
       setActiveHostId(nextId || 'local');
       setActiveHostName(nextName || 'This computer');
       setActiveHostTransport(nextTransport || 'local');
@@ -1104,17 +1117,23 @@ export function useModexStore() {
     async (id: string) => {
       const c = clientRef.current;
       if (!c) return;
+      const seq = ++hostSwitchSeqRef.current;
       setSwitchingHost(true);
       try {
         const res = await c.connectHost(id);
+        if (seq !== hostSwitchSeqRef.current) return;
         if (activeHostRef.current !== res.host_id) {
           resetForHostSwitch(res.host_id, res.host_name, res.host_transport);
         }
         await refreshHosts(c);
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Failed switching host', true);
+        if (seq === hostSwitchSeqRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Failed switching host', true);
+        }
       } finally {
-        setSwitchingHost(false);
+        if (seq === hostSwitchSeqRef.current) {
+          setSwitchingHost(false);
+        }
       }
     },
     [pushToast, refreshHosts, resetForHostSwitch],
@@ -1155,7 +1174,7 @@ export function useModexStore() {
   }, []);
 
   const discoverRelayHosts = useCallback(
-    async (req: { relay_url: string; relay_tls_pin?: string; relay_token: string }) => {
+    async (req: { host_id?: string; relay_url: string; relay_tls_pin?: string; relay_token?: string }) => {
       const c = clientRef.current;
       if (!c) throw new Error('Bridge is unavailable');
       return c.discoverRelayHosts(req);
@@ -1198,9 +1217,21 @@ export function useModexStore() {
         c.onStatus((st) => {
           if (!mounted) return;
           setHubStatus(st);
-          if (st.host_id) setActiveHostId(st.host_id);
-          if (st.host_name) setActiveHostName(st.host_name);
-          if (st.host_transport) setActiveHostTransport(st.host_transport);
+          if (st.host_id) {
+            if (activeHostRef.current !== st.host_id) {
+              resetForHostSwitchRef.current(
+                st.host_id,
+                st.host_name || 'This computer',
+                st.host_transport || 'local',
+              );
+            } else {
+              if (st.host_name) setActiveHostName(st.host_name);
+              if (st.host_transport) setActiveHostTransport(st.host_transport);
+            }
+          } else {
+            if (st.host_name) setActiveHostName(st.host_name);
+            if (st.host_transport) setActiveHostTransport(st.host_transport);
+          }
           if (st.workspace && (st.host_id ?? activeHostRef.current) === 'local') {
             setDefaultWorkspace((cur) => cur || st.workspace!);
             setHomeWorkspace((cur) => cur || st.workspace!);

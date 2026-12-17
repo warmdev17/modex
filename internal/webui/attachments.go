@@ -46,16 +46,21 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rootDir := s.attachmentsDir()
-	if err := hoststate.EnsurePrivateDir(s.stateDir); err != nil {
-		http.Error(w, "private state directory unavailable", http.StatusInternalServerError)
-		return
+	activeHostID, _, _ := s.activeHostSnapshot()
+	isRemoteHost := activeHostID != "" && activeHostID != remotehub.LocalProfileID
+	var rootDir string
+	if !isRemoteHost {
+		rootDir = s.attachmentsDir()
+		if err := hoststate.EnsurePrivateDir(s.stateDir); err != nil {
+			http.Error(w, "private state directory unavailable", http.StatusInternalServerError)
+			return
+		}
+		if err := hoststate.EnsurePrivateDir(rootDir); err != nil {
+			http.Error(w, "attachment storage unavailable", http.StatusInternalServerError)
+			return
+		}
+		pruneExpiredAttachments(rootDir, attachmentMaxAge)
 	}
-	if err := hoststate.EnsurePrivateDir(rootDir); err != nil {
-		http.Error(w, "attachment storage unavailable", http.StatusInternalServerError)
-		return
-	}
-	pruneExpiredAttachments(rootDir, attachmentMaxAge)
 
 	for {
 		part, err := mr.NextPart()
@@ -101,32 +106,37 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 			kind = "file"
 		}
 
-		// When attached to a remote host, stream directly over SFTP into its attachments dir.
-		if hc, _ := s.currentHub(); hc != nil {
-			if rc, isRemote := hc.(RemoteConn); isRemote {
-				dstPath, totalWritten, upErr := rc.UploadAttachment(r.Context(), safeName, head, part, maxBytes)
+		// When attached to a remote host, stream directly over SFTP and never fall back to local disk.
+		if isRemoteHost {
+			hc, _ := s.currentHub()
+			rc, isRemote := hc.(RemoteConn)
+			if hc == nil || !isRemote {
 				_ = part.Close()
-				if upErr != nil {
-					if strings.Contains(strings.ToLower(upErr.Error()), "exceeds size limit") {
-						limitMsg := "file exceeds 100 MiB limit"
-						if kind == "image" {
-							limitMsg = "image exceeds 20 MiB limit"
-						}
-						http.Error(w, limitMsg, http.StatusRequestEntityTooLarge)
-						return
-					}
-					http.Error(w, "failed uploading remote attachment", http.StatusBadGateway)
-					return
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"path": dstPath,
-					"name": safeName,
-					"kind": kind,
-					"size": totalWritten,
-					"mime": detectedMIME,
-				})
+				http.Error(w, "remote host is disconnected", http.StatusServiceUnavailable)
 				return
 			}
+			dstPath, totalWritten, upErr := rc.UploadAttachment(r.Context(), safeName, head, part, maxBytes)
+			_ = part.Close()
+			if upErr != nil {
+				if strings.Contains(strings.ToLower(upErr.Error()), "exceeds size limit") {
+					limitMsg := "file exceeds 100 MiB limit"
+					if kind == "image" {
+						limitMsg = "image exceeds 20 MiB limit"
+					}
+					http.Error(w, limitMsg, http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, "failed uploading remote attachment", http.StatusBadGateway)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"path": dstPath,
+				"name": safeName,
+				"kind": kind,
+				"size": totalWritten,
+				"mime": detectedMIME,
+			})
+			return
 		}
 
 		prefix, err := randomHexToken(8)
@@ -204,36 +214,41 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if hc, _ := s.currentHub(); hc != nil {
-		if rc, isRemote := hc.(RemoteConn); isRemote {
-			data, err := rc.ReadAttachment(r.Context(), reqPath, maxImageUploadBytes)
-			if err != nil {
-				if errors.Is(err, remotehub.ErrForbiddenPath) {
-					http.Error(w, "forbidden attachment path", http.StatusForbidden)
-					return
-				}
-				if strings.Contains(strings.ToLower(err.Error()), "exceeds") {
-					http.Error(w, "attachment exceeds size limit", http.StatusRequestEntityTooLarge)
-					return
-				}
-				http.Error(w, "attachment not found", http.StatusNotFound)
-				return
-			}
-			head := data
-			if len(head) > 512 {
-				head = head[:512]
-			}
-			detected := http.DetectContentType(head)
-			if _, ok := allowedImageExtForMIME(detected); !ok {
-				http.Error(w, "unsupported preview media type", http.StatusUnsupportedMediaType)
-				return
-			}
-			w.Header().Set("Content-Type", detected)
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Cache-Control", "private, max-age=300")
-			http.ServeContent(w, r, filepath.Base(strings.ReplaceAll(reqPath, `\`, `/`)), time.Time{}, bytes.NewReader(data))
+	activeHostID, _, _ := s.activeHostSnapshot()
+	if activeHostID != "" && activeHostID != remotehub.LocalProfileID {
+		hc, _ := s.currentHub()
+		rc, isRemote := hc.(RemoteConn)
+		if hc == nil || !isRemote {
+			http.Error(w, "remote host is disconnected", http.StatusServiceUnavailable)
 			return
 		}
+		data, err := rc.ReadAttachment(r.Context(), reqPath, maxImageUploadBytes)
+		if err != nil {
+			if errors.Is(err, remotehub.ErrForbiddenPath) {
+				http.Error(w, "forbidden attachment path", http.StatusForbidden)
+				return
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "exceeds") {
+				http.Error(w, "attachment exceeds size limit", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "attachment not found", http.StatusNotFound)
+			return
+		}
+		head := data
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		detected := http.DetectContentType(head)
+		if _, ok := allowedImageExtForMIME(detected); !ok {
+			http.Error(w, "unsupported preview media type", http.StatusUnsupportedMediaType)
+			return
+		}
+		w.Header().Set("Content-Type", detected)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		http.ServeContent(w, r, filepath.Base(strings.ReplaceAll(reqPath, `\`, `/`)), time.Time{}, bytes.NewReader(data))
+		return
 	}
 
 	if !filepath.IsAbs(reqPath) {
@@ -355,7 +370,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 func sanitizeAttachmentName(raw string) string {
 	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
 	clean := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '/' || r == '\\' || r == 0 {
+		if unicode.IsControl(r) || r == 0 || strings.ContainsRune(`/\:*?"<>|`, r) {
 			return -1
 		}
 		return r

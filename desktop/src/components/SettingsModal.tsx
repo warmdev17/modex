@@ -36,9 +36,10 @@ interface SettingsModalProps {
   onTestHost?: (id: string) => Promise<HostTestResult>;
   onParsePairUri?: (uri: string) => Promise<ParsedPairURI>;
   onDiscoverRelayHosts?: (req: {
+    host_id?: string;
     relay_url: string;
     relay_tls_pin?: string;
-    relay_token: string;
+    relay_token?: string;
   }) => Promise<RelayDiscoveredHost[]>;
   themeMode: ThemeMode;
   darkThemeId: string;
@@ -180,6 +181,21 @@ export function SettingsModal({
       setLoadingStorage(false);
     }
   }, [client, onToast]);
+
+  useEffect(() => {
+    setDoctor(null);
+    setLoadingDoctor(false);
+    setStorage(null);
+    setLoadingStorage(false);
+    setCleanupPreview(null);
+    setConfirmCleanup(false);
+    setCleaning(false);
+    setUpdateInfo(null);
+    setCheckingUpdate(false);
+    setConfirmUpdateApply(false);
+    setApplyingUpdate(false);
+    setApplyResult(null);
+  }, [activeHostId]);
 
   useEffect(() => {
     if (open && tab === 'host' && !storage) {
@@ -453,6 +469,7 @@ export function SettingsModal({
             </>
           ) : tab === 'accounts' ? (
             <AccountsSection
+              key={activeHostId}
               t={t}
               client={client}
               workspace={workspace}

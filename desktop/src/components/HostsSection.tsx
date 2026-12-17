@@ -36,9 +36,10 @@ interface HostsSectionProps {
   onTestHost: (id: string) => Promise<HostTestResult>;
   onParsePairUri: (uri: string) => Promise<ParsedPairURI>;
   onDiscoverRelayHosts: (req: {
+    host_id?: string;
     relay_url: string;
     relay_tls_pin?: string;
-    relay_token: string;
+    relay_token?: string;
   }) => Promise<RelayDiscoveredHost[]>;
   onSubDialogChange?: (open: boolean) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -214,9 +215,10 @@ export function HostsSection({
     setFormErr('');
     try {
       const list = await onDiscoverRelayHosts({
+        host_id: editing.id,
         relay_url: editing.relay_url.trim(),
         relay_tls_pin: editing.relay_tls_pin.trim() || undefined,
-        relay_token: editing.relay_token.trim(),
+        relay_token: editing.relay_token.trim() || undefined,
       });
       setDiscovered(list);
       if (list.length === 0) {
@@ -252,7 +254,7 @@ export function HostsSection({
           editing.keyMode === 'paste' && editing.private_key_pem.trim()
             ? editing.private_key_pem.trim()
             : undefined,
-        clear_managed_key: editing.keyMode === 'path' && !editing.private_key_pem.trim(),
+        clear_managed_key: editing.keyMode === 'path',
         relay_url: editing.relay_url.trim() || undefined,
         relay_tls_pin: editing.relay_tls_pin.trim() || undefined,
         relay_host_id: editing.relay_host_id.trim() || undefined,
@@ -260,6 +262,7 @@ export function HostsSection({
       };
       const saved = await onSaveHost(payload);
       setEditing(null);
+      setPairUriInput('');
       setDiscovered([]);
       onToast(`Saved host "${saved.name}"`);
     } catch (err) {
@@ -293,6 +296,7 @@ export function HostsSection({
             className="mx-btn mx-btn-sm mx-btn-primary"
             onClick={() => {
               setFormErr('');
+              setPairUriInput('');
               setDiscovered([]);
               setEditing(emptyDraft());
             }}
@@ -312,6 +316,7 @@ export function HostsSection({
               className="mx-btn mx-btn-sm"
               onClick={() => {
                 setEditing(null);
+                setPairUriInput('');
                 setFormErr('');
                 setDiscovered([]);
               }}
@@ -405,7 +410,7 @@ export function HostsSection({
                 <button
                   type="button"
                   className="mx-btn mx-btn-sm mx-btn-outlined"
-                  disabled={discoverBusy || !editing.relay_url.trim() || !editing.relay_token.trim()}
+                  disabled={discoverBusy || !editing.relay_url.trim() || (!editing.relay_token.trim() && !editing.has_relay_token)}
                   onClick={() => void handleDiscoverRelay()}
                 >
                   {discoverBusy ? <RefreshCw size={12} className="mx-spin" /> : <Server size={12} />}
@@ -473,7 +478,10 @@ export function HostsSection({
                           user: dh.ssh_user || editing.user,
                           host_fingerprint: dh.ssh_host_pin || editing.host_fingerprint,
                           state_dir: dh.state_dir || editing.state_dir,
-                          platform: dh.kind === 'windows' ? 'windows' : editing.platform,
+                          platform:
+                            dh.kind === 'windows' || /^[A-Za-z]:[\\/]/.test(dh.state_dir || '')
+                              ? 'windows'
+                              : editing.platform,
                         })
                       }
                     >
@@ -695,6 +703,7 @@ export function HostsSection({
                           aria-label={`Edit ${h.name}`}
                           onClick={() => {
                             setFormErr('');
+                            setPairUriInput('');
                             setDiscovered([]);
                             setEditing(draftFromProfile(h));
                           }}

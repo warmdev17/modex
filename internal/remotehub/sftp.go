@@ -12,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -55,12 +56,13 @@ const (
 )
 
 type sftpClient struct {
-	mu      sync.Mutex
-	sess    *ssh.Session
-	in      io.Reader
-	out     io.WriteCloser
-	nextID  uint32
-	closed  bool
+	mu        sync.Mutex
+	sess      *ssh.Session
+	in        io.Reader
+	out       io.WriteCloser
+	nextID    uint32
+	closeOnce sync.Once
+	closed    atomic.Bool
 }
 
 func openSFTP(ctx context.Context, client *ssh.Client) (*sftpClient, error) {
@@ -105,7 +107,10 @@ func openSFTP(ctx context.Context, client *ssh.Client) (*sftpClient, error) {
 			return
 		}
 		c := &sftpClient{sess: sess, in: in, out: out, nextID: 1}
-		if err := c.handshake(); err != nil {
+		stopInitCancel := context.AfterFunc(ctx, c.close)
+		err = c.handshake()
+		stopInitCancel()
+		if err != nil {
 			c.close()
 			sendResult(dialRes{err: err})
 			return
@@ -122,19 +127,12 @@ func openSFTP(ctx context.Context, client *ssh.Client) (*sftpClient, error) {
 }
 
 func (c *sftpClient) close() {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return
-	}
-	c.closed = true
-	c.mu.Unlock()
-	if c.out != nil {
-		_ = c.out.Close()
-	}
-	if c.sess != nil {
-		_ = c.sess.Close()
-	}
+	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		if c.sess != nil {
+			_ = c.sess.Close()
+		}
+	})
 }
 
 func appendUint32(b []byte, v uint32) []byte {
@@ -210,7 +208,7 @@ func (c *sftpClient) handshake() error {
 func (c *sftpClient) roundTrip(typ byte, body []byte) (byte, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed.Load() {
 		return 0, nil, errors.New("sftp session closed")
 	}
 	id := c.nextID
@@ -466,14 +464,22 @@ func SFTPUpload(
 	if err != nil {
 		return "", 0, err
 	}
+	stopCancel := context.AfterFunc(ctx, sc.close)
+	defer stopCancel()
 	defer sc.close()
 
 	baseState, err := sc.resolveRemoteStateDir(remoteStateDir, platform)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
 		return "", 0, err
 	}
 	attDir := strings.TrimRight(baseState, "/") + "/attachments"
 	if err := sc.mkdirAll(attDir); err != nil {
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
 		return "", 0, err
 	}
 
@@ -484,6 +490,9 @@ func SFTPUpload(
 	sftpDst := attDir + "/att-" + hex.EncodeToString(tok[:]) + "-" + safeName
 	handle, err := sc.open(sftpDst, sshFXFWrite|sshFXFCreat|sshFXFExcl, 0600)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
 		return "", 0, fmt.Errorf("create remote attachment: %w", err)
 	}
 
@@ -508,6 +517,9 @@ func SFTPUpload(
 				return "", offsetInt64(offset) + int64(n), errors.New("attachment exceeds size limit")
 			}
 			if err := sc.writeChunk(handle, offset, buf[:n]); err != nil {
+				if ctx.Err() != nil {
+					return "", offsetInt64(offset), ctx.Err()
+				}
 				return "", offsetInt64(offset), err
 			}
 			offset += uint64(n)
@@ -555,15 +567,23 @@ func SFTPReadFile(
 	if err != nil {
 		return nil, err
 	}
+	stopCancel := context.AfterFunc(ctx, sc.close)
+	defer stopCancel()
 	defer sc.close()
 
 	baseState, err := sc.resolveRemoteStateDir(remoteStateDir, platform)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	sftpReq := toSFTPPath(reqPath, platform)
 	resolvedReq, err := sc.realpath(sftpReq)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("attachment not found: %w", err)
 	}
 	allowed := []string{
@@ -588,6 +608,9 @@ func SFTPReadFile(
 
 	handle, err := sc.open(resolvedReq, sshFXFRead, 0)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("open remote attachment: %w", err)
 	}
 	defer sc.closeHandle(handle)
@@ -600,6 +623,9 @@ func SFTPReadFile(
 		}
 		chunk, eof, err := sc.readChunk(handle, offset, sftpChunkBytes)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if len(chunk) > 0 {

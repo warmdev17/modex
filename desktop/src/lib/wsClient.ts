@@ -378,9 +378,10 @@ export class ModexWSClient {
   }
 
   async discoverRelayHosts(req: {
+    host_id?: string;
     relay_url: string;
     relay_tls_pin?: string;
-    relay_token: string;
+    relay_token?: string;
   }): Promise<RelayDiscoveredHost[]> {
     const res = await this.apiJson<{ hosts: RelayDiscoveredHost[] }>('/api/hosts/discover-relay', {
       method: 'POST',

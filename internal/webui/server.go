@@ -106,6 +106,7 @@ type Server struct {
 	remoteDialer RemoteDialer
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
+	hostOpMu     sync.Mutex
 
 	hubMu           sync.RWMutex
 	hub             HubConn
@@ -528,15 +529,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) infoSnapshot() map[string]any {
-	s.hubMu.RLock()
+func (s *Server) infoSnapshotLocked() map[string]any {
 	connected := s.hub != nil
 	hubErr := s.hubErr
 	ready := s.hubReady
 	hostID := s.activeHostID
 	hostName := s.activeHostName
 	hostTransport := s.activeTransport
-	s.hubMu.RUnlock()
 	return map[string]any{
 		"hostname":       s.hostname,
 		"workspace":      s.workspace,
@@ -549,6 +548,12 @@ func (s *Server) infoSnapshot() map[string]any {
 		"host_name":      hostName,
 		"host_transport": hostTransport,
 	}
+}
+
+func (s *Server) infoSnapshot() map[string]any {
+	s.hubMu.RLock()
+	defer s.hubMu.RUnlock()
+	return s.infoSnapshotLocked()
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
@@ -646,7 +651,6 @@ func (s *Server) runHubLoop() {
 		if err != nil {
 			s.hub = nil
 			s.hubErr = err.Error()
-			s.hubMu.Unlock()
 			s.broadcastWS(mustMarshalJSON(map[string]any{
 				"type":           "hub_status",
 				"connected":      false,
@@ -656,6 +660,7 @@ func (s *Server) runHubLoop() {
 				"host_name":      hostName,
 				"host_transport": hostTransport,
 			}), false)
+			s.hubMu.Unlock()
 
 			timer := time.NewTimer(backoff)
 			select {
@@ -690,8 +695,6 @@ func (s *Server) runHubLoop() {
 		if ready.Cursor > s.lastCursor || instanceChanged {
 			s.lastCursor = ready.Cursor
 		}
-		s.hubMu.Unlock()
-
 		s.broadcastWS(mustMarshalJSON(map[string]any{
 			"type":             "hub_status",
 			"connected":        true,
@@ -703,6 +706,7 @@ func (s *Server) runHubLoop() {
 			"host_name":        hostName,
 			"host_transport":   hostTransport,
 		}), false)
+		s.hubMu.Unlock()
 
 	readEvents:
 		for {
@@ -716,21 +720,23 @@ func (s *Server) runHubLoop() {
 				}
 				s.hubMu.Lock()
 				stale := s.hostGen != gen
-				if !stale && ev.Seq > 0 && ev.Seq > s.lastCursor {
-					s.lastCursor = ev.Seq
+				if !stale {
+					if ev.Seq > 0 && ev.Seq > s.lastCursor {
+						s.lastCursor = ev.Seq
+					}
+					s.broadcastWS(mustMarshalJSON(map[string]any{
+						"type":      "event",
+						"seq":       ev.Seq,
+						"snapshot":  ev.Snapshot,
+						"ephemeral": ev.Ephemeral,
+						"event":     ev.Event,
+						"params":    rawOrNull(ev.Params),
+					}), ev.Ephemeral)
 				}
 				s.hubMu.Unlock()
 				if stale {
 					break readEvents
 				}
-				s.broadcastWS(mustMarshalJSON(map[string]any{
-					"type":      "event",
-					"seq":       ev.Seq,
-					"snapshot":  ev.Snapshot,
-					"ephemeral": ev.Ephemeral,
-					"event":     ev.Event,
-					"params":    rawOrNull(ev.Params),
-				}), ev.Ephemeral)
 			}
 		}
 
@@ -740,20 +746,20 @@ func (s *Server) runHubLoop() {
 		if !stale {
 			s.hub = nil
 			s.hubErr = "disconnected from modex-host; reconnecting"
+			s.broadcastWS(mustMarshalJSON(map[string]any{
+				"type":           "hub_status",
+				"connected":      false,
+				"reconnecting":   true,
+				"error":          "disconnected from modex-host; reconnecting",
+				"host_id":        hostID,
+				"host_name":      hostName,
+				"host_transport": hostTransport,
+			}), false)
 		}
 		s.hubMu.Unlock()
 		if stale {
 			continue
 		}
-		s.broadcastWS(mustMarshalJSON(map[string]any{
-			"type":           "hub_status",
-			"connected":      false,
-			"reconnecting":   true,
-			"error":          "disconnected from modex-host; reconnecting",
-			"host_id":        hostID,
-			"host_name":      hostName,
-			"host_transport": hostTransport,
-		}), false)
 	}
 }
 

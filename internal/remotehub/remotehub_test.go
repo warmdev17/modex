@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/pair"
 	"github.com/warmdev/modex/internal/relayproto"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -51,11 +51,9 @@ func generateTestEd25519(t *testing.T) (privPEM []byte, signer ssh.Signer, fp st
 
 func makePrivateTempDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatalf("chmod tempdir: %v", err)
-		}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
+		t.Fatalf("EnsurePrivateDir: %v", err)
 	}
 	return dir
 }
@@ -125,13 +123,25 @@ func TestProfileStoreLifecycleRedactionAndValidation(t *testing.T) {
 		t.Fatalf("unexpected public flags: %+v", pub)
 	}
 
+	if runtime.GOOS != "windows" {
+		if info, sErr := os.Stat(dir); sErr != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("expected 0700 dir perm, got %v %v", info.Mode().Perm(), sErr)
+		}
+		if info, sErr := os.Stat(store.hostsFile()); sErr != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected 0600 profiles perm, got %v %v", info.Mode().Perm(), sErr)
+		}
+		if info, sErr := os.Stat(store.managedKeyPath(saved.ID)); sErr != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("expected 0600 managed key perm, got %v %v", info.Mode().Perm(), sErr)
+		}
+	}
+
 	// Editing name without resending RelayToken or PrivateKeyPEM preserves both.
 	updated, err := store.Upsert(SaveHostInput{
 		ID:              saved.ID,
 		Name:            "Workstation Pro",
 		Mode:            ModeAuto,
 		Platform:        PlatformPOSIX,
-		Host:            "100.80.1.5",
+		Host:            "[::1]",
 		Port:            2222,
 		User:            "warmdev",
 		HostFingerprint: hostFP,
@@ -142,6 +152,9 @@ func TestProfileStoreLifecycleRedactionAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upsert edit: %v", err)
 	}
+	if updated.Host != "::1" {
+		t.Fatalf("expected bracketed IPv6 normalized to ::1, got %q", updated.Host)
+	}
 	if updated.RelayToken != "secret-relay-token-xyz" || !updated.HasManagedKey {
 		t.Fatalf("edit dropped preserved token/key: %+v", updated)
 	}
@@ -149,6 +162,83 @@ func TestProfileStoreLifecycleRedactionAndValidation(t *testing.T) {
 	loadedKey, err := store.LoadKeyBytes(updated)
 	if err != nil || !bytes.Equal(bytes.TrimSpace(loadedKey), bytes.TrimSpace(clientPEM)) {
 		t.Fatalf("LoadKeyBytes mismatch: %v", err)
+	}
+
+	// Managed keys must strictly fail OpenPrivateFile if permissions loosen on POSIX.
+	if runtime.GOOS != "windows" {
+		keyPath := store.managedKeyPath(updated.ID)
+		if err := os.Chmod(keyPath, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.LoadKeyBytes(updated); err == nil {
+			t.Fatal("expected OpenPrivateFile rejection for 0644 managed key")
+		}
+		if err := os.Chmod(keyPath, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// ClearManagedKey transitions cleanly to external IdentityPath and removes managed key file.
+	extKeyPath := filepath.Join(dir, "ext-id_ed25519")
+	if err := os.WriteFile(extKeyPath, clientPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	switchedKey, err := store.Upsert(SaveHostInput{
+		ID:              updated.ID,
+		Name:            updated.Name,
+		Mode:            ModeAuto,
+		Platform:        PlatformPOSIX,
+		Host:            "::1",
+		Port:            2222,
+		User:            "warmdev",
+		HostFingerprint: hostFP,
+		IdentityPath:    extKeyPath,
+		ClearManagedKey: true,
+		RelayURL:        "https://relay.example.com",
+		RelayTLSPin:     hostFP,
+		RelayHostID:     "host-abc-1",
+	})
+	if err != nil {
+		t.Fatalf("ClearManagedKey Upsert: %v", err)
+	}
+	if switchedKey.HasManagedKey || switchedKey.IdentityPath != extKeyPath {
+		t.Fatalf("expected switched identity path without managed key, got %+v", switchedKey)
+	}
+	if _, err := os.Stat(store.managedKeyPath(saved.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected managed key removed after ClearManagedKey, got %v", err)
+	}
+
+	// Reject malformed host smuggling (host/path, host:port, user@host).
+	for _, badHost := range []string{"10.0.0.1/path", "10.0.0.1:2222", "user@10.0.0.1", "host\nname"} {
+		if _, err := store.Upsert(SaveHostInput{
+			Name:            "Bad Host",
+			Mode:            ModeDirect,
+			Host:            badHost,
+			User:            "dev",
+			HostFingerprint: hostFP,
+			IdentityPath:    extKeyPath,
+		}); err == nil {
+			t.Fatalf("expected host validation error for %q", badHost)
+		}
+	}
+
+	// Re-save managed key so Delete cleanup assertion below covers deleting a managed key file.
+	reManaged, err := store.Upsert(SaveHostInput{
+		ID:              switchedKey.ID,
+		Name:            switchedKey.Name,
+		Mode:            ModeAuto,
+		Platform:        PlatformPOSIX,
+		Host:            "::1",
+		Port:            2222,
+		User:            "warmdev",
+		HostFingerprint: hostFP,
+		PrivateKeyPEM:   string(clientPEM),
+		RelayURL:        "https://relay.example.com",
+		RelayTLSPin:     hostFP,
+		RelayHostID:     "host-abc-1",
+	})
+	if err != nil || !reManaged.HasManagedKey {
+		t.Fatalf("re-save managed key failed: %+v err=%v", reManaged, err)
 	}
 
 	// Delete wipes both entry and managed key file.
@@ -402,6 +492,23 @@ func (s *fakeSSHServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	}
 }
 
+func sftpWireToLocalPath(wirePath string) string {
+	p := wirePath
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' &&
+		((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		p = p[1:]
+	}
+	return filepath.FromSlash(p)
+}
+
+func localToSFTPWirePath(localPath string) string {
+	slash := filepath.ToSlash(localPath)
+	if runtime.GOOS == "windows" && isWindowsDrivePath(slash) && !strings.HasPrefix(slash, "/") {
+		return "/" + slash
+	}
+	return slash
+}
+
 func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 	handles := map[string]string{}
 	hseq := 0
@@ -448,12 +555,13 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 		case sshFXPRealpath:
 			p, _, _ := readString(rest)
 			if p == "." {
-				p = filepath.ToSlash(filepath.Dir(filepath.Dir(stateRoot)))
+				p = localToSFTPWirePath(filepath.Dir(filepath.Dir(stateRoot)))
 			} else {
-				p = path.Clean(p)
-				if resolved, err := filepath.EvalSymlinks(filepath.FromSlash(p)); err == nil {
-					p = filepath.ToSlash(resolved)
+				local := filepath.Clean(sftpWireToLocalPath(p))
+				if resolved, err := filepath.EvalSymlinks(local); err == nil {
+					local = resolved
 				}
+				p = localToSFTPWirePath(local)
 			}
 			var b []byte
 			b = appendUint32(b, id)
@@ -465,7 +573,7 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 
 		case sshFXPStat:
 			p, _, _ := readString(rest)
-			if _, err := os.Stat(filepath.FromSlash(p)); err != nil {
+			if _, err := os.Stat(sftpWireToLocalPath(p)); err != nil {
 				sendStatus(id, 2, err.Error())
 			} else {
 				var b []byte
@@ -476,7 +584,7 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 
 		case sshFXPMkdir:
 			p, _, _ := readString(rest)
-			if err := os.MkdirAll(filepath.FromSlash(p), 0700); err != nil {
+			if err := os.MkdirAll(sftpWireToLocalPath(p), 0700); err != nil {
 				sendStatus(id, 4, err.Error())
 			} else {
 				sendStatus(id, sshFXOK, "ok")
@@ -489,7 +597,7 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 				continue
 			}
 			pflags := binary.BigEndian.Uint32(afterP[:4])
-			localPath := filepath.FromSlash(p)
+			localPath := sftpWireToLocalPath(p)
 			if pflags&sshFXFWrite != 0 {
 				if err := os.WriteFile(localPath, nil, 0600); err != nil {
 					sendStatus(id, 4, err.Error())
@@ -561,7 +669,7 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 
 		case sshFXPRemove:
 			p, _, _ := readString(rest)
-			_ = os.Remove(filepath.FromSlash(p))
+			_ = os.Remove(sftpWireToLocalPath(p))
 			sendStatus(id, sshFXOK, "ok")
 		}
 	}
@@ -652,6 +760,19 @@ func TestDirectSSHAttachSFTPLoopbackAndLegacyFallback(t *testing.T) {
 	if _, err := rc.ReadAttachment(ctx, filepath.Join(homeRoot, "secret.txt"), 1024); !errors.Is(err, ErrForbiddenPath) {
 		t.Fatalf("expected ErrForbiddenPath outside attachments dir, got %v", err)
 	}
+	t.Run("SymlinkEscape", func(t *testing.T) {
+		outsideFile := filepath.Join(homeRoot, "outside-secret.png")
+		if err := os.WriteFile(outsideFile, []byte("\x89PNG\r\n\x1a\nSECRET"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		escapeLink := filepath.Join(remoteState, "attachments", "escape.png")
+		if err := os.Symlink(outsideFile, escapeLink); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		if _, err := rc.ReadAttachment(ctx, escapeLink, 1024); !errors.Is(err, ErrForbiddenPath) {
+			t.Fatalf("expected ErrForbiddenPath for symlink escape, got %v", err)
+		}
+	})
 
 	// DialLoopback (`direct-tcpip`) against a local TCP echo listener.
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -819,5 +940,237 @@ func TestCloudRelayDiscoveryPOPSelectionTLSPinAndAutoFallback(t *testing.T) {
 	raw, err := rc.Call(ctx, "agents/list", nil)
 	if err != nil || !strings.Contains(string(raw), `"echo_method":"agents/list"`) {
 		t.Fatalf("Call over Cloud Relay SSH failed: res=%s err=%v", string(raw), err)
+	}
+}
+
+func TestRelayURLValidationRedirectsMultiPOPAndSFTPCancel(t *testing.T) {
+	// URL validation rejects userinfo, query, fragment, non-loopback cleartext, invalid ports.
+	badURLs := []string{
+		"",
+		"https://user:pass@relay.example.com",
+		"https://relay.example.com?q=1",
+		"https://relay.example.com#frag",
+		"http://relay.example.com",
+		"ws://relay.example.com",
+		"ftp://relay.example.com",
+		"https://relay.example.com:99999",
+		"https://relay.example.com\nX",
+	}
+	for _, u := range badURLs {
+		if ValidRelayControlURL(u) {
+			t.Fatalf("ValidRelayControlURL accepted unsafe URL %q", u)
+		}
+	}
+	for _, u := range []string{
+		"https://relay.example.com:8443",
+		"wss://relay.example.com",
+		"http://127.0.0.1:8080",
+		"http://[::1]:8080",
+		"ws://localhost:9000",
+	} {
+		if !ValidRelayControlURL(u) {
+			t.Fatalf("ValidRelayControlURL rejected valid URL %q", u)
+		}
+	}
+	if !ValidateRelayWSURL("wss://relay.example.com/v1/client/ws?host_id=h1") {
+		t.Fatal("ValidateRelayWSURL rejected valid wss URL with query")
+	}
+	if ValidateRelayWSURL("https://relay.example.com/v1/client/ws?host_id=h1") || ValidateRelayWSURL("ws://evil.example.com/v1/client/ws?host_id=h1") {
+		t.Fatal("ValidateRelayWSURL accepted non-wss or remote ws scheme")
+	}
+	if _, err := DialRelayNetConn(context.Background(), "ws://evil.example.com/v1/client/ws?host_id=h1", "", "tok"); err == nil {
+		t.Fatal("DialRelayNetConn allowed non-loopback ws:// URL")
+	}
+
+	// Negative ParsePairURI checks.
+	for _, badPair := range []string{"http://not-pair", "modex://pair/v1?h=127.0.0.1&u=dev"} {
+		if _, err := ParsePairURI(badPair); err == nil {
+			t.Fatalf("expected ParsePairURI error for %q", badPair)
+		}
+	}
+
+	// SSRF ping target must never be dialed; multi-POP picks fastest healthy valid POP.
+	ssrfHit := false
+	ssrfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ssrfHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ssrfSrv.Close()
+
+	var fastSrv, slowSrv *httptest.Server
+	fastSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fastSrv.Close()
+	slowSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(80 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowSrv.Close()
+
+	fastPin := certFingerprintSHA256(fastSrv.Certificate().Raw)
+	slowPin := certFingerprintSHA256(slowSrv.Certificate().Raw)
+
+	var ctrlMode string
+	var ctrlSrv *httptest.Server
+	ctrlSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch ctrlMode {
+		case "redirect":
+			http.Redirect(w, r, ssrfSrv.URL, http.StatusFound)
+			return
+		case "error500":
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		case "notfound":
+			http.NotFound(w, r)
+			return
+		case "bad_ws":
+			_ = json.NewEncoder(w).Encode(relayproto.RelaysResponse{
+				Relays: []relayproto.RelayPOP{{ID: "bad", WSURL: "ws://downgrade.example.com", Healthy: true}},
+			})
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/relays":
+			_ = json.NewEncoder(w).Encode(relayproto.RelaysResponse{
+				Relays: []relayproto.RelayPOP{
+					{ID: "slow", WSURL: httpToWSBase(slowSrv.URL), PingURL: slowSrv.URL + "/ping", TLSPin: slowPin, Healthy: true},
+					{ID: "fast", WSURL: httpToWSBase(fastSrv.URL), PingURL: fastSrv.URL + "/ping", TLSPin: fastPin, Healthy: true},
+					{ID: "evil_ping", WSURL: httpToWSBase(fastSrv.URL), PingURL: strings.Replace(ssrfSrv.URL, "127.0.0.1", "evil.example", 1), TLSPin: fastPin, Healthy: true},
+				},
+			})
+		case "/v1/hosts":
+			_ = json.NewEncoder(w).Encode(relayproto.HostsResponse{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ctrlSrv.Close()
+	ctrlPin := certFingerprintSHA256(ctrlSrv.Certificate().Raw)
+
+	ctrlMode = "multipop"
+	wsURL, effPin, err := ResolveRelayConnectURL(context.Background(), ctrlSrv.URL, ctrlPin, "h1", "tok")
+	if err != nil {
+		t.Fatalf("multi-POP ResolveRelayConnectURL failed: %v", err)
+	}
+	if !strings.HasPrefix(wsURL, httpToWSBase(fastSrv.URL)+"/v1/client/ws") || effPin != fastPin {
+		t.Fatalf("expected fastest POP %s (%s), got %s (%s)", fastSrv.URL, fastPin, wsURL, effPin)
+	}
+	if ssrfHit {
+		t.Fatal("non-loopback PingURL was contacted")
+	}
+
+	ctrlMode = "redirect"
+	if _, err := DiscoverRelayHosts(context.Background(), ctrlSrv.URL, ctrlPin, "tok"); err == nil {
+		t.Fatal("expected redirect rejection on DiscoverRelayHosts")
+	}
+	if _, _, err := ResolveRelayConnectURL(context.Background(), ctrlSrv.URL, ctrlPin, "h1", "tok"); err == nil {
+		t.Fatal("expected redirect rejection on ResolveRelayConnectURL")
+	}
+	if ssrfHit {
+		t.Fatal("redirect target was followed")
+	}
+
+	ctrlMode = "error500"
+	if _, _, err := ResolveRelayConnectURL(context.Background(), ctrlSrv.URL, ctrlPin, "h1", "tok"); err == nil {
+		t.Fatal("expected fail-closed error on HTTP 500 from /v1/relays")
+	}
+
+	ctrlMode = "bad_ws"
+	if _, _, err := ResolveRelayConnectURL(context.Background(), ctrlSrv.URL, ctrlPin, "h1", "tok"); err == nil {
+		t.Fatal("expected rejection of non-loopback ws:// POP URL")
+	}
+
+	ctrlMode = "notfound"
+	fbURL, fbPin, err := ResolveRelayConnectURL(context.Background(), ctrlSrv.URL, ctrlPin, "h1", "tok")
+	if err != nil || !strings.HasPrefix(fbURL, httpToWSBase(ctrlSrv.URL)+"/v1/client/ws") || fbPin != ctrlPin {
+		t.Fatalf("expected clean 404 fallback to single endpoint, got url=%s pin=%s err=%v", fbURL, fbPin, err)
+	}
+
+	// Verify context cancellation unblocks a stalled SFTP roundTrip immediately.
+	clientPEM, clientSigner, _ := generateTestEd25519(t)
+	_, hostSigner, hostFP := generateTestEd25519(t)
+	stallCfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(_ ssh.ConnMetadata, pub ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(pub.Marshal(), clientSigner.PublicKey().Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unauthorized")
+		},
+	}
+	stallCfg.AddHostKey(hostSigner)
+	stallLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stallLn.Close()
+	go func() {
+		for {
+			tc, aErr := stallLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(nc net.Conn) {
+				_, chans, reqs, hErr := ssh.NewServerConn(nc, stallCfg)
+				if hErr != nil {
+					_ = nc.Close()
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.Prohibited, "no")
+						continue
+					}
+					ch, sReqs, _ := newCh.Accept()
+					go func() {
+						for req := range sReqs {
+							if req.Type == "subsystem" && len(req.Payload) >= 4 && string(req.Payload[4:]) == "sftp" {
+								_ = req.Reply(true, nil)
+								// Complete SFTP version handshake then intentionally stall forever.
+								var lbuf [4]byte
+								_, _ = io.ReadFull(ch, lbuf[:])
+								plen := binary.BigEndian.Uint32(lbuf[:])
+								_, _ = io.ReadFull(ch, make([]byte, plen))
+								ver := appendUint32(append(appendUint32(nil, 5), sshFXPVersion), 3)
+								_, _ = ch.Write(ver)
+								_, _ = io.Copy(io.Discard, ch)
+								return
+							}
+							if req.WantReply {
+								_ = req.Reply(false, nil)
+							}
+						}
+					}()
+				}
+			}(tc)
+		}
+	}()
+
+	sHost, sPortStr, _ := net.SplitHostPort(stallLn.Addr().String())
+	sPort := 0
+	for i := 0; i < len(sPortStr); i++ {
+		sPort = sPort*10 + int(sPortStr[i]-'0')
+	}
+	stallClient, _, err := openSSHClient(context.Background(), HostProfile{
+		Mode:            ModeDirect,
+		Host:            sHost,
+		Port:            sPort,
+		User:            "dev",
+		HostFingerprint: hostFP,
+	}, clientPEM)
+	if err != nil {
+		t.Fatalf("openSSHClient to stall server: %v", err)
+	}
+	defer stallClient.Close()
+
+	cCtx, cCancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cCancel()
+	start := time.Now()
+	if _, _, err := SFTPUpload(cCtx, stallClient, "", PlatformPOSIX, "a.png", []byte("\x89PNG"), bytes.NewReader([]byte("x")), 1024); err == nil {
+		t.Fatal("expected SFTPUpload timeout error on stalled server")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("SFTPUpload cancellation blocked too long (%v)", time.Since(start))
 	}
 }

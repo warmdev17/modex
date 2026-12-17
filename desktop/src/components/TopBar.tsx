@@ -218,9 +218,10 @@ export function TopBar({
                     role="menuitemradio"
                     aria-checked={selected}
                     className={`mx-popover-item ${selected ? 'active' : ''}`}
+                    disabled={switchingHost}
                     onClick={() => {
                       setHostMenuOpen(false);
-                      if (!selected) onSelectHost?.(h.id);
+                      if (!selected && !switchingHost) onSelectHost?.(h.id);
                     }}
                   >
                     {h.local ? <Laptop size={14} style={{ flexShrink: 0 }} /> : <Server size={14} style={{ flexShrink: 0 }} />}

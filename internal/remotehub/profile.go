@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -232,29 +233,63 @@ func ValidFingerprint(s string) bool {
 	return pinPattern.MatchString(strings.TrimSpace(s))
 }
 
-// ValidRelayControlURL checks whether raw is an https/wss URL (or loopback http/ws).
-func ValidRelayControlURL(raw string) bool {
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validRelayURL(raw string, allowQuery, wsOnly bool) bool {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > 512 || strings.ContainsAny(trimmed, " \t\r\n\x00") {
+	if trimmed == "" || len(trimmed) > 512 || hasControlOrNewline(trimmed) || strings.ContainsAny(trimmed, " #") {
+		return false
+	}
+	if !allowQuery && strings.ContainsRune(trimmed, '?') {
 		return false
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return false
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "https", "wss":
-		return true
-	case "http", "ws":
-		h := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-		if h == "localhost" || h == "127.0.0.1" || h == "::1" {
-			return true
+	if !allowQuery && (u.RawQuery != "" || u.ForceQuery) {
+		return false
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return false
+	}
+	if portStr := u.Port(); portStr != "" {
+		p, perr := strconv.Atoi(portStr)
+		if perr != nil || p < 1 || p > 65535 {
+			return false
 		}
-		ip := net.ParseIP(h)
-		return ip != nil && ip.IsLoopback()
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "wss":
+		return true
+	case "https":
+		return !wsOnly
+	case "ws":
+		return isLoopbackHostname(u.Hostname())
+	case "http":
+		return !wsOnly && isLoopbackHostname(u.Hostname())
 	default:
 		return false
 	}
+}
+
+// ValidRelayControlURL checks whether raw is an https/wss URL (or loopback http/ws)
+// with no embedded userinfo, query string, or fragment.
+func ValidRelayControlURL(raw string) bool {
+	return validRelayURL(raw, false, false)
+}
+
+// ValidateRelayWSURL checks whether raw is a wss URL (or loopback ws) safe for
+// carrying Bearer authentication over WebSocket.
+func ValidateRelayWSURL(raw string) bool {
+	return validRelayURL(raw, true, true)
 }
 
 func normalizeSaveInput(in SaveHostInput, existing *HostProfile) (HostProfile, []byte, error) {
@@ -303,12 +338,18 @@ func normalizeSaveInput(in SaveHostInput, existing *HostProfile) (HostProfile, [
 	}
 
 	host := strings.TrimSpace(in.Host)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		inner := strings.TrimSpace(host[1 : len(host)-1])
+		if ip := net.ParseIP(inner); ip != nil {
+			host = inner
+		}
+	}
 	port := in.Port
 	user := strings.TrimSpace(in.User)
 	needsDirect := mode == ModeDirect || mode == ModeAuto
 	if needsDirect {
-		if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n\x00") {
-			return HostProfile{}, nil, errors.New("Enter a hostname or IP address without spaces.")
+		if host == "" || len(host) > 253 || strings.ContainsAny(host, " \t\r\n\x00/?#@[]") || (strings.ContainsRune(host, ':') && net.ParseIP(host) == nil) {
+			return HostProfile{}, nil, errors.New("Enter a valid hostname or IP address without spaces.")
 		}
 		if port == 0 {
 			port = 22
@@ -644,20 +685,24 @@ func ExpandLocalPath(raw string) (string, error) {
 
 // LoadKeyBytes loads and parses the private key configured on profile.
 func (s *Store) LoadKeyBytes(p HostProfile) ([]byte, error) {
-	var keyPath string
+	var (
+		f   *os.File
+		err error
+	)
 	if p.HasManagedKey {
-		keyPath = s.managedKeyPath(p.ID)
+		f, err = hoststate.OpenPrivateFile(s.managedKeyPath(p.ID), "SSH private key")
 	} else if strings.TrimSpace(p.IdentityPath) != "" {
-		expanded, err := ExpandLocalPath(p.IdentityPath)
-		if err != nil {
-			return nil, err
+		expanded, eErr := ExpandLocalPath(p.IdentityPath)
+		if eErr != nil {
+			return nil, eErr
 		}
-		keyPath = expanded
-	}
-	if keyPath == "" {
+		if expanded == "" {
+			return nil, errors.New("no SSH private key configured for this host")
+		}
+		f, err = hoststate.OpenRegularNoFollow(expanded)
+	} else {
 		return nil, errors.New("no SSH private key configured for this host")
 	}
-	f, err := hoststate.OpenRegularNoFollow(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("open SSH private key: %w", err)
 	}

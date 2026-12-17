@@ -52,7 +52,8 @@ func certFingerprintSHA256(rawCert []byte) string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
-func normalizeControlHTTPBase(rawURL string) string {
+// NormalizeControlHTTPBase canonicalizes ws/wss relay URLs into http/https control bases.
+func NormalizeControlHTTPBase(rawURL string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	switch {
 	case strings.HasPrefix(strings.ToLower(trimmed), "wss://"):
@@ -107,6 +108,9 @@ func HTTPClientWithTLSPin(tlsPin string, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -154,7 +158,7 @@ func DiscoverRelayHosts(ctx context.Context, controlURL, tlsPin, token string) (
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("Cloud Relay client token is required")
 	}
-	base := normalizeControlHTTPBase(controlURL)
+	base := NormalizeControlHTTPBase(controlURL)
 	var resp relayproto.HostsResponse
 	status, err := relayGetJSON(ctx, base+"/v1/hosts", tlsPin, token, relayHTTPTimeout, &resp)
 	if err != nil {
@@ -246,7 +250,10 @@ func probeRelayPOPs(ctx context.Context, pops []relayproto.RelayPOP, fallbackPin
 	}
 	var targets []relayproto.RelayPOP
 	for _, p := range pops {
-		if p.Healthy && strings.TrimSpace(p.PingURL) != "" {
+		if p.Healthy &&
+			ValidRelayControlURL(p.PingURL) &&
+			ValidRelayControlURL(p.WSURL) &&
+			(strings.TrimSpace(p.TLSPin) == "" || ValidFingerprint(p.TLSPin)) {
 			targets = append(targets, p)
 		}
 	}
@@ -300,14 +307,24 @@ func probeRelayPOPs(ctx context.Context, pops []relayproto.RelayPOP, fallbackPin
 // ResolveRelayConnectURL discovers Multi-POP endpoints, scores latency, and
 // returns the target `wss://.../v1/client/ws?host_id=...` URI and effective TLS pin.
 func ResolveRelayConnectURL(ctx context.Context, controlURL, tlsPin, hostID, token string) (wsURL string, effectivePin string, err error) {
-	base := normalizeControlHTTPBase(controlURL)
+	if !ValidRelayControlURL(controlURL) {
+		return "", "", errors.New("invalid Cloud Relay URL")
+	}
+	base := NormalizeControlHTTPBase(controlURL)
 	chosenWSBase := httpToWSBase(base)
 	effectivePin = strings.TrimSpace(tlsPin)
 
 	var relaysResp relayproto.RelaysResponse
 	status, rErr := relayGetJSON(ctx, base+"/v1/relays", tlsPin, token, relayHTTPTimeout, &relaysResp)
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return "", "", errors.New("Cloud Relay token was rejected")
+	}
+	if rErr != nil {
+		if status != http.StatusNotFound && status != http.StatusNotImplemented {
+			return "", "", rErr
+		}
+	} else if status != http.StatusOK && status != http.StatusNotFound && status != http.StatusNotImplemented {
+		return "", "", fmt.Errorf("Cloud Relay /v1/relays returned HTTP %d", status)
 	}
 
 	pinFor := func(popURL, popPin string) string {
@@ -323,12 +340,26 @@ func ResolveRelayConnectURL(ctx context.Context, controlURL, tlsPin, hostID, tok
 	}
 
 	if rErr == nil && status == http.StatusOK && len(relaysResp.Relays) > 0 {
-		pops := relaysResp.Relays
-		if len(pops) == 1 && pops[0].Healthy && pops[0].WSURL != "" {
-			chosenWSBase = strings.TrimRight(pops[0].WSURL, "/")
-			effectivePin = pinFor(pops[0].WSURL, pops[0].TLSPin)
-		} else if len(pops) > 1 {
-			clientRTTs := probeRelayPOPs(ctx, pops, tlsPin)
+		validPOPs := make([]relayproto.RelayPOP, 0, len(relaysResp.Relays))
+		for _, p := range relaysResp.Relays {
+			if p.Healthy && !ValidRelayControlURL(p.WSURL) {
+				return "", "", errors.New("Cloud Relay returned an invalid POP WebSocket URL")
+			}
+			if p.Healthy && strings.TrimSpace(p.TLSPin) != "" && !ValidFingerprint(p.TLSPin) {
+				return "", "", errors.New("Cloud Relay returned an invalid POP TLS pin")
+			}
+			if ValidRelayControlURL(p.WSURL) && (strings.TrimSpace(p.TLSPin) == "" || ValidFingerprint(p.TLSPin)) {
+				validPOPs = append(validPOPs, p)
+			}
+		}
+		if len(validPOPs) == 0 {
+			return "", "", errors.New("Cloud Relay returned no valid POP endpoints")
+		}
+		if len(validPOPs) == 1 && validPOPs[0].Healthy {
+			chosenWSBase = strings.TrimRight(strings.TrimSpace(validPOPs[0].WSURL), "/")
+			effectivePin = pinFor(validPOPs[0].WSURL, validPOPs[0].TLSPin)
+		} else {
+			clientRTTs := probeRelayPOPs(ctx, validPOPs, tlsPin)
 			var hostRTTs map[string]int
 			homePOP := ""
 			if hosts, hErr := DiscoverRelayHosts(ctx, base, tlsPin, token); hErr == nil {
@@ -340,14 +371,17 @@ func ResolveRelayConnectURL(ctx context.Context, controlURL, tlsPin, hostID, tok
 					}
 				}
 			}
-			if best := selectBestRelayPOP(clientRTTs, hostRTTs, homePOP, pops); best != nil {
-				chosenWSBase = strings.TrimRight(best.WSURL, "/")
+			if best := selectBestRelayPOP(clientRTTs, hostRTTs, homePOP, validPOPs); best != nil {
+				chosenWSBase = strings.TrimRight(strings.TrimSpace(best.WSURL), "/")
 				effectivePin = pinFor(best.WSURL, best.TLSPin)
 			}
 		}
 	}
 
 	target := strings.TrimRight(httpToWSBase(chosenWSBase), "/") + "/v1/client/ws?host_id=" + url.QueryEscape(strings.TrimSpace(hostID))
+	if !ValidateRelayWSURL(target) {
+		return "", "", errors.New("resolved Cloud Relay WebSocket URL is unsafe")
+	}
 	return target, effectivePin, nil
 }
 
@@ -375,6 +409,9 @@ func (c *relayNetConn) Close() error {
 // DialRelayNetConn opens a binary WebSocket stream through a Modex Cloud Relay
 // compatible with golang.org/x/crypto/ssh.NewClientConn.
 func DialRelayNetConn(ctx context.Context, wsURL, tlsPin, token string) (net.Conn, error) {
+	if !ValidateRelayWSURL(wsURL) {
+		return nil, errors.New("refusing to dial unsafe Cloud Relay WebSocket URL")
+	}
 	httpClient := HTTPClientWithTLSPin(tlsPin, 15*time.Second)
 	httpTr, _ := httpClient.Transport.(*http.Transport)
 

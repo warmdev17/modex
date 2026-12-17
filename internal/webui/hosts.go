@@ -34,6 +34,12 @@ func (s *Server) activeHostSnapshot() (id, name, transport string) {
 }
 
 func (s *Server) switchHost(targetID string) (id, name, transport string, err error) {
+	s.hostOpMu.Lock()
+	defer s.hostOpMu.Unlock()
+	return s.switchHostLocked(targetID)
+}
+
+func (s *Server) switchHostLocked(targetID string) (id, name, transport string, err error) {
 	id = strings.TrimSpace(targetID)
 	if id == "" || id == remotehub.LocalProfileID {
 		id = remotehub.LocalProfileID
@@ -62,19 +68,6 @@ func (s *Server) switchHost(targetID string) (id, name, transport string, err er
 	s.hub = nil
 	cancel := s.dialCancel
 	s.dialCancel = nil
-	s.hubMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if oldHub != nil {
-		_ = oldHub.Close()
-	}
-	select {
-	case s.hostWakeCh <- struct{}{}:
-	default:
-	}
-
 	s.broadcastWS(mustMarshalJSON(map[string]any{
 		"type":           "host_switched",
 		"host_id":        id,
@@ -90,6 +83,19 @@ func (s *Server) switchHost(targetID string) (id, name, transport string, err er
 		"host_name":      name,
 		"host_transport": transport,
 	}), false)
+	s.hubMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if oldHub != nil {
+		_ = oldHub.Close()
+	}
+	select {
+	case s.hostWakeCh <- struct{}{}:
+	default:
+	}
+
 	return id, name, transport, nil
 }
 
@@ -119,15 +125,18 @@ func (s *Server) handleSaveHost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid host JSON payload"})
 		return
 	}
+	s.hostOpMu.Lock()
 	saved, err := s.hostStore.Upsert(in)
 	if err != nil {
+		s.hostOpMu.Unlock()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	activeID, _, _ := s.activeHostSnapshot()
 	if saved.ID == activeID {
-		_, _, _, _ = s.switchHost(saved.ID)
+		_, _, _, _ = s.switchHostLocked(saved.ID)
 	}
+	s.hostOpMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"host":           saved.ToPublic(),
 		"active_host_id": activeID,
@@ -140,8 +149,10 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": remotehub.ErrCannotDeleteLocal.Error()})
 		return
 	}
+	s.hostOpMu.Lock()
 	activeID, _, _ := s.activeHostSnapshot()
 	if err := s.hostStore.Delete(id); err != nil {
+		s.hostOpMu.Unlock()
 		status := http.StatusBadRequest
 		if errors.Is(err, remotehub.ErrHostNotFound) {
 			status = http.StatusNotFound
@@ -150,9 +161,10 @@ func (s *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if activeID == id {
-		_, _, _, _ = s.switchHost(remotehub.LocalProfileID)
+		_, _, _, _ = s.switchHostLocked(remotehub.LocalProfileID)
 	}
 	newActive, _, _ := s.activeHostSnapshot()
+	s.hostOpMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"active_host_id": newActive,
@@ -242,6 +254,7 @@ func (s *Server) handleParsePairURI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDiscoverRelayHosts(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		HostID      string `json:"host_id"`
 		RelayURL    string `json:"relay_url"`
 		RelayTLSPin string `json:"relay_tls_pin"`
 		RelayToken  string `json:"relay_token"`
@@ -250,9 +263,34 @@ func (s *Server) handleDiscoverRelayHosts(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request payload"})
 		return
 	}
+	if !remotehub.ValidRelayControlURL(body.RelayURL) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid Cloud Relay URL"})
+		return
+	}
+	token := strings.TrimSpace(body.RelayToken)
+	if token == "" && strings.TrimSpace(body.HostID) != "" {
+		prof, err := s.hostStore.Get(strings.TrimSpace(body.HostID))
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, remotehub.ErrHostNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(prof.RelayToken) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cloud Relay client token is required"})
+			return
+		}
+		if !strings.EqualFold(remotehub.NormalizeControlHTTPBase(prof.RelayURL), remotehub.NormalizeControlHTTPBase(body.RelayURL)) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the Relay token for the updated Relay URL"})
+			return
+		}
+		token = prof.RelayToken
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	hosts, err := remotehub.DiscoverRelayHosts(ctx, body.RelayURL, body.RelayTLSPin, body.RelayToken)
+	hosts, err := remotehub.DiscoverRelayHosts(ctx, body.RelayURL, body.RelayTLSPin, token)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
