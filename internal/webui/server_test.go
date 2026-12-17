@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -485,8 +486,12 @@ func TestWebUISecurityBlocksClientAttachedEvilOriginEmptyUploadAndSymlink(t *tes
 	_ = json.NewDecoder(imgResp.Body).Decode(&up)
 	imgResp.Body.Close()
 	savedPath, _ := up["path"].(string)
-	if info, serr := os.Stat(savedPath); serr != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600 uploaded attachment perms, err=%v mode=%v", serr, info)
+	info, serr := os.Stat(savedPath)
+	if serr != nil {
+		t.Fatalf("stat uploaded attachment failed: %v", serr)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 uploaded attachment perms, mode=%v", info.Mode().Perm())
 	}
 
 	// Symlink file inside ui-attachments must be rejected by OpenRegularNoFollow (404).
