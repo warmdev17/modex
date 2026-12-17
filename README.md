@@ -3,11 +3,11 @@
 </p>
 
 <p align="center"><strong>Modex</strong></p>
-<h1 align="center">Your coding agents, from your phone.</h1>
-<p align="center">A Zero-Trust native Android cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine over SSH or self-hosted Cloud Relay.</p>
+<h1 align="center">Your coding agents, across phone, terminal, and desktop.</h1>
+<p align="center">A Zero-Trust cross-device cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine from native Android, a borderless Bubble Tea TUI &amp; scriptable JSON CLI, or Tauri v2 Desktop / Web UI — all synced live over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.93-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.98"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.98-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -26,16 +26,19 @@
 
 ## Why Modex
 
-Instead of squinting at raw terminal text on a tiny screen, Modex gives you a one-handed Jetpack Compose interface (English & Vietnamese, Catppuccin Mocha design system in [DESIGN.md](DESIGN.md)) backed by a headless Go daemon on your Linux, macOS, or native Windows 10/11 (WSL2 optional) host:
+Instead of squinting at raw terminal panes on a tiny screen—or losing context when switching between phone, laptop terminal, and desktop—Modex gives you one Zero-Trust Catppuccin Mocha cockpit ([DESIGN.md](DESIGN.md)) across Jetpack Compose Android, a borderless Bubble Tea TUI &amp; scriptable CLI (`modex`), and a React/Tauri v2 Desktop &amp; Web UI (`modex-desktop` / `modex ui`), all backed by a single headless Go supervisor on Linux, macOS, or native Windows 10/11 (WSL2 optional):
 
 - **Zero-Trust BYO Host:** Provider OAuth logins, CLI binaries, API keys, and source trees stay strictly on your own computer. Even when using [Modex Cloud Relay](docs/modex-cloud-relay.md), SSH end-to-end encryption runs between Android and `modex-host`—relay nodes forward opaque bytes only and Modex never hosts managed agent VMs.
+- **Cross-Device TUI, Scriptable CLI &amp; Desktop Cockpit (`main`):** Drive the same live sessions from Android, your terminal (`modex` borderless Bubble Tea TUI + `--json` automation via `sessions`, `worktrees`, `workers`, `term`, `events`), or browser/native desktop (`modex ui` / `modex-desktop`) with realtime `threads/updated` sync, multi-account/Orchestrator/Git/Checkpoint parity, cascading SVG model/effort pickers, `Vibe`/`Tech` collapsible tool steps, shimmer skeletons, and integrated `@xterm/xterm` host PTYs.
 - **Vibe Code Studio:** Automatically discovers workspace localhost dev servers, surfaces a 1-tap `Open` card, opens `localhost` links in an SSH `direct-tcpip` loopback WebView (`Mobile` and true `1280px` `Desktop` viewports), resolves component `file:line` via zero-bridge **Tap-to-Inspect**, captures redacted Network `4xx`/`5xx` + Console errors, and sends **Circle-to-Annotate** + voice feedback straight back to the agent.
 - **Multi-Agent Orchestrator:** Runs local 4-role cross-provider workflows (`Planner`, `Implementer`, `Reviewer`, `Deployer`) across Codex, Claude Code, OpenCode, and Antigravity with isolated Git worktrees, role-scoped warm thread reuse, tree delta diffs, soft token budgets, goal-first checkpoints, follow-up turns (`Direct` / `Re-plan`), and live Studio preview integration.
-- **Resilient Mobile Transport & UX:** Direct SSH (`LAN` / `Tailscale`), self-hosted WSS Multi-POP Cloud Relay (`Auto` 800ms LAN-first fallback), `<50ms` `MODEX_CLIENT_ID` reconnection handover across 5G/Wi-Fi drops, metadata-only FCM HTTP v1 push notifications with **OS Direct Reply**, **18+ Dark/Light/System themes & custom accents**, **Vibe Code vs. Technical** onboarding presets, full-width symmetric **Right Session Drawer** (`120Hz` swipe gestures), shadow-Git **Checkpoints & Undo**, smart on-device media compression, and 18+ language `O(N)` syntax highlighting.
+- **Resilient Mobile Transport &amp; UX:** Direct SSH (`LAN` / `Tailscale`), self-hosted WSS Multi-POP Cloud Relay (`Auto` 800ms LAN-first fallback), `<50ms` `MODEX_CLIENT_ID` reconnection handover across 5G/Wi-Fi drops, metadata-only FCM HTTP v1 push notifications with **OS Direct Reply**, **19 Dark/Light themes &amp; 9 custom accents**, **Vibe Code vs. Technical** onboarding presets, full-width symmetric **Right Session Drawer** (`120Hz` swipe gestures), shadow-Git **Checkpoints &amp; Undo**, smart on-device media compression, and 18+ language `O(N)` syntax highlighting.
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) from the [v0.1.0-dev.93 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93), or browse the [interactive showcase page](https://modex.io.vn/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+) and prebuilt host binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.98 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.98), or browse the [interactive showcase page](https://modex.io.vn/).
+
+> **Note on `main` vs. pre-release binaries:** The `v0.1.0-dev.98` pre-release ships the signed Android APK plus host CLI/service binaries. The unified Bubble Tea TUI overhaul, scriptable `--json` orchestration CLI (`sessions`, `worktrees`, `workers`, `term`, `events`), `modex ui` Web cockpit, and `modex-desktop` Tauri v2 app are currently on `main` (build from source ahead of the next release; see [Installation](docs/install.md)).
 
 ## Quick start
 
@@ -57,7 +60,15 @@ modex service install --workspace C:\path\to\project
 modex service start
 ```
 
-Prefer building from source with Go `1.23+`? Run `./scripts/build.sh` (POSIX) or `scripts\build.ps1` (Windows), and use `modex service reload` for zero-downtime upgrades after active turns drain cleanly.
+Prefer building the latest `main` cockpit from source (Go `1.23+`, plus Node/`pnpm` and Rust for the Web UI &amp; `modex-desktop`)? Run `./scripts/build.sh` (POSIX) or `scripts\build.ps1` (Windows), see [Installation](docs/install.md) for Web UI / Tauri build steps, and use `modex service reload` for zero-downtime upgrades after active turns drain cleanly.
+
+Launch the cross-device interfaces on your host (`main` source):
+
+```sh
+modex                          # Borderless Bubble Tea TUI (interactive terminal)
+modex ui                       # Local Web Cockpit in your browser (or launch modex-desktop)
+modex sessions list --json     # Scriptable JSON CLI (also: worktrees, workers, term, events)
+```
 
 Configure your agent CLI logins (`codex`, `claude`, `opencode`, `agy`), then pair Android over LAN or Tailscale in one scan with `modex pair` (no private keys in the QR code; Android generates its Ed25519 keypair locally and registers the public key over ephemeral pinned TLS):
 
@@ -77,12 +88,14 @@ See the [installation guide](docs/install.md), [mobile development notes](docs/m
 
 ```mermaid
 flowchart LR
-  A["Android App (CHAT · ORCHESTRATOR · STUDIO)"] -->|"Direct SSH or E2E Cloud Relay (WSS + direct-tcpip)"| B["modex-host (Supervisor · Orchestrator · Checkpoints · Preview Tunnel)"]
+  A1["Android App (CHAT · ORCHESTRATOR · STUDIO)"] -->|"Direct SSH or E2E Cloud Relay (WSS + direct-tcpip)"| B["modex-host (Multi-Client Event Hub · PTY Broker · Worktrees/Workers · Orchestrator · Checkpoints · Preview Tunnel)"]
+  A2["Modex Desktop & Web UI (modex-desktop · modex ui)"] -->|"Loopback HTTP/WS Bridge -> Multi-Client Hub"| B
+  A3["Modex TUI & JSON CLI (modex)"] -->|"Local Unix/Pipe Socket -> Multi-Client Hub"| B
   B --> C["Pluggable Runtime Adapters (Codex · Claude Code · OpenCode · Antigravity)"]
   C --> D["Host CLI Logins, Workspaces & Loopback Dev Servers"]
 ```
 
-`modex-host` persists a bounded event journal across network changes so active agent turns keep running even when your phone loses coverage or restarts after an app update. Optional FCM push notifications carry opaque metadata IDs only and fetch details over SSH.
+`modex-host` persists a bounded event journal across network changes and fan-outs realtime `threads/updated` + execution events across Android, Desktop/Web UI, and CLI/TUI, so active agent turns keep running even when your phone loses coverage or restarts after an app update. Optional FCM push notifications carry opaque metadata IDs only and fetch details over SSH.
 
 ## Runtime support
 
@@ -105,11 +118,11 @@ Modex is 100% free and open-source under GNU AGPLv3 with no paid tiers or paywal
 
 ## Similar projects
 
-Comparison below reflects publicly documented capabilities as of **2026-12-12** across adjacent remote coding-agent projects:
+Comparison below reflects publicly documented capabilities as of **2026-12-17** across adjacent remote coding-agent projects:
 
 | Project | Highlights | Approach vs Modex |
 | --- | --- | --- |
-| [Orca](https://orca.dev) | Open-source (MIT) multi-worktree Desktop ADE with **Orca Mobile** companion (iOS/Android), QR E2E pairing, idle push alerts, and remote VM boxes. | Orca Mobile mirrors raw terminal/PTY output with soft modifier keys (`Ctrl`/`Alt`/`Ctrl-C`); Modex focuses on phone-native structured UI, Vibe Code Studio visual annotation on mobile, headless daemon hosting, and self-hosted Multi-POP Cloud Relay. |
+| [Orca](https://orca.dev) | Open-source (MIT) multi-worktree Desktop ADE with **Orca Mobile** companion (iOS/Android), QR E2E pairing, idle push alerts, and remote VM boxes. | Orca Mobile mirrors raw terminal/PTY output with soft modifier keys (`Ctrl`/`Alt`/`Ctrl-C`); Modex pairs phone-native Jetpack Compose UX (with Vibe Code Studio visual annotation) alongside a borderless Bubble Tea TUI, scriptable `--json` CLI, Tauri v2 Desktop / Web UI, and self-hosted Multi-POP Cloud Relay. |
 | [T3 Code](https://github.com/pingdotgg/t3code) | Desktop, web, and mobile control plane with worktrees, Git review, remote access, and cross-agent delegation. | Broader multi-surface IDE hub with documented telemetry opt-out controls; Modex stays mobile-first over SSH without managed account lock-in. |
 | [Happy](https://github.com/slopus/happy) | Mobile/web/desktop clients, encrypted relay, push notifications, and multiplayer sessions. | Shared focus on encrypted relay mobile clients; Modex adds live loopback dev-server tunneling & Tap-to-Inspect UI annotations. |
 | [Sesori](https://github.com/sesori-ai/sesori_apps_monorepo) | iOS/Android remote control, encrypted relay, diffs, worktrees, subagents, and managed runtime installs. | Supports wider agent list with managed installs; Modex keeps runtime credentials/installs local on user-owned hosts. |

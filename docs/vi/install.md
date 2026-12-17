@@ -30,7 +30,7 @@ Hoặc tải về đọc trước / ghim phiên bản cụ thể:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.91
+sh install.sh --version v0.1.0-dev.98
 # Tùy chọn: --prefix /duong/dan/tuyet/doi/toi/bin
 
 modex doctor
@@ -53,11 +53,32 @@ modex service start
 modex service status
 ```
 
-Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.91`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
+Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.98`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
 
 - **Dịch vụ theo user (zero UAC):** Đăng ký Scheduled Task `\ModexHost` chạy `--service-watch` trong Win32 Job Object và lưu state riêng tại `%USERPROFILE%\.local\state\modex-phone` với NTFS DACL chủ sở hữu + `LockFileEx`. `modex service reload` xả phiên an toàn rồi tráo binary (`exit 75`).
 - **Windows OpenSSH Server:** Nếu tài khoản Windows nằm trong nhóm `Administrators`, OpenSSH đọc `%PROGRAMDATA%\ssh\administrators_authorized_keys` (trừ khi bạn bỏ block `Match Group administrators` trong `sshd_config`). Kết nối host Windows từ Android cần Modex `v0.1.0-dev.91` trở lên.
 - **Desktop CLI (`modex cli`):** Hỗ trợ trực tiếp PowerShell / Windows Terminal (kèm `--native` cho Claude Code).
+
+## Modex TUI, CLI Script Hóa & Desktop UI cục bộ (`main`)
+
+Bản build từ nhánh `main` (trước đợt phát hành kế tiếp) bổ sung giao diện terminal Bubble Tea không viền, CLI xuất `--json`, Web UI cục bộ (`modex ui`) và ứng dụng Tauri v2 (`modex-desktop`):
+
+```sh
+# TUI không viền & CLI xuất JSON cho automation
+modex
+modex sessions list --json
+modex worktrees list --json
+modex term list --json
+
+# Build Web UI & ứng dụng Tauri v2 Desktop từ mã nguồn
+# Yêu cầu Go 1.23+, Node.js + pnpm và toolchain Rust/Tauri
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop build
+mkdir -p ~/.local/share/modex && cp -a desktop/dist ~/.local/share/modex/ui
+pnpm --dir desktop tauri build --no-bundle
+```
+
+Sau khi build, chạy `modex ui` để mở Web Cockpit trên trình duyệt (phục vụ `~/.local/share/modex/ui` qua `127.0.0.1`) hoặc chạy thẳng binary `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn.
 
 ## Chẩn đoán môi trường (`modex doctor`)
 
