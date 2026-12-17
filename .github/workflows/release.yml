@@ -29,11 +29,23 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.23.12'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
       - env:
           RELEASE_TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid tag: $RELEASE_TAG"; exit 1; }
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop build
+          python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
           go test -race ./...
+          go test -tags embed_webui -race ./internal/webui/...
           go vet ./...
           go build -o /tmp/modex-host ./cmd/modex-host
           MODEX_HOST_BINARY=/tmp/modex-host python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -44,7 +56,7 @@ jobs:
           version: v2.8.2
           args: release --clean
       - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
-      - run: python3 scripts/verify_native_packages.py dist
+      - run: python3 scripts/verify_native_packages.py dist --verify-embedded-ui
       - uses: actions/upload-artifact@v7
         with:
           name: native
@@ -122,8 +134,109 @@ jobs:
           name: android
           path: release-apk/*
           if-no-files-found: error
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            arch: amd64
+            goos: linux
+            goarch: amd64
+            bundles: deb,rpm
+          - os: macos-15
+            platform: darwin
+            arch: arm64
+            goos: darwin
+            goarch: arm64
+            bundles: dmg
+          - os: windows-2022
+            platform: windows
+            arch: amd64
+            goos: windows
+            goarch: amd64
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    # Never attach signing secrets or release environments to non-Android desktop builds.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.23.12'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libarchive-tools
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Build and verify desktop packages
+        shell: bash
+        env:
+          CI: 'true'
+          RELEASE_TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+          TARGET_OS: ${{ matrix.platform }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          TARGET_GOOS: ${{ matrix.goos }}
+          TARGET_GOARCH: ${{ matrix.goarch }}
+          TAURI_BUNDLES: ${{ matrix.bundles }}
+        run: |
+          set -eu
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid tag: $RELEASE_TAG"; exit 1; }
+          RELEASE_VER="${RELEASE_TAG#v}"
+          GIT_COMMIT=$(git rev-parse --short HEAD)
+          pnpm --dir desktop install --frozen-lockfile
+          pnpm --dir desktop typecheck
+          pnpm --dir desktop test
+          pnpm --dir desktop build
+          python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
+          mkdir -p .modex/ci/out
+          BRIDGE_EXT=""
+          if [ "$TARGET_OS" = "windows" ]; then
+            BRIDGE_EXT=".exe"
+          fi
+          BRIDGE_BIN=".modex/ci/modex-bridge${BRIDGE_EXT}"
+          CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath -tags embed_webui \
+            -ldflags "-s -w -X github.com/warmdev/modex/internal/version.Version=$RELEASE_VER -X github.com/warmdev/modex/internal/version.Commit=$GIT_COMMIT" \
+            -o "$BRIDGE_BIN" ./cmd/modex
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml
+          TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }')
+          python3 scripts/prepare_tauri_release.py stage-sidecar \
+            --version "$RELEASE_VER" \
+            --triple "$TRIPLE" \
+            --bridge-bin "$BRIDGE_BIN" \
+            --tauri-dir desktop/src-tauri \
+            --config-out .modex/ci/tauri-overlay.json
+          pnpm --dir desktop tauri build --ci --config ../.modex/ci/tauri-overlay.json --bundles "$TAURI_BUNDLES"
+          python3 scripts/prepare_tauri_release.py collect-bundles \
+            --bundle-dir desktop/src-tauri/target/release/bundle \
+            --binary-dir desktop/src-tauri/target/release \
+            --bridge-bin "$BRIDGE_BIN" \
+            --os "$TARGET_OS" \
+            --arch "$TARGET_ARCH" \
+            --version "$RELEASE_VER" \
+            --out-dir .modex/ci/out \
+            --icon-path desktop/src-tauri/icons/128x128.png
+          python3 scripts/verify_desktop_packages.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --version "$RELEASE_VER" .modex/ci/out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: .modex/ci/out/*
+          if-no-files-found: error
   draft:
-    needs: [native, android]
+    needs: [native, android, desktop]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -144,13 +257,22 @@ jobs:
         run: |
           set -eu
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid tag: $RELEASE_TAG"; exit 1; }
+          RELEASE_VER="${RELEASE_TAG#v}"
+          for required in \
+            "modex-desktop_${RELEASE_VER}_linux_amd64.deb" \
+            "modex-desktop_${RELEASE_VER}_linux_amd64.rpm" \
+            "modex-desktop_${RELEASE_VER}_linux_amd64.tar.gz" \
+            "modex-desktop_${RELEASE_VER}_darwin_arm64.dmg" \
+            "modex-desktop_${RELEASE_VER}_windows_amd64-setup.exe"; do
+            [ -f "release-assets/$required" ] || { echo "Missing desktop asset: $required"; exit 1; }
+          done
           cp scripts/install.sh release-assets/install.sh
           cp scripts/install.ps1 release-assets/install.ps1
           cp docs/install.md release-assets/INSTALL.md
           python3 scripts/check_release_code.py --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --code "$(cat release-assets/android-version-code.txt)"
           (
             cd release-assets
-            sha256sum ./*.apk ./*.tar.gz ./*.zip ./*.deb ./*.rpm install.sh install.ps1 INSTALL.md android-version-code.txt | sed 's|  ./|  |' > checksums.txt
+            sha256sum ./*.apk ./*.tar.gz ./*.zip ./*.deb ./*.rpm ./*.dmg ./*-setup.exe install.sh install.ps1 INSTALL.md android-version-code.txt | sed 's|  ./|  |' > checksums.txt
           )
           python3 scripts/generate_release_notes.py \
             --tag "$RELEASE_TAG" \

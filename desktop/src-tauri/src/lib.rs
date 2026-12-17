@@ -90,8 +90,14 @@ pub fn candidate_modex_paths(
         candidates.push(PathBuf::from(explicit));
     }
     let bin_name = if cfg!(windows) { "modex.exe" } else { "modex" };
+    let sidecar_name = if cfg!(windows) {
+        "modex-bridge.exe"
+    } else {
+        "modex-bridge"
+    };
     if let Some(exe_dir) = current_exe.and_then(|p| p.parent()) {
         candidates.push(exe_dir.join(bin_name));
+        candidates.push(exe_dir.join(sidecar_name));
     }
     if let Some(home) = home_dir {
         candidates.push(home.join(".local").join("bin").join(bin_name));
@@ -144,19 +150,26 @@ fn append_stderr_tail(buf: &mut String, line: &str) {
 
 fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     let bin = resolve_modex_binary();
-    let mut child = Command::new(&bin)
-        .args([
-            "ui",
-            "--headless",
-            "--client-kind",
-            "desktop",
-            "--exit-on-stdin-eof",
-            "--listen",
-            "127.0.0.1:0",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut cmd = Command::new(&bin);
+    cmd.args([
+        "ui",
+        "--headless",
+        "--client-kind",
+        "desktop",
+        "--exit-on-stdin-eof",
+        "--listen",
+        "127.0.0.1:0",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed starting {}: {e}", bin.display()))?;
 
@@ -298,9 +311,21 @@ mod tests {
         );
         assert_eq!(
             list[2],
+            PathBuf::from(if cfg!(windows) {
+                "/opt/modex/modex-bridge.exe"
+            } else {
+                "/opt/modex/modex-bridge"
+            })
+        );
+        assert_eq!(
+            list[3],
             home.join(".local")
                 .join("bin")
                 .join(if cfg!(windows) { "modex.exe" } else { "modex" })
+        );
+        assert_eq!(
+            list[4],
+            PathBuf::from(if cfg!(windows) { "modex.exe" } else { "modex" })
         );
     }
 

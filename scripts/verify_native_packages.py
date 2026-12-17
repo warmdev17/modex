@@ -1,12 +1,70 @@
 """Check the release matrix and archive contents without executing foreign binaries."""
 from pathlib import Path
 import argparse
+import json
+import os
+import select
 import tarfile
+import tempfile
+import urllib.request
 import zipfile
 import subprocess
 
 
-def verify(root):
+def _verify_embedded_web_ui(linux_amd64_tar: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+        home_dir = tmp / "home"
+        home_dir.mkdir(parents=True, exist_ok=True)
+        modex_bin = tmp / "modex"
+        with tarfile.open(linux_amd64_tar, "r:gz") as archive:
+            member = archive.getmember("modex")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise ValueError("failed extracting modex binary for embedded UI smoke check")
+            with extracted:
+                modex_bin.write_bytes(extracted.read())
+        modex_bin.chmod(0o755)
+
+        proc = subprocess.Popen(
+            [str(modex_bin), "ui", "--headless", "--no-open", "--exit-on-stdin-eof", "--listen", "127.0.0.1:0"],
+            cwd=str(home_dir),
+            env={"HOME": str(home_dir), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None and proc.stdin is not None
+            ready, _, _ = select.select([proc.stdout], [], [], 10.0)
+            if not ready:
+                raise TimeoutError("timed out waiting for embedded modex ui handshake")
+            line = proc.stdout.readline().strip()
+            cfg = json.loads(line)
+            url = str(cfg.get("url") or "").rstrip("/")
+            if not url.startswith("http://127.0.0.1:"):
+                raise ValueError(f"unexpected embedded modex ui URL: {url!r}")
+            with urllib.request.urlopen(url + "/", timeout=5.0) as resp:
+                if resp.status != 200:
+                    raise ValueError(f"expected HTTP 200 from embedded modex ui, got {resp.status}")
+                body = resp.read().decode("utf-8", errors="replace")
+            if '<div id="root">' not in body:
+                raise ValueError("embedded modex ui HTML missing <div id=\"root\">")
+            if "Modex UI assets not built yet" in body:
+                raise ValueError("modex ui fell back to missing-assets page instead of serving embedded Web UI")
+            proc.stdin.close()
+            rc = proc.wait(timeout=5.0)
+            if rc != 0:
+                stderr_tail = proc.stderr.read() if proc.stderr else ""
+                raise ValueError(f"embedded modex ui exited with {rc}: {stderr_tail}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5.0)
+
+
+def verify(root, *, verify_embedded_ui=False):
     for platform in ('linux', 'darwin', 'windows'):
         for arch in ('amd64', 'arm64'):
             extension = 'zip' if platform == 'windows' else 'tar.gz'
@@ -56,9 +114,17 @@ def verify(root):
                 listing = subprocess.check_output(['bsdtar', '-tf', str(matches[0])], text=True).splitlines()
                 if set(listing) != {'/usr/bin/modex', '/usr/bin/modex-host'}:
                     raise ValueError('RPM must contain exactly the sibling binaries')
+    if verify_embedded_ui:
+        linux_tar = list(root.glob('modex_*_linux_amd64.tar.gz'))
+        if len(linux_tar) != 1:
+            raise ValueError('expected single linux/amd64 archive for embedded UI check')
+        _verify_embedded_web_ui(linux_tar[0])
+        print('Verified self-contained embedded Web UI runtime check')
     print('Verified six native archives, two cloud archives, and four Linux packages')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('directory', type=Path)
-    verify(parser.parse_args().directory)
+    parser.add_argument('--verify-embedded-ui', action='store_true')
+    args = parser.parse_args()
+    verify(args.directory, verify_embedded_ui=args.verify_embedded_ui)

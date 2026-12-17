@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -93,6 +94,7 @@ type Server struct {
 	hostname       string
 	versionStr     string
 	assetsDir      string
+	assetsFS       fs.FS
 	devOrigin      string
 	listener       net.Listener
 	boundAddr      string
@@ -221,7 +223,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	}
 
 	hostname, _ := os.Hostname()
-	assetsDir := resolveAssetsDir(cfg.AssetsDir, workspace)
+	assetsFS, assetsDir := resolveAssetsFS(cfg.AssetsDir, workspace)
 
 	allowedOrigins := map[string]struct{}{
 		"http://127.0.0.1:" + boundPort: {},
@@ -271,6 +273,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		hostname:        hostname,
 		versionStr:      version.String("modex"),
 		assetsDir:       assetsDir,
+		assetsFS:        assetsFS,
 		devOrigin:       devOrigin,
 		listener:        ln,
 		boundAddr:       boundAddr,
