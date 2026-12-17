@@ -1,9 +1,17 @@
 package engineipc
 
-import "encoding/json"
+import (
+	"encoding/json"
 
-// MaxFrame matches the host JSON-RPC frame ceiling cleanly.
-const MaxFrame = 4 * 1024 * 1024
+	"github.com/warmdev/modex/internal/bridge"
+)
+
+const (
+	// MaxFrame matches the bridge-to-client response frame ceiling cleanly.
+	MaxFrame = bridge.MaxResponseFrame
+	// MaxRequestFrame matches the Gateway-to-Engine JSON command ceiling cleanly.
+	MaxRequestFrame = 4 * 1024 * 1024
+)
 
 // Endpoint describes a running modex-host persistent --engine daemon published
 // at stateDir/engine/engine.json.

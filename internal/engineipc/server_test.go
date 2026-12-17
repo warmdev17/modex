@@ -232,3 +232,24 @@ func TestServerAttachFreshAfterSeqZeroStartsAtCurrentSeq(t *testing.T) {
 		t.Fatalf("expected live seq 3 only, got %+v err=%v", env, err)
 	}
 }
+
+func TestServerForwardsLargeResponseFramesAbove4MiB(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv, ep := startTestServer(t, ctx, cancel, "tok", defaultRingEntries, defaultRingBytes)
+
+	gw, ready, err := Dial(ctx, ep, Hello{Token: ep.Token, GatewayID: "gw-large"})
+	if err != nil || !ready.Ready {
+		t.Fatalf("dial large: ready=%+v err=%v", ready, err)
+	}
+	defer gw.Close()
+
+	largeText := strings.Repeat("x", 6*1024*1024)
+	payload := `{"id":90,"result":{"text":"` + largeText + `"}}` + "\n"
+	if _, err := srv.Output().Write([]byte(payload)); err != nil {
+		t.Fatalf("write large payload: %v", err)
+	}
+	env, err := gw.NextEnvelope()
+	if err != nil || env.Seq != 1 || len(env.Frame) < 6*1024*1024 {
+		t.Fatalf("expected >6MiB frame preserved, got len=%d seq=%d err=%v", len(env.Frame), env.Seq, err)
+	}
+}

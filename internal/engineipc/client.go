@@ -47,7 +47,7 @@ func Dial(ctx context.Context, ep Endpoint, hello Hello) (*Client, Ready, error)
 		return nil, Ready{}, fmt.Errorf("engine handshake write failed: %w", err)
 	}
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), MaxFrame+4096)
+	scanner.Buffer(make([]byte, 4096), MaxFrame+65536)
 	if !scanner.Scan() {
 		scanErr := scanner.Err()
 		_ = conn.Close()

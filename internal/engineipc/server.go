@@ -16,7 +16,7 @@ import (
 
 const (
 	defaultRingEntries = 4096
-	defaultRingBytes   = 8 * 1024 * 1024
+	defaultRingBytes   = 2 * MaxFrame
 	maxHandshakeBytes  = 8192
 	maxInputBuffer     = 16 * 1024 * 1024
 	preemptWaitTimeout = 2 * time.Second
@@ -127,7 +127,7 @@ func (w *ringWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.lineBuf.Len()+len(p) > MaxFrame+4096 {
+	if w.lineBuf.Len()+len(p) > MaxFrame+65536 {
 		w.lineBuf.Reset()
 		return 0, errors.New("oversized engine output frame")
 	}
@@ -282,7 +282,7 @@ func (s *Server) Handle(conn net.Conn) {
 
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 4096), MaxFrame+4096)
+	scanner.Buffer(make([]byte, 4096), MaxRequestFrame+4096)
 
 	send := func(v any) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
@@ -424,7 +424,7 @@ func (s *Server) Handle(conn net.Conn) {
 			if len(line) == 0 {
 				continue
 			}
-			if len(line) > MaxFrame || !json.Valid(line) {
+			if len(line) > MaxRequestFrame || !json.Valid(line) {
 				return
 			}
 			if s.input.pushLine(line) != nil {
