@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
@@ -8,6 +8,7 @@ import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { InspectorPane } from './components/InspectorPane';
+import { PreviewStudioPane, type PreviewOpenRequest } from './components/PreviewStudioPane';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox } from './components/ImageLightbox';
@@ -15,7 +16,15 @@ import { ProjectModal } from './components/ProjectModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
 import { ANTIGRAVITY_START_MODES } from './lib/parsers';
+import {
+  latestAssistantPreviewLinks,
+  parsePreviewTargets,
+  previewDisplayLabel,
+  resolveAutoPreviewSuggestion,
+  type PreviewSuggestion,
+} from './lib/previewModel';
 import { useModexStore } from './state/useModexStore';
+import type { PreviewTarget, PreviewTunnelSession } from './lib/types';
 
 export function App() {
   const store = useModexStore();
@@ -26,6 +35,17 @@ export function App() {
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewMaximized, setPreviewMaximized] = useState(false);
+  const [previewSplitPct, setPreviewSplitPct] = useState(48);
+  const [livePreview, setLivePreview] = useState<{ target: PreviewTarget; session: PreviewTunnelSession } | null>(null);
+  const [previewOpenReq, setPreviewOpenReq] = useState<PreviewOpenRequest | null>(null);
+  const [previewCloseSig, setPreviewCloseSig] = useState(0);
+  const [dismissedPreviewPorts, setDismissedPreviewPorts] = useState<Set<number>>(() => new Set());
+  const [autoSuggestion, setAutoSuggestion] = useState<PreviewSuggestion | null>(null);
+  const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef(store.messages);
+  messagesRef.current = store.messages;
 
   const openSettingsModal = (tab: SettingsTab = 'appearance') => {
     setSettingsTab(tab);
@@ -43,6 +63,30 @@ export function App() {
   const effectiveModel = store.activeThreadId ? store.activeModel : store.homeModel;
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
+
+  const handleOpenPreviewLink = useCallback(
+    (link: { host: string; port: number; path: string }) => {
+      if (!store.previewSupported) return;
+      setPreviewOpenReq({
+        target: {
+          id: `link-${link.host}-${link.port}`,
+          url: `http://${link.host === '::1' ? '[::1]' : link.host}:${link.port}`,
+          host: link.host,
+          port: link.port,
+          label: `localhost:${link.port}`,
+          source: 'link',
+          listening: true,
+          workspaceMatch: true,
+          process: '',
+          workspace: effectiveWorkspace,
+        },
+        initialPath: link.path,
+      });
+      setAutoSuggestion(null);
+      setPreviewOpen(true);
+    },
+    [effectiveWorkspace, store.previewSupported],
+  );
 
   const cycleModeList = useMemo(() => {
     if (store.activeThreadId && store.modeOptions.length > 0) {
@@ -71,7 +115,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const hasDomOverlay = Boolean(
-        document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop'),
+        document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-preview-annotate-overlay'),
       );
       const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
@@ -101,6 +145,11 @@ export function App() {
       if (mod && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }));
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'l' && !anyModalOpen && !inTerminal && store.previewSupported) {
+        e.preventDefault();
+        setPreviewOpen((v) => !v);
         return;
       }
       if (mod && e.key.toLowerCase() === 'i') {
@@ -138,6 +187,61 @@ export function App() {
     store.prefs.sidebarOpen,
     store.prefs.inspectorOpen,
     store.prefs.terminalOpen,
+    previewOpen,
+  ]);
+
+  const dismissedPreviewPortsRef = useRef(dismissedPreviewPorts);
+  dismissedPreviewPortsRef.current = dismissedPreviewPorts;
+  const lastProbedTurnNonceRef = useRef(0);
+
+  useEffect(() => {
+    setPreviewOpen(false);
+    setPreviewMaximized(false);
+    setLivePreview(null);
+    setPreviewOpenReq(null);
+    setAutoSuggestion(null);
+    setDismissedPreviewPorts(new Set());
+    lastProbedTurnNonceRef.current = store.previewTurnCompletedNonce;
+  }, [store.activeHostId]);
+
+  useEffect(() => {
+    const nonce = store.previewTurnCompletedNonce;
+    if (
+      nonce === 0 ||
+      nonce <= lastProbedTurnNonceRef.current ||
+      !store.previewSupported ||
+      !store.hubStatus.connected ||
+      !store.client ||
+      livePreview
+    ) {
+      return;
+    }
+    const c = store.client;
+    const threadId = store.activeThreadId;
+    const ws = effectiveWorkspace;
+    const timer = window.setTimeout(() => {
+      lastProbedTurnNonceRef.current = nonce;
+      const params: Record<string, unknown> = {};
+      if (threadId) params.thread_id = threadId;
+      if (ws) params.workspace = ws;
+      void c
+        .call<Record<string, unknown>>('preview/list', params)
+        .then((res) => {
+          const parsed = parsePreviewTargets(res);
+          const recentLinks = latestAssistantPreviewLinks(messagesRef.current);
+          setAutoSuggestion(resolveAutoPreviewSuggestion(parsed, null, dismissedPreviewPortsRef.current, recentLinks));
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    effectiveWorkspace,
+    livePreview,
+    store.activeThreadId,
+    store.client,
+    store.hubStatus.connected,
+    store.previewSupported,
+    store.previewTurnCompletedNonce,
   ]);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
@@ -150,6 +254,10 @@ export function App() {
         onToggleSidebar={() => store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
         inspectorOpen={store.prefs.inspectorOpen}
         onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
+        previewSupported={store.previewSupported}
+        previewOpen={previewOpen}
+        previewPort={livePreview?.target.port ?? null}
+        onTogglePreview={() => setPreviewOpen((v) => !v)}
         terminalOpen={store.prefs.terminalOpen}
         onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
         detail={store.prefs.detail}
@@ -174,7 +282,7 @@ export function App() {
         onOpenSettings={() => openSettingsModal('appearance')}
       />
 
-      <div className="mx-workspace-body">
+      <div className="mx-workspace-body" ref={bodyWrapRef}>
         {store.prefs.sidebarOpen && (
           <Sidebar
             t={store.t}
@@ -199,7 +307,7 @@ export function App() {
           />
         )}
 
-        <main className="mx-main-col">
+        <main className="mx-main-col" style={previewOpen && previewMaximized ? { display: 'none' } : undefined}>
           <div className="mx-chat-stage">
             {showOfflineBanner && (
               <div
@@ -281,6 +389,7 @@ export function App() {
                 client={store.client}
                 onLoadOlder={() => void store.loadOlderHistory()}
                 onPreviewImage={(src, alt) => setLightbox({ src, alt })}
+                onOpenPreviewLink={store.previewSupported ? handleOpenPreviewLink : undefined}
               />
             ) : (
               <HomeLaunchView
@@ -317,6 +426,82 @@ export function App() {
               }}
               onToast={store.pushToast}
             />
+
+            {!previewOpen && livePreview && (
+              <div className="mx-preview-return-bar" role="status">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span className="mx-dot ok" />
+                  <span>
+                    {store.t.previewReturnBar}{' '}
+                    <strong className="mono">:{livePreview.target.port}</strong>
+                  </span>
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    onClick={() => setPreviewOpen(true)}
+                  >
+                    <Eye size={12} />
+                    <span>{store.t.previewOpenAction}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm"
+                    onClick={() => {
+                      const p = livePreview.target.port;
+                      setDismissedPreviewPorts((prev) => new Set(prev).add(p));
+                      setLivePreview(null);
+                      setPreviewCloseSig((n) => n + 1);
+                      void store.client?.closePreview().catch(() => undefined);
+                    }}
+                  >
+                    {store.t.close}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!previewOpen && !livePreview && autoSuggestion && store.previewSupported && (
+              <div className="mx-preview-return-bar" role="status">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span className="mx-dot ok" />
+                  <span>
+                    {store.t.previewOpenBanner}{' '}
+                    <strong className="mono">:{autoSuggestion.target.port}</strong> (
+                    {previewDisplayLabel(autoSuggestion.target)})
+                  </span>
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    onClick={() => {
+                      setPreviewOpenReq({
+                        target: autoSuggestion.target,
+                        initialPath: autoSuggestion.initialPath,
+                      });
+                      setAutoSuggestion(null);
+                      setPreviewOpen(true);
+                    }}
+                  >
+                    <Eye size={12} />
+                    <span>{store.t.previewOpenAction}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm"
+                    onClick={() => {
+                      const p = autoSuggestion.target.port;
+                      setDismissedPreviewPorts((prev) => new Set(prev).add(p));
+                      setAutoSuggestion(null);
+                    }}
+                  >
+                    {store.t.close}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <Composer
               t={store.t}
@@ -375,6 +560,63 @@ export function App() {
           />
         </main>
 
+        {previewOpen && !previewMaximized && (
+          <div
+            className="mx-preview-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize preview panel"
+            onPointerDown={(e) => {
+              const container = bodyWrapRef.current;
+              if (!container) return;
+              const rect = container.getBoundingClientRect();
+              const onMove = (ev: PointerEvent) => {
+                if (rect.width <= 0) return;
+                const rightW = rect.right - ev.clientX;
+                const pct = Math.max(32, Math.min(68, (rightW / rect.width) * 100));
+                setPreviewSplitPct(pct);
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+              };
+              e.preventDefault();
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+            }}
+          />
+        )}
+
+        <PreviewStudioPane
+          key={store.activeHostId}
+          t={store.t}
+          open={previewOpen}
+          client={store.client}
+          connected={store.hubStatus.connected}
+          activeThreadId={store.activeThreadId}
+          workspace={effectiveWorkspace}
+          codeUpdatedNonce={store.previewCodeUpdatedNonce}
+          maximized={previewMaximized}
+          widthPct={previewSplitPct}
+          closeSignal={previewCloseSig}
+          openRequest={previewOpenReq}
+          onConsumeOpenRequest={() => setPreviewOpenReq(null)}
+          onToggleMaximize={() => setPreviewMaximized((v) => !v)}
+          onClosePane={() => {
+            setPreviewOpen(false);
+            setPreviewMaximized(false);
+          }}
+          onTunnelChange={(info) => {
+            setLivePreview(info);
+            if (info) setAutoSuggestion(null);
+          }}
+          onSendAnnotation={(parts, displayText, att) =>
+            store.sendStructuredParts({ parts, displayText, attachments: [att] })
+          }
+          onSendQuickPrompt={(prompt) => store.sendQuickPrompt(prompt)}
+          onToast={store.pushToast}
+        />
+
         {store.prefs.inspectorOpen && (
           <InspectorPane
             key={store.activeHostId}
@@ -413,6 +655,7 @@ export function App() {
         }}
         onNewProject={() => setProjectModalOpen(true)}
         onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+        onTogglePreview={store.previewSupported ? () => setPreviewOpen((v) => !v) : undefined}
         onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
         onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
         onToggleThemeMode={() =>

@@ -91,6 +91,7 @@ func (s *Server) switchHostLocked(targetID string) (id, name, transport string, 
 	if oldHub != nil {
 		_ = oldHub.Close()
 	}
+	s.closeActivePreview()
 	select {
 	case s.hostWakeCh <- struct{}{}:
 	default:

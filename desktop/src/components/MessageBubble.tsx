@@ -6,6 +6,7 @@ import { ActivitySteps } from './ActivitySteps';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
+import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -15,6 +16,7 @@ interface MessageBubbleProps {
   detail: DetailLevel;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
+  onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
 }
 
 function ImageAttachmentTile({
@@ -135,7 +137,7 @@ function CodeBlock({
   );
 }
 
-export function MessageBubble({ t, msg, detail, client, onPreviewImage }: MessageBubbleProps) {
+export function MessageBubble({ t, msg, detail, client, onPreviewImage, onOpenPreviewLink }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
 
   if (msg.role === 'system' || msg.role === 'error') {
@@ -210,6 +212,29 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage }: Messag
               },
               pre({ children }) {
                 return <>{children}</>;
+              },
+              a({ href, children }) {
+                const rawHref = typeof href === 'string' ? href.trim() : '';
+                const localTarget = rawHref ? parseLocalPreviewUrl(rawHref) : null;
+                if (localTarget && onOpenPreviewLink) {
+                  return (
+                    <a
+                      href={rawHref}
+                      title="Open in Modex Live Preview"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onOpenPreviewLink(localTarget);
+                      }}
+                    >
+                      {children}
+                    </a>
+                  );
+                }
+                return (
+                  <a href={rawHref || undefined} target="_blank" rel="noreferrer">
+                    {children}
+                  </a>
+                );
               },
             }}
           >

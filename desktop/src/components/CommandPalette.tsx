@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, X } from 'lucide-react';
+import { ArrowLeftRight, Eye, FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import type { SettingsTab } from './SettingsModal';
 import type { Dict } from '../i18n/strings';
@@ -9,7 +9,7 @@ interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'mode' | 'term' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session';
+  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session';
   agent?: string;
   run: () => void;
 }
@@ -23,6 +23,7 @@ interface CommandPaletteProps {
   onNewChat: (agentId?: string) => void;
   onNewProject: () => void;
   onSelectSession: (s: SessionItem) => void;
+  onTogglePreview?: () => void;
   onToggleTerminal: () => void;
   onCycleMode?: () => void;
   onToggleThemeMode: () => void;
@@ -38,6 +39,7 @@ export function CommandPalette({
   onNewChat,
   onNewProject,
   onSelectSession,
+  onTogglePreview,
   onToggleTerminal,
   onCycleMode,
   onToggleThemeMode,
@@ -58,6 +60,7 @@ export function CommandPalette({
       { id: 'act-new', label: t.newChat, subtitle: 'Start fresh launchpad', icon: 'chat', run: () => onNewChat() },
       { id: 'act-proj', label: t.newProject, subtitle: 'Add workspace folder', icon: 'project', run: onNewProject },
       ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: 'Ctrl+M', icon: 'mode' as const, run: onCycleMode }] : []),
+      ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: 'Ctrl+Shift+L', icon: 'preview' as const, run: onTogglePreview }] : []),
       { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: 'Ctrl+`', icon: 'term', run: onToggleTerminal },
       { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
       { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
@@ -90,7 +93,7 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, onCycleMode, onNewChat, onNewProject, onOpenSettings, onSelectSession, onToggleTerminal, onToggleThemeMode, query, sessions, t]);
+  }, [agents, onCycleMode, onNewChat, onNewProject, onOpenSettings, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, query, sessions, t]);
 
   useEffect(() => {
     setSelected(0);
@@ -157,6 +160,8 @@ export function CommandPalette({
                   <ArrowLeftRight size={15} />
                 ) : act.icon === 'term' ? (
                   <SquareTerminal size={15} />
+                ) : act.icon === 'preview' ? (
+                  <Eye size={15} />
                 ) : act.icon === 'theme' ? (
                   <SunMoon size={15} />
                 ) : act.icon === 'accounts' ? (

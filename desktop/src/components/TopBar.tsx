@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, Check, Command, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal } from 'lucide-react';
+import { Activity, ChevronDown, Check, Command, Eye, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { UsagePopover } from './UsagePopover';
@@ -12,6 +12,10 @@ interface TopBarProps {
   onToggleSidebar: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  previewSupported?: boolean;
+  previewOpen?: boolean;
+  previewPort?: number | null;
+  onTogglePreview?: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
   detail: DetailLevel;
@@ -42,6 +46,10 @@ export function TopBar({
   onToggleSidebar,
   inspectorOpen,
   onToggleInspector,
+  previewSupported = false,
+  previewOpen = false,
+  previewPort = null,
+  onTogglePreview,
   terminalOpen,
   onToggleTerminal,
   detail,
@@ -156,6 +164,19 @@ export function TopBar({
             {t.tech}
           </button>
         </div>
+
+        {previewSupported && onTogglePreview && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-sm ${previewOpen ? 'mx-btn-outlined' : ''}`}
+            onClick={onTogglePreview}
+            title={`${t.preview} (Ctrl+Shift+L)`}
+            aria-pressed={previewOpen}
+          >
+            {previewPort ? <span className="mx-dot ok" /> : <Eye size={14} />}
+            <span>{previewPort ? `${t.preview} :${previewPort}` : t.preview}</span>
+          </button>
+        )}
 
         <button
           type="button"
