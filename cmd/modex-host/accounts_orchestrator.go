@@ -29,9 +29,10 @@ type hostRuntimeOptions struct {
 	DefaultCodexHome    string
 	ProbeCodexReadiness bool
 	SwitchCodexHome     func(context.Context, string) error
-	CodexHasPendingAll  func() bool
-	OnDrainGateReady    func(*drainController)
-	LookPath            accounts.LookPathFunc
+	CodexHasPendingAll   func() bool
+	OnDrainGateReady     func(*drainController)
+	DynamicExcludedPorts func() []int
+	LookPath             accounts.LookPathFunc
 	RunCommand          accounts.CommandRunner
 	StartDeviceAuth     accounts.DeviceAuthStarter
 }

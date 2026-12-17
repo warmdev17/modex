@@ -799,3 +799,51 @@ func TestReadEndpointAndControlHelloRoundTrip(t *testing.T) {
 	}
 }
 
+func TestGatewayOnlyReloadControlAndPostReplyCommit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := NewServer(ctx, "token", "inst-gw", &lockedBuffer{}, cancel)
+
+	c1, dec1 := connect(t, s, Hello{Token: "token", GatewayOnly: true})
+	var r1 map[string]any
+	if err := dec1.Decode(&r1); err != nil || r1["error"] != "gateway_only requires reload" {
+		t.Fatalf("gateway_only without reload reply=%v err=%v", r1, err)
+	}
+	c1.Close()
+
+	c2, dec2 := connect(t, s, Hello{Token: "token", Reload: true, GatewayOnly: true})
+	var r2 map[string]any
+	if err := dec2.Decode(&r2); err != nil || r2["error"] != "gateway-only reload is unsupported" {
+		t.Fatalf("unsupported gateway-only reload reply=%v err=%v", r2, err)
+	}
+	c2.Close()
+
+	committed := make(chan struct{}, 1)
+	s.OnReloadGateway = func() (map[string]any, error) {
+		select {
+		case <-committed:
+			t.Fatal("OnReloadGatewayCommit ran before OnReloadGateway")
+		default:
+		}
+		return map[string]any{"ok": true, "committing": true, "gateway_only": true, "instance": "inst-gw"}, nil
+	}
+	s.OnReloadGatewayCommit = func() {
+		select {
+		case committed <- struct{}{}:
+		default:
+		}
+	}
+
+	c3, dec3 := connect(t, s, Hello{Token: "token", Reload: true, GatewayOnly: true})
+	defer c3.Close()
+	var r3 map[string]any
+	if err := dec3.Decode(&r3); err != nil || r3["ok"] != true || r3["gateway_only"] != true || r3["committing"] != true {
+		t.Fatalf("gateway-only reload reply=%v err=%v", r3, err)
+	}
+	select {
+	case <-committed:
+	case <-time.After(time.Second):
+		t.Fatal("OnReloadGatewayCommit was not called after reply")
+	}
+}
+

@@ -175,6 +175,8 @@ printf '{"ok":true}\n'
 		wantArgs string
 	}{
 		{[]string{"reload"}, "--state-dir " + stateDir + " --reload"},
+		{[]string{"reload", "--gateway"}, "--state-dir " + stateDir + " --reload --gateway-only"},
+		{[]string{"reload", "--gateway", "--wait", "--timeout", "30s"}, "--state-dir " + stateDir + " --reload --gateway-only --wait --timeout 30s"},
 		{[]string{"reload", "--wait", "--timeout", "2m"}, "--state-dir " + stateDir + " --reload --wait --timeout 2m0s"},
 		{[]string{"reload", "--cancel"}, "--state-dir " + stateDir + " --cancel-reload"},
 		{[]string{"reload", "--status"}, "--state-dir " + stateDir + " --reload-status"},
@@ -204,6 +206,8 @@ printf '{"ok":true}\n'
 	}
 	invalid := [][]string{
 		{"reload", "--cancel", "--status"},
+		{"reload", "--gateway", "--cancel"},
+		{"reload", "--gateway", "--status"},
 		{"reload", "--wait", "--cancel"},
 		{"reload", "--wait", "--status"},
 		{"reload", "--timeout", "2m"},

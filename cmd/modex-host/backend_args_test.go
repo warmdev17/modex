@@ -43,6 +43,19 @@ func TestSuperviseArgsOpenCodeHasNoCodexHome(t *testing.T) {
 	}
 }
 
+func TestEngineArgsContract(t *testing.T) {
+	got := engineArgs("/work", backendSpec{kind: "codex", codex: "codex-bin", home: "/home/user/.codex"}, "/state")
+	want := []string{"--engine", "--workspace", "/work", "--codex", "codex-bin", "--state-dir", "/state", "--codex-home", "/home/user/.codex"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("codex engine args=%q want=%q", got, want)
+	}
+	got = engineArgs("/work", backendSpec{kind: "opencode", opencode: "opencode-bin", home: "/ignored"}, "/state")
+	want = []string{"--engine", "--workspace", "/work", "--backend", "opencode", "--opencode", "opencode-bin", "--state-dir", "/state"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("opencode engine args=%q want=%q", got, want)
+	}
+}
+
 func TestServeArgsOpenCodeHasNoNativeSocket(t *testing.T) {
 	got := serveArgs("/work", backendSpec{kind: "opencode", opencode: "opencode-bin", home: "/ignored"}, "/tmp/native.sock")
 	want := []string{"--serve", "--workspace", "/work", "--backend", "opencode", "--opencode", "opencode-bin"}
@@ -60,8 +73,11 @@ func TestHandlersUseCommandBuilders(t *testing.T) {
 		t.Fatal(err)
 	}
 	wanted := map[string]string{
-		"superviseHost":   "serveChildCommand",
+		"ensureEngine":    "engineChildCommand",
 		"startBackground": "superviseChildCommand",
+	}
+	forbidDirectOnly := map[string]bool{
+		"superviseHost": true,
 	}
 	seen := map[string]bool{}
 	for _, decl := range file.Decls {
@@ -69,8 +85,8 @@ func TestHandlersUseCommandBuilders(t *testing.T) {
 		if !ok || fn.Body == nil {
 			continue
 		}
-		want, ok := wanted[fn.Name.Name]
-		if !ok {
+		want, isWanted := wanted[fn.Name.Name]
+		if !isWanted && !forbidDirectOnly[fn.Name.Name] {
 			continue
 		}
 		seen[fn.Name.Name] = true
@@ -85,7 +101,7 @@ func TestHandlersUseCommandBuilders(t *testing.T) {
 				if fun.Name == "execCommand" {
 					t.Errorf("%s calls execCommand directly instead of %s", fn.Name.Name, want)
 				}
-				if fun.Name == want {
+				if isWanted && fun.Name == want {
 					helper = true
 				}
 			case *ast.SelectorExpr:
@@ -95,11 +111,16 @@ func TestHandlersUseCommandBuilders(t *testing.T) {
 			}
 			return true
 		})
-		if !helper {
+		if isWanted && !helper {
 			t.Errorf("%s does not call %s", fn.Name.Name, want)
 		}
 	}
 	for name := range wanted {
+		if !seen[name] {
+			t.Errorf("handler %s not found", name)
+		}
+	}
+	for name := range forbidDirectOnly {
 		if !seen[name] {
 			t.Errorf("handler %s not found", name)
 		}
@@ -121,11 +142,13 @@ func TestModeCommandsUseArgHelpers(t *testing.T) {
 	spec := backendSpec{kind: "codex", codex: "codex-bin", home: "/home/user/.codex"}
 	_ = serveChildCommand("/self", "/work", spec, "/tmp/native.sock")
 	_ = superviseChildCommand("/self", "/work", spec, "/state")
+	_ = engineChildCommand("/self", "/work", spec, "/state")
 
 	wantServe := append([]string{"/self"}, serveArgs("/work", spec, "/tmp/native.sock")...)
 	wantSupervise := append([]string{"/self"}, superviseArgs("/work", spec, "/state")...)
-	if len(calls) != 2 || !reflect.DeepEqual(calls[0], wantServe) || !reflect.DeepEqual(calls[1], wantSupervise) {
-		t.Fatalf("commands=%q want %q and %q", calls, wantServe, wantSupervise)
+	wantEngine := append([]string{"/self"}, engineArgs("/work", spec, "/state")...)
+	if len(calls) != 3 || !reflect.DeepEqual(calls[0], wantServe) || !reflect.DeepEqual(calls[1], wantSupervise) || !reflect.DeepEqual(calls[2], wantEngine) {
+		t.Fatalf("commands=%q want %q, %q, and %q", calls, wantServe, wantSupervise, wantEngine)
 	}
 }
 

@@ -25,12 +25,16 @@ import (
 func serveOpenCodeHost(cwd string, b backendSpec) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serveOpenCodeHostWithIO(ctx, cwd, b, os.Stdin, os.Stdout, nil)
+}
+
+func serveOpenCodeHostWithIO(ctx context.Context, cwd string, b backendSpec, in io.Reader, out io.Writer, onReady func() error) error {
 	p, err := opencode.StartProcess(ctx, b.opencode, cwd, os.Environ())
 	if err != nil {
 		return err
 	}
 	defer p.Close()
-	return serveOpenCodeBridgeWithBinary(ctx, p, os.Stdin, os.Stdout, cwd, b.opencode)
+	return serveOpenCodeBridgeWithBinaryAndReady(ctx, p, in, out, cwd, b.opencode, onReady)
 }
 
 func wrapOpenCodeDecisionEmit(emit func(string, json.RawMessage), onResolved func()) func(string, json.RawMessage) {
@@ -47,6 +51,10 @@ func serveOpenCodeBridge(ctx context.Context, p *opencode.Process, in io.Reader,
 }
 
 func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd, opencodeBin string) error {
+	return serveOpenCodeBridgeWithBinaryAndReady(ctx, p, in, out, cwd, opencodeBin, nil)
+}
+
+func serveOpenCodeBridgeWithBinaryAndReady(ctx context.Context, p *opencode.Process, in io.Reader, out io.Writer, cwd, opencodeBin string, onReady func() error) error {
 	safeOut := newSyncLineWriter(out)
 	writer := opencode.NewWriter(safeOut)
 	var dc *drainController
@@ -244,6 +252,11 @@ func serveOpenCodeBridgeWithBinary(ctx context.Context, p *opencode.Process, in 
 			return res, true, err
 		}
 		return baseIntercept(ctx, cmd, emit)
+	}
+	if onReady != nil {
+		if err := onReady(); err != nil {
+			return err
+		}
 	}
 	return opencode.ServeEventsWithInterceptor(ctx, in, cwd, call, writer, synth, intercept)
 }

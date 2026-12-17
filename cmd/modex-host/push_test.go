@@ -389,6 +389,86 @@ func TestHostPushEmitterSuppressesCodexBareUuidSubagents(t *testing.T) {
 	}
 }
 
+func TestHostPushEmitterSnapshotPreservesDecisionsTitlesAgentsAcrossGatewaySwap(t *testing.T) {
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var events []relayproto.PushEvent
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev relayproto.PushEvent
+		_ = json.NewDecoder(r.Body).Decode(&ev)
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer ts.Close()
+
+	if err := relayclient.SaveConfig(filepath.Join(dir, "relay.json"), relayclient.Config{
+		ControlURL: ts.URL,
+		HostID:     "h_swap",
+		HostToken:  "tok_host",
+		HostName:   "devbox",
+		TargetAddr: "127.0.0.1:22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	e1 := newHostPushEmitter(context.Background(), dir, "gw-v1", "codex")
+	e1.statInterval = 0
+	e1.retryDelay = time.Millisecond
+
+	e1.Observe(json.RawMessage(`{"event":"thread/started","params":{"thread":{"id":"cc:thr1","name":"Swap Thread","agent":"claude-code"}}}`))
+	e1.Observe(json.RawMessage(`{"event":"thread/started","params":{"thread":{"id":"sub-hidden","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cc:thr1"}}}}}}`))
+	e1.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"cc:thr1","turn_id":"turn1"}}`))
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap := e1.ExportSnapshot()
+	e1.Close()
+
+	// Gateway v2 restores snapshot before client/attached replays decision/reset + d1.
+	e2 := newHostPushEmitter(context.Background(), dir, "gw-v2", "codex")
+	e2.statInterval = 0
+	e2.retryDelay = time.Millisecond
+	e2.RestoreSnapshot(snap)
+	defer e2.Close()
+
+	// Replayed decision d1 must NOT duplicate push; subagent remains suppressed; completion keeps title & agent.
+	e2.Observe(json.RawMessage(`{"event":"decision/reset","params":{}}`))
+	e2.Observe(json.RawMessage(`{"event":"decision/required","params":{"decision_id":"d1","thread_id":"cc:thr1","turn_id":"turn1"}}`))
+	e2.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"sub-hidden","turn":{"id":"ts","status":"completed"}}}`))
+	e2.Observe(json.RawMessage(`{"event":"turn/completed","params":{"threadId":"cc:thr1","turn":{"id":"turn1","status":"completed"}}}`))
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 {
+		t.Fatalf("expected 2 pushes (1 initial d1, 1 turn_completed; zero dup d1, zero subagent), got %d: %+v", len(events), events)
+	}
+	if events[1].Kind != relayproto.PushKindTurnCompleted || events[1].Title != "Swap Thread" || events[1].Agent != "claude-code" {
+		t.Fatalf("expected restored title/agent on completed push, got %+v", events[1])
+	}
+}
+
 func containsString(haystack, needle string) bool {
 	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
 		for i := 0; i <= len(haystack)-len(needle); i++ {

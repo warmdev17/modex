@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/warmdev/modex/internal/accounts"
@@ -18,11 +19,24 @@ import (
 )
 
 func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
-	if b.kind == "opencode" {
-		return serveOpenCodeHost(cwd, b)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return serveHostWithIO(ctx, cwd, b, socket, os.Stdin, os.Stdout, nil, nil)
+}
+
+func serveHostWithIO(
+	ctx context.Context,
+	cwd string,
+	b backendSpec,
+	socket string,
+	in io.Reader,
+	out io.Writer,
+	dynamicExcludedPorts func() []int,
+	onReady func() error,
+) error {
+	if b.kind == "opencode" {
+		return serveOpenCodeHostWithIO(ctx, cwd, b, in, out, onReady)
+	}
 	stateDir := os.Getenv("MODEX_AGENT_STATE_DIR")
 	initialHome := b.home
 	if initialHome == "" && socket != "" && stateDir != "" {
@@ -67,17 +81,28 @@ func serveHostWithSocket(cwd string, b backendSpec, socket string) error {
 		}
 		defer closeGateway()
 		p.WarmListCache(ctx)
-		return serveAgentChatsWithHostOptions(ctx, os.Stdin, os.Stdout, cwd, b.agy, b.opencode, b.claude, backend.call, true, coord, backend.HasPendingDecision, &hostRuntimeOptions{
-			CodexBinary:         b.codex,
-			DefaultCodexHome:    b.home,
-			ProbeCodexReadiness: true,
-			SwitchCodexHome:     backend.SwitchHome,
-			CodexHasPendingAll:  backend.HasAnyPendingDecision,
-			OnDrainGateReady:    backend.SetDrainGate,
+		if onReady != nil {
+			if err := onReady(); err != nil {
+				return err
+			}
+		}
+		return serveAgentChatsWithHostOptions(ctx, in, out, cwd, b.agy, b.opencode, b.claude, backend.call, true, coord, backend.HasPendingDecision, &hostRuntimeOptions{
+			CodexBinary:          b.codex,
+			DefaultCodexHome:     b.home,
+			ProbeCodexReadiness:  true,
+			SwitchCodexHome:      backend.SwitchHome,
+			CodexHasPendingAll:   backend.HasAnyPendingDecision,
+			OnDrainGateReady:     backend.SetDrainGate,
+			DynamicExcludedPorts: dynamicExcludedPorts,
 		})
 	}
 	defer p.Close()
-	return serveBridge(ctx, p, os.Stdin, os.Stdout, cwd, absHome)
+	if onReady != nil {
+		if err := onReady(); err != nil {
+			return err
+		}
+	}
+	return serveBridge(ctx, p, in, out, cwd, absHome)
 }
 
 func serveBridge(ctx context.Context, p *bridge.Process, in io.Reader, out io.Writer, cwd, home string) error {

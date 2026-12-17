@@ -54,7 +54,8 @@ type Hello struct {
 	Instance       string          `json:"instance,omitempty"`
 	Cursor         uint64          `json:"cursor"`
 	Stop           bool            `json:"stop,omitempty"`
-	Reload         bool            `json:"reload,omitempty"`
+	Reload                bool            `json:"reload,omitempty"`
+	GatewayOnly           bool            `json:"gateway_only,omitempty"`
 	CancelReload   bool            `json:"cancel_reload,omitempty"`
 	ReloadStatus   bool            `json:"reload_status,omitempty"`
 	StorageStatus  bool            `json:"storage_status,omitempty"`
@@ -102,7 +103,9 @@ type Server struct {
 	OnCLIContext      func(string) error
 	OnPublish         func(json.RawMessage)
 	OnStop            func()
-	OnReload          func() (map[string]any, error)
+	OnReload              func() (map[string]any, error)
+	OnReloadGateway       func() (map[string]any, error)
+	OnReloadGatewayCommit func()
 	OnCancelReload    func() (map[string]any, error)
 	OnReloadStatus    func() (map[string]any, error)
 	OnStorageStatus   func() (map[string]any, error)
@@ -281,7 +284,11 @@ func (s *Server) Handle(conn net.Conn) {
 	}
 	trimmedCleanup := bytes.TrimSpace(hello.StorageCleanup)
 	hasStorageCleanup := len(trimmedCleanup) > 0 && !bytes.Equal(trimmedCleanup, []byte("null"))
-	if hello.Reload || hello.CancelReload || hello.ReloadStatus || hello.StorageStatus || hasStorageCleanup || hello.HubClients {
+	if hello.Reload || hello.GatewayOnly || hello.CancelReload || hello.ReloadStatus || hello.StorageStatus || hasStorageCleanup || hello.HubClients {
+		if hello.GatewayOnly && !hello.Reload {
+			reject("gateway_only requires reload")
+			return
+		}
 		reloadCount := 0
 		for _, v := range []bool{hello.Reload, hello.CancelReload, hello.ReloadStatus} {
 			if v {
@@ -315,7 +322,12 @@ func (s *Server) Handle(conn net.Conn) {
 		case hello.HubClients:
 			fn = s.hubClientsControlReply
 		case hello.Reload:
-			fn = s.OnReload
+			if hello.GatewayOnly {
+				missingMsg = "gateway-only reload is unsupported"
+				fn = s.OnReloadGateway
+			} else {
+				fn = s.OnReload
+			}
 		case hello.CancelReload:
 			fn = s.OnCancelReload
 		case hello.ReloadStatus:
@@ -355,6 +367,9 @@ func (s *Server) Handle(conn net.Conn) {
 			return
 		}
 		_ = send(res)
+		if hello.Reload && hello.GatewayOnly && s.OnReloadGatewayCommit != nil {
+			s.OnReloadGatewayCommit()
+		}
 		return
 	}
 	s.mu.Lock()
