@@ -399,4 +399,129 @@ describe('Đợt 2 Host Operations Parity UI Contracts', () => {
       expect(onTakeover).toHaveBeenCalledWith(expect.objectContaining({ id: 'cx-1' }));
     });
   });
+
+  it('clears busy state when switching thread mid-mutation in GitPanel', async () => {
+    let resolveStageA!: (val: unknown) => void;
+    const stagePromiseA = new Promise((r) => {
+      resolveStageA = r;
+    });
+    const { client } = makeMockClient(async (method) => {
+      if (method === 'git/stage') return stagePromiseA;
+      if (method === 'git/status') {
+        return {
+          is_repo: true,
+          branch: 'main',
+          staged_files: [],
+          unstaged_files: [{ path: 'file.ts', status: 'M', staged: false, added: 1, removed: 0 }],
+          total_files: 1,
+          stash_count: 0,
+        };
+      }
+      if (method === 'git/branches') return { branches: [{ name: 'main', current: true }] };
+      if (method === 'git/stashes') return { stashes: [] };
+      return {};
+    });
+
+    const { rerender } = render(<GitPanel t={t} client={client} activeThreadId="t-A" workspace="/repoA" onToast={vi.fn()} />);
+    await screen.findByText('file.ts');
+    const stageAllBtn = screen.getByRole('button', { name: t.gitStageAll });
+    fireEvent.click(stageAllBtn);
+    expect((stageAllBtn as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch to thread B in workspace B before t-A's git/stage resolves
+    rerender(<GitPanel t={t} client={client} activeThreadId="t-B" workspace="/repoB" onToast={vi.fn()} />);
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: t.gitStageAll }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Resolving stale t-A mutation afterwards must not disrupt t-B
+    await act(async () => {
+      resolveStageA({});
+    });
+    expect((screen.getByRole('button', { name: t.gitStageAll }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('clears busy state when switching workspace mid-mutation in OrchestratorPanel', async () => {
+    let resolveRetryA!: (val: unknown) => void;
+    const retryPromiseA = new Promise((r) => {
+      resolveRetryA = r;
+    });
+    const onToast = vi.fn();
+    const { client } = makeMockClient(async (method, params) => {
+      const ws = (params as { workspace?: string } | undefined)?.workspace ?? '/repoA';
+      if (method === 'orchestrator/run/retry') return retryPromiseA;
+      if (method === 'orchestrator/run/list') {
+        return {
+          data: [
+            {
+              id: ws === '/repoB' ? 'orch_bbbb' : 'orch_aaaa',
+              title: ws === '/repoB' ? 'Run B' : 'Run A',
+              goal: 'Sync everything',
+              status: 'failed',
+              workspace: ws,
+              error: 'failed step',
+              steps: [],
+            },
+          ],
+        };
+      }
+      if (method === 'orchestrator/config/get') {
+        return {
+          version: 1,
+          roles: [
+            { role: 'planner', agent: 'codex', account_id: 'default', ready: true, is_default: true },
+            { role: 'implementer', agent: 'codex', account_id: 'default', ready: true, is_default: true },
+            { role: 'reviewer', agent: 'codex', account_id: 'default', ready: true, is_default: true },
+            { role: 'deployer', agent: 'codex', account_id: 'default', ready: true, is_default: true },
+          ],
+          worktree_isolation: true,
+          require_plan_approval: true,
+          require_deploy_approval: true,
+          reuse_role_threads: true,
+          soft_token_budget: 0,
+        };
+      }
+      if (method === 'accounts/list') return { data: [] };
+      return {};
+    });
+
+    const { rerender } = render(
+      <OrchestratorPanel
+        t={t}
+        client={client}
+        activeThreadId="cx-1"
+        workspace="/repoA"
+        agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: [] }]}
+        onToast={onToast}
+      />,
+    );
+
+    await screen.findByText('Run A');
+    const retryBtnA = screen.getByRole('button', { name: t.orchRetryRun }) as HTMLButtonElement;
+    fireEvent.click(retryBtnA);
+    expect(retryBtnA.disabled).toBe(true);
+
+    // Switch to workspace B before repoA's retry resolves
+    rerender(
+      <OrchestratorPanel
+        t={t}
+        client={client}
+        activeThreadId="cx-1"
+        workspace="/repoB"
+        agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: [] }]}
+        onToast={onToast}
+      />,
+    );
+    await screen.findByText('Run B');
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: t.orchRetryRun }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Resolving stale repoA mutation must not re-disable controls or fire error toast for repoB
+    await act(async () => {
+      resolveRetryA({});
+    });
+    expect((screen.getByRole('button', { name: t.orchRetryRun }) as HTMLButtonElement).disabled).toBe(false);
+    expect(onToast).not.toHaveBeenCalled();
+  });
 });

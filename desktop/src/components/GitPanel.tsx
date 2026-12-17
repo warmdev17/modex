@@ -40,6 +40,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
   const [busy, setBusy] = useState(false);
   const loadGenRef = useRef(0);
   const diffGenRef = useRef(0);
+  const opGenRef = useRef(0);
   const mountedRef = useRef(true);
   const scopeRef = useRef({ threadId: activeThreadId, workspace });
   scopeRef.current = { threadId: activeThreadId, workspace };
@@ -50,6 +51,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
       mountedRef.current = false;
       loadGenRef.current++;
       diffGenRef.current++;
+      opGenRef.current++;
     };
   }, []);
 
@@ -90,12 +92,16 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
 
   useEffect(() => {
     diffGenRef.current++;
+    opGenRef.current++;
+    setBusy(false);
+    setLoading(false);
     setSelectedDiff(null);
     setDiscardTarget(null);
     setDropTarget(null);
     void loadGit();
     return () => {
       loadGenRef.current++;
+      opGenRef.current++;
     };
   }, [loadGit]);
 
@@ -133,14 +139,15 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/stage', { ...baseParams(), ...opts });
-      if (sameScope(reqTid, reqWs)) await loadGit();
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) await loadGit();
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stage failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stage failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -148,6 +155,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client || !discardTarget) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     const targetPath = discardTarget.path;
     const untracked = Boolean(discardTarget.untracked);
     setBusy(true);
@@ -158,14 +166,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         untracked,
         confirm: true,
       });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       if (selectedDiff?.path === targetPath) setSelectedDiff(null);
       setDiscardTarget(null);
       await loadGit();
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Discard failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Discard failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -173,6 +181,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client || !commitMsg.trim()) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/commit', {
@@ -180,15 +189,15 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         message: commitMsg.trim(),
         signoff,
       });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setCommitMsg('');
       setSelectedDiff(null);
       await loadGit();
-      if (sameScope(reqTid, reqWs)) onToast('Committed');
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Committed');
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Commit failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Commit failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -196,16 +205,17 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/push', { ...baseParams(), set_upstream: !status?.upstream });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       await loadGit();
-      if (sameScope(reqTid, reqWs)) onToast('Pushed to remote');
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Pushed to remote');
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Push failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Push failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -213,16 +223,17 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client || !branchName || branchName === status?.branch) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/checkout', { ...baseParams(), branch: branchName });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setSelectedDiff(null);
       await loadGit();
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Checkout failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Checkout failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -230,6 +241,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/stash', {
@@ -238,15 +250,15 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         message: stashMsg.trim(),
         include_untracked: stashUntracked,
       });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setStashMsg('');
       setSelectedDiff(null);
       await loadGit();
-      if (sameScope(reqTid, reqWs)) onToast('Saved stash');
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Saved stash');
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stash failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stash failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -254,6 +266,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client || !ref) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/stash', {
@@ -261,14 +274,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         action,
         ref,
       });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setSelectedDiff(null);
       await loadGit();
-      if (sameScope(reqTid, reqWs)) onToast(action === 'pop' ? `Popped ${ref}` : `Applied ${ref}`);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(action === 'pop' ? `Popped ${ref}` : `Applied ${ref}`);
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : `Stash ${action} failed`, true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : `Stash ${action} failed`, true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -276,6 +289,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
     if (!client || !dropTarget) return;
     const reqTid = activeThreadId;
     const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     const dropped = dropTarget.ref;
     setBusy(true);
     try {
@@ -285,14 +299,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         ref: dropped,
         confirm: true,
       });
-      if (!sameScope(reqTid, reqWs)) return;
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setDropTarget(null);
       await loadGit();
-      if (sameScope(reqTid, reqWs)) onToast(`Dropped ${dropped}`);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(`Dropped ${dropped}`);
     } catch (err) {
-      if (sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Drop stash failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Drop stash failed', true);
     } finally {
-      if (sameScope(reqTid, reqWs)) setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
