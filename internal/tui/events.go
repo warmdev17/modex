@@ -368,7 +368,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				}
 				m.streamed[p.ItemID].WriteString(delta)
 			}
-			m.appendAssistantDelta(p.ItemID, delta)
+			return m.enqueueAssistantDelta(p.ItemID, delta)
 		}
 	case "item/reasoning/summaryTextDelta":
 		isReplay := ev.Seq > 0 && ev.Seq <= m.historySeq
@@ -389,6 +389,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if isReplay && normID != "" && m.historyTools[normID] {
 			return nil
 		}
+		m.flushStreamPacer()
 		switch p.Item.Type {
 		case "reasoning":
 			m.appendToolEvent(ToolEvent{
@@ -481,6 +482,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				}
 			}
 		case "agentMessage":
+			m.flushStreamPacer()
 			if p.Item.Text != "" {
 				prev := ""
 				if b := m.streamed[p.Item.ID]; b != nil {
@@ -506,6 +508,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 		case "userMessage":
 			if !(ev.Seq > 0 && ev.Seq <= m.historySeq && p.Item.ID != "" && m.historyUsers[p.Item.ID]) {
+				m.flushStreamPacer()
 				var parts []string
 				var inferredAtts []AttachmentItem
 				for _, c := range p.Item.Content {
@@ -556,6 +559,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 		}
 	case "turn/completed":
+		m.flushStreamPacer()
 		m.activeTurn = ""
 		m.pendingTurn = false
 		m.stoppingTurn = false
@@ -594,6 +598,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 		return nil
 	case "error":
+		m.flushStreamPacer()
 		m.appendSystemMsg("Runtime error; inspect thread history.", true)
 	}
 	return nil

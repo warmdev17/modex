@@ -98,9 +98,13 @@ type Model struct {
 	historyTools map[string]bool
 	overlap      map[string]int
 	historySeq   uint64
-	activeTurn   string
-	pendingTurn  bool
-	stoppingTurn bool
+	activeTurn          string
+	pendingTurn         bool
+	stoppingTurn        bool
+	streamPendingItemID string
+	streamPending       string
+	streamPaceOn        bool
+	streamPaceLast      time.Time
 
 	comp         composer
 	attachments  []AttachmentItem
@@ -270,6 +274,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
 		return m, m.scheduleSpinnerTickCmd()
 
+	case streamPaceTickMsg:
+		if !m.streamPaceOn || m.quitting || m.streamPending == "" {
+			m.clearStreamPacer()
+			return m, nil
+		}
+		now := time.Now()
+		elapsed := streamPaceInterval
+		if !m.streamPaceLast.IsZero() {
+			elapsed = now.Sub(m.streamPaceLast)
+		}
+		m.streamPaceLast = now
+		chunk, rest := nextStreamSlice(m.streamPending, elapsed)
+		if chunk != "" {
+			m.appendAssistantDelta(m.streamPendingItemID, chunk)
+		}
+		m.streamPending = rest
+		if m.streamPending == "" {
+			m.clearStreamPacer()
+			return m, nil
+		}
+		return m, m.scheduleStreamPaceTickCmd()
+
 	case noticeExpireMsg:
 		if msg.seq == m.noticeSeq {
 			m.noticeText = ""
@@ -307,6 +333,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cursor = ready.Cursor
 		}
 		if instanceChanged {
+			m.flushStreamPacer()
 			m.cursor = ready.Cursor
 			m.sessionsRefreshGen++
 			m.sessionsRefreshSeq++
@@ -345,6 +372,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
+		m.flushStreamPacer()
 		m.connected = false
 		m.sessionsRefreshGen++
 		m.sessionsRefreshSeq++
@@ -972,6 +1000,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
+	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
 	m.hasOpenedThread = true
@@ -1657,10 +1686,12 @@ type cachedMsgRender struct {
 	tools         []toolRenderKey
 	hasRunning    bool
 	spinnerIdx    int
-	mdText        string
-	mdLines       []string
-	lines         []string
-	rendered      bool
+	mdText         string
+	mdLines        []string
+	mdStablePrefix string
+	mdStableLines  []string
+	lines          []string
+	rendered       bool
 }
 
 type transcriptCache struct {
@@ -1772,30 +1803,35 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			continue
 		}
 		var reuseMD []string
-		if !widthChanged && c.entries[i].mdLines != nil && c.entries[i].mdText == cm.Text {
-			reuseMD = c.entries[i].mdLines
+		var reuseMDRendered bool
+		var nextStablePrefix string
+		var nextStableLines []string
+		if cm.Role == "assistant" && strings.TrimSpace(cm.Text) != "" {
+			reuseMD, reuseMDRendered, nextStablePrefix, nextStableLines = renderAssistantMarkdownCached(cm, &c.entries[i], widthChanged, width, accent)
 		}
 		lines, mdLines, mdRendered, hasRunning, hasStepHeader := renderMessageLines(cm, width, accent, m.detail, stepsExpanded, m.spinnerIdx, streamLive, reuseMD)
-		if mdRendered {
+		if mdRendered || reuseMDRendered {
 			c.mdRenderCount++
 		}
 		c.entries[i] = cachedMsgRender{
-			role:          cm.Role,
-			text:          cm.Text,
-			rev:           cm.Rev,
-			attCount:      len(cm.Attachments),
-			streaming:     cm.Streaming,
-			streamLive:    streamLive,
-			detail:        m.detail,
-			stepsExpanded: stepsExpanded,
-			hasStepHeader: hasStepHeader,
-			tools:         buildToolKeys(cm.Tools),
-			hasRunning:    hasRunning,
-			spinnerIdx:    m.spinnerIdx,
-			mdText:        cm.Text,
-			mdLines:       mdLines,
-			lines:         lines,
-			rendered:      true,
+			role:           cm.Role,
+			text:           cm.Text,
+			rev:            cm.Rev,
+			attCount:       len(cm.Attachments),
+			streaming:      cm.Streaming,
+			streamLive:     streamLive,
+			detail:         m.detail,
+			stepsExpanded:  stepsExpanded,
+			hasStepHeader:  hasStepHeader,
+			tools:          buildToolKeys(cm.Tools),
+			hasRunning:     hasRunning,
+			spinnerIdx:     m.spinnerIdx,
+			mdText:         cm.Text,
+			mdLines:        mdLines,
+			mdStablePrefix: nextStablePrefix,
+			mdStableLines:  nextStableLines,
+			lines:          lines,
+			rendered:       true,
 		}
 		c.renderCount++
 		dirty = true
@@ -1952,6 +1988,42 @@ func formatVibeRailStep(tl ToolEvent) string {
 	default:
 		return tl.Title
 	}
+}
+
+func renderAssistantMarkdownCached(cm ChatMessage, prev *cachedMsgRender, widthChanged bool, width int, accent lipgloss.Color) (mdLines []string, mdRendered bool, stablePrefix string, stableLines []string) {
+	if !widthChanged && prev != nil && prev.mdLines != nil && prev.mdText == cm.Text {
+		if cm.Streaming {
+			return prev.mdLines, false, prev.mdStablePrefix, prev.mdStableLines
+		}
+		return prev.mdLines, false, "", nil
+	}
+	if cm.Streaming {
+		sp, tail := splitTerminalMarkdown(cm.Text)
+		if sp != "" && tail != "" {
+			var baseLines []string
+			if !widthChanged && prev != nil && prev.mdStableLines != nil && prev.mdStablePrefix == sp {
+				baseLines = prev.mdStableLines
+			} else {
+				baseStr := renderMarkdown(sp, width, accent)
+				if baseStr != "" {
+					baseLines = strings.Split(baseStr, "\n")
+				}
+			}
+			tailStr := renderMarkdown(tail, width, accent)
+			combined := make([]string, 0, len(baseLines)+16)
+			combined = append(combined, baseLines...)
+			if tailStr != "" {
+				gap := cm.Text[len(sp) : len(cm.Text)-len(tail)]
+				if strings.Count(gap, "\n") >= 2 && len(combined) > 0 && combined[len(combined)-1] != "" {
+					combined = append(combined, "")
+				}
+				combined = append(combined, strings.Split(tailStr, "\n")...)
+			}
+			return combined, true, sp, baseLines
+		}
+	}
+	rendered := renderMarkdown(cm.Text, width, accent)
+	return strings.Split(rendered, "\n"), true, "", nil
 }
 
 func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, stepsExpanded bool, spinnerIdx int, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, bool) {
@@ -2354,6 +2426,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 }
 
 func (m *Model) resetToHome() tea.Cmd {
+	m.clearStreamPacer()
 	m.openGen++
 	m.clearThreadLoading()
 	m.clearNotice()
