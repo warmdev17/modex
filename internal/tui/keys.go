@@ -361,9 +361,14 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	items := m.activeOverlayOptions()
 	switch msg.Type {
 	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
+		wasSettings := m.overlay == OverlaySettings
 		m.overlay = OverlayNone
 		m.confirmAction = nil
 		m.orchChainStep = 0
+		if wasSettings && m.settingsStatus != "" {
+			m.toast = m.settingsStatus
+			m.settingsStatus = ""
+		}
 		return m, nil
 	case tea.KeyUp:
 		if m.ovSelected > 0 {
@@ -737,6 +742,24 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 				Badge:    "esc",
 			},
 		}
+	case OverlaySettings:
+		recentBadge := "OFF"
+		if m.cfg.ShowHomeRecent {
+			recentBadge = "ON"
+		}
+		sub := "Display up to 3 recent workspace chats below the Home composer"
+		if m.settingsStatus != "" {
+			sub = m.settingsStatus
+		}
+		opts := []PickerOption{
+			{
+				ID:       "toggle_home_recent",
+				Title:    "Show recent sessions on Home",
+				Subtitle: sub,
+				Badge:    recentBadge,
+			},
+		}
+		return filterPickerOptions(opts, m.ovFilter)
 	}
 	return nil
 }
@@ -971,6 +994,13 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		case "orch_cleanup":
 			return m, m.orchRunActionCmd("orchestrator/run/cleanup", act.Target, "")
 		}
+	case OverlaySettings:
+		switch chosen.ID {
+		case "toggle_home_recent":
+			cmd := m.setHomeRecentConfig(!m.cfg.ShowHomeRecent)
+			m.overlay = OverlaySettings
+			return m, cmd
+		}
 	}
 	return m, nil
 }
@@ -1057,6 +1087,11 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		}
 	case "toggle_sidebar":
 		m.sidebarOpen = !m.sidebarOpen
+	case "tui_settings":
+		m.overlay = OverlaySettings
+		m.ovFilter = ""
+		m.ovSelected = 0
+		m.settingsStatus = ""
 	case "copy_last":
 		m.copyLastAssistantReply()
 	case "stop_turn":
@@ -1243,6 +1278,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "sidebar":
 			m.sidebarOpen = !m.sidebarOpen
 			return m, nil
+		case "settings":
+			return m.handleSettingsSlash(arg)
 		case "stop":
 			if cmd := m.requestStopTurn(); cmd != nil {
 				return m, cmd
@@ -1635,4 +1672,53 @@ func (m *Model) handleUpdateSlash(arg string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, m.showNotice("Usage: /update [check|apply]", true)
+}
+
+func (m *Model) setHomeRecentConfig(enabled bool) tea.Cmd {
+	m.cfg.ShowHomeRecent = enabled
+	stateLabel := "OFF"
+	if enabled {
+		stateLabel = "ON"
+	}
+	if err := saveTUIConfig(m.opts.ConfigPath, m.cfg); err != nil {
+		msg := "Saved in memory only (config write failed: " + err.Error() + ")"
+		m.settingsStatus = msg
+		m.toast = msg
+		return m.showNotice(msg, true)
+	}
+	if strings.TrimSpace(m.opts.ConfigPath) != "" {
+		msg := "Home Recent " + stateLabel + " · saved to " + shortenHome(m.opts.ConfigPath)
+		m.settingsStatus = msg
+		m.toast = msg
+	} else {
+		msg := "Home Recent " + stateLabel
+		m.settingsStatus = msg
+		m.toast = msg
+	}
+	return nil
+}
+
+func (m *Model) handleSettingsSlash(arg string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	if len(fields) == 0 {
+		m.overlay = OverlaySettings
+		m.ovFilter = ""
+		m.ovSelected = 0
+		m.settingsStatus = ""
+		return m, nil
+	}
+	if strings.EqualFold(fields[0], "recent") {
+		if len(fields) == 1 || strings.EqualFold(fields[1], "toggle") {
+			return m, m.setHomeRecentConfig(!m.cfg.ShowHomeRecent)
+		}
+		switch strings.ToLower(fields[1]) {
+		case "on", "true", "1", "yes":
+			return m, m.setHomeRecentConfig(true)
+		case "off", "false", "0", "no":
+			return m, m.setHomeRecentConfig(false)
+		default:
+			return m, m.showNotice("Usage: /settings [recent on|off|toggle]", true)
+		}
+	}
+	return m, m.showNotice("Usage: /settings [recent on|off|toggle]", true)
 }

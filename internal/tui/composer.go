@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"unicode"
 
@@ -167,9 +169,123 @@ type composerMeta struct {
 	ModelLabel    string
 	EffortLabel   string
 	PlanMode      bool
+	Busy          bool
+	BeamTick      int
 	RightHint     string
 	MinInputLines int
 	MaxInputLines int
+}
+
+var (
+	rgbSurface0 = [3]int{0x31, 0x32, 0x44}
+	rgbSurface1 = [3]int{0x45, 0x47, 0x5a}
+	rgbBlue     = [3]int{0x89, 0xb4, 0xfa}
+	rgbPink     = [3]int{0xf5, 0xc2, 0xe7}
+	rgbText     = [3]int{0xcd, 0xd6, 0xf4}
+)
+
+func lerpHexRGB(a, b [3]int, t float64) lipgloss.Color {
+	if t <= 0 {
+		return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", a[0], a[1], a[2]))
+	}
+	if t >= 1 {
+		return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", b[0], b[1], b[2]))
+	}
+	r := a[0] + int(math.Round(float64(b[0]-a[0])*t))
+	g := a[1] + int(math.Round(float64(b[1]-a[1])*t))
+	bl := a[2] + int(math.Round(float64(b[2]-a[2])*t))
+	return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", r, g, bl))
+}
+
+// renderHorizonBeam draws the frameless uniform-weight hairline above the composer:
+// a one-way left-to-right TrueColor comet wave spanning the full width when busy,
+// a subtle edge-tapered glow when focused, or a muted hairline when blurred.
+func renderHorizonBeam(width int, focused, busy, planMode bool, beamTick int) string {
+	if width < 8 {
+		width = 8
+	}
+	if !busy && !focused {
+		return lipgloss.NewStyle().Foreground(colorSurface0).Render(strings.Repeat("─", width))
+	}
+
+	accentRGB := rgbBlue
+	if planMode {
+		accentRGB = rgbPink
+	}
+	baseRGB := rgbSurface0
+	if planMode {
+		baseRGB = rgbSurface1
+	}
+
+	var b strings.Builder
+	b.Grow(width * 8)
+	flushRun := func(fg lipgloss.Color, count int) {
+		if count <= 0 {
+			return
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(fg).Render(strings.Repeat("─", count)))
+	}
+
+	var curFg lipgloss.Color
+	curCount := 0
+	emitCell := func(fg lipgloss.Color) {
+		if curCount > 0 && fg == curFg {
+			curCount++
+			return
+		}
+		flushRun(curFg, curCount)
+		curFg, curCount = fg, 1
+	}
+
+	if busy {
+		glowRadius := max(6, width/5)
+		speed := max(1, width/28)
+		totalTravel := width + 2*glowRadius
+		pos := (beamTick * speed) % totalTravel
+		if pos < 0 {
+			pos += totalTravel
+		}
+		head := pos - glowRadius
+		for i := 0; i < width; i++ {
+			dist := head - i
+			if dist < 0 {
+				dist = -dist
+			}
+			if dist >= glowRadius {
+				emitCell(lerpHexRGB(baseRGB, baseRGB, 0))
+				continue
+			}
+			norm := 1.0 - float64(dist)/float64(glowRadius)
+			q := norm * norm
+			if q < 0.65 {
+				emitCell(lerpHexRGB(baseRGB, accentRGB, q/0.65))
+			} else {
+				emitCell(lerpHexRGB(accentRGB, rgbText, (q-0.65)/0.35))
+			}
+		}
+		flushRun(curFg, curCount)
+		return b.String()
+	}
+
+	edgeW := max(2, width*18/100)
+	if edgeW*2 >= width {
+		edgeW = max(1, (width-1)/2)
+	}
+	edgeBase := rgbSurface1
+	for i := 0; i < width; i++ {
+		switch {
+		case i < edgeW:
+			t := float64(i+1) / float64(edgeW)
+			emitCell(lerpHexRGB(edgeBase, accentRGB, t))
+		case i >= width-edgeW:
+			t := float64(width-i) / float64(edgeW)
+			emitCell(lerpHexRGB(edgeBase, accentRGB, t))
+		default:
+			emitCell(lerpHexRGB(accentRGB, accentRGB, 1))
+		}
+	}
+	flushRun(curFg, curCount)
+	return b.String()
 }
 
 func (c *composer) View(width int, focused, planMode bool, placeholder string, attachments []AttachmentItem, meta composerMeta) string {
@@ -177,23 +293,24 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		width = 20
 	}
 	accent := activeAccent(planMode)
-	barColor := accent
-	if !focused {
-		barColor = colorSurface1
-	}
-	bar := lipgloss.NewStyle().Foreground(barColor).Background(colorMantle).Render("┃")
-	bodyW := width - 1
+	beam := renderHorizonBeam(width, focused, meta.Busy, planMode, meta.BeamTick)
+
+	bodyW := width
 	innerW := bodyW - 4
-	if innerW < 8 {
-		innerW = 8
+	if innerW < 10 {
+		innerW = 10
+	}
+	inputInnerW := innerW - 2
+	if inputInnerW < 6 {
+		inputInnerW = 6
 	}
 
 	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(bodyW).Padding(0, 2)
-	blankRow := bar + lineStyle.Render("")
-	rows := []string{blankRow}
+	blankRow := lineStyle.Render("")
+	rows := []string{beam, blankRow}
 
 	if len(attachments) > 0 {
-		rows = append(rows, bar+lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
+		rows = append(rows, lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
 	}
 
 	minLines := meta.MinInputLines
@@ -205,20 +322,33 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		maxLines = 8
 	}
 
+	promptLead := lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render("❯ ")
+	promptCont := lipgloss.NewStyle().Background(colorMantle).Render("  ")
+	if !focused {
+		promptLead = lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render("❯ ")
+	}
+
 	var rawLines []string
 	cursorVisualRow := 0
 	if len(c.runes) == 0 {
 		cur := ""
-		phMax := innerW
+		phMax := inputInnerW
 		if focused {
 			cur = lipgloss.NewStyle().Background(accent).Foreground(colorCrust).Render(" ")
-			phMax = innerW - 1
+			phMax = inputInnerW - 1
 		}
 		if phMax < 1 {
 			phMax = 1
 		}
 		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, phMax, "…"))
-		rawLines = wrapLinesStrict(cur+ph, innerW)
+		wrapped := wrapLinesStrict(cur+ph, inputInnerW)
+		for i, wl := range wrapped {
+			prefix := promptCont
+			if i == 0 {
+				prefix = promptLead
+			}
+			rawLines = append(rawLines, prefix+wl)
+		}
 	} else {
 		cursorStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
 		if focused {
@@ -247,7 +377,7 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 
 		for idx, lr := range logicalLines {
 			hasCur := idx == curLine
-			vRows := wrapLogicalLineRunes(lr, hasCur, curCol, innerW)
+			vRows := wrapLogicalLineRunes(lr, hasCur, curCol, inputInnerW)
 			curRowInLogical := -1
 			if hasCur {
 				for vi, vr := range vRows {
@@ -261,12 +391,16 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 				}
 			}
 			for vi, vr := range vRows {
+				prefix := promptCont
+				if len(rawLines) == 0 {
+					prefix = promptLead
+				}
 				if !hasCur || vi != curRowInLogical {
 					if len(vr.runes) == 0 {
-						rawLines = append(rawLines, "")
+						rawLines = append(rawLines, prefix)
 						continue
 					}
-					rawLines = append(rawLines, textSpan.Render(string(vr.runes)))
+					rawLines = append(rawLines, prefix+textSpan.Render(string(vr.runes)))
 					continue
 				}
 				cursorVisualRow = len(rawLines)
@@ -276,12 +410,12 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 				}
 				if localCol >= len(vr.runes) {
 					before := textSpan.Render(string(vr.runes))
-					rawLines = append(rawLines, before+cursorStyle.Render(" "))
+					rawLines = append(rawLines, prefix+before+cursorStyle.Render(" "))
 				} else {
 					before := textSpan.Render(string(vr.runes[:localCol]))
 					atCur := cursorStyle.Render(string(vr.runes[localCol : localCol+1]))
 					after := textSpan.Render(string(vr.runes[localCol+1:]))
-					rawLines = append(rawLines, before+atCur+after)
+					rawLines = append(rawLines, prefix+before+atCur+after)
 				}
 			}
 		}
@@ -298,14 +432,14 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		rawLines = rawLines[start : start+maxLines]
 	}
 	for _, rl := range rawLines {
-		rows = append(rows, bar+lineStyle.Render(rl))
+		rows = append(rows, lineStyle.Render(rl))
 	}
 	for i := len(rawLines); i < minLines; i++ {
-		rows = append(rows, blankRow)
+		rows = append(rows, lineStyle.Render(promptCont))
 	}
 
 	if metaRow := renderComposerMetaRow(innerW, accent, meta); metaRow != "" {
-		rows = append(rows, blankRow, bar+lineStyle.Render(metaRow))
+		rows = append(rows, blankRow, lineStyle.Render(metaRow))
 	}
 
 	rows = append(rows, blankRow)
@@ -317,14 +451,14 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 	modelText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModelLabel))
 	effortText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.EffortLabel))
 	rightText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.RightHint))
-	if agentText == "" && modelText == "" && effortText == "" && rightText == "" {
+	if agentText == "" && modelText == "" && effortText == "" && !meta.PlanMode && rightText == "" {
 		return ""
 	}
 
 	sep := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(" · ")
 	var leftParts []string
 	if agentText != "" {
-		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render(agentText))
+		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render("▲ "+agentText))
 	}
 	if modelText != "" {
 		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Render(modelText))
@@ -333,6 +467,14 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(effortText))
 	}
 	left := strings.Join(leftParts, sep)
+	if meta.PlanMode {
+		pill := lipgloss.NewStyle().Foreground(colorCrust).Background(colorPink).Bold(true).Render(" PLAN ")
+		if left != "" {
+			left += lipgloss.NewStyle().Background(colorMantle).Render(" ") + pill
+		} else {
+			left = pill
+		}
+	}
 	right := ""
 	if rightText != "" {
 		right = lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(rightText)
@@ -418,10 +560,6 @@ func wrapLogicalLineRunes(lr []rune, hasCur bool, curCol, innerW int) []composer
 					} else {
 						rows = append(rows, composerVisualRow{runes: lr[rowStart:lastSpaceIdx], startCol: rowStart, endCol: lastSpaceIdx})
 						i = lastSpaceIdx + 1
-						// Keep cursor on the trailing delimiter if cursor sits on lastSpaceIdx? Handled in if branch above!
-						if i == len(lr) && hasCur && curCol == len(lr) {
-							rows = append(rows, composerVisualRow{runes: nil, startCol: len(lr), endCol: len(lr)})
-						}
 					}
 				} else {
 					rows = append(rows, composerVisualRow{runes: lr[rowStart:j], startCol: rowStart, endCol: j})
