@@ -1,4 +1,8 @@
 import type {
+  AccountLoginSession,
+  AccountLoginUpdateEvent,
+  AccountOption,
+  AgentAccountSummary,
   AgentInfo,
   AttachmentItem,
   ChatMessage,
@@ -8,9 +12,14 @@ import type {
   EffortOption,
   GitBranch,
   GitFileEntry,
+  GitStashEntry,
   GitStatus,
+  HostUpdateApplyResult,
+  HostUpdateCheck,
   ModeOption,
   ModelInfo,
+  OrchestratorConfig,
+  OrchestratorResolvedRole,
   OrchestratorRoleChoice,
   OrchestratorRoleGroup,
   OrchestratorRun,
@@ -50,6 +59,11 @@ export function sanitizeUiText(raw: string): string {
 
 export function sanitizeSingleLine(raw: string): string {
   return sanitizeUiText(raw).replace(/\s+/g, ' ').trim();
+}
+
+export function sanitizeHttpUrl(raw: string): string {
+  const clean = sanitizeSingleLine(raw);
+  return /^https?:\/\/[^\s]+$/i.test(clean) ? clean : '';
 }
 
 export function normalizeTimestampMs(...vals: unknown[]): number {
@@ -944,34 +958,225 @@ export function parseCheckpointPreview(raw: unknown): CheckpointPreview {
   };
 }
 
+export function parseOrchestratorRun(raw: unknown): OrchestratorRun | null {
+  const unwrapped = asObj(raw);
+  const ro = unwrapped.run && typeof unwrapped.run === 'object' ? asObj(unwrapped.run) : unwrapped;
+  const id = asStr(ro.id).trim();
+  if (!id) return null;
+  const steps = Array.isArray(ro.steps)
+    ? ro.steps.map((s) => {
+        const so = asObj(s);
+        return {
+          id: asStr(so.id),
+          role: asStr(so.role),
+          round: asNum(so.round),
+          agent: asStr(so.agent),
+          agentLabel: sanitizeSingleLine(asStr(so.agent_label)),
+          status: asStr(so.status),
+          verdict: sanitizeSingleLine(asStr(so.verdict)),
+          summary: sanitizeSingleLine(asStr(so.summary)),
+          error: sanitizeSingleLine(asStr(so.error)),
+        };
+      })
+    : [];
+  const pgObj = ro.pending_gate && typeof ro.pending_gate === 'object' ? asObj(ro.pending_gate) : null;
+  const pendingGate = pgObj && asStr(pgObj.gate)
+    ? {
+        gate: asStr(pgObj.gate),
+        stepId: asStr(pgObj.step_id) || undefined,
+        title: sanitizeSingleLine(asStr(pgObj.title) || asStr(pgObj.gate)),
+        summary: sanitizeUiText(asStr(pgObj.summary)) || undefined,
+        resumeStage: asStr(pgObj.resume_stage) || undefined,
+        resumeRound: asNum(pgObj.resume_round),
+        resumeFeedback: sanitizeUiText(asStr(pgObj.resume_feedback)) || undefined,
+      }
+    : undefined;
+  const tuObj = ro.token_usage && typeof ro.token_usage === 'object' ? asObj(ro.token_usage) : null;
+  return {
+    id,
+    conversationId: asStr(ro.conversation_id) || undefined,
+    sourceThreadId: asStr(ro.source_thread_id) || undefined,
+    sourceAgent: asStr(ro.source_agent) || undefined,
+    title: sanitizeSingleLine(asStr(ro.title)),
+    goal: sanitizeUiText(asStr(ro.goal)),
+    status: asStr(ro.status),
+    workspace: asStr(ro.workspace),
+    worktreeIsolation: typeof ro.worktree_isolation === 'boolean' ? ro.worktree_isolation : undefined,
+    worktreePath: asStr(ro.worktree_path) || undefined,
+    worktreeBranch: sanitizeSingleLine(asStr(ro.worktree_branch)) || undefined,
+    worktreeFallbackNote: sanitizeSingleLine(asStr(ro.worktree_fallback_note)) || undefined,
+    error: sanitizeSingleLine(asStr(ro.error)) || undefined,
+    finalSummary: sanitizeUiText(asStr(ro.final_summary)) || undefined,
+    planText: sanitizeUiText(asStr(ro.plan_text)) || undefined,
+    pendingGate,
+    tokenUsage: tuObj ? { totalTokens: asNum(tuObj.total_tokens) } : undefined,
+    createdAt: typeof ro.created_at === 'number' || typeof ro.created_at === 'string' ? ro.created_at : undefined,
+    updatedAt: typeof ro.updated_at === 'number' || typeof ro.updated_at === 'string' ? ro.updated_at : undefined,
+    steps,
+  };
+}
+
 export function parseOrchestratorRuns(raw: unknown): OrchestratorRun[] {
   const data = asObj(raw).data;
   if (!Array.isArray(data)) return [];
-  return data.map((r) => {
-    const ro = asObj(r);
-    const steps = Array.isArray(ro.steps)
-      ? ro.steps.map((s) => {
-          const so = asObj(s);
-          return {
-            id: asStr(so.id),
-            role: asStr(so.role),
-            agent: asStr(so.agent),
-            status: asStr(so.status),
-            summary: sanitizeSingleLine(asStr(so.summary)),
-          };
-        })
-      : [];
+  const out: OrchestratorRun[] = [];
+  for (const r of data) {
+    const parsed = parseOrchestratorRun(r);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+export function parseOrchestratorConfig(raw: unknown): OrchestratorConfig {
+  const o = asObj(raw);
+  const rawRoles = Array.isArray(o.roles) ? o.roles : [];
+  const roles: OrchestratorResolvedRole[] = rawRoles.map((item) => {
+    const r = asObj(item);
     return {
-      id: asStr(ro.id),
-      title: sanitizeSingleLine(asStr(ro.title)),
-      goal: sanitizeUiText(asStr(ro.goal)),
-      status: asStr(ro.status),
-      workspace: asStr(ro.workspace),
-      createdAt: asStr(ro.created_at),
-      updatedAt: asStr(ro.updated_at),
-      steps,
+      role: asStr(r.role),
+      agent: asStr(r.agent),
+      agentLabel: sanitizeSingleLine(asStr(r.agent_label)) || undefined,
+      accountId: asStr(r.account_id) || 'default',
+      accountLabel: sanitizeSingleLine(asStr(r.account_label)) || undefined,
+      model: sanitizeSingleLine(asStr(r.model)) || undefined,
+      effort: sanitizeSingleLine(asStr(r.effort)) || undefined,
+      ready: Boolean(r.ready),
+      reason: sanitizeSingleLine(asStr(r.reason)) || undefined,
+      isDefault: Boolean(r.is_default),
     };
   });
+  return {
+    version: asNum(o.version) ?? 1,
+    roles,
+    worktreeIsolation: Boolean(o.worktree_isolation),
+    requirePlanApproval: Boolean(o.require_plan_approval),
+    requireDeployApproval: Boolean(o.require_deploy_approval),
+    reuseRoleThreads: o.reuse_role_threads === undefined ? true : Boolean(o.reuse_role_threads),
+    softTokenBudget: asNum(o.soft_token_budget) ?? 0,
+  };
+}
+
+export function parseAccountSummaries(raw: unknown): AgentAccountSummary[] {
+  const data = asObj(raw).data;
+  if (!Array.isArray(data)) return [];
+  const out: AgentAccountSummary[] = [];
+  for (const item of data) {
+    const o = asObj(item);
+    const agent = asStr(o.agent).trim();
+    if (!agent) continue;
+    const rawAccounts = Array.isArray(o.accounts) ? o.accounts : [];
+    const accounts: AccountOption[] = rawAccounts
+      .map((a) => {
+        const ao = asObj(a);
+        return {
+          id: asStr(ao.id),
+          label: sanitizeSingleLine(asStr(ao.label) || asStr(ao.id)),
+          active: Boolean(ao.active),
+          ready: Boolean(ao.ready),
+          authStatus: sanitizeSingleLine(asStr(ao.auth_status)) || undefined,
+          authSummary: sanitizeSingleLine(asStr(ao.auth_summary)) || undefined,
+          integration: sanitizeSingleLine(asStr(ao.integration)) || undefined,
+          removable: Boolean(ao.removable),
+          createdAt: asNum(ao.created_at),
+        };
+      })
+      .filter((a) => Boolean(a.id));
+    out.push({
+      agent,
+      label: sanitizeSingleLine(asStr(o.label) || agent),
+      multiAccount: Boolean(o.multi_account),
+      installed: Boolean(o.installed),
+      ready: Boolean(o.ready),
+      authStatus: sanitizeSingleLine(asStr(o.auth_status)),
+      authSummary: sanitizeSingleLine(asStr(o.auth_summary)) || undefined,
+      reason: sanitizeSingleLine(asStr(o.reason)) || undefined,
+      activeAccountId: asStr(o.active_account_id) || undefined,
+      activeAccountLabel: sanitizeSingleLine(asStr(o.active_account_label)) || undefined,
+      note: sanitizeUiText(asStr(o.note)) || undefined,
+      accounts,
+    });
+  }
+  return out;
+}
+
+export function parseLoginStartResult(raw: unknown): AccountLoginSession {
+  const o = asObj(raw);
+  return {
+    loginId: asStr(o.login_id) || undefined,
+    mode: asStr(o.mode) || 'unsupported',
+    agent: asStr(o.agent),
+    accountId: asStr(o.account_id) || 'default',
+    verificationUrl: sanitizeHttpUrl(asStr(o.verification_url)) || undefined,
+    userCode: sanitizeSingleLine(asStr(o.user_code)) || undefined,
+    expiresInSec: asNum(o.expires_in_sec),
+    command: sanitizeSingleLine(asStr(o.command)) || undefined,
+    note: sanitizeUiText(asStr(o.note)) || undefined,
+  };
+}
+
+export function parseAccountLoginUpdate(raw: unknown): AccountLoginUpdateEvent | null {
+  const o = asObj(raw);
+  const loginId = asStr(o.login_id).trim();
+  const status = asStr(o.status).trim();
+  if (!loginId && !status) return null;
+  return {
+    loginId,
+    agent: asStr(o.agent),
+    accountId: asStr(o.account_id),
+    status,
+    error: sanitizeSingleLine(asStr(o.error)) || undefined,
+  };
+}
+
+export function parseGitStashes(raw: unknown): GitStashEntry[] {
+  const stashes = asObj(raw).stashes;
+  if (!Array.isArray(stashes)) return [];
+  const out: GitStashEntry[] = [];
+  for (const s of stashes) {
+    const so = asObj(s);
+    const ref = sanitizeSingleLine(asStr(so.ref));
+    if (!ref) continue;
+    out.push({
+      ref,
+      message: sanitizeSingleLine(asStr(so.message) || ref),
+      createdAt: sanitizeSingleLine(asStr(so.created_at)) || undefined,
+    });
+  }
+  return out;
+}
+
+export function parseHostUpdateCheck(raw: unknown): HostUpdateCheck {
+  const o = asObj(raw);
+  return {
+    currentVersion: sanitizeSingleLine(asStr(o.current_version)),
+    latestVersion: sanitizeSingleLine(asStr(o.latest_version)),
+    updateAvailable: Boolean(o.update_available),
+    isDevBuild: Boolean(o.is_dev_build),
+    prerelease: Boolean(o.prerelease),
+    releaseUrl: sanitizeHttpUrl(asStr(o.release_url)),
+    publishedAt: sanitizeSingleLine(asStr(o.published_at)) || undefined,
+    releaseNotes: sanitizeUiText(asStr(o.release_notes)) || undefined,
+    assetName: sanitizeSingleLine(asStr(o.asset_name)) || undefined,
+    assetSize: asNum(o.asset_size),
+    reloadSupported: Boolean(o.reload_supported),
+  };
+}
+
+export function parseHostUpdateApplyResult(raw: unknown): HostUpdateApplyResult {
+  const o = asObj(raw);
+  return {
+    updated: Boolean(o.updated),
+    currentVersion: sanitizeSingleLine(asStr(o.current_version)),
+    targetVersion: sanitizeSingleLine(asStr(o.target_version)),
+    installDir: sanitizeSingleLine(asStr(o.install_dir)),
+    assetName: sanitizeSingleLine(asStr(o.asset_name)),
+    sha256: sanitizeSingleLine(asStr(o.sha256)),
+    prerelease: Boolean(o.prerelease),
+    releaseUrl: sanitizeHttpUrl(asStr(o.release_url)) || undefined,
+    reloadSupported: Boolean(o.reload_supported),
+    reloadArmed: Boolean(o.reload_armed),
+    reloadNote: sanitizeUiText(asStr(o.reload_note)) || undefined,
+  };
 }
 
 export function parseGoal(raw: unknown): SessionGoal | null {

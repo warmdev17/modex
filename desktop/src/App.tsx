@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, WifiOff } from 'lucide-react';
+import { RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { InspectorPane } from './components/InspectorPane';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ProjectModal } from './components/ProjectModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
 import { ANTIGRAVITY_START_MODES } from './lib/parsers';
 import { useModexStore } from './state/useModexStore';
@@ -21,7 +22,15 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [takeoverBusy, setTakeoverBusy] = useState(false);
+  const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+
+  const openSettingsModal = (tab: SettingsTab = 'appearance') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
 
   const activeSession = useMemo(
     () => store.sessions.find((s) => s.id === store.activeThreadId),
@@ -57,7 +66,7 @@ export function App() {
       const hasDomOverlay = Boolean(
         document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-lightbox-backdrop'),
       );
-      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || Boolean(lightbox) || hasDomOverlay;
+      const anyModalOpen = paletteOpen || projectModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox) || hasDomOverlay;
 
       if ((e.key === 'Tab' && e.shiftKey) || (e.altKey && e.key.toLowerCase() === 'm')) {
         if (anyModalOpen) return;
@@ -103,7 +112,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [cycleModeList, effectiveMode, lightbox, paletteOpen, projectModalOpen, settingsOpen, store]);
+  }, [cycleModeList, effectiveMode, lightbox, paletteOpen, projectModalOpen, settingsOpen, store, takeoverConfirmOpen]);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
@@ -128,7 +137,7 @@ export function App() {
         hubStatus={store.hubStatus}
         onRetryHub={() => void store.retryHostConnection()}
         onOpenPalette={() => setPaletteOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettingsModal('appearance')}
       />
 
       <div className="mx-workspace-body">
@@ -136,6 +145,7 @@ export function App() {
           <Sidebar
             t={store.t}
             client={store.client}
+            agents={store.agents}
             projects={store.projects}
             sessions={store.sessions}
             activeThreadId={store.activeThreadId}
@@ -148,6 +158,7 @@ export function App() {
             onNewChat={() => store.resetToHome()}
             onNewProject={() => setProjectModalOpen(true)}
             onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+            onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
             onRefresh={() => void store.refreshAll()}
             onToast={store.pushToast}
           />
@@ -178,6 +189,49 @@ export function App() {
                   <RefreshCw size={12} />
                   <span>Retry</span>
                 </button>
+              </div>
+            )}
+
+            {store.takeoverPrompt && (
+              <div
+                style={{
+                  padding: '8px 14px',
+                  background: 'var(--mx-mantle)',
+                  borderBottom: '1px solid var(--mx-warning)',
+                  color: 'var(--mx-warning)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  fontSize: 12.5,
+                }}
+                role="status"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <ShieldAlert size={14} style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {store.t.takeoverBannerTitle}
+                  </span>
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    disabled={takeoverBusy}
+                    onClick={() => setTakeoverConfirmOpen(true)}
+                  >
+                    <span>{store.t.takeoverAction}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon"
+                    style={{ width: 24, height: 24 }}
+                    onClick={() => store.dismissTakeoverPrompt()}
+                    aria-label={store.t.close}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -265,7 +319,7 @@ export function App() {
               onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
               onToggleTerminal={() => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }))}
               onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => openSettingsModal('appearance')}
               onPreviewImage={(src, alt) => setLightbox({ src, alt })}
               onToast={store.pushToast}
             />
@@ -326,7 +380,7 @@ export function App() {
             themeMode: p.themeMode === 'light' ? 'dark' : 'light',
           }))
         }
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={(tab) => openSettingsModal(tab ?? 'appearance')}
       />
 
       <ProjectModal
@@ -342,6 +396,8 @@ export function App() {
       <SettingsModal
         t={store.t}
         open={settingsOpen}
+        initialTab={settingsTab}
+        workspace={effectiveWorkspace}
         client={store.client}
         themeMode={store.prefs.themeMode}
         darkThemeId={store.prefs.darkThemeId}
@@ -356,8 +412,30 @@ export function App() {
         }
         onSelectAccent={(accentId) => store.setPrefs((p) => ({ ...p, accentId }))}
         onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
+        onAccountsChanged={() => void store.refreshAll()}
         onClose={() => setSettingsOpen(false)}
         onToast={store.pushToast}
+      />
+
+      <ConfirmDialog
+        open={takeoverConfirmOpen && Boolean(store.takeoverPrompt)}
+        title={store.t.takeoverConfirmTitle}
+        message={store.t.takeoverConfirmMessage}
+        confirmLabel={store.t.takeoverAction}
+        cancelLabel={store.t.cancel}
+        busy={takeoverBusy}
+        onConfirm={() => {
+          const prompt = store.takeoverPrompt;
+          if (!prompt) return;
+          setTakeoverBusy(true);
+          void store
+            .takeoverThread(prompt.threadId, { agent: prompt.agent, workspace: prompt.workspace })
+            .finally(() => {
+              setTakeoverBusy(false);
+              setTakeoverConfirmOpen(false);
+            });
+        }}
+        onCancel={() => !takeoverBusy && setTakeoverConfirmOpen(false)}
       />
 
       <ToastBanner toasts={store.toasts} />

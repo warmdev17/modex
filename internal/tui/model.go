@@ -120,15 +120,25 @@ type Model struct {
 	qInput       string
 	qAnswers     map[string]any
 
-	spinnerIdx     int
-	spinnerOn      bool
-	turnStartedAt  time.Time
-	toast          string
-	noticeText     string
-	noticeIsErr    bool
-	noticeSeq      uint64
-	prevTotalLines int
-	quitting       bool
+	spinnerIdx           int
+	spinnerOn            bool
+	turnStartedAt        time.Time
+	toast                string
+	noticeText           string
+	noticeIsErr          bool
+	noticeSeq            uint64
+	prevTotalLines       int
+	quitting             bool
+	accounts             []AccountSummary
+	activeLogin          *AccountLoginInfo
+	orchConfig           *OrchConfig
+	orchRuns             []OrchRunSummary
+	stashes              []GitStashItem
+	hostUpdate           *HostUpdateInfo
+	confirmAction        *PendingConfirmAction
+	lastBlockedThreadID  string
+	lastBlockedAgent     string
+	lastBlockedWorkspace string
 }
 
 // NewModel builds a Bubble Tea cockpit model wired to opts.
@@ -439,8 +449,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clearThreadLoading()
 		if msg.err != nil {
-			m.appendSystemMsg("Error opening session: "+msg.err.Error(), true)
-			return m, nil
+			errText := "Error opening session: " + msg.err.Error()
+			m.appendSystemMsg(errText, true)
+			m.toast = errText
+			if isTakeoverErrorText(msg.err.Error()) && msg.threadID != "" && m.agentSupportsTakeover(msg.agent) {
+				m.lastBlockedThreadID = msg.threadID
+				m.lastBlockedAgent = msg.agent
+				m.lastBlockedWorkspace = msg.workspace
+				return m, m.showNotice("Session owned by another client — run /takeover to claim ownership", true)
+			}
+			return m, m.showNotice(errText, true)
 		}
 		return m, m.applyOpenedThread(msg)
 
@@ -726,10 +744,136 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.text != "" {
 			m.appendSystemMsg(msg.text, msg.isError)
+			if msg.isError && isTakeoverErrorText(msg.text) && m.threadID != "" && m.agentSupportsTakeover(m.agentID) {
+				m.lastBlockedThreadID = m.threadID
+				m.lastBlockedAgent = m.agentID
+				m.lastBlockedWorkspace = m.workspace
+				return m, m.showNotice("Active writer detected — run /takeover to claim ownership", true)
+			}
 		} else if msg.title != "" {
 			m.toast = msg.title
 		}
 		return m, nil
+
+	case accountsLoadedMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Accounts failed: "+msg.err.Error(), true)
+		}
+		m.accounts = msg.summaries
+		return m, nil
+
+	case accountActionMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Account action failed: "+msg.err.Error(), true)
+		}
+		if msg.clearLogin {
+			m.activeLogin = nil
+		} else if msg.login != nil {
+			m.activeLogin = msg.login
+		}
+		if msg.login != nil && (msg.login.Mode == "device_code" || msg.login.Mode == "host_cli") {
+			var detail string
+			if msg.login.Mode == "device_code" {
+				detail = fmt.Sprintf("Device login (%s/%s): code %s · open %s", msg.login.Agent, msg.login.AccountID, msg.login.UserCode, msg.login.VerificationURL)
+			} else {
+				detail = fmt.Sprintf("Host login (%s/%s): run %s", msg.login.Agent, msg.login.AccountID, msg.login.Command)
+			}
+			if m.threadID != "" {
+				m.appendSystemMsg(detail, false)
+			}
+			m.toast = detail
+			return m, m.showNotice(detail, false)
+		}
+		if msg.toast != "" {
+			m.toast = msg.toast
+		}
+		if msg.refreshAgents {
+			return m, tea.Batch(m.loadAccountsCmd(true), m.refreshWorktreesCmd())
+		}
+		return m, nil
+
+	case orchLoadedMsg:
+		if msg.cfg != nil {
+			m.orchConfig = msg.cfg
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Orchestrator load failed: "+msg.err.Error(), true)
+		}
+		m.orchRuns = msg.runs
+		return m, nil
+
+	case orchActionMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Orchestrator action failed: "+msg.err.Error(), true)
+		}
+		if msg.toast != "" {
+			m.toast = msg.toast
+		}
+		if msg.reload {
+			return m, m.loadOrchOverviewCmd()
+		}
+		return m, nil
+
+	case stashesLoadedMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
+		if msg.err != nil {
+			if m.overlay == OverlayStashPicker {
+				m.overlay = OverlayNone
+			}
+			return m, m.showNotice("Git stashes failed: "+msg.err.Error(), true)
+		}
+		m.stashes = msg.stashes
+		return m, nil
+
+	case stashActionMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Git stash failed: "+msg.err.Error(), true)
+		}
+		if msg.toast != "" {
+			m.toast = msg.toast
+		}
+		if m.overlay == OverlayStashPicker {
+			return m, m.loadStashesCmd()
+		}
+		return m, nil
+
+	case hostUpdateCheckMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Update check failed: "+msg.err.Error(), true)
+		}
+		info := msg.info
+		m.hostUpdate = &info
+		if info.UpdateAvailable {
+			msgText := fmt.Sprintf("Host update available: %s -> %s (run /update apply)", info.CurrentVersion, info.LatestVersion)
+			if m.threadID != "" {
+				m.appendSystemMsg(msgText, false)
+			}
+			return m, m.showNotice(msgText, false)
+		}
+		m.toast = fmt.Sprintf("Host %s is up to date (latest %s)", info.CurrentVersion, info.LatestVersion)
+		return m, nil
+
+	case hostUpdateApplyMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Host update failed: "+msg.err.Error(), true)
+		}
+		noteText := firstNonEmpty(msg.res.ReloadNote, fmt.Sprintf("Host updated %s -> %s", msg.res.CurrentVersion, msg.res.TargetVersion))
+		if m.threadID != "" {
+			m.appendSystemMsg(noteText, false)
+		}
+		m.toast = noteText
+		return m, m.showNotice(noteText, false)
 
 	case clipboardPasteMsg:
 		if msg.err != nil {
@@ -828,6 +972,11 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[msg.agent])
 	m.usageLoading = false
 	m.usageErr = ""
+	m.stashes = nil
+	m.confirmAction = nil
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 	if len(msg.models) > 0 && msg.agent != "" {
 		m.modelsCache[msg.agent] = slices.Clone(msg.models)
 	}
@@ -1221,6 +1370,17 @@ func (m *Model) overlayTitle() string {
 			return "Start Permissions"
 		}
 		return "Session Permissions"
+	case OverlayAccountsPicker:
+		return "Host Accounts & Sign-in"
+	case OverlayStashPicker:
+		return "Git Stashes"
+	case OverlayOrchOverview:
+		return "Orchestrator Roles & Runs"
+	case OverlayConfirmAction:
+		if m.confirmAction != nil {
+			return firstNonEmpty(m.confirmAction.Title, "Confirm Action")
+		}
+		return "Confirm Action"
 	case OverlayUsage:
 		return "Usage & Quota Limits"
 	default:
@@ -1285,6 +1445,9 @@ func (m *Model) clearNotice() {
 	m.noticeText = ""
 	m.noticeIsErr = false
 	m.noticeSeq++
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 }
 
 func (m *Model) setDetailLevel(next DetailLevel) {
@@ -2056,6 +2219,11 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.permissionSandbox = ""
 	m.approvalPolicy = ""
 	m.approvalsReviewer = ""
+	m.stashes = nil
+	m.confirmAction = nil
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 	m.permissionProfiles = nil
 	m.planMode = false
 	m.usageLoading = false
@@ -2324,6 +2492,13 @@ func (m *Model) findAgent(id string) AgentInfo {
 	return AgentInfo{ID: id, Label: id}
 }
 
+func (m *Model) agentSupportsTakeover(agentID string) bool {
+	if len(m.agents) == 0 {
+		return agentID == "codex"
+	}
+	return m.findAgent(agentID).HasCapability("takeover")
+}
+
 func (m *Model) readyAgents() []AgentInfo {
 	var out []AgentInfo
 	for _, a := range m.agents {
@@ -2355,4 +2530,14 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (m *Model) upsertOrchRun(run OrchRunSummary) {
+	for i := range m.orchRuns {
+		if m.orchRuns[i].ID == run.ID {
+			m.orchRuns[i] = run
+			return
+		}
+	}
+	m.orchRuns = append([]OrchRunSummary{run}, m.orchRuns...)
 }

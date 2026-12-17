@@ -113,7 +113,7 @@ export function ModexSelect({
       >
         <span className="mx-select-label">
           {icon}
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {selectedOpt?.label || value || placeholder}
           </span>
         </span>

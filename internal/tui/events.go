@@ -71,10 +71,12 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 						label = "archived"
 					}
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
-						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker {
+						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
+						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
+						m.confirmAction = nil
 					}
 					resetCmd := m.resetToHome()
 					noticeCmd := m.showNotice("Active session was "+label+" from another client", true)
@@ -88,10 +90,12 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
-						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker {
+						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
+						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
+						m.confirmAction = nil
 					}
 					resetCmd := m.resetToHome()
 					noticeCmd := m.showNotice("Active session's project was deleted from another client", true)
@@ -168,6 +172,51 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				if m.agentID == key || (key == "codex" && m.agentID == "") {
 					m.usage = mergeSessionUsage(m.usage, u)
 				}
+			}
+		}
+		return nil
+
+	case "accounts/updated":
+		if list := parseAccountSummaries(ev.Params); list != nil {
+			m.accounts = list
+		}
+		return m.refreshWorktreesCmd()
+
+	case "accounts/login/updated":
+		var p struct {
+			LoginID   string `json:"login_id"`
+			Agent     string `json:"agent"`
+			AccountID string `json:"account_id"`
+			Status    string `json:"status"`
+			Error     string `json:"error"`
+		}
+		if json.Unmarshal(ev.Params, &p) == nil {
+			if m.activeLogin != nil && (m.activeLogin.LoginID == "" || m.activeLogin.LoginID == p.LoginID) {
+				m.activeLogin = nil
+			}
+			switch strings.TrimSpace(p.Status) {
+			case "completed":
+				m.toast = "Account sign-in completed"
+				return m.loadAccountsCmd(true)
+			case "cancelled":
+				m.toast = "Account sign-in cancelled"
+			case "failed":
+				msg := firstNonEmpty(hubclient.SanitizeTerminalText(p.Error), "Account sign-in failed")
+				return m.showNotice(msg, true)
+			}
+		}
+		return nil
+
+	case "orchestrator/config/updated":
+		if cfg := parseOrchConfig(ev.Params); cfg != nil {
+			m.orchConfig = cfg
+		}
+		return nil
+
+	case "orchestrator/run/updated":
+		if upd := parseOrchRunSingle(ev.Params); upd != nil {
+			if m.workspace == "" || upd.Workspace == "" || upd.Workspace == m.workspace {
+				m.upsertOrchRun(*upd)
 			}
 		}
 		return nil
@@ -938,6 +987,9 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	m.openGen++
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
 	if ws == "" {
 		ws = m.workspace
 	}
@@ -1483,5 +1535,545 @@ func (m *Model) respondDecisionCmd(decisionID string, result map[string]any) tea
 		defer cancel()
 		_, err := hub.Call(dctx, "decision/respond", map[string]any{"decision_id": decisionID, "result": result})
 		return decisionAckMsg{decisionID: decisionID, err: err}
+	}
+}
+
+func (m *Model) loadAccountsCmd(refresh bool) tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountsLoadedMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if refresh {
+			params["refresh"] = true
+		}
+		raw, err := hub.Call(actx, "accounts/list", params)
+		if err != nil {
+			return accountsLoadedMsg{err: err}
+		}
+		return accountsLoadedMsg{summaries: parseAccountSummaries(raw)}
+	}
+}
+
+func (m *Model) switchAccountCmd(agentID, accountID, integration string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{"agent": agentID, "account_id": accountID}
+		if integration != "" {
+			params["integration"] = integration
+		}
+		if _, err := hub.Call(actx, "accounts/switch", params); err != nil {
+			return accountActionMsg{err: err}
+		}
+		return accountActionMsg{
+			toast:         fmt.Sprintf("Switched %s account to %s", agentID, accountID),
+			refreshAgents: true,
+		}
+	}
+}
+
+func (m *Model) createAccountCmd(agentID, label string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := hub.Call(actx, "accounts/create", map[string]any{"agent": agentID, "label": label}); err != nil {
+			return accountActionMsg{err: err}
+		}
+		return accountActionMsg{
+			toast:         fmt.Sprintf("Created %s profile %q", agentID, label),
+			refreshAgents: true,
+		}
+	}
+}
+
+func (m *Model) deleteAccountCmd(agentID, accountID string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		actx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if _, err := hub.Call(actx, "accounts/delete", map[string]any{"agent": agentID, "account_id": accountID}); err != nil {
+			return accountActionMsg{err: err}
+		}
+		return accountActionMsg{
+			toast:         fmt.Sprintf("Deleted %s account %s", agentID, accountID),
+			refreshAgents: true,
+		}
+	}
+}
+
+func (m *Model) startAccountLoginCmd(agentID, accountID string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		raw, err := hub.Call(lctx, "accounts/login/start", map[string]any{"agent": agentID, "account_id": accountID})
+		if err != nil {
+			return accountActionMsg{err: err}
+		}
+		info := parseAccountLoginInfo(raw)
+		toast := "Login initiated"
+		clearLogin := false
+		refresh := false
+		if info != nil {
+			switch info.Mode {
+			case "completed":
+				toast = firstNonEmpty(info.Note, "Account is already signed in")
+				clearLogin = true
+				refresh = true
+			case "unsupported":
+				toast = firstNonEmpty(info.Note, "Host manages authentication externally")
+				clearLogin = true
+			case "device_code":
+				toast = fmt.Sprintf("Device code %s · open %s", info.UserCode, info.VerificationURL)
+			case "host_cli":
+				toast = fmt.Sprintf("Run on host: %s", info.Command)
+			}
+		}
+		return accountActionMsg{toast: toast, refreshAgents: refresh, login: info, clearLogin: clearLogin}
+	}
+}
+
+func (m *Model) cancelAccountLoginCmd(loginID string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := hub.Call(lctx, "accounts/login/cancel", map[string]any{"login_id": loginID}); err != nil {
+			return accountActionMsg{err: err}
+		}
+		return accountActionMsg{toast: "Cancelled account sign-in", clearLogin: true}
+	}
+}
+
+func (m *Model) loadOrchOverviewCmd() tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return orchLoadedMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		cfgRaw, cfgErr := hub.Call(octx, "orchestrator/config/get", params)
+		if cfgErr != nil {
+			return orchLoadedMsg{err: cfgErr}
+		}
+		runsRaw, runsErr := hub.Call(octx, "orchestrator/run/list", params)
+		if runsErr != nil {
+			return orchLoadedMsg{cfg: parseOrchConfig(cfgRaw), err: runsErr}
+		}
+		return orchLoadedMsg{
+			cfg:  parseOrchConfig(cfgRaw),
+			runs: parseOrchRuns(runsRaw),
+		}
+	}
+}
+
+func (m *Model) setOrchAutoCmd() tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	ctx := m.ctx
+	curCfg := m.orchConfig
+	hasCur := curCfg != nil
+	worktreeIso := true
+	planApp := true
+	deployApp := true
+	reuseThreads := true
+	var budget int64
+	if curCfg != nil {
+		worktreeIso = curCfg.WorktreeIsolation
+		planApp = curCfg.RequirePlanApproval
+		deployApp = curCfg.RequireDeployApproval
+		reuseThreads = curCfg.ReuseRoleThreads
+		budget = curCfg.SoftTokenBudget
+	}
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		params := map[string]any{
+			"roles": map[string]any{},
+		}
+		if hasCur {
+			params["worktree_isolation"] = worktreeIso
+			params["require_plan_approval"] = planApp
+			params["require_deploy_approval"] = deployApp
+			params["reuse_role_threads"] = reuseThreads
+			params["soft_token_budget"] = budget
+		}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if _, err := hub.Call(octx, "orchestrator/config/set", params); err != nil {
+			return orchActionMsg{err: err}
+		}
+		return orchActionMsg{toast: "Orchestrator roles reset to Auto defaults", reload: true}
+	}
+}
+
+func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	ctx := m.ctx
+	curCfg := m.orchConfig
+	roleKey := strings.ToLower(strings.TrimSpace(role))
+	switch roleKey {
+	case "planner", "implementer", "reviewer", "deployer":
+	default:
+		return func() tea.Msg {
+			return orchActionMsg{err: errors.New("role must be planner, implementer, reviewer, or deployer")}
+		}
+	}
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	hasCur := curCfg != nil
+	worktreeIso := true
+	planApp := true
+	deployApp := true
+	reuseThreads := true
+	var budget int64
+	rolesSnapshot := make(map[string]map[string]any)
+	if curCfg != nil {
+		worktreeIso = curCfg.WorktreeIsolation
+		planApp = curCfg.RequirePlanApproval
+		deployApp = curCfg.RequireDeployApproval
+		reuseThreads = curCfg.ReuseRoleThreads
+		budget = curCfg.SoftTokenBudget
+		for _, rr := range curCfg.Roles {
+			if !rr.IsDefault && rr.Agent != "" {
+				entry := map[string]any{"agent": rr.Agent}
+				if rr.AccountID != "" {
+					entry["account_id"] = rr.AccountID
+				}
+				if rr.Model != "" {
+					entry["model"] = rr.Model
+				}
+				if rr.Effort != "" {
+					entry["effort"] = rr.Effort
+				}
+				rolesSnapshot[rr.Role] = entry
+			}
+		}
+	}
+	cleanAgent := strings.ToLower(strings.TrimSpace(agent))
+	cleanModel := strings.TrimSpace(model)
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if !hasCur {
+			getParams := map[string]any{}
+			if ws != "" {
+				getParams["workspace"] = ws
+			}
+			raw, gerr := hub.Call(octx, "orchestrator/config/get", getParams)
+			if gerr != nil {
+				return orchActionMsg{err: fmt.Errorf("failed reading current orchestrator config: %w", gerr)}
+			}
+			parsed := parseOrchConfig(raw)
+			if parsed == nil {
+				return orchActionMsg{err: errors.New("invalid current orchestrator config response")}
+			}
+			worktreeIso = parsed.WorktreeIsolation
+			planApp = parsed.RequirePlanApproval
+			deployApp = parsed.RequireDeployApproval
+			reuseThreads = parsed.ReuseRoleThreads
+			budget = parsed.SoftTokenBudget
+			for _, rr := range parsed.Roles {
+				if !rr.IsDefault && rr.Agent != "" {
+					entry := map[string]any{"agent": rr.Agent}
+					if rr.AccountID != "" {
+						entry["account_id"] = rr.AccountID
+					}
+					if rr.Model != "" {
+						entry["model"] = rr.Model
+					}
+					if rr.Effort != "" {
+						entry["effort"] = rr.Effort
+					}
+					rolesSnapshot[rr.Role] = entry
+				}
+			}
+		}
+		if cleanAgent == "" || cleanAgent == "auto" {
+			delete(rolesSnapshot, roleKey)
+		} else {
+			entry := map[string]any{"agent": cleanAgent}
+			if cleanModel != "" {
+				entry["model"] = cleanModel
+			}
+			rolesSnapshot[roleKey] = entry
+		}
+		params := map[string]any{
+			"roles":                   rolesSnapshot,
+			"worktree_isolation":      worktreeIso,
+			"require_plan_approval":   planApp,
+			"require_deploy_approval": deployApp,
+			"reuse_role_threads":      reuseThreads,
+			"soft_token_budget":       budget,
+		}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if _, err := hub.Call(octx, "orchestrator/config/set", params); err != nil {
+			return orchActionMsg{err: err}
+		}
+		label := cleanAgent
+		if label == "" {
+			label = "auto"
+		}
+		return orchActionMsg{toast: fmt.Sprintf("Set %s role to %s", roleKey, label), reload: true}
+	}
+}
+
+func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
+	hub := m.hub
+	ws := m.workspace
+	tid := m.threadID
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	if ws == "" {
+		return func() tea.Msg { return orchActionMsg{err: errors.New("workspace required to launch orchestrator")} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{"goal": goal, "workspace": ws}
+		if tid != "" {
+			params["source_thread_id"] = tid
+		}
+		if _, err := hub.Call(octx, "orchestrator/run/start", params); err != nil {
+			return orchActionMsg{err: err}
+		}
+		return orchActionMsg{toast: "Orchestrator run started", reload: true}
+	}
+}
+
+func (m *Model) orchRunActionCmd(method, runID, approveAction string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{"run_id": runID}
+		if method == "orchestrator/run/approve" {
+			params["action"] = approveAction
+		}
+		if _, err := hub.Call(octx, method, params); err != nil {
+			return orchActionMsg{err: err}
+		}
+		return orchActionMsg{toast: "Orchestrator updated: " + method, reload: true}
+	}
+}
+
+func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	cleanRunID := strings.TrimSpace(runID)
+	cleanMsg := strings.TrimSpace(message)
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+	}
+	if cleanRunID == "" || cleanMsg == "" {
+		return func() tea.Msg { return orchActionMsg{err: errors.New("run_id and follow-up message are required")} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := hub.Call(octx, "orchestrator/run/followup", map[string]any{
+			"run_id":  cleanRunID,
+			"message": cleanMsg,
+			"replan":  replan,
+		}); err != nil {
+			return orchActionMsg{err: err}
+		}
+		label := "Follow-up sent to " + cleanRunID
+		if replan {
+			label = "Replan follow-up sent to " + cleanRunID
+		}
+		return orchActionMsg{toast: label, reload: true}
+	}
+}
+
+func (m *Model) loadStashesCmd() tea.Cmd {
+	hub := m.hub
+	gen := m.openGen
+	tid := m.threadID
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return stashesLoadedMsg{gen: gen, threadID: tid, err: errHubReconnecting} }
+	}
+	if tid == "" || ws == "" {
+		return func() tea.Msg {
+			return stashesLoadedMsg{gen: gen, threadID: tid, err: errors.New("open a workspace session first to view stashes")}
+		}
+	}
+	return func() tea.Msg {
+		gctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		raw, err := hub.Call(gctx, "git/stashes", map[string]any{"thread_id": tid, "workspace": ws})
+		if err != nil {
+			return stashesLoadedMsg{gen: gen, threadID: tid, err: err}
+		}
+		return stashesLoadedMsg{gen: gen, threadID: tid, stashes: parseGitStashes(raw)}
+	}
+}
+
+func (m *Model) gitStashCmd(action, message, ref string, includeUntracked, confirm bool) tea.Cmd {
+	hub := m.hub
+	gen := m.openGen
+	tid := m.threadID
+	ws := m.workspace
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return stashActionMsg{gen: gen, threadID: tid, err: errHubReconnecting} }
+	}
+	if tid == "" || ws == "" {
+		return func() tea.Msg {
+			return stashActionMsg{gen: gen, threadID: tid, err: errors.New("open a workspace session first to manage stashes")}
+		}
+	}
+	return func() tea.Msg {
+		gctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		params := map[string]any{
+			"thread_id": tid,
+			"workspace": ws,
+			"action":    action,
+		}
+		if message != "" {
+			params["message"] = message
+		}
+		if ref != "" {
+			params["ref"] = ref
+		}
+		if includeUntracked {
+			params["include_untracked"] = true
+		}
+		if confirm {
+			params["confirm"] = true
+		}
+		if _, err := hub.Call(gctx, "git/stash", params); err != nil {
+			return stashActionMsg{gen: gen, threadID: tid, err: err}
+		}
+		label := "Stash " + action + " completed"
+		if ref != "" {
+			label = fmt.Sprintf("Stash %s %s completed", action, ref)
+		}
+		return stashActionMsg{gen: gen, threadID: tid, toast: label}
+	}
+}
+
+func (m *Model) takeoverThreadCmd(agent AgentInfo, threadID, ws string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	m.openGen++
+	gen := m.openGen
+	m.pendingBootstrapOpen = false
+	if ws == "" {
+		ws = m.workspace
+	}
+	if hub == nil {
+		return func() tea.Msg { return threadOpenedMsg{gen: gen, threadID: threadID, err: errHubReconnecting} }
+	}
+	cachedModels := slices.Clone(m.modelsCache[agent.ID])
+	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, ws)])
+	return func() tea.Msg {
+		tctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		params := map[string]any{"thread_id": threadID, "confirm": true}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if _, err := hub.Call(tctx, "threads/takeover", params); err != nil {
+			return threadOpenedMsg{gen: gen, threadID: threadID, agent: agent.ID, workspace: ws, err: err}
+		}
+		res := openThreadStage1(tctx, hub, agent, threadID, ws, false, "", "", cachedModels, cachedSlash, nil)
+		res.gen = gen
+		return res
+	}
+}
+
+func (m *Model) checkHostUpdateCmd() tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return hostUpdateCheckMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		uctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		raw, err := hub.Call(uctx, "host/update/check", map[string]any{})
+		if err != nil {
+			return hostUpdateCheckMsg{err: err}
+		}
+		info, perr := parseHostUpdateInfo(raw)
+		return hostUpdateCheckMsg{info: info, err: perr}
+	}
+}
+
+func (m *Model) applyHostUpdateCmd(targetVersion string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	if hub == nil {
+		return func() tea.Msg { return hostUpdateApplyMsg{err: errHubReconnecting} }
+	}
+	return func() tea.Msg {
+		uctx, cancel := context.WithTimeout(ctx, 130*time.Second)
+		defer cancel()
+		params := map[string]any{"reload": true}
+		if strings.TrimSpace(targetVersion) != "" {
+			params["version"] = strings.TrimSpace(targetVersion)
+		}
+		raw, err := hub.Call(uctx, "host/update/apply", params)
+		if err != nil {
+			return hostUpdateApplyMsg{err: err}
+		}
+		res, perr := parseHostUpdateApplyInfo(raw)
+		return hostUpdateApplyMsg{res: res, err: perr}
 	}
 }

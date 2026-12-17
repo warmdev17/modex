@@ -266,20 +266,161 @@ export interface CheckpointPreview {
 export interface OrchestratorStep {
   id: string;
   role: string;
+  round?: number;
   agent: string;
+  agentLabel?: string;
   status: string;
+  verdict?: string;
   summary?: string;
+  error?: string;
+}
+
+export interface OrchestratorPendingGate {
+  gate: string;
+  stepId?: string;
+  title: string;
+  summary?: string;
+  resumeStage?: string;
+  resumeRound?: number;
+  resumeFeedback?: string;
 }
 
 export interface OrchestratorRun {
   id: string;
+  conversationId?: string;
+  sourceThreadId?: string;
+  sourceAgent?: string;
   title?: string;
   goal: string;
   status: string;
   workspace: string;
-  createdAt?: string;
-  updatedAt?: string;
+  worktreeIsolation?: boolean;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  worktreeFallbackNote?: string;
+  error?: string;
+  finalSummary?: string;
+  planText?: string;
+  pendingGate?: OrchestratorPendingGate;
+  tokenUsage?: {
+    totalTokens?: number;
+  };
+  createdAt?: string | number;
+  updatedAt?: string | number;
   steps: OrchestratorStep[];
+}
+
+export type OrchestratorRoleKey = 'planner' | 'implementer' | 'reviewer' | 'deployer';
+
+export interface OrchestratorResolvedRole {
+  role: OrchestratorRoleKey | string;
+  agent: string;
+  agentLabel?: string;
+  accountId: string;
+  accountLabel?: string;
+  model?: string;
+  effort?: string;
+  ready: boolean;
+  reason?: string;
+  isDefault: boolean;
+}
+
+export interface OrchestratorConfig {
+  version: number;
+  roles: OrchestratorResolvedRole[];
+  worktreeIsolation: boolean;
+  requirePlanApproval: boolean;
+  requireDeployApproval: boolean;
+  reuseRoleThreads: boolean;
+  softTokenBudget: number;
+}
+
+export interface AccountOption {
+  id: string;
+  label: string;
+  active: boolean;
+  ready: boolean;
+  authStatus?: string;
+  authSummary?: string;
+  integration?: string;
+  removable: boolean;
+  createdAt?: number;
+}
+
+export interface AgentAccountSummary {
+  agent: string;
+  label: string;
+  multiAccount: boolean;
+  installed: boolean;
+  ready: boolean;
+  authStatus: string;
+  authSummary?: string;
+  reason?: string;
+  activeAccountId?: string;
+  activeAccountLabel?: string;
+  note?: string;
+  accounts: AccountOption[];
+}
+
+export interface AccountLoginSession {
+  loginId?: string;
+  mode: 'device_code' | 'host_cli' | 'completed' | 'unsupported' | string;
+  agent: string;
+  accountId: string;
+  verificationUrl?: string;
+  userCode?: string;
+  expiresInSec?: number;
+  command?: string;
+  note?: string;
+}
+
+export interface AccountLoginUpdateEvent {
+  loginId: string;
+  agent: string;
+  accountId: string;
+  status: 'completed' | 'cancelled' | 'failed' | string;
+  error?: string;
+}
+
+export interface GitStashEntry {
+  ref: string;
+  message: string;
+  createdAt?: string;
+}
+
+export interface HostUpdateCheck {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  isDevBuild: boolean;
+  prerelease: boolean;
+  releaseUrl: string;
+  publishedAt?: string;
+  releaseNotes?: string;
+  assetName?: string;
+  assetSize?: number;
+  reloadSupported: boolean;
+}
+
+export interface HostUpdateApplyResult {
+  updated: boolean;
+  currentVersion: string;
+  targetVersion: string;
+  installDir: string;
+  assetName: string;
+  sha256: string;
+  prerelease: boolean;
+  releaseUrl?: string;
+  reloadSupported: boolean;
+  reloadArmed: boolean;
+  reloadNote?: string;
+}
+
+export interface TakeoverPrompt {
+  threadId: string;
+  agent: string;
+  workspace: string;
+  reason: string;
 }
 
 export interface TermSession {

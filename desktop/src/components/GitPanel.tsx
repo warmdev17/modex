@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   GitBranch,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ModexSelect } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
-import { parseGitBranches, parseGitStatus } from '../lib/parsers';
-import type { GitBranch as GitBranchItem, GitFileEntry, GitStatus } from '../lib/types';
+import { parseGitBranches, parseGitStashes, parseGitStatus } from '../lib/parsers';
+import type { GitBranch as GitBranchItem, GitFileEntry, GitStashEntry, GitStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface GitPanelProps {
@@ -26,37 +28,81 @@ interface GitPanelProps {
 export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitPanelProps) {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
+  const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedDiff, setSelectedDiff] = useState<{ path: string; staged: boolean; text: string } | null>(null);
   const [commitMsg, setCommitMsg] = useState('');
   const [signoff, setSignoff] = useState(true);
+  const [stashMsg, setStashMsg] = useState('');
+  const [stashUntracked, setStashUntracked] = useState(true);
   const [discardTarget, setDiscardTarget] = useState<GitFileEntry | null>(null);
+  const [dropTarget, setDropTarget] = useState<GitStashEntry | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadGenRef = useRef(0);
+  const diffGenRef = useRef(0);
+  const opGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const scopeRef = useRef({ threadId: activeThreadId, workspace });
+  scopeRef.current = { threadId: activeThreadId, workspace };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current++;
+      diffGenRef.current++;
+      opGenRef.current++;
+    };
+  }, []);
+
+  const sameScope = (tid: string, ws: string) =>
+    mountedRef.current && scopeRef.current.threadId === tid && scopeRef.current.workspace === ws;
 
   const loadGit = useCallback(async () => {
     if (!client || !workspace || !activeThreadId) return;
+    const gen = ++loadGenRef.current;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
     setLoading(true);
     try {
-      const base: Record<string, unknown> = { workspace, thread_id: activeThreadId };
+      const base: Record<string, unknown> = { workspace: reqWs, thread_id: reqTid };
       const stRaw = await client.call('git/status', base);
+      if (gen !== loadGenRef.current || !sameScope(reqTid, reqWs)) return;
       const st = parseGitStatus(stRaw);
       setStatus(st);
       if (st.isRepo) {
-        const brRaw = await client.call('git/branches', base).catch(() => null);
+        const [brRaw, stashesRaw] = await Promise.all([
+          client.call('git/branches', base).catch(() => null),
+          client.call('git/stashes', base).catch(() => null),
+        ]);
+        if (gen !== loadGenRef.current || !sameScope(reqTid, reqWs)) return;
         if (brRaw) setBranches(parseGitBranches(brRaw));
+        if (stashesRaw) setStashes(parseGitStashes(stashesRaw));
       } else {
         setBranches([]);
+        setStashes([]);
       }
     } catch (err) {
+      if (gen !== loadGenRef.current || !sameScope(reqTid, reqWs)) return;
       onToast(err instanceof Error ? err.message : 'Git status failed', true);
     } finally {
-      setLoading(false);
+      if (gen === loadGenRef.current && sameScope(reqTid, reqWs)) setLoading(false);
     }
   }, [activeThreadId, client, onToast, workspace]);
 
   useEffect(() => {
+    diffGenRef.current++;
+    opGenRef.current++;
+    setBusy(false);
+    setLoading(false);
     setSelectedDiff(null);
+    setDiscardTarget(null);
+    setDropTarget(null);
     void loadGit();
+    return () => {
+      loadGenRef.current++;
+      opGenRef.current++;
+    };
   }, [loadGit]);
 
   const baseParams = (): Record<string, unknown> => ({
@@ -66,57 +112,76 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
 
   const openDiff = async (f: GitFileEntry) => {
     if (!client) return;
+    const dGen = ++diffGenRef.current;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
     try {
       const res = await client.call<Record<string, unknown>>('git/diff', {
-        ...baseParams(),
+        workspace: reqWs,
+        thread_id: reqTid,
         path: f.path,
         staged: f.staged,
       });
+      if (dGen !== diffGenRef.current || !sameScope(reqTid, reqWs)) return;
       setSelectedDiff({
         path: f.path,
         staged: f.staged,
         text: String(res.diff ?? '') || (res.binary ? '(binary file)' : '(empty diff)'),
       });
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Diff failed', true);
+      if (sameScope(reqTid, reqWs)) {
+        onToast(err instanceof Error ? err.message : 'Diff failed', true);
+      }
     }
   };
 
   const stageOp = async (opts: { paths?: string[]; all?: boolean; unstage?: boolean }) => {
     if (!client) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/stage', { ...baseParams(), ...opts });
-      await loadGit();
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) await loadGit();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Stage failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stage failed', true);
     } finally {
-      setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
   const confirmDiscard = async () => {
     if (!client || !discardTarget) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
+    const targetPath = discardTarget.path;
+    const untracked = Boolean(discardTarget.untracked);
     setBusy(true);
     try {
       await client.call('git/discard', {
         ...baseParams(),
-        path: discardTarget.path,
-        untracked: Boolean(discardTarget.untracked),
+        path: targetPath,
+        untracked,
         confirm: true,
       });
-      if (selectedDiff?.path === discardTarget.path) setSelectedDiff(null);
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
+      if (selectedDiff?.path === targetPath) setSelectedDiff(null);
       setDiscardTarget(null);
       await loadGit();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Discard failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Discard failed', true);
     } finally {
-      setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
   const doCommit = async () => {
     if (!client || !commitMsg.trim()) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/commit', {
@@ -124,42 +189,124 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         message: commitMsg.trim(),
         signoff,
       });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setCommitMsg('');
       setSelectedDiff(null);
       await loadGit();
-      onToast('Committed');
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Committed');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Commit failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Commit failed', true);
     } finally {
-      setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
   const doPush = async () => {
     if (!client) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/push', { ...baseParams(), set_upstream: !status?.upstream });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       await loadGit();
-      onToast('Pushed to remote');
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Pushed to remote');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Push failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Push failed', true);
     } finally {
-      setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
   const checkoutBranch = async (branchName: string) => {
     if (!client || !branchName || branchName === status?.branch) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
     setBusy(true);
     try {
       await client.call('git/checkout', { ...baseParams(), branch: branchName });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
       setSelectedDiff(null);
       await loadGit();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Checkout failed', true);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Checkout failed', true);
     } finally {
-      setBusy(false);
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
+    }
+  };
+
+  const doStashSave = async () => {
+    if (!client) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
+    setBusy(true);
+    try {
+      await client.call('git/stash', {
+        ...baseParams(),
+        action: 'save',
+        message: stashMsg.trim(),
+        include_untracked: stashUntracked,
+      });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
+      setStashMsg('');
+      setSelectedDiff(null);
+      await loadGit();
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast('Saved stash');
+    } catch (err) {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Stash failed', true);
+    } finally {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
+    }
+  };
+
+  const doStashRestore = async (ref: string, action: 'pop' | 'apply') => {
+    if (!client || !ref) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
+    setBusy(true);
+    try {
+      await client.call('git/stash', {
+        ...baseParams(),
+        action,
+        ref,
+      });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
+      setSelectedDiff(null);
+      await loadGit();
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(action === 'pop' ? `Popped ${ref}` : `Applied ${ref}`);
+    } catch (err) {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : `Stash ${action} failed`, true);
+    } finally {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
+    }
+  };
+
+  const confirmDropStash = async () => {
+    if (!client || !dropTarget) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
+    const dropped = dropTarget.ref;
+    setBusy(true);
+    try {
+      await client.call('git/stash', {
+        ...baseParams(),
+        action: 'drop',
+        ref: dropped,
+        confirm: true,
+      });
+      if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
+      setDropTarget(null);
+      await loadGit();
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(`Dropped ${dropped}`);
+    } catch (err) {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) onToast(err instanceof Error ? err.message : 'Drop stash failed', true);
+    } finally {
+      if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) setBusy(false);
     }
   };
 
@@ -257,6 +404,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
                 <ModexSelect
                   compact
                   mono
+                  className="mx-select-full"
                   placement="down"
                   disabled={locked}
                   value={status?.branch || ''}
@@ -388,6 +536,103 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         </div>
       )}
 
+      {status && status.isRepo && (
+        <div className="mx-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+              <Archive size={13} style={{ color: 'var(--mx-accent)' }} />
+              <span>{t.gitStashes}</span>
+            </span>
+            <span className="mx-pill tabular" style={{ height: 20, fontSize: 10.5 }}>
+              {stashes.length || status.stashCount}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              type="text"
+              className="mx-input"
+              style={{ height: 30, fontSize: 12 }}
+              placeholder={t.gitStashPlaceholder}
+              value={stashMsg}
+              onChange={(e) => setStashMsg(e.target.value)}
+              disabled={locked}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--mx-subtext)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={stashUntracked}
+                  onChange={(e) => setStashUntracked(e.target.checked)}
+                  disabled={locked}
+                />
+                <span>{t.gitStashIncludeUntracked}</span>
+              </label>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={locked || status.totalFiles === 0}
+                onClick={doStashSave}
+              >
+                <Archive size={12} />
+                <span>{t.gitStashBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          {stashes.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.gitStashEmpty}</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--mx-hairline)', paddingTop: 6 }}>
+              {stashes.map((s) => (
+                <div
+                  key={s.ref}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'var(--mx-mantle)',
+                    border: '1px solid var(--mx-hairline)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--mx-accent)', flexShrink: 0 }}>{s.ref}</span>
+                    {s.createdAt && (
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {s.createdAt.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--mx-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={s.message}>
+                    {s.message}
+                  </div>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={locked} onClick={() => void doStashRestore(s.ref, 'pop')}>
+                      <span>{t.gitStashPop}</span>
+                    </button>
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={locked} onClick={() => void doStashRestore(s.ref, 'apply')}>
+                      <span>{t.gitStashApply}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-icon mx-btn-danger"
+                      style={{ width: 24, height: 24, marginLeft: 'auto' }}
+                      disabled={locked}
+                      title={t.gitStashDrop}
+                      onClick={() => setDropTarget(s)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <ConfirmDialog
         open={Boolean(discardTarget)}
         title="Discard changes"
@@ -398,6 +643,18 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         busy={busy}
         onConfirm={confirmDiscard}
         onCancel={() => setDiscardTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(dropTarget)}
+        title={t.gitStashDrop}
+        message={`Drop "${dropTarget?.ref ?? ''}" (${dropTarget?.message ?? ''}) permanently?`}
+        confirmLabel={t.gitStashDrop}
+        cancelLabel={t.cancel}
+        danger
+        busy={busy}
+        onConfirm={() => void confirmDropStash()}
+        onCancel={() => setDropTarget(null)}
       />
     </div>
   );

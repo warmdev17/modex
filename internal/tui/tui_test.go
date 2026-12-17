@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -2611,4 +2612,332 @@ func TestTUIAndroidParityOptionsPaginationAndLayout(t *testing.T) {
 	if len(gotEffs) != 1 || gotEffs[0] != "high" {
 		t.Fatalf("expected effort=\"high\" on turn/start, got %+v", gotEffs)
 	}
+}
+
+func TestOperationsParityCommandsAndEvents(t *testing.T) {
+	fake := newFakeHubTransport("inst-ops")
+	var mu sync.Mutex
+	var calls []string
+	var stashActions []string
+	var stashDropConfirmed bool
+	var takeoverConfirmed bool
+	var orchRolesSaved map[string]any
+	var orchAutoParams map[string]any
+	var orchFollowUpParams map[string]any
+	var orchCleanupCalled bool
+	var accountDeleted bool
+	var createdAccountLabel string
+	var takeoverThreadID string
+	var failOrchGet bool
+	var updateApplyVersion string
+
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, method)
+		switch method {
+		case "accounts/list":
+			return mustMarshalJSONForTest(map[string]any{
+				"data": []map[string]any{{
+					"agent": "codex", "label": "Codex", "multi_account": true, "installed": true, "ready": true, "auth_status": "signed_in",
+					"accounts": []map[string]any{
+						{"id": "default", "label": "Personal", "active": true, "ready": true},
+						{"id": "work", "label": "Work", "active": false, "ready": true, "removable": true},
+					},
+				}},
+			}), nil
+		case "accounts/switch":
+			return json.RawMessage(`{"agent":"codex","summary":{}}`), nil
+		case "accounts/create":
+			createdAccountLabel, _ = params["label"].(string)
+			return json.RawMessage(`{"agent":"codex","summary":{}}`), nil
+		case "accounts/delete":
+			accountDeleted = true
+			return json.RawMessage(`{"agent":"codex","summary":{}}`), nil
+		case "accounts/login/start":
+			return json.RawMessage(`{"login_id":"lg-tui","mode":"device_code","agent":"codex","account_id":"work","verification_url":"https://auth.openai.com/device","user_code":"EFGH-5678"}`), nil
+		case "orchestrator/config/get":
+			if failOrchGet {
+				return nil, errors.New("config read failed")
+			}
+			return json.RawMessage(`{"roles":[{"role":"planner","agent":"antigravity","agent_label":"Antigravity","account_id":"default","ready":true,"is_default":true},{"role":"implementer","agent":"codex","agent_label":"Codex","account_id":"default","ready":true,"is_default":false},{"role":"reviewer","agent":"claude","agent_label":"Claude","account_id":"default","ready":true,"is_default":true},{"role":"deployer","agent":"codex","agent_label":"Codex","account_id":"default","ready":true,"is_default":true}],"worktree_isolation":false,"require_plan_approval":false,"require_deploy_approval":true,"reuse_role_threads":true,"soft_token_budget":50000}`), nil
+		case "orchestrator/config/set":
+			if r, ok := params["roles"].(map[string]any); ok {
+				orchRolesSaved = r
+				if len(r) == 0 {
+					orchAutoParams = maps.Clone(params)
+				}
+			}
+			return json.RawMessage(`{"roles":[]}`), nil
+		case "orchestrator/run/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		case "orchestrator/run/retry":
+			return json.RawMessage(`{"run":{"id":"orch_0123456789abcdef","status":"running"}}`), nil
+		case "orchestrator/run/followup":
+			orchFollowUpParams = maps.Clone(params)
+			return json.RawMessage(`{"run":{"id":"orch_0123456789abcdef","status":"running"}}`), nil
+		case "orchestrator/run/cleanup":
+			orchCleanupCalled = true
+			return json.RawMessage(`{"run":{"id":"orch_0123456789abcdef","status":"completed"}}`), nil
+		case "git/stashes":
+			return json.RawMessage(`{"stashes":[{"ref":"stash@{0}","message":"WIP before parity"}]}`), nil
+		case "git/stash":
+			act, _ := params["action"].(string)
+			stashActions = append(stashActions, act)
+			if act == "drop" {
+				if c, ok := params["confirm"].(bool); ok && c {
+					stashDropConfirmed = true
+				}
+			}
+			return json.RawMessage(`{"is_repo":true}`), nil
+		case "threads/takeover":
+			takeoverThreadID, _ = params["thread_id"].(string)
+			if c, ok := params["confirm"].(bool); ok && c {
+				takeoverConfirmed = true
+			}
+			return json.RawMessage(`{"thread":{"id":"` + takeoverThreadID + `"}}`), nil
+		case "threads/read":
+			tid, _ := params["thread_id"].(string)
+			if tid == "cx-locked" && !takeoverConfirmed {
+				return nil, errors.New("active_writer: owned elsewhere")
+			}
+			if tid == "oc-locked" {
+				return nil, errors.New("session_busy: locked elsewhere")
+			}
+			ag := "codex"
+			if tid == "cc-1" {
+				ag = "claude"
+			}
+			return mustMarshalJSONForTest(map[string]any{
+				"active_turn_id": "",
+				"thread":         map[string]any{"id": tid, "agent": ag, "cwd": "/repo/modex"},
+				"messages":       []map[string]any{},
+			}), nil
+		case "host/update/check":
+			return json.RawMessage(`{"current_version":"0.1.0-dev.98","latest_version":"v0.1.0-dev.99","update_available":true,"reload_supported":true,"release_url":"https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.99"}`), nil
+		case "host/update/apply":
+			updateApplyVersion, _ = params["version"].(string)
+			return json.RawMessage(`{"updated":true,"current_version":"0.1.0-dev.98","target_version":"v0.1.0-dev.99","reload_supported":true,"reload_armed":true,"reload_note":"Host reload armed."}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.width = 100
+	m.height = 30
+	codex := AgentInfo{ID: "codex", Label: "Codex", Ready: true, Capabilities: []string{"takeover", "steer", "plan_mode"}}
+	claude := AgentInfo{ID: "claude", Label: "Claude", Ready: true, Capabilities: []string{"steer"}}
+	oc := AgentInfo{ID: "opencode", Label: "OpenCode", Ready: true, Capabilities: []string{"steer"}}
+	m.agents = []AgentInfo{codex, claude, oc}
+
+	var drainCmd func(tea.Cmd, int)
+	drainCmd = func(cmd tea.Cmd, depth int) {
+		if cmd == nil || depth > 4 {
+			return
+		}
+		res := cmd()
+		if res == nil {
+			return
+		}
+		if batch, ok := res.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				drainCmd(sub, depth+1)
+			}
+			return
+		}
+		if _, ok := res.(spinnerTickMsg); ok {
+			return
+		}
+		_, next := m.Update(res)
+		if next != nil {
+			drainCmd(next, depth+1)
+		}
+	}
+
+	// Open Claude session first.
+	drainCmd(m.openThreadCmd(claude, "cc-1", "/repo/modex", false), 0)
+
+	// Attempting to open OpenCode locked session MUST NOT arm /takeover.
+	drainCmd(m.openThreadCmd(oc, "oc-locked", "/repo/modex", false), 0)
+	if m.lastBlockedThreadID != "" {
+		t.Fatalf("expected non-takeover runtime not to record lastBlockedThreadID, got %q", m.lastBlockedThreadID)
+	}
+
+	// Attempting to switch from Claude (cc-1) to locked Codex session (cx-locked) MUST record cx-locked.
+	drainCmd(m.openThreadCmd(codex, "cx-locked", "/repo/modex", false), 0)
+	if m.lastBlockedThreadID != "cx-locked" {
+		t.Fatalf("expected lastBlockedThreadID=cx-locked, got %q", m.lastBlockedThreadID)
+	}
+
+	// /takeover targets cx-locked (NOT cc-1) behind OverlayConfirmAction, then opens cx-locked cleanly.
+	m.comp.SetText("/takeover")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "takeover" || m.confirmAction.ThreadID != "cx-locked" {
+		t.Fatalf("expected takeover confirm targeting cx-locked, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	if m.threadID != "cx-locked" {
+		t.Fatalf("expected active thread switched to cx-locked after takeover, got %q", m.threadID)
+	}
+
+	// /orch auto with m.orchConfig == nil omits policy/budget fields instead of overwriting host config.
+	m.comp.SetText("/orch auto")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	mu.Lock()
+	autoSnap := maps.Clone(orchAutoParams)
+	mu.Unlock()
+	if _, hasIso := autoSnap["worktree_isolation"]; hasIso {
+		t.Fatalf("expected /orch auto when orchConfig==nil to omit policy overrides, got %+v", autoSnap)
+	}
+
+	// /orch role aborts without calling config/set when orchConfig==nil and config/get fails.
+	m.orchConfig = nil
+	mu.Lock()
+	failOrchGet = true
+	prevSaved := orchRolesSaved
+	orchRolesSaved = nil
+	mu.Unlock()
+	m.comp.SetText("/orch role planner codex")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	mu.Lock()
+	failOrchGet = false
+	clobbered := orchRolesSaved != nil
+	orchRolesSaved = prevSaved
+	mu.Unlock()
+	if clobbered {
+		t.Fatal("expected /orch role not to call orchestrator/config/set when config/get failed")
+	}
+
+	// 1. /accounts overlay, create whitespace handling, delete confirmation gate, and device login.
+	m.comp.SetText("/accounts")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayAccountsPicker {
+		t.Fatalf("expected OverlayAccountsPicker, got %v", m.overlay)
+	}
+	drainCmd(cmd, 0)
+	if len(m.accounts) != 1 || len(m.accounts[0].Accounts) != 2 {
+		t.Fatalf("expected accounts loaded, got %+v", m.accounts)
+	}
+	m.overlay = OverlayNone
+	m.comp.SetText("/accounts login codex work")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	if m.activeLogin == nil || m.activeLogin.UserCode != "EFGH-5678" {
+		t.Fatalf("expected activeLogin device code populated, got %+v", m.activeLogin)
+	}
+	m.handleHubEvent(supervisor.HubEvent{Event: "accounts/login/updated", Params: json.RawMessage(`{"login_id":"lg-tui","agent":"codex","account_id":"work","status":"completed"}`)})
+	if m.activeLogin != nil {
+		t.Fatalf("expected accounts/login/updated to clear activeLogin")
+	}
+
+	m.comp.SetText("/accounts create codex   Team   Workspace")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	m.comp.SetText("/accounts delete codex work")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "account_delete" {
+		t.Fatalf("expected OverlayConfirmAction for account_delete, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	// 2. /orch role update preserves implementer + sets planner, live run update, followup, and gated cleanup.
+	m.comp.SetText("/orch role planner codex gpt-5-codex")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	m.handleHubEvent(supervisor.HubEvent{
+		Event:  "orchestrator/run/updated",
+		Params: json.RawMessage(`{"run":{"id":"orch_0123456789abcdef","title":"Live Sync","goal":"Go","status":"failed","workspace":"/repo/modex"}}`),
+	})
+	if len(m.orchRuns) != 1 || m.orchRuns[0].Title != "Live Sync" {
+		t.Fatalf("expected live orchestrator run upserted, got %+v", m.orchRuns)
+	}
+
+	m.comp.SetText("/orch followup orch_0123456789abcdef --replan Fix tests")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	m.comp.SetText("/orch cleanup orch_0123456789abcdef")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "orch_cleanup" {
+		t.Fatalf("expected OverlayConfirmAction for orch_cleanup, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	// 3. /stash save uses action="save", and /stash drop opens OverlayConfirmAction with confirm=true.
+	m.comp.SetText("/stash save checkpoint before edit")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	m.comp.SetText("/stash drop stash@{0}")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "stash_drop" {
+		t.Fatalf("expected OverlayConfirmAction for stash_drop, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	// 4. /takeover opens OverlayConfirmAction and confirming sends threads/takeover with confirm=true.
+	m.comp.SetText("/takeover")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "takeover" {
+		t.Fatalf("expected OverlayConfirmAction for takeover, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	// 5. /update check + /update apply confirmed.
+	m.comp.SetText("/update check")
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+	if m.hostUpdate == nil || m.hostUpdate.LatestVersion != "v0.1.0-dev.99" {
+		t.Fatalf("expected hostUpdate populated, got %+v", m.hostUpdate)
+	}
+	m.comp.SetText("/update apply")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "host_update_apply" {
+		t.Fatalf("expected OverlayConfirmAction for host_update_apply, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.ovSelected = 0
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	drainCmd(cmd, 0)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(stashActions, []string{"save", "drop"}) || !stashDropConfirmed {
+		t.Fatalf("unexpected stash actions=%+v dropConfirmed=%v", stashActions, stashDropConfirmed)
+	}
+	if !takeoverConfirmed || takeoverThreadID != "cx-locked" {
+		t.Fatalf("expected threads/takeover called with confirm=true on cx-locked, got confirmed=%v id=%q", takeoverConfirmed, takeoverThreadID)
+	}
+	if _, ok := orchRolesSaved["planner"]; !ok || orchRolesSaved["implementer"] == nil {
+		t.Fatalf("expected planner set while preserving implementer, got %+v", orchRolesSaved)
+	}
+	if createdAccountLabel != "Team Workspace" {
+		t.Fatalf("expected normalized multi-whitespace label 'Team Workspace', got %q", createdAccountLabel)
+	}
+	if !accountDeleted || !orchCleanupCalled {
+		t.Fatalf("expected confirmed delete & cleanup called, deleted=%v cleanup=%v", accountDeleted, orchCleanupCalled)
+	}
+	if orchFollowUpParams["run_id"] != "orch_0123456789abcdef" || orchFollowUpParams["replan"] != true || orchFollowUpParams["message"] != "Fix tests" {
+		t.Fatalf("unexpected followup params: %+v", orchFollowUpParams)
+	}
+	if updateApplyVersion != "v0.1.0-dev.99" {
+		t.Fatalf("expected host/update/apply with v0.1.0-dev.99, got %q", updateApplyVersion)
+	}
+	_ = calls
 }

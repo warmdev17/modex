@@ -45,9 +45,20 @@ import type {
   SessionPermissionState,
   SessionUsage,
   SlashCommand,
+  TakeoverPrompt,
   ToastItem,
   ToolEvent,
 } from '../lib/types';
+
+function isTakeoverError(msg: string): boolean {
+  return /active_writer|session_not_owned|session_busy/i.test(msg);
+}
+
+function agentSupportsTakeover(agentsList: AgentInfo[], agentId: string): boolean {
+  const ag = agentsList.find((a) => a.id === agentId);
+  if (!ag) return agentId === 'codex';
+  return ag.capabilities.includes('takeover');
+}
 
 interface PersistedPrefs {
   themeMode: ThemeMode;
@@ -211,6 +222,7 @@ export function useModexStore() {
   const [pendingPlan, setPendingPlan] = useState<PendingPlanItem | null>(null);
   const [usage, setUsage] = useState<SessionUsage | null>(null);
   const [goal, setGoal] = useState<SessionGoal | null>(null);
+  const [takeoverPrompt, setTakeoverPrompt] = useState<TakeoverPrompt | null>(null);
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -358,6 +370,7 @@ export function useModexStore() {
     setStoppingTurn(false);
     setPendingPlan(null);
     setGoal(null);
+    setTakeoverPrompt(null);
     setUsage(null);
     setActiveEffort('');
     setModeOptions([]);
@@ -380,6 +393,7 @@ export function useModexStore() {
       const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
       loadingThreadRef.current = threadId;
       pendingInterruptRef.current = false;
+      setTakeoverPrompt(null);
       setLoadingThread(true);
       setActiveThreadId(threadId);
       setActiveAgent(agent);
@@ -540,10 +554,37 @@ export function useModexStore() {
         if (gen !== openGenRef.current) return;
         loadingThreadRef.current = '';
         setLoadingThread(false);
-        pushToastRef.current(err instanceof Error ? err.message : 'Failed to open session', true);
+        const errMsg = err instanceof Error ? err.message : 'Failed to open session';
+        if (isTakeoverError(errMsg) && agentSupportsTakeover(agentsRef.current, agent)) {
+          setTakeoverPrompt({ threadId, agent, workspace: ws, reason: errMsg });
+        }
+        pushToastRef.current(errMsg, true);
       }
     },
     [],
+  );
+
+  const takeoverThread = useCallback(
+    async (threadId: string, opts?: { agent?: string; workspace?: string }): Promise<boolean> => {
+      const c = clientRef.current;
+      if (!c || !threadId) return false;
+      const sess = sessionsRef.current.find((s) => s.id === threadId);
+      const agent = opts?.agent || sess?.agent || activeAgentRef.current || homeAgentRef.current;
+      const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
+      try {
+        const params: Record<string, unknown> = { thread_id: threadId, confirm: true };
+        if (ws) params.workspace = ws;
+        await c.call('threads/takeover', params);
+        setTakeoverPrompt(null);
+        pushToastRef.current('Session ownership transferred');
+        await openThread(threadId, { agent, workspace: ws });
+        return true;
+      } catch (err) {
+        pushToastRef.current(err instanceof Error ? err.message : 'Takeover failed', true);
+        return false;
+      }
+    },
+    [openThread],
   );
 
   const handleHubEvent = useCallback(
@@ -615,6 +656,11 @@ export function useModexStore() {
         if (rl) {
           setUsage((prev) => ({ ...(prev ?? { groups: [] }), ...rl }));
         }
+        return;
+      }
+
+      if (ev.event === 'accounts/updated') {
+        void refreshCatalogueAndSessions(wsClient, showArchivedRef.current, true);
         return;
       }
 
@@ -1230,7 +1276,11 @@ export function useModexStore() {
         setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
         setAttachments([]);
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Steer failed', true);
+        const errMsg = err instanceof Error ? err.message : 'Steer failed';
+        if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+          setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+        }
+        pushToast(errMsg, true);
       }
       return;
     }
@@ -1280,7 +1330,11 @@ export function useModexStore() {
       setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
       setDrafts((prev) => ({ ...prev, [targetThread]: text }));
       setAttachments(attList);
-      pushToast(err instanceof Error ? err.message : 'Failed to start turn', true);
+      const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
+      if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+        setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+      }
+      pushToast(errMsg, true);
     }
   }, [
     activeAgent,
@@ -1725,6 +1779,9 @@ export function useModexStore() {
     usage,
     goal,
     setGoal,
+    takeoverPrompt,
+    dismissTakeoverPrompt: () => setTakeoverPrompt(null),
+    takeoverThread,
     dismissDecision: (id: string) => setDecisions((prev) => prev.filter((d) => d.id !== id)),
     clearPendingPlan: () => setPendingPlan(null),
     draftText,
