@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -567,6 +568,7 @@ func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
 		}
 	}
 
+	wantRepoWS := filepath.Clean("/repo/modex")
 	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
 	m.hub = fake
 	m.connected = true
@@ -580,9 +582,9 @@ func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
 	for _, msg := range runTeaBatchAndCollect(stepCmd) {
 		m.Update(msg)
 	}
-	if m.threadID != "cl:step-plan" || m.workspace != wtRun.WorktreePath || m.orchWorkspace() != "/repo/modex" {
-		t.Fatalf("expected child step workspace=%q while orchWorkspace=/repo/modex, got tid=%q ws=%q orchWS=%q",
-			wtRun.WorktreePath, m.threadID, m.workspace, m.orchWorkspace())
+	if m.threadID != "cl:step-plan" || m.workspace != wtRun.WorktreePath || m.orchWorkspace() != wantRepoWS {
+		t.Fatalf("expected child step workspace=%q while orchWorkspace=%q, got tid=%q ws=%q orchWS=%q",
+			wtRun.WorktreePath, wantRepoWS, m.threadID, m.workspace, m.orchWorkspace())
 	}
 
 	// /orch list still queries "/repo/modex" rather than the ephemeral worktree path.
@@ -591,8 +593,8 @@ func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
 	for _, msg := range runTeaBatchAndCollect(orchCmd) {
 		m.Update(msg)
 	}
-	if len(listWorkspaces) == 0 || listWorkspaces[len(listWorkspaces)-1] != "/repo/modex" || len(m.orchRuns) != 1 {
-		t.Fatalf("expected /orch list against /repo/modex keeping run list populated, got ws=%v runs=%d", listWorkspaces, len(m.orchRuns))
+	if len(listWorkspaces) == 0 || listWorkspaces[len(listWorkspaces)-1] != wantRepoWS || len(m.orchRuns) != 1 {
+		t.Fatalf("expected /orch list against %q keeping run list populated, got ws=%v runs=%d", wantRepoWS, listWorkspaces, len(m.orchRuns))
 	}
 
 	// Live orchestrator/run/updated event for "/repo/modex" still updates while inspecting worktree step.
@@ -614,8 +616,8 @@ func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
 	// /home (resetToHome) restores m.workspace to "/repo/modex".
 	m.comp.SetText("/home")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if m.workspace != "/repo/modex" {
-		t.Fatalf("expected /home to restore workspace=/repo/modex, got %q", m.workspace)
+	if m.workspace != wantRepoWS {
+		t.Fatalf("expected /home to restore workspace=%q, got %q", wantRepoWS, m.workspace)
 	}
 
 	// 2. Reconnect to same instance while viewing activeOrchRunID re-hydrates via loadOrchRunCmd,

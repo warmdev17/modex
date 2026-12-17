@@ -216,7 +216,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	case "orchestrator/run/updated":
 		if upd := parseOrchRunSingle(ev.Params); upd != nil {
 			orchWS := m.orchWorkspace()
-			if orchWS == "" || upd.Workspace == "" || upd.Workspace == orchWS {
+			if orchWS == "" || upd.Workspace == "" || filepath.Clean(upd.Workspace) == filepath.Clean(orchWS) {
 				m.upsertOrchRun(*upd)
 				if m.activeOrchRunID == upd.ID {
 					m.syncVisibleDecisions()
