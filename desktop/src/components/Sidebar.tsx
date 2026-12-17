@@ -13,13 +13,15 @@ import {
   Search,
   ShieldAlert,
   Trash2,
+  Workflow,
 } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import { formatOrchStatusLabel, isOrchestratorRunActive, orchStatusTone } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
-import type { AgentInfo, ProjectItem, SessionItem } from '../lib/types';
+import type { AgentInfo, OrchestratorRun, ProjectItem, SessionItem } from '../lib/types';
 
 interface SidebarProps {
   t: Dict;
@@ -27,8 +29,11 @@ interface SidebarProps {
   agents?: AgentInfo[];
   projects: ProjectItem[];
   sessions: SessionItem[];
+  orchestratorRuns?: OrchestratorRun[];
+  orchestratorSupported?: boolean;
   loading?: boolean;
   activeThreadId: string;
+  activeOrchRunId?: string;
   showArchived: boolean;
   expandedProjects: string[];
   hostname: string;
@@ -38,6 +43,8 @@ interface SidebarProps {
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
+  onSelectOrchestratorRun?: (runId: string) => void;
+  onNewOrchestratorRun?: () => void;
   onTakeoverSession?: (session: SessionItem) => Promise<boolean>;
   onRefresh: () => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -66,8 +73,11 @@ export function Sidebar({
   agents = [],
   projects,
   sessions,
+  orchestratorRuns = [],
+  orchestratorSupported = false,
   loading = false,
   activeThreadId,
+  activeOrchRunId = '',
   showArchived,
   expandedProjects,
   hostname,
@@ -77,11 +87,14 @@ export function Sidebar({
   onNewChat,
   onNewProject,
   onSelectSession,
+  onSelectOrchestratorRun,
+  onNewOrchestratorRun,
   onTakeoverSession,
   onRefresh,
   onToast,
 }: SidebarProps) {
   const [filter, setFilter] = useState('');
+  const [showAllOrch, setShowAllOrch] = useState(false);
   const [menuState, setMenuState] = useState<{
     session: SessionItem;
     x: number;
@@ -112,6 +125,17 @@ export function Sidebar({
   }, [menuState]);
 
   const query = filter.trim().toLowerCase();
+  const filteredRuns = useMemo(() => {
+    if (showArchived) return [];
+    if (!query) return orchestratorRuns;
+    return orchestratorRuns.filter(
+      (r) =>
+        (r.title ?? '').toLowerCase().includes(query) ||
+        r.goal.toLowerCase().includes(query) ||
+        r.workspace.toLowerCase().includes(query) ||
+        r.status.toLowerCase().includes(query),
+    );
+  }, [orchestratorRuns, query, showArchived]);
   const filteredSessions = useMemo(() => {
     if (!query) return sessions;
     return sessions.filter(
@@ -241,7 +265,7 @@ export function Sidebar({
   };
 
   const renderSessionRow = (s: SessionItem) => {
-    const active = s.id === activeThreadId;
+    const active = !activeOrchRunId && s.id === activeThreadId;
     const rel = formatRelTime(s.updatedAt);
     return (
       <div
@@ -367,6 +391,81 @@ export function Sidebar({
           </div>
         ) : (
           <>
+            {!showArchived && (orchestratorSupported || orchestratorRuns.length > 0) && (
+              <div>
+                <div className="mx-section-label">
+                  <span>{t.orchestratorSection}</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {filteredRuns.length > 0 && <span className="tabular">{filteredRuns.length}</span>}
+                    {onNewOrchestratorRun && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-sm mx-orch-new-btn"
+                        onClick={onNewOrchestratorRun}
+                      >
+                        <Plus size={11} />
+                        <span>{t.newOrchRun}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {filteredRuns.length > 0 ? (
+                  <>
+                    {(showAllOrch || filteredRuns.length <= 5 ? filteredRuns : filteredRuns.slice(0, 5)).map((run) => {
+                      const isCurrent = Boolean(activeOrchRunId && run.id === activeOrchRunId);
+                      const lastAgent = run.steps[run.steps.length - 1]?.agent ?? '';
+                      const tone = orchStatusTone(run.status);
+                      const rel = formatRelTime(run.updatedAt || run.createdAt || 0);
+                      const activeRun = isOrchestratorRunActive(run.status);
+                      return (
+                        <div
+                          key={`orch-${run.id}`}
+                          className={`mx-session-row mx-orch-row ${isCurrent ? 'active' : ''}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => onSelectOrchestratorRun?.(run.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectOrchestratorRun?.(run.id);
+                            }
+                          }}
+                        >
+                          {lastAgent ? (
+                            <AgentIcon agent={lastAgent} size={16} />
+                          ) : (
+                            <Workflow size={16} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                          )}
+                          <div className="mx-session-meta">
+                            <div className="mx-session-title">{run.title || run.goal || run.id}</div>
+                            <div className="mx-session-sub">
+                              <span className={`mx-orch-status tone-${tone}`}>{formatOrchStatusLabel(run.status)}</span>
+                              {rel && <span className="tabular">· {rel}</span>}
+                            </div>
+                          </div>
+                          {activeRun && !run.status.startsWith('awaiting_') && (
+                            <span className="mx-dot accent" aria-label="Running" />
+                          )}
+                        </div>
+                      );
+                    })}
+                    {filteredRuns.length > 5 && !showAllOrch && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-sm"
+                        style={{ width: '100%', justifyContent: 'center', marginTop: 2, color: 'var(--mx-accent)' }}
+                        onClick={() => setShowAllOrch(true)}
+                      >
+                        {t.showAllRuns} ({filteredRuns.length})
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>{t.orchestratorEmpty}</div>
+                )}
+              </div>
+            )}
+
             {!showArchived && projects.length > 0 && (
               <div>
                 <div className="mx-section-label">

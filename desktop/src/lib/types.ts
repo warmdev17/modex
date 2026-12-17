@@ -263,16 +263,52 @@ export interface CheckpointPreview {
   conflictPath?: string;
 }
 
+export interface OrchestratorStepAttachment {
+  path: string;
+  kind: 'image' | 'file' | string;
+}
+
+export interface OrchestratorTokenUsage {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  totalTokens?: number;
+  estimated?: boolean;
+}
+
 export interface OrchestratorStep {
   id: string;
   role: string;
   round?: number;
   agent: string;
   agentLabel?: string;
+  accountId?: string;
+  accountLabel?: string;
+  model?: string;
+  effort?: string;
+  threadId?: string;
+  turnId?: string;
+  worktreePath?: string;
+  reusedThread?: boolean;
   status: string;
   verdict?: string;
   summary?: string;
+  output?: string;
   error?: string;
+  attachments?: OrchestratorStepAttachment[];
+  usage?: OrchestratorTokenUsage;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
+export interface OrchestratorHandoffBrief {
+  sourceThreadId?: string;
+  sourceAgent?: string;
+  sourceTitle?: string;
+  goal?: string;
+  planSummary?: string;
+  skipPlanner?: boolean;
 }
 
 export interface OrchestratorPendingGate {
@@ -283,6 +319,7 @@ export interface OrchestratorPendingGate {
   resumeStage?: string;
   resumeRound?: number;
   resumeFeedback?: string;
+  promptedAt?: number;
 }
 
 export interface OrchestratorRun {
@@ -290,23 +327,35 @@ export interface OrchestratorRun {
   conversationId?: string;
   sourceThreadId?: string;
   sourceAgent?: string;
+  entryMode?: string;
+  projectId?: string;
   title?: string;
   goal: string;
   status: string;
+  currentStepId?: string;
+  maxReviewRounds?: number;
+  reviewRound?: number;
   workspace: string;
   worktreeIsolation?: boolean;
   worktreePath?: string;
   worktreeBranch?: string;
   worktreeFallbackNote?: string;
+  requirePlanApproval?: boolean;
+  requireDeployApproval?: boolean;
+  skipDeployer?: boolean;
+  reuseRoleThreads?: boolean;
+  softTokenBudget?: number;
+  budgetAlertCount?: number;
+  brief?: OrchestratorHandoffBrief;
+  roleThreads?: Record<string, { threadId: string; agent: string }>;
   error?: string;
   finalSummary?: string;
   planText?: string;
   pendingGate?: OrchestratorPendingGate;
-  tokenUsage?: {
-    totalTokens?: number;
-  };
-  createdAt?: string | number;
-  updatedAt?: string | number;
+  tokenUsage?: OrchestratorTokenUsage;
+  createdAt?: number;
+  updatedAt?: number;
+  finishedAt?: number;
   steps: OrchestratorStep[];
 }
 

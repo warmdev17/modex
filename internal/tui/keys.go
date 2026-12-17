@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyCtrlO:
+		if m.activeOrchRunID != "" {
+			m.toggleOrchLatestStepExpanded()
+			return m, nil
+		}
 		if m.threadID == "" {
 			return m, nil
 		}
@@ -87,6 +92,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.scrollOffset = 0
 		return m, nil
 	case tea.KeyShiftTab:
+		if m.activeOrchRunID != "" {
+			run := m.activeOrchRun()
+			if run == nil || !orchRunIsTerminal(run.Status) {
+				return m, m.showNotice("Follow-up mode switches once the pipeline finishes", true)
+			}
+			m.orchReplanMode = !m.orchReplanMode
+			if m.orchReplanMode {
+				m.toast = "Follow-up mode: Re-plan"
+			} else {
+				m.toast = "Follow-up mode: Direct"
+			}
+			return m, nil
+		}
 		if m.threadID == "" {
 			if m.turnBlocksOptionChange() {
 				return m, m.showNotice("Starting session — wait a moment before switching agent", true)
@@ -187,6 +205,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.isBusy() && m.noticeText != "" {
 			m.clearNotice()
 			return m, nil
+		}
+		if m.activeOrchRunID != "" {
+			return m, m.requestStopOrchRun()
 		}
 		return m, m.requestStopTurn()
 	case tea.KeyEnter:
@@ -433,7 +454,22 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 	case OverlaySessionPicker:
 		now := time.Now()
 		var opts []PickerOption
-		for _, s := range m.sessions {
+		if len(m.orchRuns) > 0 {
+			for _, r := range m.orchRuns {
+				badge := "orch · " + formatOrchStatusLabelTUI(r.Status)
+				if rel := formatRelativeTime(r.UpdatedAt, now); rel != "" {
+					badge += " · " + rel
+				}
+				opts = append(opts, PickerOption{
+					ID:          "__orch__:" + r.ID,
+					Title:       firstNonEmpty(r.Title, r.Goal, r.ID),
+					Subtitle:    "",
+					Badge:       badge,
+					PayloadText: "orch\x00" + r.Workspace,
+				})
+			}
+		}
+		for _, s := range m.visibleSessions() {
 			badge := s.Agent
 			if rel := formatRelativeTime(s.UpdatedAt, now); rel != "" {
 				badge += " · " + rel
@@ -666,6 +702,12 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}}
 		for _, r := range m.orchRuns {
 			title := firstNonEmpty(r.Title, r.Goal, r.ID)
+			opts = append(opts, PickerOption{
+				ID:       "orch-open:" + r.ID,
+				Title:    "Open run: " + title,
+				Subtitle: r.Goal,
+				Badge:    formatOrchStatusLabelTUI(r.Status),
+			})
 			if strings.HasPrefix(r.Status, "awaiting_") {
 				opts = append(opts, PickerOption{
 					ID:       "orch-approve:" + r.ID,
@@ -776,13 +818,16 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	case OverlayAgentPicker:
 		ag := m.findAgent(chosen.ID)
 		m.beginThreadLoading(ag.ID, "__new__", "New "+firstNonEmpty(ag.Label, ag.ID)+" session")
-		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.workspace, true))
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, "", m.orchWorkspace(), true))
 	case OverlaySessionPicker:
+		if strings.HasPrefix(chosen.ID, "__orch__:") {
+			return m, m.openOrchRun(strings.TrimPrefix(chosen.ID, "__orch__:"))
+		}
 		agID := chosen.Badge
-		ws := m.workspace
+		ws := m.orchWorkspace()
 		if parts := strings.SplitN(chosen.PayloadText, "\x00", 2); len(parts) == 2 {
 			agID = parts[0]
-			ws = firstNonEmpty(parts[1], m.workspace)
+			ws = firstNonEmpty(parts[1], ws)
 		} else if chosen.PayloadText != "" {
 			ws = chosen.PayloadText
 		}
@@ -948,6 +993,8 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.loadOrchOverviewCmd()
 		case chosen.ID == "orch-auto":
 			return m, m.setOrchAutoCmd()
+		case strings.HasPrefix(chosen.ID, "orch-open:"):
+			return m, m.openOrchRun(strings.TrimPrefix(chosen.ID, "orch-open:"))
 		case strings.HasPrefix(chosen.ID, "orch-approve:"):
 			return m, m.orchRunActionCmd("orchestrator/run/approve", strings.TrimPrefix(chosen.ID, "orch-approve:"), "approve")
 		case strings.HasPrefix(chosen.ID, "orch-reject:"):
@@ -993,6 +1040,8 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.deleteAccountCmd(act.Agent, act.Target)
 		case "orch_cleanup":
 			return m, m.orchRunActionCmd("orchestrator/run/cleanup", act.Target, "")
+		case "orch_cancel":
+			return m, m.orchRunActionCmd("orchestrator/run/cancel", act.Target, "")
 		}
 	case OverlaySettings:
 		switch chosen.ID {
@@ -1095,6 +1144,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	case "copy_last":
 		m.copyLastAssistantReply()
 	case "stop_turn":
+		if m.activeOrchRunID != "" {
+			return m, m.requestStopOrchRun()
+		}
 		return m, m.requestStopTurn()
 	case "quit":
 		m.quitting = true
@@ -1281,6 +1333,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "settings":
 			return m.handleSettingsSlash(arg)
 		case "stop":
+			if m.activeOrchRunID != "" {
+				return m, m.requestStopOrchRun()
+			}
 			if cmd := m.requestStopTurn(); cmd != nil {
 				return m, cmd
 			}
@@ -1288,11 +1343,17 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				m.appendSystemMsg("No active turn to interrupt.", false)
 			}
 			return m, nil
+		case "approve", "revise", "reject", "retry", "cancel", "cleanup", "source", "step":
+			return m.handleActiveOrchSlash(cmdName, arg)
 		case "copy":
 			m.copyLastAssistantReply()
 			return m, nil
 		case "help":
 			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /accounts · /orch · /stash · /takeover · /update · /usage"
+			if m.activeOrchRunID != "" {
+				helpMsg = "Orchestrator: Ctrl+O/click step · Shift+Tab Direct/Re-plan · Esc stop · /approve [note] · /revise <notes> · /reject [reason] · /retry · /cleanup · /source · /step <n>"
+				return m, m.showNotice(helpMsg, false)
+			}
 			if m.threadID == "" {
 				m.toast = helpMsg
 			} else {
@@ -1300,6 +1361,28 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+	}
+
+	if m.activeOrchRunID != "" {
+		run := m.activeOrchRun()
+		if run == nil {
+			m.toast = "Loading orchestrator run… wait a moment"
+			return m, nil
+		}
+		if strings.HasPrefix(run.Status, "awaiting_") {
+			return m, m.showNotice("Use /approve [note], /revise <notes>, or /reject [reason] for this pending gate", true)
+		}
+		if !orchRunIsTerminal(run.Status) {
+			return m, m.showNotice("Pipeline is still running — press Esc to stop or use /orch", true)
+		}
+		if len(m.attachments) > 0 {
+			return m, m.showNotice("Orchestrator follow-ups accept text messages", true)
+		}
+		m.comp.Clear()
+		m.slashMatches = nil
+		m.atFiles = nil
+		m.scrollOffset = 0
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.orchRunFollowUpCmd(run.ID, text, m.orchReplanMode))
 	}
 
 	if m.threadID == "" {
@@ -1352,13 +1435,30 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.ensureSpinnerCmd(), m.sendPromptCmd(text, atts))
 }
 
+func orchestratorSlashCommands() []SlashItem {
+	return []SlashItem{
+		{Name: "approve", Description: "Approve the pending Orchestrator gate (/approve [note])", Kind: "builtin", Builtin: true},
+		{Name: "revise", Description: "Request plan/gate revision with notes (/revise <notes>)", Kind: "builtin", Builtin: true},
+		{Name: "reject", Description: "Reject pending gate and stop run (/reject [reason])", Kind: "builtin", Builtin: true},
+		{Name: "retry", Description: "Retry a failed or cancelled Orchestrator run", Kind: "builtin", Builtin: true},
+		{Name: "cancel", Description: "Stop the running Orchestrator pipeline", Kind: "builtin", Builtin: true},
+		{Name: "cleanup", Description: "Remove isolated Orchestrator worktree after finish", Kind: "builtin", Builtin: true},
+		{Name: "source", Description: "Open the originating chat conversation for this run", Kind: "builtin", Builtin: true},
+		{Name: "step", Description: "Inspect step N conversation (/step <n>)", Kind: "builtin", Builtin: true},
+	}
+}
+
 func (m *Model) refreshSlashMatches() {
 	q, _, _, ok := m.comp.activeSlashQuery()
 	if !ok {
 		m.slashMatches = nil
 		return
 	}
-	all := append(builtinSlashCommands(), m.slashCmds...)
+	all := builtinSlashCommands()
+	if m.activeOrchRunID != "" {
+		all = append(all, orchestratorSlashCommands()...)
+	}
+	all = append(all, m.slashCmds...)
 	var matched []SlashItem
 	for _, item := range all {
 		if okScore, _ := fuzzyMatchScore(q, item.Name); okScore {
@@ -1372,6 +1472,33 @@ func (m *Model) refreshSlashMatches() {
 }
 
 func (m *Model) copyLastAssistantReply() {
+	if m.activeOrchRunID != "" {
+		run := m.activeOrchRun()
+		if run != nil {
+			txt := strings.TrimSpace(run.FinalSummary)
+			if txt == "" {
+				for i := len(run.Steps) - 1; i >= 0; i-- {
+					if run.Steps[i].Role == "user" {
+						continue
+					}
+					if cand := strings.TrimSpace(firstNonEmpty(run.Steps[i].Output, run.Steps[i].Summary)); cand != "" {
+						txt = cand
+						break
+					}
+				}
+			}
+			if txt != "" {
+				seq := OSC52Sequence(txt, m.opts.InTmux)
+				if seq != "" && m.opts.ClipboardOut != nil {
+					_, _ = io.WriteString(m.opts.ClipboardOut, seq)
+					m.toast = "Copied orchestrator output via OSC 52"
+				}
+				return
+			}
+		}
+		m.toast = "No orchestrator output yet to copy"
+		return
+	}
 	m.flushStreamPacer()
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == "assistant" && strings.TrimSpace(m.messages[i].Text) != "" {
@@ -1388,6 +1515,125 @@ func (m *Model) copyLastAssistantReply() {
 
 func (m *Model) turnBlocksOptionChange() bool {
 	return (m.threadID == "" && m.pendingTurn) || (m.threadID != "" && (m.activeTurn != "" || m.pendingTurn || m.loadingThread != ""))
+}
+
+func (m *Model) requestStopOrchRun() tea.Cmd {
+	run := m.activeOrchRun()
+	if run == nil || !orchRunIsActive(run.Status) {
+		if m.noticeText != "" {
+			m.clearNotice()
+			return nil
+		}
+		return m.showNotice("No active pipeline run to stop", false)
+	}
+	m.confirmAction = &PendingConfirmAction{
+		Kind:     "orch_cancel",
+		Title:    "Stop Orchestrator Run",
+		Subtitle: "Cancel active pipeline run: " + firstNonEmpty(run.Title, run.Goal, run.ID),
+		Target:   run.ID,
+	}
+	m.overlay = OverlayConfirmAction
+	m.ovFilter = ""
+	m.ovSelected = 0
+	return nil
+}
+
+func (m *Model) handleActiveOrchSlash(cmdName, arg string) (tea.Model, tea.Cmd) {
+	if m.activeOrchRunID == "" {
+		return m, m.showNotice("Open an Orchestrator run first (via /sessions or /orch)", true)
+	}
+	run := m.activeOrchRun()
+	if run == nil {
+		return m, m.showNotice("Orchestrator run is still loading…", true)
+	}
+	switch cmdName {
+	case "approve":
+		if !strings.HasPrefix(run.Status, "awaiting_") {
+			return m, m.showNotice("This run does not have a pending approval gate", true)
+		}
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", run.ID, "approve", arg)
+	case "revise":
+		if !strings.HasPrefix(run.Status, "awaiting_") {
+			return m, m.showNotice("This run does not have a pending approval gate", true)
+		}
+		if run.PendingGate != nil && run.PendingGate.Gate == "budget_approval" {
+			return m, m.showNotice("Budget approval gate only supports /approve or /reject", true)
+		}
+		if strings.TrimSpace(arg) == "" {
+			return m, m.showNotice("Usage: /revise <notes>", true)
+		}
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", run.ID, "revise", arg)
+	case "reject":
+		if !strings.HasPrefix(run.Status, "awaiting_") {
+			return m, m.showNotice("This run does not have a pending approval gate", true)
+		}
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", run.ID, "reject", arg)
+	case "retry":
+		if run.Status != "failed" && run.Status != "cancelled" {
+			return m, m.showNotice("Retry is only available for failed or cancelled runs", true)
+		}
+		return m, m.orchRunActionCmd("orchestrator/run/retry", run.ID, "")
+	case "cancel":
+		return m, m.requestStopOrchRun()
+	case "cleanup":
+		if !orchRunIsTerminal(run.Status) {
+			return m, m.showNotice("Stop or wait for the run to finish before removing its worktree", true)
+		}
+		if strings.TrimSpace(run.WorktreePath) == "" {
+			return m, m.showNotice("This run does not have an isolated worktree to clean up", true)
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "orch_cleanup",
+			Title:    "Cleanup orchestrator worktree?",
+			Subtitle: "Force-remove isolated worktree " + firstNonEmpty(run.WorktreeBranch, run.WorktreePath),
+			Target:   run.ID,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	case "source":
+		if strings.TrimSpace(run.SourceThreadID) == "" {
+			return m, m.showNotice("No originating chat conversation linked to this run", true)
+		}
+		agID := run.SourceAgent
+		ws := firstNonEmpty(run.Workspace, m.workspace)
+		title := "Source chat"
+		for _, s := range m.sessions {
+			if s.ID == run.SourceThreadID {
+				agID = firstNonEmpty(s.Agent, agID)
+				ws = firstNonEmpty(s.Workspace, ws)
+				title = firstNonEmpty(s.Title, title)
+				break
+			}
+		}
+		ag := m.findAgent(firstNonEmpty(agID, m.agentID))
+		m.beginThreadLoading(ag.ID, run.SourceThreadID, title)
+		return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, run.SourceThreadID, ws, false))
+	case "step":
+		n, err := strconv.Atoi(strings.TrimSpace(arg))
+		if err != nil || n < 1 {
+			return m, m.showNotice("Usage: /step <n> (1-based step index)", true)
+		}
+		idx := 0
+		for _, s := range run.Steps {
+			if s.Role == "user" {
+				continue
+			}
+			idx++
+			if idx == n {
+				if strings.TrimSpace(s.ThreadID) == "" {
+					return m, m.showNotice(fmt.Sprintf("Step %d (%s) has no backing conversation", n, s.Role), true)
+				}
+				ws := firstNonEmpty(run.WorktreePath, run.Workspace, m.workspace)
+				ag := m.findAgent(s.Agent)
+				m.beginThreadLoading(ag.ID, s.ThreadID, orchRoleTitle(s.Role))
+				return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, s.ThreadID, ws, false))
+			}
+		}
+		return m, m.showNotice(fmt.Sprintf("Step %d not found in timeline", n), true)
+	}
+	return m, nil
 }
 
 func (m *Model) requestStopTurn() tea.Cmd {
@@ -1529,6 +1775,11 @@ func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
 	sub := strings.ToLower(fields[0])
 	rest := strings.TrimSpace(strings.TrimPrefix(arg, fields[0]))
 	switch sub {
+	case "open":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch open <run_id>", true)
+		}
+		return m, m.openOrchRun(fields[1])
 	case "auto":
 		return m, m.setOrchAutoCmd()
 	case "start":
@@ -1547,14 +1798,22 @@ func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
 		return m, m.setOrchRoleCmd(fields[1], fields[2], model)
 	case "approve":
 		if len(fields) < 2 {
-			return m, m.showNotice("Usage: /orch approve <run_id>", true)
+			return m, m.showNotice("Usage: /orch approve <run_id> [note]", true)
 		}
-		return m, m.orchRunActionCmd("orchestrator/run/approve", fields[1], "approve")
+		feedback := strings.TrimSpace(strings.TrimPrefix(rest, fields[1]))
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", fields[1], "approve", feedback)
+	case "revise":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch revise <run_id> [notes]", true)
+		}
+		feedback := strings.TrimSpace(strings.TrimPrefix(rest, fields[1]))
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", fields[1], "revise", feedback)
 	case "reject":
 		if len(fields) < 2 {
-			return m, m.showNotice("Usage: /orch reject <run_id>", true)
+			return m, m.showNotice("Usage: /orch reject <run_id> [reason]", true)
 		}
-		return m, m.orchRunActionCmd("orchestrator/run/approve", fields[1], "reject")
+		feedback := strings.TrimSpace(strings.TrimPrefix(rest, fields[1]))
+		return m, m.orchRunActionWithFeedbackCmd("orchestrator/run/approve", fields[1], "reject", feedback)
 	case "retry":
 		if len(fields) < 2 {
 			return m, m.showNotice("Usage: /orch retry <run_id>", true)
@@ -1598,7 +1857,7 @@ func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
 		m.ovSelected = 0
 		return m, nil
 	default:
-		return m, m.showNotice("Usage: /orch [start|role|approve|reject|retry|followup|replan|cancel|cleanup|auto]", true)
+		return m, m.showNotice("Usage: /orch [open|start|role|approve|revise|reject|retry|followup|replan|cancel|cleanup|auto]", true)
 	}
 }
 

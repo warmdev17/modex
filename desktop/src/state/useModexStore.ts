@@ -6,12 +6,15 @@ import { resolveBridgeConfig, restartTauriBridge, isTauriRuntime } from '../lib/
 import {
   decodeHistoryMessages,
   extractPendingPlanFromHistory,
+  filterSidebarSessions,
   isSubagentOrInternalEvent,
   parseAgentsList,
   parseAttachments,
   parseDecisionEvent,
   parseGoal,
   parseModelsList,
+  parseOrchestratorRun,
+  parseOrchestratorRuns,
   parseProjectsList,
   parseRateLimits,
   parseSessionOptions,
@@ -28,6 +31,7 @@ import {
   sanitizeSingleLine,
   sanitizeUiText,
   settleHistoricalRunningTools,
+  upsertOrchestratorRun,
 } from '../lib/parsers';
 import { ModexWSClient, type HubEventMsg, type HubStatusMsg } from '../lib/wsClient';
 import type {
@@ -43,6 +47,7 @@ import type {
   InspectorTab,
   ModeOption,
   ModelInfo,
+  OrchestratorRun,
   PendingPlanItem,
   ProjectItem,
   SessionGoal,
@@ -213,6 +218,7 @@ export function useModexStore() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [orchestratorRuns, setOrchestratorRuns] = useState<OrchestratorRun[]>([]);
   const [showArchived, setShowArchived] = useState<boolean>(false);
 
   const [homeAgent, setHomeAgent] = useState<string>('');
@@ -224,6 +230,9 @@ export function useModexStore() {
   const [homePermissionMode, setHomePermissionMode] = useState<string>('host-default');
 
   const [activeThreadId, setActiveThreadId] = useState<string>('');
+  const [activeOrchRunId, setActiveOrchRunId] = useState<string>('');
+  const [loadingOrchRun, setLoadingOrchRun] = useState<boolean>(false);
+  const [orchActionBusy, setOrchActionBusy] = useState<boolean>(false);
   const [activeAgent, setActiveAgent] = useState<string>('');
   const [activeWorkspace, setActiveWorkspace] = useState<string>('');
   const [activeModel, setActiveModel] = useState<string>('');
@@ -262,10 +271,14 @@ export function useModexStore() {
   const toastSeqRef = useRef(1);
   const clientRef = useRef<ModexWSClient | null>(null);
   const openGenRef = useRef(1);
+  const orchOpenGenRef = useRef(1);
+  const orchActionGenRef = useRef(1);
   const hostSwitchSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshGenRef = useRef(1);
   const activeThreadRef = useRef('');
+  const activeOrchRunRef = useRef('');
+  const orchestratorRunsRef = useRef<OrchestratorRun[]>([]);
   const loadingThreadRef = useRef('');
   const sessionsRef = useRef<SessionItem[]>([]);
   const agentsRef = useRef<AgentInfo[]>([]);
@@ -292,6 +305,8 @@ export function useModexStore() {
   const pushToastRef = useRef(pushToast);
 
   activeThreadRef.current = activeThreadId;
+  activeOrchRunRef.current = activeOrchRunId;
+  orchestratorRunsRef.current = orchestratorRuns;
   sessionsRef.current = sessions;
   agentsRef.current = agents;
   showArchivedRef.current = showArchived;
@@ -341,8 +356,9 @@ export function useModexStore() {
           }
         }
 
-        const [projRes, ...threadPages] = await Promise.allSettled([
+        const [projRes, orchRes, ...threadPages] = await Promise.allSettled([
           wsClient.call('projects/list', { limit: 100 }),
+          wsClient.call('orchestrator/run/list', {}),
           ...agentList
             .filter((a) => a.ready)
             .map((a) =>
@@ -360,6 +376,9 @@ export function useModexStore() {
 
         if (projRes.status === 'fulfilled') {
           setProjects(parseProjectsList(projRes.value));
+        }
+        if (orchRes.status === 'fulfilled') {
+          setOrchestratorRuns(parseOrchestratorRuns(orchRes.value));
         }
         const merged = new Map<string, SessionItem>();
         for (const p of threadPages) {
@@ -398,10 +417,13 @@ export function useModexStore() {
 
   const resetToHome = useCallback(() => {
     openGenRef.current++;
+    orchOpenGenRef.current++;
     loadingThreadRef.current = '';
     pendingInterruptRef.current = false;
     setLoadingThread(false);
     setLoadingUsage(false);
+    setActiveOrchRunId('');
+    setLoadingOrchRun(false);
     setActiveThreadId('');
     setMessages([]);
     setHistoryCursor(null);
@@ -429,11 +451,14 @@ export function useModexStore() {
       const c = clientRef.current;
       if (!c) return;
       const gen = ++openGenRef.current;
+      orchOpenGenRef.current++;
       const sess = sessionsRef.current.find((s) => s.id === threadId);
       const agent = opts?.agent || sess?.agent || activeAgentRef.current || homeAgentRef.current;
       const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
       loadingThreadRef.current = threadId;
       pendingInterruptRef.current = false;
+      setActiveOrchRunId('');
+      setLoadingOrchRun(false);
       setTakeoverPrompt(null);
       setLoadingThread(true);
       setLoadingUsage(true);
@@ -712,6 +737,18 @@ export function useModexStore() {
 
       if (ev.event === 'accounts/updated') {
         void refreshCatalogueAndSessions(wsClient, showArchivedRef.current, true);
+        return;
+      }
+
+      if (ev.event === 'orchestrator/run/updated') {
+        const upd = parseOrchestratorRun(p);
+        if (upd) {
+          setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+          if (activeOrchRunRef.current === upd.id) {
+            const nextWs = upd.worktreePath || upd.workspace;
+            if (nextWs) setActiveWorkspace(nextWs);
+          }
+        }
         return;
       }
 
@@ -1095,9 +1132,12 @@ export function useModexStore() {
         refreshTimerRef.current = null;
       }
       refreshGenRef.current++;
+      orchActionGenRef.current++;
       setAgents([]);
       setProjects([]);
       setSessions([]);
+      setOrchestratorRuns([]);
+      setOrchActionBusy(false);
       setModels([]);
       setSlashCommands([]);
       setDecisions([]);
@@ -1196,6 +1236,7 @@ export function useModexStore() {
 
   const handleHubEventRef = useRef(handleHubEvent);
   const openThreadRef = useRef(openThread);
+  const openOrchRunRef = useRef<((runId: string) => Promise<void>) | null>(null);
   const refreshHostsRef = useRef(refreshHosts);
   const resetForHostSwitchRef = useRef(resetForHostSwitch);
   handleHubEventRef.current = handleHubEvent;
@@ -1254,6 +1295,8 @@ export function useModexStore() {
             void refreshCatalogueAndSessions(c, showArchivedRef.current, true);
             if (st.instance_changed && activeThreadRef.current) {
               void openThreadRef.current(activeThreadRef.current);
+            } else if (st.instance_changed && activeOrchRunRef.current && openOrchRunRef.current) {
+              void openOrchRunRef.current(activeOrchRunRef.current);
             }
           } else if (Boolean(st.error) || !st.reconnecting) {
             setLoadingCatalogue(false);
@@ -2100,6 +2143,247 @@ export function useModexStore() {
     [defaultWorkspace, projects],
   );
 
+  const refreshOrchestratorRuns = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c) return;
+    const gen = orchOpenGenRef.current;
+    try {
+      const res = await c.call('orchestrator/run/list', {});
+      if (gen !== orchOpenGenRef.current) return;
+      setOrchestratorRuns(parseOrchestratorRuns(res));
+    } catch (err) {
+      if (gen === orchOpenGenRef.current) {
+        pushToast(err instanceof Error ? err.message : 'Failed loading orchestrator runs', true);
+      }
+    }
+  }, [pushToast]);
+
+  const openOrchestratorRun = useCallback(
+    async (runId: string) => {
+      const cleanId = runId.trim();
+      const c = clientRef.current;
+      if (!cleanId) return;
+      openGenRef.current++;
+      const gen = ++orchOpenGenRef.current;
+      loadingThreadRef.current = '';
+      pendingInterruptRef.current = false;
+      setLoadingThread(false);
+      setLoadingUsage(false);
+      setActiveThreadId('');
+      setPendingPlan(null);
+      setTakeoverPrompt(null);
+      setActiveOrchRunId(cleanId);
+      const cached = orchestratorRunsRef.current.find((r) => r.id === cleanId);
+      if (cached) {
+        const ws = cached.worktreePath || cached.workspace;
+        if (ws) setActiveWorkspace(ws);
+      }
+      if (!c) {
+        setLoadingOrchRun(false);
+        return;
+      }
+      setLoadingOrchRun(true);
+      try {
+        const res = await c.call('orchestrator/run/get', { run_id: cleanId });
+        if (gen !== orchOpenGenRef.current || activeOrchRunRef.current !== cleanId) return;
+        const parsed = parseOrchestratorRun(res);
+        if (parsed) {
+          setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, parsed));
+          const ws = parsed.worktreePath || parsed.workspace;
+          if (ws) setActiveWorkspace(ws);
+        }
+      } catch (err) {
+        if (gen === orchOpenGenRef.current && activeOrchRunRef.current === cleanId) {
+          pushToast(err instanceof Error ? err.message : 'Failed loading orchestrator run', true);
+        }
+      } finally {
+        if (gen === orchOpenGenRef.current) {
+          setLoadingOrchRun(false);
+        }
+      }
+    },
+    [pushToast],
+  );
+  openOrchRunRef.current = openOrchestratorRun;
+
+  const startOrchestratorRun = useCallback(
+    async (opts: {
+      goal: string;
+      workspace: string;
+      projectId?: string;
+      sourceThreadId?: string;
+      planSummary?: string;
+      skipPlanner?: boolean;
+      skipDeployer?: boolean;
+    }): Promise<OrchestratorRun | null> => {
+      const c = clientRef.current;
+      const cleanGoal = opts.goal.trim();
+      const cleanWs = opts.workspace.trim();
+      if (!c || !cleanGoal || !cleanWs) return null;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const params: Record<string, unknown> = {
+          goal: cleanGoal,
+          workspace: cleanWs,
+        };
+        if (opts.projectId?.trim()) params.project_id = opts.projectId.trim();
+        if (opts.sourceThreadId?.trim()) params.source_thread_id = opts.sourceThreadId.trim();
+        if (opts.planSummary?.trim()) params.plan_summary = opts.planSummary.trim();
+        if (opts.skipPlanner) params.skip_planner = true;
+        if (opts.skipDeployer) params.skip_deployer = true;
+        const res = await c.call('orchestrator/run/start', params);
+        if (gen !== orchActionGenRef.current) return null;
+        const started = parseOrchestratorRun(res);
+        if (started) {
+          setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, started));
+          void openOrchestratorRun(started.id);
+        }
+        return started;
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Failed starting orchestrator run', true);
+        }
+        return null;
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [openOrchestratorRun, pushToast],
+  );
+
+  const approveOrchestratorGate = useCallback(
+    async (runId: string, action: 'approve' | 'revise' | 'reject', feedback?: string) => {
+      const c = clientRef.current;
+      if (!c || !runId) return;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const params: Record<string, unknown> = { run_id: runId, action };
+        if (feedback?.trim()) params.feedback = feedback.trim();
+        const res = await c.call('orchestrator/run/approve', params);
+        if (gen !== orchActionGenRef.current) return;
+        const upd = parseOrchestratorRun(res);
+        if (upd) setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Approval action failed', true);
+        }
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const cancelOrchestratorRun = useCallback(
+    async (runId: string) => {
+      const c = clientRef.current;
+      if (!c || !runId) return;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const res = await c.call('orchestrator/run/cancel', { run_id: runId });
+        if (gen !== orchActionGenRef.current) return;
+        const upd = parseOrchestratorRun(res);
+        if (upd) setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Cancel run failed', true);
+        }
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const retryOrchestratorRun = useCallback(
+    async (runId: string) => {
+      const c = clientRef.current;
+      if (!c || !runId) return;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const res = await c.call('orchestrator/run/retry', { run_id: runId });
+        if (gen !== orchActionGenRef.current) return;
+        const upd = parseOrchestratorRun(res);
+        if (upd) setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Retry run failed', true);
+        }
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const sendOrchestratorFollowUp = useCallback(
+    async (runId: string, message: string, replan: boolean, parts?: InputPart[]): Promise<boolean> => {
+      const c = clientRef.current;
+      const cleanMsg = message.trim();
+      if (!c || !runId || (!cleanMsg && (!parts || parts.length === 0))) return false;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const params: Record<string, unknown> = {
+          run_id: runId,
+          message: cleanMsg,
+          replan,
+        };
+        if (parts && parts.length > 0) params.parts = parts;
+        const res = await c.call('orchestrator/run/followup', params);
+        if (gen !== orchActionGenRef.current) return false;
+        const upd = parseOrchestratorRun(res);
+        if (upd) setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+        return true;
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Follow-up failed', true);
+        }
+        return false;
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const cleanupOrchestratorWorktree = useCallback(
+    async (runId: string) => {
+      const c = clientRef.current;
+      if (!c || !runId) return;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        const res = await c.call('orchestrator/run/cleanup', { run_id: runId });
+        if (gen !== orchActionGenRef.current) return;
+        const upd = parseOrchestratorRun(res);
+        if (upd) setOrchestratorRuns((prev) => upsertOrchestratorRun(prev, upd));
+        pushToast('Cleaned orchestrator worktree');
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Worktree cleanup failed', true);
+        }
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const visibleSessions = useMemo(
+    () => filterSidebarSessions(sessions, orchestratorRuns),
+    [orchestratorRuns, sessions],
+  );
+
+  const orchestratorSupported =
+    Boolean(Array.isArray(hubStatus.ready?.capabilities) && hubStatus.ready.capabilities.includes('orchestrator_runs')) ||
+    agents.some((a) => a.capabilities.includes('orchestrator_runs')) ||
+    orchestratorRuns.length > 0;
+
   return {
     t,
     prefs,
@@ -2128,7 +2412,21 @@ export function useModexStore() {
     discoverRelayHosts,
     agents,
     projects,
-    sessions,
+    sessions: visibleSessions,
+    allSessions: sessions,
+    orchestratorRuns,
+    orchestratorSupported,
+    activeOrchRunId,
+    loadingOrchRun,
+    orchActionBusy,
+    openOrchestratorRun,
+    refreshOrchestratorRuns,
+    startOrchestratorRun,
+    approveOrchestratorGate,
+    cancelOrchestratorRun,
+    retryOrchestratorRun,
+    sendOrchestratorFollowUp,
+    cleanupOrchestratorWorktree,
     showArchived,
     setShowArchived: (val: boolean) => {
       setShowArchived(val);

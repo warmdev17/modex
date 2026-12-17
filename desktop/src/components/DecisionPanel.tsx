@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { AlertTriangle, Check, ListChecks, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, Check, ListChecks, ShieldAlert, Workflow, X } from 'lucide-react';
 import type { Dict } from '../i18n/strings';
 import type { DecisionItem, PendingPlanItem, QuestionItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -13,6 +13,8 @@ interface DecisionPanelProps {
   activeWorkspace: string;
   decisions: DecisionItem[];
   pendingPlan: PendingPlanItem | null;
+  orchestratorSupported?: boolean;
+  onRunPlanWithOrchestrator?: (planText: string) => void;
   onDecisionResolved: (decisionId: string) => void;
   onPlanResolved: (openedThreadId?: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -25,6 +27,8 @@ export function DecisionPanel({
   activeWorkspace,
   decisions,
   pendingPlan,
+  orchestratorSupported = false,
+  onRunPlanWithOrchestrator,
   onDecisionResolved,
   onPlanResolved,
   onToast,
@@ -313,6 +317,17 @@ export function DecisionPanel({
             >
               {t.freshChat}
             </button>
+            {orchestratorSupported && onRunPlanWithOrchestrator && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={busyId === 'plan'}
+                onClick={() => onRunPlanWithOrchestrator(pendingPlan.text)}
+              >
+                <Workflow size={13} style={{ color: 'var(--mx-accent)' }} />
+                <span>{t.orchRunWithOrchestrator}</span>
+              </button>
+            )}
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-plan"

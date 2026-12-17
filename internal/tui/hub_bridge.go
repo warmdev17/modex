@@ -45,7 +45,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "executor", Description: "Choose Antigravity Orchestrator executor model", Kind: "builtin", Builtin: true},
 		{Name: "permissions", Description: "Inspect or switch execution permission profile", Kind: "builtin", Builtin: true},
 		{Name: "accounts", Description: "List, switch, create or sign in host accounts", Kind: "builtin", Builtin: true},
-		{Name: "orch", Description: "Inspect Orchestrator roles & runs (/orch [start|role|followup|cleanup|auto])", Kind: "builtin", Builtin: true},
+		{Name: "orch", Description: "Inspect Orchestrator roles & runs (/orch [open|start|role|approve|revise|followup|cleanup|auto])", Kind: "builtin", Builtin: true},
 		{Name: "stash", Description: "Manage Git stashes (/stash [save|pop|apply|drop])", Kind: "builtin", Builtin: true},
 		{Name: "takeover", Description: "Take over active session ownership (/takeover confirm)", Kind: "builtin", Builtin: true},
 		{Name: "update", Description: "Check or apply host update (/update [check|apply])", Kind: "builtin", Builtin: true},
@@ -75,13 +75,24 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	var (
 		wg        sync.WaitGroup
 		sessions  []SessionItem
+		orchRuns  []OrchRunSummary
 		workers   []worker.Record
 		worktrees []worktree.WorktreeInfo
 	)
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		sessions = fetchSessions(ctx, hub, msg.agents, workspace)
+	}()
+	go func() {
+		defer wg.Done()
+		params := map[string]any{}
+		if workspace != "" {
+			params["workspace"] = workspace
+		}
+		if raw, err := hub.Call(ctx, "orchestrator/run/list", params); err == nil {
+			orchRuns = parseOrchRuns(raw)
+		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -106,6 +117,7 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	wg.Wait()
 
 	msg.sessions = sessions
+	msg.orchRuns = orchRuns
 	msg.workers = workers
 	msg.worktrees = worktrees
 	return msg
@@ -1714,21 +1726,154 @@ func parseOrchConfig(raw json.RawMessage) *OrchConfig {
 	return &cfg
 }
 
+func sanitizeOrchRun(r *OrchRunSummary) {
+	if r == nil {
+		return
+	}
+	r.Title = hubclient.SanitizeTerminalText(r.Title)
+	r.Goal = hubclient.SanitizeTerminalText(r.Goal)
+	r.Error = hubclient.SanitizeTerminalText(r.Error)
+	r.WorktreeBranch = hubclient.SanitizeTerminalText(r.WorktreeBranch)
+	r.WorktreeFallbackNote = hubclient.SanitizeTerminalText(r.WorktreeFallbackNote)
+	r.PlanText = hubclient.SanitizeTerminalText(r.PlanText)
+	r.FinalSummary = hubclient.SanitizeTerminalText(r.FinalSummary)
+	r.Brief.SourceAgent = hubclient.SanitizeTerminalText(r.Brief.SourceAgent)
+	r.Brief.SourceTitle = hubclient.SanitizeTerminalText(r.Brief.SourceTitle)
+	r.Brief.Goal = hubclient.SanitizeTerminalText(r.Brief.Goal)
+	r.Brief.PlanSummary = hubclient.SanitizeTerminalText(r.Brief.PlanSummary)
+	r.CreatedAt = normalizeTimestampMs(float64(r.CreatedAt))
+	r.UpdatedAt = normalizeTimestampMs(float64(r.UpdatedAt))
+	r.FinishedAt = normalizeTimestampMs(float64(r.FinishedAt))
+	if r.PendingGate != nil {
+		r.PendingGate.Title = hubclient.SanitizeTerminalText(r.PendingGate.Title)
+		r.PendingGate.Summary = hubclient.SanitizeTerminalText(r.PendingGate.Summary)
+		r.PendingGate.ResumeFeedback = hubclient.SanitizeTerminalText(r.PendingGate.ResumeFeedback)
+	}
+	for i := range r.Steps {
+		s := &r.Steps[i]
+		s.AgentLabel = hubclient.SanitizeTerminalText(s.AgentLabel)
+		s.AccountLabel = hubclient.SanitizeTerminalText(s.AccountLabel)
+		s.Model = hubclient.SanitizeTerminalText(s.Model)
+		s.Effort = hubclient.SanitizeTerminalText(s.Effort)
+		s.Verdict = hubclient.SanitizeTerminalText(s.Verdict)
+		s.Summary = hubclient.SanitizeTerminalText(s.Summary)
+		s.Output = hubclient.SanitizeTerminalText(s.Output)
+		s.Error = hubclient.SanitizeTerminalText(s.Error)
+		s.StartedAt = normalizeTimestampMs(float64(s.StartedAt))
+		s.FinishedAt = normalizeTimestampMs(float64(s.FinishedAt))
+	}
+}
+
+func sortOrchRunsDesc(runs []OrchRunSummary) {
+	sort.SliceStable(runs, func(i, j int) bool {
+		ti := runs[i].UpdatedAt
+		if ti == 0 {
+			ti = runs[i].CreatedAt
+		}
+		tj := runs[j].UpdatedAt
+		if tj == 0 {
+			tj = runs[j].CreatedAt
+		}
+		if tj != ti {
+			return tj < ti
+		}
+		return runs[i].ID < runs[j].ID
+	})
+}
+
+func orchRunIsActive(status string) bool {
+	return status == "pending" ||
+		status == "running" ||
+		status == "waiting_decision" ||
+		strings.HasPrefix(status, "awaiting_")
+}
+
+// orchRunIsExecuting reports whether the pipeline is actively progressing (not paused on a user gate).
+func orchRunIsExecuting(status string) bool {
+	return status == "pending" ||
+		status == "running" ||
+		status == "waiting_decision"
+}
+
+func orchRunIsTerminal(status string) bool {
+	return status == "completed" || status == "failed" || status == "cancelled"
+}
+
+func orchRunStepThreadIDs(run *OrchRunSummary) map[string]bool {
+	if run == nil {
+		return nil
+	}
+	ids := make(map[string]bool, len(run.Steps)+len(run.RoleThreads))
+	for _, s := range run.Steps {
+		if tid := strings.TrimSpace(s.ThreadID); tid != "" {
+			ids[tid] = true
+		}
+	}
+	for _, rt := range run.RoleThreads {
+		if tid := strings.TrimSpace(rt.ThreadID); tid != "" {
+			ids[tid] = true
+		}
+	}
+	return ids
+}
+
+func allOrchChildThreadIDs(runs []OrchRunSummary) map[string]bool {
+	if len(runs) == 0 {
+		return nil
+	}
+	protected := make(map[string]bool, len(runs))
+	hidden := make(map[string]bool, len(runs)*3)
+	for i := range runs {
+		if src := strings.TrimSpace(firstNonEmpty(runs[i].SourceThreadID, runs[i].Brief.SourceThreadID)); src != "" {
+			protected[src] = true
+		}
+		for _, s := range runs[i].Steps {
+			if tid := strings.TrimSpace(s.ThreadID); tid != "" {
+				hidden[tid] = true
+			}
+		}
+		for _, rt := range runs[i].RoleThreads {
+			if tid := strings.TrimSpace(rt.ThreadID); tid != "" {
+				hidden[tid] = true
+			}
+		}
+	}
+	for src := range protected {
+		delete(hidden, src)
+	}
+	return hidden
+}
+
+// filterVisibleSessions hides internal orchestrator step/role threads from session lists
+// while always protecting source chats that launched an orchestrator handoff.
+func filterVisibleSessions(sessions []SessionItem, runs []OrchRunSummary) []SessionItem {
+	if len(runs) == 0 || len(sessions) == 0 {
+		return sessions
+	}
+	hidden := allOrchChildThreadIDs(runs)
+	if len(hidden) == 0 {
+		return sessions
+	}
+	out := make([]SessionItem, 0, len(sessions))
+	for _, s := range sessions {
+		if !hidden[s.ID] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func parseOrchRunSingle(raw json.RawMessage) *OrchRunSummary {
 	var wrap struct {
 		Run OrchRunSummary `json:"run"`
 	}
 	if json.Unmarshal(raw, &wrap) == nil && wrap.Run.ID != "" {
-		wrap.Run.Title = hubclient.SanitizeTerminalText(wrap.Run.Title)
-		wrap.Run.Goal = hubclient.SanitizeTerminalText(wrap.Run.Goal)
-		wrap.Run.Error = hubclient.SanitizeTerminalText(wrap.Run.Error)
+		sanitizeOrchRun(&wrap.Run)
 		return &wrap.Run
 	}
 	var direct OrchRunSummary
 	if json.Unmarshal(raw, &direct) == nil && direct.ID != "" {
-		direct.Title = hubclient.SanitizeTerminalText(direct.Title)
-		direct.Goal = hubclient.SanitizeTerminalText(direct.Goal)
-		direct.Error = hubclient.SanitizeTerminalText(direct.Error)
+		sanitizeOrchRun(&direct)
 		return &direct
 	}
 	return nil
@@ -1742,10 +1887,9 @@ func parseOrchRuns(raw json.RawMessage) []OrchRunSummary {
 		return nil
 	}
 	for i := range wire.Data {
-		wire.Data[i].Title = hubclient.SanitizeTerminalText(wire.Data[i].Title)
-		wire.Data[i].Goal = hubclient.SanitizeTerminalText(wire.Data[i].Goal)
-		wire.Data[i].Error = hubclient.SanitizeTerminalText(wire.Data[i].Error)
+		sanitizeOrchRun(&wire.Data[i])
 	}
+	sortOrchRunsDesc(wire.Data)
 	return wire.Data
 }
 

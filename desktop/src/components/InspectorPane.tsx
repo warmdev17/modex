@@ -16,6 +16,7 @@ interface InspectorPaneProps {
   activeThreadId: string;
   activeAgent: string;
   activeWorkspace: string;
+  repoWorkspace?: string;
   homeWorkspace: string;
   activeModel: string;
   activeEffort: string;
@@ -25,6 +26,10 @@ interface InspectorPaneProps {
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
+  activeOrchRunId?: string;
+  orchInitialSubTab?: 'runs' | 'roles';
+  orchSubTabNonce?: number;
+  onOpenOrchRun?: (runId: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -38,6 +43,7 @@ export function InspectorPane({
   activeThreadId,
   activeAgent,
   activeWorkspace,
+  repoWorkspace,
   homeWorkspace,
   activeModel,
   activeEffort,
@@ -47,10 +53,17 @@ export function InspectorPane({
   usage,
   loadingUsage = false,
   goal,
+  activeOrchRunId,
+  orchInitialSubTab,
+  orchSubTabNonce,
+  onOpenOrchRun,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
   const effectiveWorkspace = activeWorkspace || homeWorkspace;
+  const effectiveRepoWorkspace = repoWorkspace || effectiveWorkspace;
+  const isOrchTarget = activeThreadId.startsWith('orch:');
+  const sessionThreadId = isOrchTarget ? '' : activeThreadId;
 
   return (
     <aside className="mx-inspector" aria-label={t.inspector}>
@@ -86,9 +99,9 @@ export function InspectorPane({
           <SessionInspector
             t={t}
             client={client}
-            activeThreadId={activeThreadId}
+            activeThreadId={sessionThreadId}
             activeAgent={activeAgent}
-            activeWorkspace={effectiveWorkspace}
+            activeWorkspace={effectiveRepoWorkspace}
             activeModel={activeModel}
             activeEffort={activeEffort}
             activeMode={activeMode}
@@ -123,9 +136,13 @@ export function InspectorPane({
           <OrchestratorPanel
             t={t}
             client={client}
-            activeThreadId={activeThreadId}
-            workspace={effectiveWorkspace}
+            activeThreadId={sessionThreadId}
+            workspace={effectiveRepoWorkspace}
             agents={agents}
+            activeOrchRunId={activeOrchRunId}
+            initialSubTab={orchInitialSubTab}
+            subTabNonce={orchSubTabNonce}
+            onOpenRun={onOpenOrchRun}
             onToast={onToast}
           />
         )}
