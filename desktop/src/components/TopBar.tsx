@@ -1,16 +1,10 @@
-import {
-  Command,
-  PanelLeft,
-  PanelRight,
-  RefreshCw,
-  Settings,
-  SquareTerminal,
-} from 'lucide-react';
+import { Activity, ChevronDown, Check, Command, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { UsagePopover } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
 import type { HubStatusMsg } from '../lib/wsClient';
-import type { DetailLevel, SessionUsage } from '../lib/types';
+import type { DetailLevel, HostProfile, SessionUsage } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
@@ -30,6 +24,13 @@ interface TopBarProps {
   loadingUsage?: boolean;
   onRefreshUsage: () => void;
   hubStatus: HubStatusMsg;
+  hosts?: HostProfile[];
+  activeHostId?: string;
+  activeHostName?: string;
+  activeHostTransport?: string;
+  switchingHost?: boolean;
+  onSelectHost?: (id: string) => void;
+  onManageHosts?: () => void;
   onRetryHub: () => void;
   onOpenPalette: () => void;
   onOpenSettings: () => void;
@@ -53,16 +54,59 @@ export function TopBar({
   loadingUsage = false,
   onRefreshUsage,
   hubStatus,
+  hosts = [],
+  activeHostId = 'local',
+  activeHostName = '',
+  activeHostTransport = 'local',
+  switchingHost = false,
+  onSelectHost,
+  onManageHosts,
   onRetryHub,
   onOpenPalette,
   onOpenSettings,
 }: TopBarProps) {
+  const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const hostWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hostMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (e.target instanceof Node && !hostWrapRef.current?.contains(e.target)) {
+        setHostMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setHostMenuOpen(false);
+      }
+    };
+    const onExternalClose = () => setHostMenuOpen(false);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('modex:close-popovers', onExternalClose);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('modex:close-popovers', onExternalClose);
+    };
+  }, [hostMenuOpen]);
+
   const dotClass = hubStatus.connected ? 'ok' : hubStatus.reconnecting ? 'warn' : 'err';
   const statusLabel = hubStatus.connected
     ? t.hostConnected
     : hubStatus.reconnecting
       ? t.hostReconnecting
       : t.hostOffline;
+  const isRemote = activeHostId !== 'local';
+  const pillLabel = isRemote ? activeHostName || t.hostRemoteBadge : hosts.length > 1 ? t.hostLocal : statusLabel;
+  const transportTag =
+    activeHostTransport === 'relay'
+      ? 'Relay'
+      : activeHostTransport === 'direct' || activeHostTransport === 'auto'
+        ? 'SSH'
+        : '';
 
   return (
     <header className="mx-topbar">
@@ -147,19 +191,87 @@ export function TopBar({
           </span>
         </button>
 
-        <button
-          type="button"
-          className="mx-pill"
-          style={{ cursor: hubStatus.connected ? 'default' : 'pointer' }}
-          onClick={() => {
-            if (!hubStatus.connected) onRetryHub();
-          }}
-          title={hubStatus.error || statusLabel}
-        >
-          <span className={`mx-dot ${dotClass}`} />
-          <span>{statusLabel}</span>
-          {!hubStatus.connected && <RefreshCw size={12} />}
-        </button>
+        <div className="mx-host-switch-wrap" ref={hostWrapRef}>
+          <button
+            type="button"
+            className={`mx-host-pill ${isRemote ? 'remote' : ''}`}
+            aria-haspopup="menu"
+            aria-expanded={hostMenuOpen}
+            aria-label={t.hostsTab}
+            onClick={() => setHostMenuOpen((v) => !v)}
+            title={hubStatus.error || `${pillLabel} — ${statusLabel}`}
+          >
+            <span className={`mx-dot ${switchingHost ? 'warn' : dotClass}`} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pillLabel}</span>
+            {isRemote && transportTag && <span className="mx-host-transport-badge">{transportTag}</span>}
+            <ChevronDown size={12} style={{ color: 'var(--mx-subtext)', flexShrink: 0 }} />
+          </button>
+
+          {hostMenuOpen && (
+            <div className="mx-popover down right" role="menu" aria-label={t.hostsTab} style={{ minWidth: 245 }}>
+              {(hosts.length > 0 ? hosts : [{ id: 'local', local: true, name: t.hostLocal, mode: 'local' as const, platform: '', key_source: 'none', has_key: false, has_relay_token: false }]).map((h) => {
+                const selected = h.id === activeHostId;
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    className={`mx-popover-item ${selected ? 'active' : ''}`}
+                    disabled={switchingHost}
+                    onClick={() => {
+                      setHostMenuOpen(false);
+                      if (!selected && !switchingHost) onSelectHost?.(h.id);
+                    }}
+                  >
+                    {h.local ? <Laptop size={14} style={{ flexShrink: 0 }} /> : <Server size={14} style={{ flexShrink: 0 }} />}
+                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {h.local ? t.hostLocal : h.name}
+                    </span>
+                    {!h.local && (
+                      <span className="mx-host-transport-badge">
+                        {h.mode === 'relay' ? 'Relay' : h.mode === 'auto' ? 'Auto' : 'SSH'}
+                      </span>
+                    )}
+                    {selected && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                  </button>
+                );
+              })}
+
+              {!hubStatus.connected && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="mx-popover-item"
+                  style={{ justifyContent: 'flex-start', gap: 8 }}
+                  onClick={() => {
+                    setHostMenuOpen(false);
+                    onRetryHub();
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  <span>{statusLabel} — Retry</span>
+                </button>
+              )}
+
+              <div style={{ height: 1, background: 'var(--mx-hairline)', margin: '2px 4px' }} />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="mx-popover-item"
+                style={{ justifyContent: 'flex-start', gap: 8 }}
+                onClick={() => {
+                  setHostMenuOpen(false);
+                  onManageHosts?.();
+                }}
+              >
+                <Activity size={13} />
+                <span>{t.manageHosts}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

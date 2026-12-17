@@ -1,4 +1,13 @@
-import type { AttachmentItem, BridgeConfig } from './types';
+import type {
+  AttachmentItem,
+  BridgeConfig,
+  HostListResponse,
+  HostProfile,
+  HostSaveInput,
+  HostTestResult,
+  ParsedPairURI,
+  RelayDiscoveredHost,
+} from './types';
 
 export interface HubStatusMsg {
   connected: boolean;
@@ -10,6 +19,15 @@ export interface HubStatusMsg {
   workspace?: string;
   hostname?: string;
   version?: string;
+  host_id?: string;
+  host_name?: string;
+  host_transport?: string;
+}
+
+export interface HostSwitchedMsg {
+  host_id: string;
+  host_name: string;
+  host_transport: string;
 }
 
 export interface HubEventMsg {
@@ -22,6 +40,7 @@ export interface HubEventMsg {
 
 type StatusListener = (status: HubStatusMsg) => void;
 type EventListener = (ev: HubEventMsg) => void;
+type HostSwitchedListener = (msg: HostSwitchedMsg) => void;
 
 interface PendingRPC {
   resolve: (value: unknown) => void;
@@ -36,6 +55,7 @@ export class ModexWSClient {
   private pending = new Map<number, PendingRPC>();
   private statusListeners = new Set<StatusListener>();
   private eventListeners = new Set<EventListener>();
+  private hostSwitchedListeners = new Set<HostSwitchedListener>();
   private closed = false;
   private backoffMs = 500;
   private reconnectTimer: number | null = null;
@@ -69,6 +89,11 @@ export class ModexWSClient {
     return () => this.eventListeners.delete(fn);
   }
 
+  onHostSwitched(fn: HostSwitchedListener): () => void {
+    this.hostSwitchedListeners.add(fn);
+    return () => this.hostSwitchedListeners.delete(fn);
+  }
+
   connect(): void {
     if (this.closed || this.ws) return;
     const sock = new WebSocket(this.cfg.ws_url);
@@ -100,7 +125,21 @@ export class ModexWSClient {
           workspace: typeof frame.workspace === 'string' ? frame.workspace : undefined,
           hostname: typeof frame.hostname === 'string' ? frame.hostname : undefined,
           version: typeof frame.version === 'string' ? frame.version : undefined,
+          host_id: typeof frame.host_id === 'string' ? frame.host_id : undefined,
+          host_name: typeof frame.host_name === 'string' ? frame.host_name : undefined,
+          host_transport: typeof frame.host_transport === 'string' ? frame.host_transport : undefined,
         });
+        return;
+      }
+      if (typ === 'host_switched') {
+        const msg: HostSwitchedMsg = {
+          host_id: typeof frame.host_id === 'string' ? frame.host_id : 'local',
+          host_name: typeof frame.host_name === 'string' ? frame.host_name : 'This computer',
+          host_transport: typeof frame.host_transport === 'string' ? frame.host_transport : 'local',
+        };
+        for (const listener of this.hostSwitchedListeners) {
+          listener(msg);
+        }
         return;
       }
       if (typ === 'hub_status') {
@@ -111,6 +150,9 @@ export class ModexWSClient {
           instance: typeof frame.instance === 'string' ? frame.instance : undefined,
           instance_changed: Boolean(frame.instance_changed),
           ready: (frame.ready as Record<string, unknown>) ?? undefined,
+          host_id: typeof frame.host_id === 'string' ? frame.host_id : undefined,
+          host_name: typeof frame.host_name === 'string' ? frame.host_name : undefined,
+          host_transport: typeof frame.host_transport === 'string' ? frame.host_transport : undefined,
         });
         return;
       }
@@ -274,6 +316,78 @@ export class ModexWSClient {
     }
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
+  }
+
+  private async apiJson<T>(apiPath: string, init: RequestInit = {}): Promise<T> {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${this.cfg.token}`);
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const resp = await fetch(`${this.cfg.url}${apiPath}`, { ...init, headers });
+    const text = await resp.text();
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!resp.ok) {
+      const msg = parsed && typeof parsed.error === 'string' ? parsed.error : text.trim() || `Request failed (${resp.status})`;
+      throw new Error(msg);
+    }
+    return (parsed ?? {}) as T;
+  }
+
+  listHosts(): Promise<HostListResponse> {
+    return this.apiJson<HostListResponse>('/api/hosts');
+  }
+
+  saveHost(input: HostSaveInput): Promise<{ host: HostProfile; active_host_id: string }> {
+    return this.apiJson<{ host: HostProfile; active_host_id: string }>('/api/hosts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteHost(id: string): Promise<{ ok: boolean; active_host_id: string }> {
+    return this.apiJson<{ ok: boolean; active_host_id: string }>(`/api/hosts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  connectHost(id: string): Promise<{ ok: boolean; host_id: string; host_name: string; host_transport: string }> {
+    return this.apiJson<{ ok: boolean; host_id: string; host_name: string; host_transport: string }>(
+      `/api/hosts/${encodeURIComponent(id)}/connect`,
+      { method: 'POST' },
+    );
+  }
+
+  testHost(id: string): Promise<HostTestResult> {
+    return this.apiJson<HostTestResult>(`/api/hosts/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+  }
+
+  async parsePairUri(uri: string): Promise<ParsedPairURI> {
+    const res = await this.apiJson<{ parsed: ParsedPairURI }>('/api/hosts/parse-pair', {
+      method: 'POST',
+      body: JSON.stringify({ uri }),
+    });
+    return res.parsed;
+  }
+
+  async discoverRelayHosts(req: {
+    host_id?: string;
+    relay_url: string;
+    relay_tls_pin?: string;
+    relay_token?: string;
+  }): Promise<RelayDiscoveredHost[]> {
+    const res = await this.apiJson<{ hosts: RelayDiscoveredHost[] }>('/api/hosts/discover-relay', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+    return Array.isArray(res.hosts) ? res.hosts : [];
   }
 
   private emitStatus(status: HubStatusMsg): void {

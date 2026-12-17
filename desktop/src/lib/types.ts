@@ -450,3 +450,90 @@ export interface ToastItem {
   text: string;
   isError?: boolean;
 }
+
+export type HostMode = 'local' | 'direct' | 'relay' | 'auto';
+export type HostPlatform = 'posix' | 'windows';
+
+export interface HostProfile {
+  id: string;
+  name: string;
+  local?: boolean;
+  mode: HostMode;
+  platform: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  host_fingerprint?: string;
+  host_binary?: string;
+  state_dir?: string;
+  identity_path?: string;
+  key_source: 'managed' | 'file' | 'none' | string;
+  has_key: boolean;
+  relay_url?: string;
+  relay_tls_pin?: string;
+  relay_host_id?: string;
+  has_relay_token: boolean;
+  updated_at?: number;
+}
+
+export interface HostSaveInput {
+  id?: string;
+  name: string;
+  mode: 'direct' | 'relay' | 'auto';
+  platform: HostPlatform;
+  host?: string;
+  port?: number;
+  user: string;
+  host_fingerprint: string;
+  host_binary?: string;
+  state_dir?: string;
+  identity_path?: string;
+  private_key_pem?: string;
+  clear_managed_key?: boolean;
+  relay_url?: string;
+  relay_tls_pin?: string;
+  relay_host_id?: string;
+  relay_token?: string;
+}
+
+export interface HostListResponse {
+  active_host_id: string;
+  active_host_name: string;
+  active_host_transport: string;
+  hosts: HostProfile[];
+}
+
+export interface HostTestResult {
+  ok: boolean;
+  transport?: string;
+  latency_ms: number;
+  remote_version?: string;
+  error?: string;
+}
+
+export interface ParsedPairURI {
+  name?: string;
+  host: string;
+  alternates?: string[];
+  port: number;
+  user: string;
+  host_fingerprint: string;
+  platform: HostPlatform;
+  host_binary?: string;
+  state_dir?: string;
+  pair_port?: number;
+  tls_pin?: string;
+  token?: string;
+}
+
+export interface RelayDiscoveredHost {
+  host_id: string;
+  name: string;
+  kind?: HostPlatform | string;
+  online: boolean;
+  ssh_user?: string;
+  ssh_host_pin?: string;
+  state_dir?: string;
+  home_pop?: string;
+  last_seen?: string;
+}

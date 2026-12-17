@@ -60,10 +60,26 @@ func (c *wsClient) enqueue(payload []byte, ephemeral bool) bool {
 	}
 }
 
-func (s *Server) registerWSClient(c *wsClient) {
+func (s *Server) registerWSClientWithAuth(c *wsClient) {
+	s.hubMu.RLock()
+	info := s.infoSnapshotLocked()
+	authOK := mustMarshalJSON(map[string]any{
+		"type":           "auth_ok",
+		"connected":      info["hub_connected"],
+		"hub_error":      info["hub_error"],
+		"ready":          info["ready"],
+		"workspace":      info["workspace"],
+		"hostname":       info["hostname"],
+		"version":        info["version"],
+		"host_id":        info["host_id"],
+		"host_name":      info["host_name"],
+		"host_transport": info["host_transport"],
+	})
 	s.wsMu.Lock()
+	c.sendCh <- authOK
 	s.wsClients[c] = struct{}{}
 	s.wsMu.Unlock()
+	s.hubMu.RUnlock()
 }
 
 func (s *Server) unregisterWSClient(c *wsClient) {
@@ -74,12 +90,8 @@ func (s *Server) unregisterWSClient(c *wsClient) {
 
 func (s *Server) broadcastWS(payload []byte, ephemeral bool) {
 	s.wsMu.Lock()
-	clients := make([]*wsClient, 0, len(s.wsClients))
+	defer s.wsMu.Unlock()
 	for c := range s.wsClients {
-		clients = append(clients, c)
-	}
-	s.wsMu.Unlock()
-	for _, c := range clients {
 		c.enqueue(payload, ephemeral)
 	}
 }
@@ -140,18 +152,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		rpcSem: make(chan struct{}, wsMaxConcurrentRPC),
 	}
 
-	info := s.infoSnapshot()
-	authOK := mustMarshalJSON(map[string]any{
-		"type":      "auth_ok",
-		"connected": info["hub_connected"],
-		"hub_error": info["hub_error"],
-		"ready":     info["ready"],
-		"workspace": info["workspace"],
-		"hostname":  info["hostname"],
-		"version":   info["version"],
-	})
-
-	s.registerWSClient(client)
+	s.registerWSClientWithAuth(client)
 	defer func() {
 		s.unregisterWSClient(client)
 		client.closeNow()
@@ -165,10 +166,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			wCtx, wCancel := context.WithTimeout(ctx, 10*time.Second)
 			defer wCancel()
 			return conn.Write(wCtx, websocket.MessageText, payload)
-		}
-		if err := writeFrame(authOK); err != nil {
-			client.closeNow()
-			return
 		}
 		for {
 			select {

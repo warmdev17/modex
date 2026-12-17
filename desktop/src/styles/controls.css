@@ -640,3 +640,52 @@
     background: var(--mx-surface-variant);
   }
 }
+
+/* Host Switcher Pill & Menu */
+.mx-host-switch-wrap {
+  position: relative;
+}
+
+.mx-host-pill {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-surface);
+  color: var(--mx-text);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  max-width: 240px;
+}
+
+.mx-host-pill:hover {
+  border-color: var(--mx-outline);
+  background: var(--mx-surface-variant);
+}
+
+.mx-host-pill.remote {
+  border-color: color-mix(in srgb, var(--mx-accent) 45%, var(--mx-hairline));
+  background: color-mix(in srgb, var(--mx-accent) 12%, var(--mx-surface));
+}
+
+.mx-host-transport-badge {
+  font-family: var(--mx-font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  color: var(--mx-subtext);
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.mx-host-pill.remote .mx-host-transport-badge {
+  color: var(--mx-accent);
+  border-color: color-mix(in srgb, var(--mx-accent) 35%, transparent);
+}

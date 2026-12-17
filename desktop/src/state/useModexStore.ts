@@ -35,6 +35,8 @@ import type {
   DecisionItem,
   DetailLevel,
   EffortOption,
+  HostProfile,
+  HostSaveInput,
   InspectorTab,
   ModeOption,
   ModelInfo,
@@ -196,6 +198,12 @@ export function useModexStore() {
   const [defaultWorkspace, setDefaultWorkspace] = useState<string>('');
   const [hostname, setHostname] = useState<string>('');
   const [versionStr, setVersionStr] = useState<string>('');
+  const [hosts, setHosts] = useState<HostProfile[]>([]);
+  const [activeHostId, setActiveHostId] = useState<string>('local');
+  const [activeHostName, setActiveHostName] = useState<string>('This computer');
+  const [activeHostTransport, setActiveHostTransport] = useState<string>('local');
+  const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
+  const [switchingHost, setSwitchingHost] = useState<boolean>(false);
 
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -249,6 +257,7 @@ export function useModexStore() {
   const toastSeqRef = useRef(1);
   const clientRef = useRef<ModexWSClient | null>(null);
   const openGenRef = useRef(1);
+  const hostSwitchSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshGenRef = useRef(1);
   const activeThreadRef = useRef('');
@@ -258,6 +267,8 @@ export function useModexStore() {
   const showArchivedRef = useRef(false);
   const workspaceRef = useRef('');
   const activeAgentRef = useRef('');
+  const activeHostRef = useRef('local');
+  activeHostRef.current = activeHostId;
   const activeWorkspaceRef = useRef('');
   const activeTurnIdRef = useRef('');
   const pendingInterruptRef = useRef(false);
@@ -1039,10 +1050,146 @@ export function useModexStore() {
     [resetToHome, scheduleSessionsRefresh, t.remoteArchivedToast, t.remoteDeletedToast, t.remoteProjectDeletedToast],
   );
 
+  const refreshHosts = useCallback(
+    async (explicitClient?: ModexWSClient) => {
+      const c = explicitClient ?? clientRef.current;
+      if (!c) return;
+      const seq = hostSwitchSeqRef.current;
+      setLoadingHosts(true);
+      try {
+        const res = await c.listHosts();
+        setHosts(res.hosts ?? []);
+        if (seq === hostSwitchSeqRef.current) {
+          if (res.active_host_id) setActiveHostId(res.active_host_id);
+          if (res.active_host_name) setActiveHostName(res.active_host_name);
+          if (res.active_host_transport) setActiveHostTransport(res.active_host_transport);
+        }
+      } catch (err) {
+        if (!explicitClient) {
+          pushToast(err instanceof Error ? err.message : 'Failed loading saved hosts', true);
+        }
+      } finally {
+        setLoadingHosts(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const resetForHostSwitch = useCallback(
+    (nextId: string, nextName: string, nextTransport: string) => {
+      resetToHome();
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      refreshGenRef.current++;
+      setAgents([]);
+      setProjects([]);
+      setSessions([]);
+      setModels([]);
+      setSlashCommands([]);
+      setDecisions([]);
+      setActiveWorkspace('');
+      setHomeAgent('');
+      setHomeProjectId('');
+      setHomeModel('');
+      setHomeEffort('');
+      setDrafts((prev) => {
+        if (!('__home__' in prev)) return prev;
+        const next = { ...prev };
+        delete next.__home__;
+        return next;
+      });
+      setDefaultWorkspace('');
+      setHomeWorkspace('');
+      setHostname('');
+      setVersionStr('');
+      activeHostRef.current = nextId || 'local';
+      setActiveHostId(nextId || 'local');
+      setActiveHostName(nextName || 'This computer');
+      setActiveHostTransport(nextTransport || 'local');
+      setLoadingCatalogue(true);
+    },
+    [resetToHome],
+  );
+
+  const connectHost = useCallback(
+    async (id: string) => {
+      const c = clientRef.current;
+      if (!c) return;
+      const seq = ++hostSwitchSeqRef.current;
+      setSwitchingHost(true);
+      try {
+        const res = await c.connectHost(id);
+        if (seq !== hostSwitchSeqRef.current) return;
+        if (activeHostRef.current !== res.host_id) {
+          resetForHostSwitch(res.host_id, res.host_name, res.host_transport);
+        }
+        await refreshHosts(c);
+      } catch (err) {
+        if (seq === hostSwitchSeqRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Failed switching host', true);
+        }
+      } finally {
+        if (seq === hostSwitchSeqRef.current) {
+          setSwitchingHost(false);
+        }
+      }
+    },
+    [pushToast, refreshHosts, resetForHostSwitch],
+  );
+
+  const saveHost = useCallback(
+    async (input: HostSaveInput) => {
+      const c = clientRef.current;
+      if (!c) throw new Error('Bridge is unavailable');
+      const res = await c.saveHost(input);
+      await refreshHosts(c);
+      return res.host;
+    },
+    [refreshHosts],
+  );
+
+  const deleteHost = useCallback(
+    async (id: string) => {
+      const c = clientRef.current;
+      if (!c) throw new Error('Bridge is unavailable');
+      const res = await c.deleteHost(id);
+      await refreshHosts(c);
+      return res;
+    },
+    [refreshHosts],
+  );
+
+  const testHost = useCallback(async (id: string) => {
+    const c = clientRef.current;
+    if (!c) throw new Error('Bridge is unavailable');
+    return c.testHost(id);
+  }, []);
+
+  const parsePairUri = useCallback(async (uri: string) => {
+    const c = clientRef.current;
+    if (!c) throw new Error('Bridge is unavailable');
+    return c.parsePairUri(uri);
+  }, []);
+
+  const discoverRelayHosts = useCallback(
+    async (req: { host_id?: string; relay_url: string; relay_tls_pin?: string; relay_token?: string }) => {
+      const c = clientRef.current;
+      if (!c) throw new Error('Bridge is unavailable');
+      return c.discoverRelayHosts(req);
+    },
+    [],
+  );
+
   const handleHubEventRef = useRef(handleHubEvent);
   const openThreadRef = useRef(openThread);
+  const refreshHostsRef = useRef(refreshHosts);
+  const resetForHostSwitchRef = useRef(resetForHostSwitch);
   handleHubEventRef.current = handleHubEvent;
   openThreadRef.current = openThread;
+  refreshHostsRef.current = refreshHosts;
+  resetForHostSwitchRef.current = resetForHostSwitch;
 
   // Initialize bridge client once
   useEffect(() => {
@@ -1056,10 +1203,36 @@ export function useModexStore() {
         clientRef.current = c;
         setClient(c);
 
+        c.onHostSwitched((sw) => {
+          if (!mounted) return;
+          if (activeHostRef.current !== sw.host_id) {
+            resetForHostSwitchRef.current(sw.host_id, sw.host_name, sw.host_transport);
+          } else {
+            setActiveHostName(sw.host_name);
+            setActiveHostTransport(sw.host_transport);
+          }
+          void refreshHostsRef.current(c);
+        });
+
         c.onStatus((st) => {
           if (!mounted) return;
           setHubStatus(st);
-          if (st.workspace) {
+          if (st.host_id) {
+            if (activeHostRef.current !== st.host_id) {
+              resetForHostSwitchRef.current(
+                st.host_id,
+                st.host_name || 'This computer',
+                st.host_transport || 'local',
+              );
+            } else {
+              if (st.host_name) setActiveHostName(st.host_name);
+              if (st.host_transport) setActiveHostTransport(st.host_transport);
+            }
+          } else {
+            if (st.host_name) setActiveHostName(st.host_name);
+            if (st.host_transport) setActiveHostTransport(st.host_transport);
+          }
+          if (st.workspace && (st.host_id ?? activeHostRef.current) === 'local') {
             setDefaultWorkspace((cur) => cur || st.workspace!);
             setHomeWorkspace((cur) => cur || st.workspace!);
           }
@@ -1080,6 +1253,7 @@ export function useModexStore() {
         });
 
         c.connect();
+        void refreshHostsRef.current(c);
       })
       .catch((err) => {
         if (mounted) {
@@ -1857,6 +2031,19 @@ export function useModexStore() {
     defaultWorkspace,
     hostname,
     versionStr,
+    hosts,
+    activeHostId,
+    activeHostName,
+    activeHostTransport,
+    loadingHosts,
+    switchingHost,
+    refreshHosts,
+    connectHost,
+    saveHost,
+    deleteHost,
+    testHost,
+    parsePairUri,
+    discoverRelayHosts,
     agents,
     projects,
     sessions,

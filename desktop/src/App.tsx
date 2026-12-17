@@ -162,6 +162,13 @@ export function App() {
         loadingUsage={store.loadingUsage}
         onRefreshUsage={() => void store.refreshUsage()}
         hubStatus={store.hubStatus}
+        hosts={store.hosts}
+        activeHostId={store.activeHostId}
+        activeHostName={store.activeHostName}
+        activeHostTransport={store.activeHostTransport}
+        switchingHost={store.switchingHost}
+        onSelectHost={(id) => void store.connectHost(id)}
+        onManageHosts={() => openSettingsModal('hosts')}
         onRetryHub={() => void store.retryHostConnection()}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenSettings={() => openSettingsModal('appearance')}
@@ -356,6 +363,7 @@ export function App() {
           </div>
 
           <TerminalDrawer
+            key={store.activeHostId}
             t={store.t}
             open={store.prefs.terminalOpen}
             client={store.client}
@@ -369,6 +377,7 @@ export function App() {
 
         {store.prefs.inspectorOpen && (
           <InspectorPane
+            key={store.activeHostId}
             t={store.t}
             tab={store.prefs.inspectorTab}
             onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
@@ -431,6 +440,16 @@ export function App() {
         initialTab={settingsTab}
         workspace={effectiveWorkspace}
         client={store.client}
+        hosts={store.hosts}
+        activeHostId={store.activeHostId}
+        loadingHosts={store.loadingHosts}
+        switchingHost={store.switchingHost}
+        onConnectHost={store.connectHost}
+        onSaveHost={store.saveHost}
+        onDeleteHost={store.deleteHost}
+        onTestHost={store.testHost}
+        onParsePairUri={store.parsePairUri}
+        onDiscoverRelayHosts={store.discoverRelayHosts}
         themeMode={store.prefs.themeMode}
         darkThemeId={store.prefs.darkThemeId}
         lightThemeId={store.prefs.lightThemeId}
