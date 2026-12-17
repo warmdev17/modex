@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -643,10 +646,36 @@ func TestTUIRedesignHomeScreenShiftTabAndAutoStartTurn(t *testing.T) {
 		}
 	}
 
-	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	cfgPath := filepath.Join(t.TempDir(), "tui.json")
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
 	defer m.closeHub()
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
 	m.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-home"}})
+
+	// Default config hides RECENT on Home while Agent Dock uses bone skeletons and keeps 0-row shift on bootstrap.
+	prevProf := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	preHomeRaw := m.View()
+	surfaceBg := strings.TrimSuffix(lipgloss.NewStyle().Background(colorSurface0).Render(" "), " \x1b[0m")
+	lipgloss.SetColorProfile(prevProf)
+	preHomePlain := ansi.Strip(preHomeRaw)
+	if !strings.Contains(preHomePlain, "Loading…") || strings.Contains(preHomePlain, "RECENT") {
+		t.Fatalf("expected Loading… dock skeleton and RECENT hidden by default prior to bootstrap, got:\n%s", preHomePlain)
+	}
+	if !strings.Contains(preHomeRaw, surfaceBg) {
+		t.Fatalf("expected TrueColor bone-skeleton Surface0 dock pills during pre-bootstrap Home loading")
+	}
+	findLineIdx := func(view, needle string) int {
+		for idx, line := range strings.Split(ansi.Strip(view), "\n") {
+			if strings.Contains(line, needle) {
+				return idx
+			}
+		}
+		return -1
+	}
+	preWordmarkIdx := findLineIdx(preHomeRaw, "M O D E X")
+	prePromptIdx := findLineIdx(preHomeRaw, "Ask anything")
+
 	boot := fetchBootstrap(context.Background(), fake, "/repo/modex")
 	_, cmd := m.Update(boot)
 	if cmd == nil {
@@ -654,7 +683,7 @@ func TestTUIRedesignHomeScreenShiftTabAndAutoStartTurn(t *testing.T) {
 	}
 	m.Update(cmd())
 
-	// Global recency sorts agy:new ahead of cx-old, and bare launch stays on Home preselecting antigravity + Orchestrator.
+	// Global recency sorts agy:new ahead of cx-old, and bare launch stays on Home preselecting antigravity + Orchestrator with RECENT hidden by default.
 	if m.threadID != "" || len(m.sessions) != 2 || m.sessions[0].ID != "agy:new" {
 		t.Fatalf("expected Home screen with agy:new first, got tid=%q sessions=%+v", m.threadID, m.sessions)
 	}
@@ -663,12 +692,71 @@ func TestTUIRedesignHomeScreenShiftTabAndAutoStartTurn(t *testing.T) {
 	}
 	homeView := m.View()
 	wantFooter := filepath.Clean("/repo/modex") + ":feat/tui-redesign"
-	if !strings.Contains(homeView, "█▀▄▀█") || !strings.Contains(homeView, "Orchestrator") || !strings.Contains(homeView, wantFooter) || !strings.Contains(homeView, "/sessions (2)") {
+	if !strings.Contains(homeView, "M O D E X") || !strings.Contains(homeView, "Orchestrator") || !strings.Contains(homeView, wantFooter) || !strings.Contains(homeView, "/sessions (2)") {
 		t.Fatalf("unexpected Home screen view:\n%s", homeView)
+	}
+	if strings.Contains(ansi.Strip(homeView), "RECENT") || strings.Contains(ansi.Strip(homeView), "Recent AGY") {
+		t.Fatalf("expected Home RECENT hidden by default until enabled in /settings, got:\n%s", ansi.Strip(homeView))
+	}
+	if gotWordmarkIdx, gotPromptIdx := findLineIdx(homeView, "M O D E X"), findLineIdx(homeView, "Ask anything"); preWordmarkIdx != gotWordmarkIdx || prePromptIdx != gotPromptIdx {
+		t.Fatalf("expected ZERO Home layout shift after bootstrap: wordmark %d->%d prompt %d->%d", preWordmarkIdx, gotWordmarkIdx, prePromptIdx, gotPromptIdx)
 	}
 	// Transparent terminal glass preserved on Home canvas (never painted with full-screen #1E1E2E colorBase).
 	if strings.Contains(homeView, "48;2;30;30;46") {
 		t.Fatal("Home screen must not paint opaque colorBase background over terminal transparency")
+	}
+
+	// Typing '/' on Home overlays Commands popup over the Logo/Dock right above the composer without shifting composer/workspace row.
+	wantWsIdx := findLineIdx(homeView, wantFooter)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	slashView := m.View()
+	slashPlain := ansi.Strip(slashView)
+	if !strings.Contains(slashPlain, "Commands") {
+		t.Fatalf("expected Commands inline popup on '/', got:\n%s", slashPlain)
+	}
+	if gotSlashPromptIdx, gotSlashWsIdx := findLineIdx(slashView, "❯ /"), findLineIdx(slashView, wantFooter); gotSlashPromptIdx != prePromptIdx || gotSlashWsIdx != wantWsIdx {
+		t.Fatalf("expected ZERO composer/workspace shift when '/' popup opens (prompt %d->%d, ws %d->%d):\n%s",
+			prePromptIdx, gotSlashPromptIdx, wantWsIdx, gotSlashWsIdx, slashPlain)
+	}
+	if wmAfter := findLineIdx(slashView, "M O D E X"); wmAfter >= 0 && wmAfter < preWordmarkIdx {
+		t.Fatalf("expected Commands popup to cover Logo in place instead of pushing Logo upward (%d -> %d)", preWordmarkIdx, wmAfter)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+
+	// /settings toggles Show recent sessions on Home, persists tui.json, and shows RECENT + 0-shift bone skeletons on next launch.
+	m.comp.SetText("/settings")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlaySettings {
+		t.Fatalf("expected OverlaySettings opened on /settings, got %v", m.overlay)
+	}
+	settingsPlain := ansi.Strip(m.View())
+	if !strings.Contains(settingsPlain, "Show recent sessions on Home") || !strings.Contains(settingsPlain, "OFF") {
+		t.Fatalf("expected Home recent toggle OFF in settings modal, got:\n%s", settingsPlain)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.cfg.ShowHomeRecent || !strings.Contains(ansi.Strip(m.View()), "ON") {
+		t.Fatalf("expected Enter in OverlaySettings to enable ShowHomeRecent")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	homeWithRecent := ansi.Strip(m.View())
+	if !strings.Contains(homeWithRecent, "RECENT") || !strings.Contains(homeWithRecent, "Recent AGY") {
+		t.Fatalf("expected Home RECENT visible once enabled via /settings, got:\n%s", homeWithRecent)
+	}
+
+	m2 := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
+	defer m2.closeHub()
+	m2.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m2.Update(hubConnectedMsg{client: fake, ep: supervisor.Endpoint{Instance: "inst-home-2"}})
+	preRecentView := m2.View()
+	preRecentPlain := ansi.Strip(preRecentView)
+	if !m2.cfg.ShowHomeRecent || !strings.Contains(preRecentPlain, "RECENT") || !strings.Contains(preRecentPlain, "━━━━") {
+		t.Fatalf("expected persisted tui.json to enable Home RECENT with thin bone skeletons on reload, got:\n%s", preRecentPlain)
+	}
+	preRecentPromptIdx := findLineIdx(preRecentView, "Ask anything")
+	m2.Update(fetchBootstrap(context.Background(), fake, "/repo/modex"))
+	postRecentView := m2.View()
+	if postRecentPromptIdx := findLineIdx(postRecentView, "Ask anything"); preRecentPromptIdx != postRecentPromptIdx {
+		t.Fatalf("expected ZERO shift with persisted RECENT enabled (%d -> %d)", preRecentPromptIdx, postRecentPromptIdx)
 	}
 
 	// Shift+Tab cycles from antigravity to codex and loads GPT-5 Codex.
@@ -741,7 +829,12 @@ func TestTUIStrictTwoColumnSplitWithSidebarAndNonJumpingPicker(t *testing.T) {
 		t.Fatal("expected Vibe mode to hide sidebar by default")
 	}
 
-	// Open sidebar with Ctrl+B -> verify right sidebar spans every row at exact mainW column.
+	// Open sidebar with Ctrl+B -> verify transparent left sidebar spans [0..sideW) with subtle │ hairline and no ▲ MODEX logo.
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProfile)
+	mantleBg := strings.TrimSuffix(lipgloss.NewStyle().Background(colorMantle).Render(" "), " \x1b[0m")
+
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
 	if !m.sidebarOpen || m.sidebarWidth() == 0 {
 		t.Fatal("expected sidebar opened after Ctrl+B")
@@ -752,15 +845,21 @@ func TestTUIStrictTwoColumnSplitWithSidebarAndNonJumpingPicker(t *testing.T) {
 		t.Fatalf("expected full height >= 30 lines, got %d", len(lines))
 	}
 	sideW := m.sidebarWidth()
-	mainW := 120 - sideW
+	row0Plain := ansi.Strip(lines[0])
+	if strings.Contains(row0Plain, "MODEX") || !strings.Contains(row0Plain, "work") {
+		t.Fatalf("expected transparent workspace header on row 0 without ▲ MODEX logo, got %q", row0Plain)
+	}
+	if strings.Contains(lines[0], mantleBg) {
+		t.Fatalf("expected row 0 transparent sidebar without opaque Mantle fill (%q): %q", mantleBg, lines[0])
+	}
 	for i, line := range lines {
 		plain := ansi.Strip(line)
 		runes := []rune(plain)
-		if len(runes) <= mainW || runes[mainW] != '│' {
-			t.Fatalf("row %d lost sidebar column boundary at col %d: %q", i, mainW, plain)
+		if len(runes) <= sideW || runes[sideW-1] != '│' {
+			t.Fatalf("row %d missing subtle left sidebar hairline '│' at col %d: %q", i, sideW-1, plain)
 		}
-		if strings.Contains(string(runes[mainW+1:]), "draft prompt") {
-			t.Fatalf("row %d leaked composer text into sidebar: %q", i, plain)
+		if strings.Contains(string(runes[:sideW]), "draft prompt") {
+			t.Fatalf("row %d leaked main pane draft text into left sidebar: %q", i, plain)
 		}
 	}
 
@@ -942,12 +1041,18 @@ func TestTUIMarkdownBoldCodeLinksHRListsAndSpinnerLifecycle(t *testing.T) {
 		t.Fatal("expected non-nil spinner tick command while busy")
 	}
 	_, nextCmd := m.Update(spinnerTickMsg{})
-	if nextCmd == nil || m.spinnerIdx != 1 {
-		t.Fatalf("expected spinner to advance and continue ticking while busy, idx=%d cmd=%v", m.spinnerIdx, nextCmd)
+	if nextCmd == nil || m.spinnerIdx != 1 || m.beamTick < 1 {
+		t.Fatalf("expected tick to advance beamTick and continue ticking while busy, spin=%d beam=%d cmd=%v", m.spinnerIdx, m.beamTick, nextCmd)
 	}
 	busyView := m.View()
-	if !strings.Contains(ansi.Strip(busyView), spinnerFrames[1]) {
-		t.Fatal("expected animated spinner frame rendered above composer while busy")
+	plainBusy := ansi.Strip(busyView)
+	if !strings.Contains(plainBusy, "● Sending prompt…") || !strings.Contains(plainBusy, "esc interrupt") {
+		t.Fatalf("expected calm Sending prompt… telemetry & esc interrupt while Horizon Beam animates, got:\n%s", plainBusy)
+	}
+	for _, fr := range spinnerFrames {
+		if strings.Contains(plainBusy, fr) {
+			t.Fatalf("expected zero duplicate Braille spinner %q in chat view alongside Horizon Beam", fr)
+		}
 	}
 	if !strings.Contains(busyView, "48;2;48;50;68mCheck pasted shot") || !strings.Contains(busyView, "48;2;48;50;68mwrapping onto") || !strings.Contains(busyView, "[Image #1]") || !strings.Contains(busyView, "[File #1: main.go]") || strings.Contains(busyView, "clip-999.png") {
 		t.Fatalf("expected roomy solid user card + compact [Image #1]/[File #1] chips without raw clip hash, got:\n%q", busyView)
@@ -994,7 +1099,7 @@ func TestTUIReviewFixesFastTurnSpinnerLongTokenWrapAndOpenCodeMode(t *testing.T)
 		t.Fatalf("expected fast-completed Home launch NOT to wedge spinner, busy=%v active=%q pending=%v", m.isBusy(), m.activeTurn, m.pendingTurn)
 	}
 
-	// 2. Unspaced 120-char token wraps cleanly in composer, user card, and narrow nested list without overflowing or stripping "┃ ".
+	// 2. Unspaced 120-char token wraps cleanly in frameless Surface0 user slab & Mantle composer without overflowing viewport width.
 	longToken := strings.Repeat("a", 120)
 	m.Update(tea.WindowSizeMsg{Width: 50, Height: 24})
 	m.messages = []ChatMessage{{ID: "u1", Role: "user", Text: longToken}}
@@ -1005,18 +1110,22 @@ func TestTUIReviewFixesFastTurnSpinnerLongTokenWrapAndOpenCodeMode(t *testing.T)
 	if len(lines) > 24 {
 		t.Fatalf("expected wrapped long token NOT to overflow 24-row viewport, got %d rows", len(lines))
 	}
-	userCardBarCount := 0
+	leadMarkerCount := 0
 	for _, pl := range strings.Split(plainView, "\n") {
 		if ansi.StringWidth(pl) > 50 {
 			t.Fatalf("row exceeded viewport width 50 (%d): %q", ansi.StringWidth(pl), pl)
 		}
-		if strings.HasPrefix(strings.TrimLeft(pl, " "), "┃ ") {
-			userCardBarCount++
+		if strings.Contains(pl, "❯ aaaa") {
+			leadMarkerCount++
 		}
 	}
-	// Composer has at least top+2 wrapped+meta+bottom >= 5 rows, user card has top+2 wrapped+bottom >= 4 rows => >= 9 "┃ " lines.
-	if userCardBarCount < 9 {
-		t.Fatalf("expected left accent bar '┃ ' preserved across every wrapped line of user card & composer, count=%d\n%s", userCardBarCount, plainView)
+	if leadMarkerCount != 2 {
+		t.Fatalf("expected frameless ❯ lead on both user slab & composer wrapped tokens, count=%d\n%s", leadMarkerCount, plainView)
+	}
+	surfaceBg := strings.TrimSuffix(lipgloss.NewStyle().Background(colorSurface0).Render(" "), " \x1b[0m")
+	mantleBg := strings.TrimSuffix(lipgloss.NewStyle().Background(colorMantle).Render(" "), " \x1b[0m")
+	if !strings.Contains(view, surfaceBg) || !strings.Contains(view, mantleBg) {
+		t.Fatalf("expected tonal Surface0 (%q) user slab and Mantle (%q) composer backgrounds", surfaceBg, mantleBg)
 	}
 
 	mdNarrow := renderMarkdown("        - "+longToken+"\n> *tiếng* quote", 16, colorBlue)
@@ -1175,8 +1284,8 @@ func TestTUITranscriptCacheAndHistoryToolFolding(t *testing.T) {
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 10, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cx:heavy","turn":{"id":"t-stream"}}`)}})
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 11, Event: "item/started", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
 	liveView := ansi.Strip(m.View())
-	if !strings.Contains(liveView, "Working · 1 step") || !strings.Contains(liveView, "golangci-lint run") || !strings.Contains(liveView, "esc interrupt") {
-		t.Fatalf("expected calm in-transcript working step and below-composer esc interrupt, got:\n%s", liveView)
+	if !strings.Contains(liveView, "Working · 1 step (1 command)") || strings.Contains(liveView, "golangci-lint run") || !strings.Contains(liveView, "esc interrupt") {
+		t.Fatalf("expected calm Vibe Working summary (no dimmed command detail) and below-composer esc interrupt, got:\n%s", liveView)
 	}
 	rendersBeforeDelta := m.txCache.renderCount
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 12, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cx:heavy","item":{"id":"cmd-live","type":"commandExecution","command":"golangci-lint run"}}`)}})
@@ -1433,28 +1542,32 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 		!strings.Contains(usageModal, "Gemini Models") ||
 		!strings.Contains(usageModal, "76% left") ||
 		!strings.Contains(usageModal, "26% left") ||
-		!strings.Contains(usageModal, "█") {
+		!strings.Contains(usageModal, "━") {
 		t.Fatalf("unexpected OverlayUsage rendering:\n%s", usageModal)
 	}
 
-	// Esc closes OverlayUsage; Ctrl+B opens sidebar showing USAGE section with strict 2-column alignment.
+	// Esc closes OverlayUsage; Ctrl+B opens transparent sidebar showing separated USAGE bars and hairline at col sideW-1.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.overlay != OverlayNone {
 		t.Fatalf("expected Esc to close OverlayUsage, got %v", m.overlay)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
 	sideW := m.sidebarWidth()
-	mainW := 120 - sideW
 	m.comp.SetText("hi")
 	chatWithSidebar := m.View()
 	plainChat := ansi.Strip(chatWithSidebar)
-	if !strings.Contains(plainChat, "USAGE") || !strings.Contains(plainChat, "Context 29%") || !strings.Contains(plainChat, "76%") || !strings.Contains(plainChat, "26%") {
-		t.Fatalf("expected compact USAGE quota bars in sidebar, got:\n%s", plainChat)
+	if !strings.Contains(plainChat, "USAGE") || !strings.Contains(plainChat, "Context 29%") || !strings.Contains(plainChat, "76%") || !strings.Contains(plainChat, "26%") || !strings.Contains(plainChat, "━") {
+		t.Fatalf("expected compact separated USAGE quota bars in sidebar, got:\n%s", plainChat)
 	}
-	for i, line := range strings.Split(plainChat, "\n") {
-		runes := []rune(line)
-		if len(runes) <= mainW || runes[mainW] != '│' {
-			t.Fatalf("row %d lost sidebar column boundary with USAGE section at col %d: %q", i, mainW, line)
+	mantleBg := strings.TrimSuffix(lipgloss.NewStyle().Background(colorMantle).Render(" "), " \x1b[0m")
+	chatRows := strings.Split(chatWithSidebar, "\n")
+	if strings.Contains(chatRows[0], mantleBg) {
+		t.Fatalf("expected transparent sidebar header row without opaque Mantle background: %q", chatRows[0])
+	}
+	for i, line := range chatRows {
+		runes := []rune(ansi.Strip(line))
+		if len(runes) <= sideW || runes[sideW-1] != '│' {
+			t.Fatalf("row %d lost left sidebar hairline at col %d: %q", i, sideW-1, ansi.Strip(line))
 		}
 	}
 
@@ -1468,28 +1581,43 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 	}
 
 	// Composer symmetry & multi-line Alt+Enter cursor alignment check:
-	// Symmetrical 5 rows at rest (top blank + 1 input + middle spacer + meta + bottom blank) and 2-space inner margins.
+	// 6 rows at rest (Horizon beam + top blank + 1 input + middle spacer + meta + bottom blank) and 2-space inner margins.
 	m.comp.Clear()
 	restView := m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))
 	restLines := strings.Split(ansi.Strip(restView), "\n")
-	if len(restLines) != 5 {
-		t.Fatalf("expected symmetrical 5-row composer card at rest (1-1-1 rhythm), got %d:\n%s", len(restLines), strings.Join(restLines, "\n"))
+	if len(restLines) != 6 {
+		t.Fatalf("expected symmetrical 6-row Horizon composer at rest, got %d:\n%s", len(restLines), strings.Join(restLines, "\n"))
 	}
-	if !strings.HasPrefix(restLines[1], "┃   Ask anything") || !strings.HasSuffix(restLines[1], "  ") {
-		t.Fatalf("expected symmetrical 2-space horizontal inner margins on input row (plus 1 cursor col), got %q", restLines[1])
+	if strings.Trim(restLines[0], "─") != "" || ansi.StringWidth(restLines[0]) != 80 || strings.Contains(restLines[0], "━") {
+		t.Fatalf("expected uniform 80-cell '─' Horizon Light Beam on row 0 without mixed heavy bars, got %q", restLines[0])
 	}
-	if !strings.HasPrefix(restLines[3], "┃  Antigravity") || !strings.HasSuffix(restLines[3], "ctrl+p palette  ") {
-		t.Fatalf("expected symmetrical 2-space left/right inner margins on meta row, got %q", restLines[3])
+	// Verify busy Horizon Beam sweeps bright highlight cleanly from left to right edge via monotonic beamTick.
+	peakFgPrefix := strings.TrimSuffix(lipgloss.NewStyle().Foreground(lipgloss.Color("#cdd6f4")).Render("─"), "─\x1b[0m")
+	beamLeft := renderHorizonBeam(60, true, true, false, 7)
+	beamRight := renderHorizonBeam(60, true, true, false, 35)
+	if strings.Trim(ansi.Strip(beamRight), "─") != "" || ansi.StringWidth(ansi.Strip(beamRight)) != 60 {
+		t.Fatalf("expected uniform 60-cell busy Horizon Beam, got %q", ansi.Strip(beamRight))
+	}
+	leftIdx := strings.Index(beamLeft, peakFgPrefix)
+	rightIdx := strings.LastIndex(beamRight, peakFgPrefix)
+	if leftIdx < 0 || leftIdx >= len(beamLeft)/2 || rightIdx <= len(beamRight)/2 {
+		t.Fatalf("expected busy Horizon Beam highlight to sweep from left to far-right edge (leftIdx=%d/%d rightIdx=%d/%d)", leftIdx, len(beamLeft), rightIdx, len(beamRight))
+	}
+	if !strings.HasPrefix(restLines[2], "  ❯  Ask anything") || !strings.HasSuffix(restLines[2], "  ") {
+		t.Fatalf("expected symmetrical 2-space horizontal inner margins on input row with ❯ lead, got %q", restLines[2])
+	}
+	if !strings.HasPrefix(restLines[4], "  ▲ Antigravity") || !strings.HasSuffix(restLines[4], "ctrl+p palette  ") {
+		t.Fatalf("expected symmetrical 2-space left/right inner margins on meta row, got %q", restLines[4])
 	}
 	m.comp.SetText("long first line exceeding forty characters here\nshort")
 	multiRaw := m.comp.View(80, true, false, "Ask anything", nil, m.buildComposerMeta(false))
 	multiLines := strings.Split(multiRaw, "\n")
 	wantCursor := lipgloss.NewStyle().Background(colorBlue).Foreground(colorCrust).Render(" ")
-	if len(multiLines) < 6 || !strings.Contains(multiLines[2], "short\x1b[0m"+wantCursor) {
-		t.Fatalf("expected cursor block immediately adjacent to 'short' without trailing-space float on Alt+Enter line 2, got:\n%q", multiLines[2])
+	if len(multiLines) < 7 || !strings.Contains(multiLines[3], "short\x1b[0m"+wantCursor) {
+		t.Fatalf("expected cursor block immediately adjacent to 'short' without trailing-space float on Alt+Enter line 2, got:\n%q", multiLines[3])
 	}
-	if strings.Contains(multiLines[2], "short   ") {
-		t.Fatalf("floating right-padded spaces detected between 'short' and cursor on multiline input: %q", multiLines[2])
+	if strings.Contains(multiLines[3], "short   ") {
+		t.Fatalf("floating right-padded spaces detected between 'short' and cursor on multiline input: %q", multiLines[3])
 	}
 
 	// Regression checks for hardwrap cursor, space-boundary cursor, empty line, '\n' cursor, UTF-8 Vietnamese, and viewport up-scroll.
@@ -1506,41 +1634,41 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 		}
 		return lines
 	}
-	// Width 20 -> bodyW=19 -> innerW=15.
-	m.comp.SetText("abcdefghij12345") // exact innerW boundary, cursor at col 15
+	// Width 20 -> bodyW=20 -> innerW=16 -> inputInnerW=14 (after "❯ " lead).
+	m.comp.SetText("abcdefghij1234") // exact inputInnerW boundary, cursor at col 14
 	hwLines := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
-	if len(hwLines) < 6 || !hasAccentCursor(hwLines[2], " ") {
-		t.Fatalf("expected cursor wrapped onto row 2 at exact hardwrap boundary innerW=15, got:\n%q", hwLines)
+	if len(hwLines) < 7 || !hasAccentCursor(hwLines[3], " ") {
+		t.Fatalf("expected cursor wrapped onto row 3 at exact hardwrap boundary inputInnerW=14, got:\n%q", hwLines)
 	}
-	m.comp.SetText("abcdefghij12345zxc")
-	m.comp.cursor = 15 // cursor sits on 'z' at wrapped boundary
+	m.comp.SetText("abcdefghij1234zxc")
+	m.comp.cursor = 14 // cursor sits on 'z' at wrapped boundary
 	hwMid := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
-	if !hasAccentCursor(hwMid[2], "z") {
-		t.Fatalf("expected cursor on 'z' at hardwrap row 2, got:\n%q", hwMid[2])
+	if !hasAccentCursor(hwMid[3], "z") {
+		t.Fatalf("expected cursor on 'z' at hardwrap row 3, got:\n%q", hwMid[3])
 	}
 	m.comp.SetText("1234567890 abcdefgh")
 	m.comp.cursor = 10 // cursor sits directly on separating space at word-wrap boundary
 	spWrap := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
-	if !hasAccentCursor(spWrap[1], " ") {
-		t.Fatalf("expected cursor preserved on word-wrap space at col 10, got:\n%q", spWrap[1])
+	if !hasAccentCursor(spWrap[2], " ") {
+		t.Fatalf("expected cursor preserved on word-wrap space at col 10, got:\n%q", spWrap[2])
 	}
 	m.comp.SetText("first\n\nlast")
 	m.comp.cursor = 6 // empty middle line
 	empLine := assertComposerWidth(m.comp.View(40, true, false, "", nil, m.buildComposerMeta(false)), 40)
-	if !hasAccentCursor(empLine[2], " ") {
-		t.Fatalf("expected cursor on empty middle line, got:\n%q", empLine[2])
+	if !hasAccentCursor(empLine[3], " ") {
+		t.Fatalf("expected cursor on empty middle line, got:\n%q", empLine[3])
 	}
 	m.comp.SetText("abc\ndef")
 	m.comp.cursor = 3 // directly on '\n'
 	nlLine := assertComposerWidth(m.comp.View(40, true, false, "", nil, m.buildComposerMeta(false)), 40)
-	if !strings.Contains(nlLine[1], "abc\x1b[0m"+wantCursor) {
-		t.Fatalf("expected cursor immediately after 'abc' when cursor sits on '\\n', got:\n%q", nlLine[1])
+	if !strings.Contains(nlLine[2], "abc\x1b[0m"+wantCursor) {
+		t.Fatalf("expected cursor immediately after 'abc' when cursor sits on '\\n', got:\n%q", nlLine[2])
 	}
 	m.comp.SetText("tiếng việt cực mượt mà")
-	m.comp.cursor = 6 // mid-line UTF-8 Vietnamese near innerW=15
+	m.comp.cursor = 6 // mid-line UTF-8 Vietnamese near inputInnerW=14
 	viLine := assertComposerWidth(m.comp.View(20, true, false, "", nil, m.buildComposerMeta(false)), 20)
-	if !hasAccentCursor(viLine[1], "v") {
-		t.Fatalf("expected UTF-8 Vietnamese mid-line cursor on 'v', got:\n%q", viLine[1])
+	if !hasAccentCursor(viLine[2], "v") {
+		t.Fatalf("expected UTF-8 Vietnamese mid-line cursor on 'v', got:\n%q", viLine[2])
 	}
 	// Long multiline prompt (7 lines) with MaxInputLines=3: moving cursor to Home shows row 0 cursor.
 	m.comp.SetText("top0\nl1\nl2\nl3\nl4\nl5\nbot6")
@@ -1548,7 +1676,7 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 	sliceMeta := m.buildComposerMeta(false)
 	sliceMeta.MaxInputLines = 3
 	upView := assertComposerWidth(m.comp.View(40, true, false, "", nil, sliceMeta), 40)
-	if !hasAccentCursor(upView[1], "t") || strings.Contains(ansi.Strip(strings.Join(upView, "\n")), "bot6") {
+	if !hasAccentCursor(upView[2], "t") || strings.Contains(ansi.Strip(strings.Join(upView, "\n")), "bot6") {
 		t.Fatalf("expected viewport window to scroll up with cursor to line 0 ('top0'), got:\n%s", ansi.Strip(strings.Join(upView, "\n")))
 	}
 
@@ -1810,19 +1938,25 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	idleLines := strings.Split(ansi.Strip(m.View()), "\n")
 	findComposerBounds := func(lines []string) (first, last int) {
 		first, last = -1, -1
+		metaIdx := -1
 		for i, l := range lines {
-			if strings.Contains(l, "┃") {
-				if first < 0 {
-					first = i
-				}
-				last = i
+			if strings.Contains(l, "shift+tab mode · ctrl+p palette") {
+				metaIdx = i
+				last = i + 1
+			}
+		}
+		for i := metaIdx - 1; i >= 0; i-- {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed != "" && strings.Trim(trimmed, "─") == "" {
+				first = i
+				break
 			}
 		}
 		return first, last
 	}
 	idleFirst, idleLast := findComposerBounds(idleLines)
-	if idleFirst < 0 {
-		t.Fatalf("expected composer borders in idle view:\n%s", strings.Join(idleLines, "\n"))
+	if idleFirst < 0 || idleLast <= idleFirst {
+		t.Fatalf("expected Horizon composer slab bounds in idle view:\n%s", strings.Join(idleLines, "\n"))
 	}
 
 	// 2. Start turn -> animated pulse & esc interrupt appear STRICTLY BELOW composer with invariant composer position,
@@ -1903,13 +2037,14 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 2, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"r1","type":"reasoning"}}`)}})
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 3, Event: "item/reasoning/summaryTextDelta", Params: json.RawMessage(`{"threadId":"agy:ux2","itemId":"r1","delta":"Checking modal alignment in overlays.go"}`)}})
 	thinkRailView := ansi.Strip(m.View())
-	if !strings.Contains(thinkRailView, "│ Checking modal alignment") {
-		t.Fatalf("expected live reasoning rail preview in transcript, got:\n%s", thinkRailView)
+	if !strings.Contains(thinkRailView, "● Thinking…") || strings.Contains(thinkRailView, "Checking modal alignment") {
+		t.Fatalf("expected calm Thinking… without dimmed detail rail in Vibe mode, got:\n%s", thinkRailView)
 	}
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 4, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"r1","type":"reasoning"}}`)}})
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-read","type":"commandExecution","command":"cat internal/tui/overlays.go","commandActions":[{"type":"read","path":"internal/tui/overlays.go"}]}}`)}})
-	if !strings.Contains(ansi.Strip(m.View()), "│ → Read internal/tui/overlays.go") {
-		t.Fatalf("expected live Read preview in transcript rail")
+	readVibeView := ansi.Strip(m.View())
+	if !strings.Contains(readVibeView, "Working · 2 steps (1 thought, 1 read)") || strings.Contains(readVibeView, "→ Read internal/tui/overlays.go") {
+		t.Fatalf("expected calm Working summary without dimmed step rail in Vibe mode, got:\n%s", readVibeView)
 	}
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "item/completed", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-read","type":"commandExecution","command":"cat internal/tui/overlays.go","commandActions":[{"type":"read","path":"internal/tui/overlays.go"}]}}`)}})
 	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 7, Event: "item/started", Params: json.RawMessage(`{"threadId":"agy:ux2","item":{"id":"c-sh","type":"commandExecution","command":"go test ./internal/tui/..."}}`)}})
@@ -1971,8 +2106,8 @@ func TestTUIBelowComposerPulseStructuredToolsZeroReparseGuardAndModals(t *testin
 	}
 	for _, want := range []string{
 		"▾ 6 steps (1 thought, 1 read, 1 search, 2 commands, 1 edit) · click or ctrl+o collapse",
-		"│ Thought",
-		"│ Checking modal alignment in overlays.go",
+		"· Thought",
+		"· Checking modal alignment in overlays.go",
 		"✓ → Read internal/tui/overlays.go",
 		"✓ $ go test ./internal/tui/...",
 		"✓ * bubbletea lipgloss",
@@ -2062,6 +2197,14 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	if strings.Contains(vibePlain, "2 steps completed") || !strings.Contains(vibePlain, "First prose line") {
 		t.Fatalf("expected Vibe mode to hide completed steps cleanly while preserving prose, got:\n%s", vibePlain)
 	}
+	orphanLines, _, _, _, _ := renderMessageLines(ChatMessage{
+		ID:    "a-tools-only",
+		Role:  "assistant",
+		Tools: []ToolEvent{{ID: "t1", Kind: "command", Title: "go vet", Status: "completed"}},
+	}, 80, colorBlue, "Antigravity", DetailVibe, false, false, nil)
+	if len(orphanLines) != 0 {
+		t.Fatalf("expected 0 rendered lines for completed tool-only assistant message in Vibe mode (no orphan signature), got %q", orphanLines)
+	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 	techLines := strings.Split(ansi.Strip(m.View()), "\n")
 	stepIdx, proseIdx, secondIdx := -1, -1, -1
@@ -2081,8 +2224,8 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 	if secondIdx != proseIdx+2 {
 		t.Fatalf("expected collapsed single blank line between paragraphs (prose=%d second=%d), got:\n%s", proseIdx, secondIdx, strings.Join(techLines, "\n"))
 	}
-	if stepIdx < 2 || strings.TrimSpace(techLines[stepIdx-1]) != "" || !strings.Contains(techLines[stepIdx-2], "Previous reply") {
-		t.Fatalf("expected single blank separator between previous reply and next step block (step=%d), got:\n%s", stepIdx, strings.Join(techLines, "\n"))
+	if stepIdx < 3 || !strings.Contains(techLines[stepIdx-1], "▲ antigravity") || strings.TrimSpace(techLines[stepIdx-2]) != "" || !strings.Contains(techLines[stepIdx-3], "Previous reply") {
+		t.Fatalf("expected single blank separator before assistant signature + step block (step=%d), got:\n%s", stepIdx, strings.Join(techLines, "\n"))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
 
@@ -2156,16 +2299,21 @@ func TestTUISpacingAndReviewRegressionFixes(t *testing.T) {
 		t.Fatalf("expected turn/completed to settle even non-streaming historical inProgress tools, busy=%v msgs=%+v", m.isBusy(), m.messages)
 	}
 
-	// 4. Toolless whitespace streaming assistant animates spinnerFrames and clears cleanly on clearActiveTurn.
+	// 4. Toolless whitespace streaming assistant renders calm static "● Thinking…" while Horizon Beam animates on beamTick, and clears cleanly on clearActiveTurn.
 	m.messages = []ChatMessage{{ID: "a-ws", Role: "assistant", Text: "\n ", Streaming: true}}
 	m.activeTurn = "turn-ws"
-	m.spinnerIdx = 0
+	beamBefore := m.beamTick
 	ws0 := ansi.Strip(m.View())
 	m.Update(spinnerTickMsg{})
 	ws1 := ansi.Strip(m.View())
-	if !strings.Contains(ws0, spinnerFrames[0]+" Thinking…") || !strings.Contains(ws1, spinnerFrames[1]+" Thinking…") {
-		t.Fatalf("expected whitespace-only streaming assistant to animate spinner (%s -> %s), got:\n%s\n---\n%s",
-			spinnerFrames[0], spinnerFrames[1], ws0, ws1)
+	if !strings.Contains(ws0, "● Thinking…") || !strings.Contains(ws1, "● Thinking…") || m.beamTick != beamBefore+1 {
+		t.Fatalf("expected calm '● Thinking…' and beamTick advance (%d -> %d), got:\n%s\n---\n%s",
+			beamBefore, m.beamTick, ws0, ws1)
+	}
+	for _, fr := range spinnerFrames {
+		if strings.Contains(ws1, fr) {
+			t.Fatalf("expected zero duplicate Braille spinner %q alongside Horizon Beam", fr)
+		}
 	}
 	m.Update(rpcNoticeMsg{clearActiveTurn: true})
 	wsDone := ansi.Strip(m.View())
@@ -3304,4 +3452,198 @@ func TestTUIActiveTurnElapsedTimerSyncsWithHostRead(t *testing.T) {
 	if !strings.Contains(plain, "127m 56s") {
 		t.Fatalf("expected TUI footer timer to match host elapsed (127m 56s), got:\n%s", plain)
 	}
+}
+
+func TestTUIHorizonSurfaceHardeningConfigAndEdgeCases(t *testing.T) {
+	// 1. config.go permissions (0700 dir / 0600 file), malformed JSON recovery, empty-path no-op, DefaultConfigPath.
+	if err := saveTUIConfig("", TUIConfig{ShowHomeRecent: true}); err != nil {
+		t.Fatalf("empty ConfigPath must be a no-op, got %v", err)
+	}
+	if def := loadTUIConfig(""); def.ShowHomeRecent {
+		t.Fatalf("expected zero value for empty ConfigPath, got %+v", def)
+	}
+	if defPath := DefaultConfigPath(); defPath == "" {
+		t.Fatal("expected non-empty DefaultConfigPath()")
+	}
+
+	tmpDir := t.TempDir()
+	cfgDir := filepath.Join(tmpDir, "nested-modex")
+	cfgFile := filepath.Join(cfgDir, "tui.json")
+	if err := saveTUIConfig(cfgFile, TUIConfig{ShowHomeRecent: true}); err != nil {
+		t.Fatalf("saveTUIConfig failed: %v", err)
+	}
+	if loaded := loadTUIConfig(cfgFile); !loaded.ShowHomeRecent {
+		t.Fatalf("expected ShowHomeRecent=true loaded back from %s", cfgFile)
+	}
+	if runtime.GOOS != "windows" {
+		dInfo, err := os.Stat(cfgDir)
+		if err != nil || dInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("expected 0700 config dir perm, got mode=%v err=%v", dInfo.Mode().Perm(), err)
+		}
+		fInfo, err := os.Stat(cfgFile)
+		if err != nil || fInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 config file perm, got mode=%v err=%v", fInfo.Mode().Perm(), err)
+		}
+	}
+	if err := os.WriteFile(cfgFile, []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatalf("corrupt write: %v", err)
+	}
+	if recovered := loadTUIConfig(cfgFile); recovered.ShowHomeRecent {
+		t.Fatalf("expected malformed JSON to fall back safely to default, got %+v", recovered)
+	}
+
+	// 2. /settings recent subcommands, tui_settings palette action, and surfaced write errors inside OverlaySettings.
+	blockingFile := filepath.Join(tmpDir, "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badCfgPath := filepath.Join(blockingFile, "tui.json")
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: badCfgPath})
+	defer m.closeHub()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m.connected = true
+	m.bootstrapLoaded = true
+
+	m.executePaletteAction("tui_settings")
+	if m.overlay != OverlaySettings {
+		t.Fatalf("expected tui_settings palette action to open OverlaySettings, got %v", m.overlay)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	settingsView := ansi.Strip(m.View())
+	if !strings.Contains(settingsView, "Saved in memory only (config write failed:") {
+		t.Fatalf("expected config write failure surfaced visibly inside OverlaySettings modal, got:\n%s", settingsView)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlayNone || !strings.Contains(m.toast, "Saved in memory only") {
+		t.Fatalf("expected Esc to close OverlaySettings while preserving failure toast, overlay=%v toast=%q", m.overlay, m.toast)
+	}
+
+	// Switch to valid path and verify /settings recent off|on|toggle|invalid.
+	goodCfg := filepath.Join(tmpDir, "sub", "tui.json")
+	m.opts.ConfigPath = goodCfg
+	m.comp.SetText("/settings recent off")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.cfg.ShowHomeRecent || loadTUIConfig(goodCfg).ShowHomeRecent {
+		t.Fatal("expected /settings recent off persisted as false")
+	}
+	m.comp.SetText("/settings recent on")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.cfg.ShowHomeRecent || !loadTUIConfig(goodCfg).ShowHomeRecent {
+		t.Fatal("expected /settings recent on persisted as true")
+	}
+	m.comp.SetText("/settings recent toggle")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.cfg.ShowHomeRecent {
+		t.Fatal("expected /settings recent toggle to flip back to false")
+	}
+	m.comp.SetText("/settings bogus")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(m.noticeText, "Usage: /settings") {
+		t.Fatalf("expected usage notice on invalid /settings args, got %q", m.noticeText)
+	}
+
+	// 3. Multi-line session preview/title and narrow widths (24 cols) keep transparent sidebar │ hairline & Home RECENT single-line.
+	m.noticeText = ""
+	m.cfg.ShowHomeRecent = true
+	m.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}}
+	m.agentID = "codex"
+	m.sessions = []SessionItem{
+		{ID: "s1", Agent: "codex", Title: "Line one preview\nLine two broken\tindent", Workspace: "/repo/modex", UpdatedAt: time.Now().UnixMilli()},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 26})
+	narrowHome := ansi.Strip(m.View())
+	for _, line := range strings.Split(narrowHome, "\n") {
+		if strings.Contains(line, "Line two broken") {
+			t.Fatalf("multi-line preview leaked second line into Home RECENT:\n%s", narrowHome)
+		}
+		if w := ansi.StringWidth(line); w > 40 {
+			t.Fatalf("narrow Home line exceeded clamped min width 40 (%d): %q", w, line)
+		}
+	}
+
+	m.threadID = "s1"
+	m.Update(tea.WindowSizeMsg{Width: 112, Height: 26})
+	m.sidebarOpen = true
+	sideRows := strings.Split(ansi.Strip(m.View()), "\n")
+	sideW := m.sidebarWidth()
+	if len(sideRows) != 26 {
+		t.Fatalf("expected exact 26 sidebar/main rows with multiline title, got %d", len(sideRows))
+	}
+	for i, r := range sideRows {
+		if strings.Contains(r, "Line two broken") {
+			t.Fatalf("row %d leaked newline from session title into sidebar: %q", i, r)
+		}
+		if runes := []rune(r); len(runes) <= sideW || runes[sideW-1] != '│' {
+			t.Fatalf("row %d broke sidebar hairline boundary col %d: %q", i, sideW-1, r)
+		}
+	}
+
+	// 4. Short-height Home (h=16) with scrolled '/' Commands popup + active notice keeps selected item & notice visible.
+	m.threadID = ""
+	m.sidebarOpen = false
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 16})
+	m.noticeText = "Floating status notice visible"
+	m.comp.SetText("/")
+	m.refreshSlashMatches()
+	if len(m.slashMatches) > 6 {
+		m.slashSel = len(m.slashMatches) - 1
+	}
+	shortHome := ansi.Strip(m.View())
+	if !strings.Contains(shortHome, "Floating status notice visible") {
+		t.Fatalf("expected notice preserved on short Home viewport (h=16), got:\n%s", shortHome)
+	}
+	wantSelected := "/" + m.slashMatches[m.slashSel].Name
+	if !strings.Contains(shortHome, "▸ "+wantSelected) {
+		t.Fatalf("expected selected slash item %q visible above notice/composer on short h=16 viewport, got:\n%s", wantSelected, shortHome)
+	}
+
+	// 5. Left-sidebar open MouseMsg coordinate guard: X < lastSideW ignored; X >= lastSideW toggles Tech steps.
+	m.noticeText = ""
+	m.comp.Clear()
+	m.threadID = "s1"
+	m.detail = DetailTech
+	m.messages = []ChatMessage{{
+		ID:    "a-step",
+		Role:  "assistant",
+		Tools: []ToolEvent{{ID: "t1", Kind: "command", Title: "go version", Status: "completed"}},
+		Text:  "Checked.",
+	}}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.sidebarOpen = true
+	m.View()
+	stepY := -1
+	for y, k := range m.stepHitRows {
+		if k != "" {
+			stepY = y
+			break
+		}
+	}
+	if stepY < 0 || m.lastSideW == 0 {
+		t.Fatalf("expected stepY >= 0 and lastSideW > 0, got stepY=%d sideW=%d", stepY, m.lastSideW)
+	}
+	m.Update(tea.MouseMsg{X: 2, Y: stepY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.expandedSteps[m.stepHitRows[stepY]] {
+		t.Fatal("click inside left sidebar [0..lastSideW) must not toggle main-pane step details")
+	}
+	m.Update(tea.MouseMsg{X: m.lastSideW + 4, Y: stepY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if !m.expandedSteps[m.stepHitRows[stepY]] {
+		t.Fatal("click inside main pane [lastSideW..lastSideW+lastMainW) should expand Tech step details")
+	}
+
+	// 6. Horizon Beam handles Plan pink accent, ASCII profile fallback, and extreme/negative beamTick without panics.
+	prevProf := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	planPink := strings.TrimSuffix(lipgloss.NewStyle().Foreground(lipgloss.Color("#f5c2e7")).Render("─"), "─\x1b[0m")
+	beamPlan := renderHorizonBeam(60, true, false, true, 0)
+	lipgloss.SetColorProfile(termenv.Ascii)
+	beamAscii := renderHorizonBeam(40, true, true, false, -5)
+	beamHuge := renderHorizonBeam(20, true, true, false, 1<<30)
+	lipgloss.SetColorProfile(prevProf)
+	if !strings.Contains(beamPlan, planPink) {
+		t.Fatalf("expected Plan mode Horizon Beam to use pink #f5c2e7")
+	}
+	if ansi.StringWidth(ansi.Strip(beamAscii)) != 40 || ansi.StringWidth(ansi.Strip(beamHuge)) != 20 {
+		t.Fatalf("expected exact width under ASCII fallback & extreme beamTick")
+	}
+	_ = io.Discard
 }

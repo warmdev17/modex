@@ -98,9 +98,10 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	defer stop()
 
 	return deps.runTUI(tuiCtx, tui.Options{
-		Workspace: *ws,
-		StateDir:  resolvedState,
-		ThreadID:  strings.TrimSpace(*threadID),
+		Workspace:  *ws,
+		StateDir:   resolvedState,
+		ConfigPath: tui.DefaultConfigPath(),
+		ThreadID:   strings.TrimSpace(*threadID),
 		AgentID:   strings.TrimSpace(*agentID),
 		Detail:    lvl,
 		InTmux:    strings.TrimSpace(os.Getenv("TMUX")) != "",

@@ -48,6 +48,7 @@ const (
 	OverlayStashPicker
 	OverlayOrchOverview
 	OverlayConfirmAction
+	OverlaySettings
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -67,6 +68,7 @@ type HubDialer func(ctx context.Context, stateDir string, opts supervisor.HubDia
 type Options struct {
 	Workspace      string
 	StateDir       string
+	ConfigPath     string
 	ThreadID       string
 	AgentID        string
 	Detail         DetailLevel

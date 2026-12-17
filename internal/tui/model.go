@@ -35,6 +35,9 @@ type Model struct {
 	cursor               uint64
 	openGen              uint64
 	pendingBootstrapOpen bool
+	bootstrapLoaded      bool
+	cfg                  TUIConfig
+	settingsStatus       string
 	sessionsRefreshSeq   uint64
 	sessionsRefreshGen   uint64
 	modelsCache          map[string][]ModelInfo
@@ -127,6 +130,7 @@ type Model struct {
 	qAnswers     map[string]any
 
 	spinnerIdx           int
+	beamTick             int
 	spinnerOn            bool
 	turnStartedAt        time.Time
 	toast                string
@@ -136,6 +140,7 @@ type Model struct {
 	prevTotalLines       int
 	expandedSteps        map[string]bool
 	stepHitRows          map[int]string
+	lastSideW            int
 	lastMainW            int
 	quitting             bool
 	accounts             []AccountSummary
@@ -183,6 +188,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		agentID:       strings.TrimSpace(opts.AgentID),
 		threadID:      strings.TrimSpace(opts.ThreadID),
 		detail:        opts.Detail,
+		cfg:           loadTUIConfig(opts.ConfigPath),
 		sidebarOpen:   opts.Detail == DetailTech,
 		width:         120,
 		height:        36,
@@ -273,6 +279,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+		m.beamTick++
 		return m, m.scheduleSpinnerTickCmd()
 
 	case streamPaceTickMsg:
@@ -402,6 +409,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
 
 	case bootstrapDataMsg:
+		m.bootstrapLoaded = true
 		if msg.err != nil {
 			m.toast = "Host load warning: " + msg.err.Error()
 			return m, nil
@@ -994,7 +1002,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.scrollOffset < 0 {
 				m.scrollOffset = 0
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && m.threadID != "" && m.detail == DetailTech && msg.X >= 0 && msg.X < m.lastMainW {
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && m.threadID != "" && m.detail == DetailTech && msg.X >= m.lastSideW && msg.X < m.lastSideW+m.lastMainW {
 			if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
 				m.expandedSteps[key] = !m.expandedSteps[key]
 			}
@@ -1154,7 +1162,7 @@ func (m *Model) View() string {
 		return m.renderHomeView(w, h, accent)
 	}
 
-	// Strict 2-column layout when sidebar is open so prompt card never crosses under sidebar divider.
+	// Strict 2-column layout when left sidebar is open so prompt slab never overlaps sidebar.
 	sideW := m.sidebarWidth()
 	mainW := w - sideW
 	if mainW < 24 {
@@ -1162,7 +1170,7 @@ func (m *Model) View() string {
 		mainW = w
 	}
 
-	// 1. Borderless compact top bar (mainW wide).
+	// 1. Borderless compact top HUD + subtle horizon separator (mainW wide).
 	titleText := hubclient.SanitizeTerminalText(m.activeSessionTitle())
 	agentInfo := m.findAgent(m.agentID)
 	agentBadge := hubclient.SanitizeTerminalText(firstNonEmpty(agentInfo.Label, m.agentID, "agent"))
@@ -1170,34 +1178,40 @@ func (m *Model) View() string {
 	if modelName != "" {
 		agentBadge += " · " + modelName
 	}
-	if m.planMode {
-		agentBadge += " · PLAN"
-	}
-	connLabel := "●"
+	connLabel := "◉"
 	connFg := colorGreen
 	if !m.connected {
-		connLabel = "● reconnecting"
+		connLabel = "◉ reconnecting"
 		connFg = colorYellow
 	}
 	detailLabel := strings.ToUpper(string(m.detail))
+	planTag := ""
+	if m.planMode {
+		planTag = lipgloss.NewStyle().Foreground(colorPink).Bold(true).Render("PLAN  ")
+	}
 	rightHead := lipgloss.NewStyle().Foreground(colorOverlay0).Render(agentBadge+"  ") +
+		planTag +
 		lipgloss.NewStyle().Foreground(colorMauve).Render(detailLabel+"  ") +
 		lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
-	availTitle := mainW - lipgloss.Width(rightHead) - 12
+	availTitle := mainW - lipgloss.Width(rightHead) - 9
 	if availTitle < 8 {
 		availTitle = 8
 	}
-	leftHead := badgePill("modex", colorCrust, accent) + " " +
+	leftHead := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲") + " " +
 		lipgloss.NewStyle().Foreground(colorText).Bold(true).Render(ansi.Truncate(titleText, availTitle, "…"))
 	spacerW := mainW - lipgloss.Width(leftHead) - lipgloss.Width(rightHead) - 4
 	if spacerW < 1 {
 		spacerW = 1
 	}
-	header := lipgloss.NewStyle().Width(mainW).Padding(0, 2).MaxHeight(1).Render(
+	headTop := lipgloss.NewStyle().Width(mainW).Padding(0, 2).MaxHeight(1).Render(
 		ansi.Truncate(leftHead+strings.Repeat(" ", spacerW)+rightHead, mainW-4, "…"),
 	)
+	headRule := lipgloss.NewStyle().Foreground(colorSurface0).Width(mainW).Padding(0, 2).MaxHeight(1).Render(
+		strings.Repeat("─", max(8, mainW-4)),
+	)
+	header := headTop + "\n" + headRule
 
-	// 2. Bottom block inside mainW: optional spinner/activity bar, popups, roomy composer, footer.
+	// 2. Bottom block inside mainW: optional popups, Horizon composer slab, calm telemetry footer.
 	cardW := mainW - 4
 	if cardW < 20 {
 		cardW = mainW - 2
@@ -1263,24 +1277,27 @@ func (m *Model) View() string {
 		if modeTag != "" {
 			statusParts = append(statusParts, modeTag)
 		}
-		if m.stoppingTurn {
+		switch {
+		case m.stoppingTurn:
 			statusParts = append(statusParts, lipgloss.NewStyle().Foreground(colorYellow).Bold(true).Render("Stopping turn…"))
-		} else if m.pendingTurn && m.activeTurn == "" {
+		case m.pendingTurn && m.activeTurn == "":
 			statusParts = append(statusParts,
 				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("Sending prompt…"),
 				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("esc")+
 					lipgloss.NewStyle().Foreground(colorOverlay0).Render(" interrupt"),
 			)
-		} else {
+		default:
+			working := lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("Working")
+			if !m.turnStartedAt.IsZero() {
+				working += lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · " + formatElapsedShort(time.Since(m.turnStartedAt)))
+			}
 			statusParts = append(statusParts,
+				working,
 				lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("esc")+
 					lipgloss.NewStyle().Foreground(colorOverlay0).Render(" interrupt"),
 			)
-			if !m.turnStartedAt.IsZero() {
-				statusParts = append(statusParts, lipgloss.NewStyle().Foreground(colorOverlay0).Render("· "+formatElapsedShort(time.Since(m.turnStartedAt))))
-			}
 		}
-		pulseLeft := renderBusyPulse(m.spinnerIdx, accent) + "  " + strings.Join(statusParts, "  ")
+		pulseLeft := strings.Join(statusParts, "  ")
 		availRight := footInnerW - lipgloss.Width(pulseLeft) - 2
 		if availRight >= 12 {
 			hintRight := wsFooter
@@ -1335,6 +1352,7 @@ func (m *Model) View() string {
 	}
 	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
 	clear(m.stepHitRows)
+	m.lastSideW = sideW
 	m.lastMainW = mainW
 	headerH := lipgloss.Height(header)
 	for visIdx, k := range m.txCache.visStepKeys {
@@ -1343,17 +1361,71 @@ func (m *Model) View() string {
 		}
 	}
 	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)
-	leftCol := lipgloss.JoinVertical(lipgloss.Left, header, mainPane, bottomBlock)
+	mainCol := lipgloss.JoinVertical(lipgloss.Left, header, mainPane, bottomBlock)
 
 	if sideW > 0 {
-		sideH := lipgloss.Height(leftCol)
+		sideH := lipgloss.Height(mainCol)
 		if sideH < h {
 			sideH = h
 		}
 		sidebar := renderSidebar(m, sideW, sideH)
-		return lipgloss.JoinHorizontal(lipgloss.Top, leftCol, sidebar)
+		return lipgloss.JoinHorizontal(lipgloss.Top, sidebar, mainCol)
 	}
-	return leftCol
+	return mainCol
+}
+
+func renderBoneBar(width int, boneBg lipgloss.Color) string {
+	if width <= 0 {
+		return ""
+	}
+	return lipgloss.NewStyle().Background(boneBg).Render(strings.Repeat(" ", width))
+}
+
+func renderBoneLine(width int, bg lipgloss.Color) string {
+	if width <= 0 {
+		return ""
+	}
+	st := lipgloss.NewStyle().Foreground(colorSurface1)
+	if bg != "" {
+		st = st.Background(bg)
+	}
+	return st.Render(strings.Repeat("━", width))
+}
+
+func (m *Model) isHomeBootstrapping() bool {
+	return !m.bootstrapLoaded && len(m.sessions) == 0 && len(m.agents) == 0
+}
+
+func (m *Model) renderHomeAgentDock(cardW int, accent lipgloss.Color) string {
+	if m.isHomeBootstrapping() {
+		widths := []int{10, 12, 11}
+		pills := make([]string, 0, len(widths))
+		for _, pw := range widths {
+			pills = append(pills, renderBoneBar(pw, colorSurface0))
+		}
+		row := ansi.Truncate(strings.Join(pills, "  "), cardW, "…")
+		return lipgloss.NewStyle().Width(cardW).Align(lipgloss.Center).Render(row)
+	}
+	var pills []string
+	if len(m.agents) == 0 {
+		lbl := hubclient.SanitizeTerminalText(firstNonEmpty(m.agentID, "Select agent"))
+		pills = append(pills, lipgloss.NewStyle().Foreground(colorCrust).Background(accent).Bold(true).Render(" ● "+lbl+" "))
+	} else {
+		for _, ag := range m.agents {
+			lbl := hubclient.SanitizeTerminalText(firstNonEmpty(ag.Label, ag.ID))
+			switch {
+			case ag.ID == m.agentID:
+				pills = append(pills, lipgloss.NewStyle().Foreground(colorCrust).Background(accent).Bold(true).Render(" ● "+lbl+" "))
+			case ag.Ready:
+				pills = append(pills, lipgloss.NewStyle().Foreground(colorSubtext).Render(" ○ "+lbl+" "))
+			default:
+				pills = append(pills, lipgloss.NewStyle().Foreground(colorOverlay0).Render(" · "+lbl+" "))
+			}
+		}
+	}
+	row := strings.Join(pills, " ")
+	row = ansi.Truncate(row, cardW, "…")
+	return lipgloss.NewStyle().Width(cardW).Align(lipgloss.Center).Render(row)
 }
 
 func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
@@ -1368,33 +1440,19 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 		cardW = 24
 	}
 
-	var stack []string
-	wordmark := lipgloss.NewStyle().Width(cardW).Align(lipgloss.Center).Render(modexWordmark(accent))
-	stack = append(stack, wordmark, "")
-
-	if q, _, _, ok := m.comp.activeAtQuery(); ok && len(m.atFiles) > 0 && q == m.atQuery {
-		var opts []PickerOption
-		for _, f := range m.atFiles {
-			opts = append(opts, PickerOption{Title: "@" + f.RelativePath})
-		}
-		stack = append(stack, renderInlinePopup("Files", opts, m.atSelected, cardW, accent))
-	} else if _, _, _, ok := m.comp.activeSlashQuery(); ok && len(m.slashMatches) > 0 {
-		var opts []PickerOption
-		for _, s := range m.slashMatches {
-			opts = append(opts, PickerOption{Title: "/" + s.Name, Subtitle: s.Description})
-		}
-		stack = append(stack, renderInlinePopup("Commands", opts, m.slashSel, cardW, accent))
+	headerParts := []string{
+		lipgloss.NewStyle().Width(cardW).Align(lipgloss.Center).Render(modexWordmark(accent)),
+		"",
+		m.renderHomeAgentDock(cardW, accent),
+		"",
 	}
-	if m.noticeText != "" {
-		stack = append(stack, renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW))
-	}
+	headerLines := strings.Split(strings.Join(headerParts, "\n"), "\n")
 
 	placeholder := "Ask anything · Ctrl+V paste img · @ file · / command"
 	if m.pendingTurn {
 		placeholder = "Starting session…"
 	}
 	compCard := m.comp.View(cardW, m.focus == FocusComposer, m.planMode, placeholder, m.attachments, m.buildComposerMeta(true))
-	stack = append(stack, compCard)
 
 	wsShort := shortenHome(m.workspace)
 	if br := m.activeBranch(); br != "" {
@@ -1418,17 +1476,145 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	} else {
 		infoRow = ansi.Truncate(wsShort+" · "+rightInfo, cardW, "…")
 	}
-	stack = append(stack, "", lipgloss.NewStyle().Width(cardW).Render(infoRow))
+
+	restParts := []string{compCard, "", lipgloss.NewStyle().Width(cardW).Render(infoRow)}
+	if m.cfg.ShowHomeRecent && h >= 22 {
+		restParts = append(restParts, "", lipgloss.NewStyle().Foreground(colorOverlay0).Bold(true).Width(cardW).Render("RECENT"))
+		const recentRows = 3
+		switch {
+		case m.isHomeBootstrapping():
+			titlePcts := []int{42, 32, 36}
+			metaPcts := []int{16, 14, 18}
+			bullet := lipgloss.NewStyle().Foreground(colorSurface1).Render("  · ")
+			for i := 0; i < recentRows; i++ {
+				metaW := min(16, max(5, cardW*metaPcts[i]/100))
+				titleW := min(40, max(8, cardW*titlePcts[i]/100))
+				if 4+titleW+metaW+2 > cardW {
+					titleW = max(4, cardW-metaW-6)
+				}
+				left := bullet + renderBoneLine(titleW, "")
+				right := renderBoneLine(metaW, "")
+				gap := max(1, cardW-lipgloss.Width(left)-lipgloss.Width(right))
+				restParts = append(restParts, lipgloss.NewStyle().Width(cardW).Render(left+strings.Repeat(" ", gap)+right))
+			}
+		case len(m.sessions) == 0:
+			restParts = append(restParts,
+				lipgloss.NewStyle().Foreground(colorOverlay0).Width(cardW).Render(ansi.Truncate("  · No conversations in this workspace yet", cardW, "…")),
+				"",
+				"",
+			)
+		default:
+			now := time.Now()
+			limit := min(recentRows, len(m.sessions))
+			for i := 0; i < limit; i++ {
+				s := m.sessions[i]
+				rel := formatRelativeTime(s.UpdatedAt, now)
+				rightMeta := firstNonEmpty(ansi.Truncate(strings.TrimSpace(strings.ReplaceAll(hubclient.SanitizeTerminalText(s.Agent), "\n", " ")), max(4, cardW/3), "…"), "agent")
+				if rel != "" {
+					rightMeta = ansi.Truncate(rightMeta+" · "+rel, max(6, cardW/3+4), "…")
+				}
+				rightStyled := lipgloss.NewStyle().Foreground(colorOverlay0).Render(rightMeta)
+				cleanTitle := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(hubclient.SanitizeTerminalText(s.Title), "\n", " "), "\t", " "))
+				availTitle := cardW - lipgloss.Width(rightStyled) - 5
+				if availTitle < 4 {
+					rightStyled = ""
+					availTitle = max(4, cardW-4)
+				}
+				titleLeft := lipgloss.NewStyle().Foreground(colorSubtext).Render("  · " + ansi.Truncate(cleanTitle, availTitle, "…"))
+				gap := max(1, cardW-lipgloss.Width(titleLeft)-lipgloss.Width(rightStyled))
+				restParts = append(restParts, lipgloss.NewStyle().Width(cardW).Render(titleLeft+strings.Repeat(" ", gap)+rightStyled))
+			}
+			for i := limit; i < recentRows; i++ {
+				restParts = append(restParts, "")
+			}
+		}
+	}
+	restLines := strings.Split(strings.Join(restParts, "\n"), "\n")
 
 	bodyH := h - 1
 	if bodyH < 8 {
 		bodyH = 8
 	}
-	centerBody := lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, strings.Join(stack, "\n"))
+	baseLines := make([]string, 0, len(headerLines)+len(restLines))
+	baseLines = append(baseLines, headerLines...)
+	baseLines = append(baseLines, restLines...)
 
-	connDot := lipgloss.NewStyle().Foreground(colorGreen).Render("● synced")
+	leftPad := max(0, (w-cardW)/2)
+	topPad := max(0, (bodyH-len(baseLines))/2)
+	canvas := make([]string, bodyH)
+	blankFull := strings.Repeat(" ", w)
+	for i := range canvas {
+		canvas[i] = blankFull
+	}
+	placeLine := func(y int, s string) {
+		if y < 0 || y >= bodyH || s == "" {
+			return
+		}
+		lw := lipgloss.Width(s)
+		rightPad := max(0, w-leftPad-lw)
+		canvas[y] = strings.Repeat(" ", leftPad) + s + strings.Repeat(" ", rightPad)
+	}
+	for i, bl := range baseLines {
+		placeLine(topPad+i, bl)
+	}
+
+	// Inline popups (@Files, /Commands) and notices overlay the Logo/Dock right above the composer
+	// so the composer and RECENT stay pinned at fixed rows without shifting the layout.
+	// Budget popup rows strictly inside compY after reserving notice lines so selected items and notices never clip.
+	compY := topPad + len(headerLines)
+	var noticeLines []string
+	if m.noticeText != "" {
+		if nRendered := renderFloatingNotice(m.noticeText, m.noticeIsErr, cardW); nRendered != "" {
+			noticeLines = strings.Split(nRendered, "\n")
+			if compY > 0 && len(noticeLines) > compY {
+				noticeLines = noticeLines[len(noticeLines)-compY:]
+			}
+		}
+	}
+	availForPopup := compY - len(noticeLines)
+	var popupLines []string
+	if availForPopup >= 2 {
+		withRule := availForPopup >= 3
+		overhead := 1
+		if withRule {
+			overhead = 2
+		}
+		maxPopupItems := min(6, max(1, availForPopup-overhead))
+		if q, _, _, ok := m.comp.activeAtQuery(); ok && len(m.atFiles) > 0 && q == m.atQuery {
+			var opts []PickerOption
+			for _, f := range m.atFiles {
+				opts = append(opts, PickerOption{Title: "@" + f.RelativePath})
+			}
+			if p := renderInlinePopupSized("Files", opts, m.atSelected, cardW, maxPopupItems, withRule, accent); p != "" {
+				popupLines = strings.Split(p, "\n")
+			}
+		} else if _, _, _, ok := m.comp.activeSlashQuery(); ok && len(m.slashMatches) > 0 {
+			var opts []PickerOption
+			for _, s := range m.slashMatches {
+				opts = append(opts, PickerOption{Title: "/" + s.Name, Subtitle: s.Description})
+			}
+			if p := renderInlinePopupSized("Commands", opts, m.slashSel, cardW, maxPopupItems, withRule, accent); p != "" {
+				popupLines = strings.Split(p, "\n")
+			}
+		}
+	}
+	ovLines := make([]string, 0, len(popupLines)+len(noticeLines))
+	ovLines = append(ovLines, popupLines...)
+	ovLines = append(ovLines, noticeLines...)
+	if len(ovLines) > 0 && compY > 0 {
+		if len(ovLines) > compY {
+			ovLines = ovLines[len(ovLines)-compY:]
+		}
+		startY := compY - len(ovLines)
+		for i, ol := range ovLines {
+			placeLine(startY+i, ol)
+		}
+	}
+	centerBody := strings.Join(canvas, "\n")
+
+	connDot := lipgloss.NewStyle().Foreground(colorGreen).Render("◉ synced")
 	if !m.connected {
-		connDot = lipgloss.NewStyle().Foreground(colorYellow).Render("● reconnecting")
+		connDot = lipgloss.NewStyle().Foreground(colorYellow).Render("◉ reconnecting")
 	} else if m.pendingTurn {
 		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 		connDot = lipgloss.NewStyle().Foreground(accent).Render(frame + " starting session…")
@@ -1495,6 +1681,11 @@ func (m *Model) overlayTitle() string {
 		return "Confirm Action"
 	case OverlayUsage:
 		return "Usage & Quota Limits"
+	case OverlaySettings:
+		if strings.TrimSpace(m.opts.ConfigPath) != "" {
+			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)
+		}
+		return "TUI Settings"
 	default:
 		return ""
 	}
@@ -1628,51 +1819,6 @@ func settleHistoricalRunningTools(msgs []ChatMessage, hasActiveTurn bool) {
 	}
 }
 
-func renderBusyPulse(spinnerIdx int, accent lipgloss.Color) string {
-	const blockCount = 6
-	const period = (blockCount - 1) * 2
-	step := spinnerIdx % period
-	if step < 0 {
-		step += period
-	}
-	head := step
-	if head >= blockCount {
-		head = period - head
-	}
-	trail := colorSubtext
-	if accent == colorPink {
-		trail = colorMauve
-	}
-	dotStyle := lipgloss.NewStyle().Foreground(colorSurface1)
-	var b strings.Builder
-	b.WriteString(dotStyle.Render("·"))
-	for i := 0; i < blockCount; i++ {
-		dist := head - i
-		if dist < 0 {
-			dist = -dist
-		}
-		var fg lipgloss.Color
-		glyph := "■"
-		switch {
-		case dist == 0:
-			fg = accent
-		case dist == 1:
-			fg = trail
-		case dist == 2:
-			fg = colorOverlay0
-		case dist == 3:
-			fg = colorSurface1
-			glyph = "▪"
-		default:
-			fg = colorSurface0
-			glyph = "▪"
-		}
-		b.WriteString(lipgloss.NewStyle().Foreground(fg).Render(glyph))
-	}
-	b.WriteString(dotStyle.Render("·"))
-	return b.String()
-}
-
 type toolRenderKey struct {
 	kind      string
 	title     string
@@ -1693,9 +1839,8 @@ type cachedMsgRender struct {
 	detail        DetailLevel
 	stepsExpanded bool
 	hasStepHeader bool
+	stepHeaderIdx int
 	tools         []toolRenderKey
-	hasRunning    bool
-	spinnerIdx    int
 	mdText         string
 	mdLines        []string
 	mdStablePrefix string
@@ -1707,6 +1852,7 @@ type cachedMsgRender struct {
 type transcriptCache struct {
 	width           int
 	planMode        bool
+	agentLabel      string
 	entries         []cachedMsgRender
 	allLines        []string
 	allLineStepKeys []string
@@ -1745,11 +1891,8 @@ func buildToolKeys(tools []ToolEvent) []toolRenderKey {
 	return keys
 }
 
-func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, stepsExpanded, streamLive bool, spinnerIdx int) bool {
+func (e *cachedMsgRender) matches(cm ChatMessage, detail DetailLevel, stepsExpanded, streamLive bool) bool {
 	if e.role != cm.Role || e.text != cm.Text || e.rev != cm.Rev || e.attCount != len(cm.Attachments) || e.streaming != cm.Streaming || e.streamLive != streamLive {
-		return false
-	}
-	if e.hasRunning && e.spinnerIdx != spinnerIdx {
 		return false
 	}
 	if len(e.tools) != len(cm.Tools) {
@@ -1782,22 +1925,27 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 
 	c := &m.txCache
+	agentInfo := m.findAgent(m.agentID)
+	agentLabel := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(agentInfo.Label, m.agentID)))
 	widthChanged := c.width != width
 	planChanged := c.planMode != m.planMode
+	agentChanged := c.agentLabel != agentLabel
 	if widthChanged {
 		c.width = width
 		c.planMode = m.planMode
+		c.agentLabel = agentLabel
 		clear(c.entries)
 		c.entries = c.entries[:0]
-	} else if planChanged {
+	} else if planChanged || agentChanged {
 		c.planMode = m.planMode
+		c.agentLabel = agentLabel
 		for i := range c.entries {
 			c.entries[i].rendered = false
 			c.entries[i].lines = nil
 		}
 	}
 
-	dirty := widthChanged || planChanged || len(c.entries) != len(m.messages)
+	dirty := widthChanged || planChanged || agentChanged || len(c.entries) != len(m.messages)
 	if len(c.entries) < len(m.messages) {
 		c.entries = slices.Grow(c.entries, len(m.messages)-len(c.entries))[:len(m.messages)]
 	} else if len(c.entries) > len(m.messages) {
@@ -1809,7 +1957,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	for i, cm := range m.messages {
 		streamLive := cm.Streaming && activeTurnOn
 		stepsExpanded := len(cm.Tools) > 0 && m.detail == DetailTech && m.expandedSteps[stepToggleKey(cm, i)]
-		if c.entries[i].rendered && c.entries[i].matches(cm, m.detail, stepsExpanded, streamLive, m.spinnerIdx) {
+		if c.entries[i].rendered && c.entries[i].matches(cm, m.detail, stepsExpanded, streamLive) {
 			continue
 		}
 		var reuseMD []string
@@ -1819,7 +1967,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		if cm.Role == "assistant" && strings.TrimSpace(cm.Text) != "" {
 			reuseMD, reuseMDRendered, nextStablePrefix, nextStableLines = renderAssistantMarkdownCached(cm, &c.entries[i], widthChanged, width, accent)
 		}
-		lines, mdLines, mdRendered, hasRunning, hasStepHeader := renderMessageLines(cm, width, accent, m.detail, stepsExpanded, m.spinnerIdx, streamLive, reuseMD)
+		lines, mdLines, mdRendered, hasStepHeader, stepHeaderIdx := renderMessageLines(cm, width, accent, agentLabel, m.detail, stepsExpanded, streamLive, reuseMD)
 		if mdRendered || reuseMDRendered {
 			c.mdRenderCount++
 		}
@@ -1833,9 +1981,8 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			detail:         m.detail,
 			stepsExpanded:  stepsExpanded,
 			hasStepHeader:  hasStepHeader,
+			stepHeaderIdx:  stepHeaderIdx,
 			tools:          buildToolKeys(cm.Tools),
-			hasRunning:     hasRunning,
-			spinnerIdx:     m.spinnerIdx,
 			mdText:         cm.Text,
 			mdLines:        mdLines,
 			mdStablePrefix: nextStablePrefix,
@@ -1864,7 +2011,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			}
 			for lineIdx, ln := range entry.lines {
 				c.allLines = append(c.allLines, ln)
-				if lineIdx == 0 && stepKey != "" {
+				if stepKey != "" && lineIdx == entry.stepHeaderIdx {
 					c.allLineStepKeys = append(c.allLineStepKeys, stepKey)
 				} else {
 					c.allLineStepKeys = append(c.allLineStepKeys, "")
@@ -1903,12 +2050,11 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	}
 	hasStreamingAsst := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && m.messages[len(m.messages)-1].Streaming
 	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
-		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
 		label := "Thinking…"
 		if m.pendingTurn && m.activeTurn == "" {
 			label = "Sending prompt…"
 		}
-		liveRow := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+		liveRow := lipgloss.NewStyle().Foreground(accent).Render("●") + " " +
 			lipgloss.NewStyle().Foreground(colorSubtext).Render(label)
 		withLive := make([]string, 0, len(displayLines)+3)
 		withLive = append(withLive, displayLines...)
@@ -1985,21 +2131,6 @@ func formatToolDuration(d time.Duration) string {
 	return formatElapsedShort(d)
 }
 
-func formatVibeRailStep(tl ToolEvent) string {
-	switch tl.Kind {
-	case "thought":
-		return firstNonEmpty(tl.Detail, tl.Title, "Thinking…")
-	case "command":
-		return "$ " + tl.Title
-	case "read":
-		return "Read " + tl.Title
-	case "file":
-		return "edit " + tl.Title
-	default:
-		return tl.Title
-	}
-}
-
 func renderAssistantMarkdownCached(cm ChatMessage, prev *cachedMsgRender, widthChanged bool, width int, accent lipgloss.Color) (mdLines []string, mdRendered bool, stablePrefix string, stableLines []string) {
 	if !widthChanged && prev != nil && prev.mdLines != nil && prev.mdText == cm.Text {
 		if cm.Streaming {
@@ -2036,49 +2167,60 @@ func renderAssistantMarkdownCached(cm ChatMessage, prev *cachedMsgRender, widthC
 	return strings.Split(rendered, "\n"), true, "", nil
 }
 
-func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail DetailLevel, stepsExpanded bool, spinnerIdx int, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, bool) {
+func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, agentLabel string, detail DetailLevel, stepsExpanded, streamLive bool, reuseMD []string) ([]string, []string, bool, bool, int) {
 	var allLines []string
 	var mdLines []string
 	mdRendered := false
-	hasRunning := false
 	hasStepHeader := false
+	stepHeaderIdx := -1
 
 	switch cm.Role {
 	case "user":
-		cardW := width - 2
-		if cardW < 14 {
-			cardW = width
+		bodyW := width
+		if bodyW < 14 {
+			bodyW = 14
 		}
-		bodyW := cardW - 2
-		innerW := bodyW - 2
+		innerW := bodyW - 4
 		if innerW < 8 {
 			innerW = 8
 		}
-		bar := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Render("┃ ")
-		rowStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Width(bodyW).Padding(0, 1)
-		blankRow := bar + rowStyle.Render("")
+		contentW := max(6, innerW-2)
+		rowStyle := lipgloss.NewStyle().Background(colorSurface0).Width(bodyW).Padding(0, 2)
+		blankRow := rowStyle.Render("")
+		lead := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true).Render("❯ ")
+		cont := lipgloss.NewStyle().Background(colorSurface0).Render("  ")
 		allLines = append(allLines, blankRow)
+		rowIdx := 0
+		appendSlabRow := func(renderedContent string) {
+			prefix := cont
+			if rowIdx == 0 {
+				prefix = lead
+			}
+			allLines = append(allLines, rowStyle.Render(prefix+renderedContent))
+			rowIdx++
+		}
 		if len(cm.Attachments) > 0 {
-			chipStyle := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true)
+			chipStyle := lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true)
 			space := lipgloss.NewStyle().Background(colorSurface0).Render(" ")
 			var chips []string
 			for idx := range cm.Attachments {
 				chips = append(chips, chipStyle.Render("["+attachmentDisplayLabel(cm.Attachments, idx)+"]"))
 			}
 			attLine := strings.Join(chips, space)
-			for _, part := range wrapLinesStrict(attLine, innerW) {
-				allLines = append(allLines, bar+rowStyle.Render(part))
+			for _, part := range wrapLinesStrict(attLine, contentW) {
+				appendSlabRow(part)
 			}
 		}
 		if strings.TrimSpace(cm.Text) != "" {
-			safe := lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0).Render(hubclient.SanitizeTerminalText(cm.Text))
-			for _, part := range wrapLinesStrict(safe, innerW) {
-				allLines = append(allLines, bar+rowStyle.Render(part))
+			textSpan := lipgloss.NewStyle().Foreground(colorText).Background(colorSurface0)
+			for _, part := range wrapLinesStrict(hubclient.SanitizeTerminalText(cm.Text), contentW) {
+				appendSlabRow(textSpan.Render(part))
 			}
 		}
 		allLines = append(allLines, blankRow)
 
 	case "assistant":
+		var bodyLines []string
 		if len(cm.Tools) > 0 {
 			breakdown := formatToolBreakdown(cm.Tools)
 			breakdownSuffix := ""
@@ -2087,7 +2229,6 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 			}
 			noun := pluralStep(len(cm.Tools))
 			if detail == DetailVibe {
-				failedCount := 0
 				hasAnyRunning := false
 				latestIdx := len(cm.Tools) - 1
 				runningIdx := -1
@@ -2095,50 +2236,27 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 					if tl.Status == "running" {
 						hasAnyRunning = true
 						runningIdx = i
-					} else if tl.Status == "failed" {
-						failedCount++
 					}
 				}
 				if streamLive || hasAnyRunning {
-					hasRunning = true
 					focusIdx := latestIdx
 					if runningIdx >= 0 {
 						focusIdx = runningIdx
 					}
 					focusTool := cm.Tools[focusIdx]
-					frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
 					headText := fmt.Sprintf("Working · %d %s%s", len(cm.Tools), noun, breakdownSuffix)
 					if focusTool.Kind == "thought" && focusTool.Status == "running" && len(cm.Tools) == 1 {
 						headText = "Thinking…"
 					}
-					head := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+					head := lipgloss.NewStyle().Foreground(accent).Render("●") + " " +
 						lipgloss.NewStyle().Foreground(colorSubtext).Render(ansi.Truncate(headText, max(12, width-4), "…"))
-					allLines = append(allLines, ansi.Truncate(head, width, "…"))
-
-					rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
-					previewMax := max(12, width-6)
-					if focusTool.Kind == "thought" {
-						preview := hubclient.SanitizeTerminalText(strings.TrimSpace(firstNonEmpty(focusTool.Detail, focusTool.Title)))
-						if preview != "" {
-							pLines := wrapLinesStrict(preview, previewMax)
-							if len(pLines) > 2 {
-								pLines = append(pLines[:1], ansi.Truncate(strings.Join(pLines[1:], " "), previewMax, "…"))
-							}
-							for _, pl := range pLines {
-								allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(pl))
-							}
-						}
-					} else {
-						stepLabel := formatVibeRailStep(focusTool)
-						if stepLabel != "" {
-							allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render("→ "+ansi.Truncate(stepLabel, max(8, previewMax-2), "…")))
-						}
-					}
+					bodyLines = append(bodyLines, ansi.Truncate(head, width, "…"))
 				} else {
 					// Vibe hides completed tool/command summaries for clean reading.
 				}
 			} else {
 				hasStepHeader = true
+				stepHeaderIdx = len(bodyLines)
 				anyRunning := false
 				failedCount := 0
 				for _, tl := range cm.Tools {
@@ -2149,15 +2267,13 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 					}
 				}
 				if anyRunning || streamLive {
-					hasRunning = true
-					frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
 					actionHint := "click or ctrl+o expand"
 					if stepsExpanded {
 						actionHint = "click or ctrl+o collapse"
 					}
-					head := lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+					head := lipgloss.NewStyle().Foreground(accent).Render("●") + " " +
 						lipgloss.NewStyle().Foreground(colorSubtext).Render(fmt.Sprintf("Working · %d %s%s · %s", len(cm.Tools), noun, breakdownSuffix, actionHint))
-					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+					bodyLines = append(bodyLines, ansi.Truncate(head, width, "…"))
 				} else if !stepsExpanded {
 					var head string
 					if failedCount > 0 {
@@ -2168,21 +2284,19 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 						head = lipgloss.NewStyle().Foreground(colorGreen).Render("▸") + " " +
 							lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("%d %s completed%s · click or ctrl+o expand", len(cm.Tools), noun, breakdownSuffix))
 					}
-					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+					bodyLines = append(bodyLines, ansi.Truncate(head, width, "…"))
 				} else {
 					head := lipgloss.NewStyle().Foreground(colorOverlay0).Render(fmt.Sprintf("▾ %d %s%s · click or ctrl+o collapse", len(cm.Tools), noun, breakdownSuffix))
-					allLines = append(allLines, ansi.Truncate(head, width, "…"))
+					bodyLines = append(bodyLines, ansi.Truncate(head, width, "…"))
 				}
 
 				if stepsExpanded {
 					for _, tl := range cm.Tools {
 						if tl.Kind == "thought" {
-							rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  │ ")
+							rail := lipgloss.NewStyle().Foreground(colorSurface1).Render("  · ")
 							var tHead string
 							if tl.Status == "running" {
-								hasRunning = true
-								frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
-								tHead = lipgloss.NewStyle().Foreground(accent).Render(frame) + " " +
+								tHead = lipgloss.NewStyle().Foreground(accent).Render("●") + " " +
 									lipgloss.NewStyle().Foreground(colorYellow).Render("Thinking…")
 							} else {
 								dur := formatToolDuration(tl.Duration)
@@ -2193,7 +2307,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 									tHead = lipgloss.NewStyle().Foreground(colorYellow).Render("Thought")
 								}
 							}
-							allLines = append(allLines, ansi.Truncate(rail+tHead, width, "…"))
+							bodyLines = append(bodyLines, ansi.Truncate(rail+tHead, width, "…"))
 							body := strings.TrimSpace(hubclient.SanitizeTerminalText(firstNonEmpty(tl.Detail, tl.Title)))
 							if body != "" {
 								bodyW := max(12, width-6)
@@ -2202,7 +2316,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 									wrapped = append(wrapped[:5], ansi.Truncate(strings.Join(wrapped[5:], " "), bodyW, "…"))
 								}
 								for _, bl := range wrapped {
-									allLines = append(allLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
+									bodyLines = append(bodyLines, rail+lipgloss.NewStyle().Foreground(colorOverlay0).Render(bl))
 								}
 							}
 							continue
@@ -2212,8 +2326,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 						titleFg := colorSubtext
 						switch tl.Status {
 						case "running":
-							hasRunning = true
-							glyph = lipgloss.NewStyle().Foreground(accent).Render(spinnerFrames[spinnerIdx%len(spinnerFrames)])
+							glyph = lipgloss.NewStyle().Foreground(accent).Render("●")
 							titleFg = colorText
 						case "failed":
 							glyph = lipgloss.NewStyle().Foreground(colorRed).Render("✗")
@@ -2243,13 +2356,13 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 						if titleMax < 8 {
 							titleMax = 8
 						}
-						line := "  " + glyph + " " + lipgloss.NewStyle().Foreground(titleFg).Render(prefix+ansi.Truncate(tl.Title, titleMax, "…")) + exitSuffix
-						allLines = append(allLines, ansi.Truncate(line, width, "…"))
+						line := "  · " + glyph + " " + lipgloss.NewStyle().Foreground(titleFg).Render(prefix+ansi.Truncate(tl.Title, titleMax, "…")) + exitSuffix
+						bodyLines = append(bodyLines, ansi.Truncate(line, width, "…"))
 					}
 				}
 			}
-			if strings.TrimSpace(cm.Text) != "" && len(allLines) > 0 && stepsExpanded {
-				allLines = append(allLines, "")
+			if strings.TrimSpace(cm.Text) != "" && len(bodyLines) > 0 && stepsExpanded {
+				bodyLines = append(bodyLines, "")
 			}
 		}
 		if strings.TrimSpace(cm.Text) != "" {
@@ -2260,13 +2373,22 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 				mdLines = strings.Split(rendered, "\n")
 				mdRendered = true
 			}
-			allLines = append(allLines, mdLines...)
+			bodyLines = append(bodyLines, mdLines...)
 		} else if streamLive && len(cm.Tools) == 0 {
-			hasRunning = true
-			frame := spinnerFrames[spinnerIdx%len(spinnerFrames)]
-			allLines = append(allLines, lipgloss.NewStyle().Foreground(accent).Render(frame)+" "+
+			bodyLines = append(bodyLines, lipgloss.NewStyle().Foreground(accent).Render("●")+" "+
 				lipgloss.NewStyle().Foreground(colorSubtext).Render("Thinking…"))
 		}
+
+		cleanAgent := strings.TrimSpace(hubclient.SanitizeTerminalText(agentLabel))
+		if len(bodyLines) > 0 && cleanAgent != "" {
+			sig := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲") + " " +
+				lipgloss.NewStyle().Foreground(colorSubtext).Bold(true).Render(cleanAgent)
+			allLines = append(allLines, sig)
+			if hasStepHeader {
+				stepHeaderIdx++
+			}
+		}
+		allLines = append(allLines, bodyLines...)
 
 	case "error":
 		for _, part := range wrapLinesStrict("! "+hubclient.SanitizeTerminalText(cm.Text), width) {
@@ -2279,7 +2401,7 @@ func renderMessageLines(cm ChatMessage, width int, accent lipgloss.Color, detail
 		}
 	}
 
-	return allLines, mdLines, mdRendered, hasRunning, hasStepHeader
+	return allLines, mdLines, mdRendered, hasStepHeader, stepHeaderIdx
 }
 
 func (m *Model) isBusy() bool {
@@ -2596,6 +2718,9 @@ func (m *Model) renderQuietModeTag() string {
 func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	ag := m.findAgent(m.agentID)
 	agentLabel := firstNonEmpty(ag.Label, m.agentID, "Select agent")
+	if isHome && m.isHomeBootstrapping() {
+		agentLabel = "Loading…"
+	}
 	activeModelID := firstNonEmpty(m.modelID, defaultModelID(m.models))
 	modelLabel := modelDisplayName(activeModelID, m.models)
 	effortLabel := ""
@@ -2610,11 +2735,17 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	if m.height > 0 && m.height <= 24 {
 		minLines, maxLines = 1, 4
 	}
+	busy := m.pendingTurn
+	if !isHome {
+		busy = m.isBusy()
+	}
 	return composerMeta{
 		AgentLabel:    agentLabel,
 		ModelLabel:    modelLabel,
 		EffortLabel:   effortLabel,
 		PlanMode:      m.planMode,
+		Busy:          busy,
+		BeamTick:      m.beamTick,
 		RightHint:     rightHint,
 		MinInputLines: minLines,
 		MaxInputLines: maxLines,

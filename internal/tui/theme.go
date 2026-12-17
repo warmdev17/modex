@@ -121,21 +121,12 @@ func formatRelativeTime(ms int64, now time.Time) string {
 	}
 }
 
-// modexWordmark renders a crisp geometric 4-line Modex wordmark centered cleanly on Home.
+// modexWordmark renders a minimal 2-line Horizon emblem centered cleanly on Home.
 func modexWordmark(accent lipgloss.Color) string {
-	leftStyle := lipgloss.NewStyle().Foreground(colorText).Bold(true)
-	rightStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
-	rows := [][2]string{
-		{"█▀▄▀█  ▄▀▀▀▄  █▀▀▀▄", "  ▄▀▀▀▄  █   █"},
-		{"█ ▀ █  █   █  █   █", "  █▀▀▀█   ▀▄▀ "},
-		{"█   █  █   █  █   █", "  █       ▄▀▄ "},
-		{"█   █  ▀▄▄▄▀  █▄▄▄▀", "  ▀▄▄▄▀  █   █"},
-	}
-	out := make([]string, len(rows))
-	for i, r := range rows {
-		out[i] = leftStyle.Render(r[0]) + rightStyle.Render(r[1])
-	}
-	return strings.Join(out, "\n")
+	tri := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲")
+	title := lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("M O D E X")
+	sub := lipgloss.NewStyle().Foreground(colorOverlay0).Render("multi-agent cockpit · synced")
+	return tri + "  " + title + "\n" + sub
 }
 
 // renderMarkdown renders structured terminal markdown (fenced code slabs, headings,
@@ -596,10 +587,6 @@ func clampLines(lines []string, offsetFromBottom, height int) ([]string, int) {
 		start = 0
 	}
 	return lines[start:end], offsetFromBottom
-}
-
-func badgePill(label string, fg, bg lipgloss.Color) string {
-	return lipgloss.NewStyle().Foreground(fg).Background(bg).Bold(true).Padding(0, 1).Render(label)
 }
 
 func dotStatus(status string) string {
