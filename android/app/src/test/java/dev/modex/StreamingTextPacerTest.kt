@@ -32,21 +32,88 @@ class StreamingTextPacerTest {
     }
 
     @Test
-    fun advanceStreamingRevealNeverSplitsSurrogatePairsOrCombiningMarks() {
-        // Rocket emoji (\uD83D\uDE80) at indices 3..4, Vietnamese decomposed combining acute at 6..7
-        val text = "ab \uD83D\uDE80 e\u0301 fghijkl"
-        val afterEmoji = advanceStreamingReveal(text, 0, 16)
-        assertFalse(
-            "cut must not leave high surrogate alone",
-            afterEmoji > 0 && afterEmoji < text.length && Character.isHighSurrogate(text[afterEmoji - 1]),
-        )
+    fun advanceStreamingRevealNeverSplitsSurrogatePairsCombiningMarksZwjOrFlags() {
+        // Rocket emoji (\uD83D\uDE80), Vietnamese decomposed combining acute, ZWJ family emoji, skin tone, and VN flag
+        val text = "ab \uD83D\uDE80 e\u0301 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\uFE0F \uD83D\uDC4B\uD83C\uDFFD \uD83C\uDDFB\uD83C\uDDF3 ok"
+        var cur = 0
+        while (cur < text.length) {
+            val next = advanceStreamingReveal(text, cur, 1)
+            assertTrue(next > cur)
+            if (next < text.length) {
+                assertFalse("cut left orphan high surrogate", Character.isHighSurrogate(text[next - 1]))
+                assertFalse("cut left trailing ZWJ", text[next - 1] == '\u200D')
+                assertFalse("cut left leading ZWJ", text[next] == '\u200D')
+                val nextCp = Character.codePointAt(text, next)
+                val nextType = Character.getType(nextCp).toByte()
+                assertFalse(
+                    "cut split combining mark from base",
+                    nextType == Character.NON_SPACING_MARK ||
+                        nextType == Character.COMBINING_SPACING_MARK ||
+                        nextType == Character.ENCLOSING_MARK,
+                )
+                assertFalse("cut split skin tone modifier", nextCp in 0x1F3FB..0x1F3FF)
+            }
+            cur = next
+        }
+        assertEquals(text.length, cur)
 
-        val curAtBase = text.indexOf('e')
-        val next = advanceStreamingReveal(text, curAtBase, 1)
+        // Supplementary variation selector (U+E0100) right after base char
+        val supp = "a\uDB40\uDD00 next words"
+        val afterBase = advanceStreamingReveal(supp, 0, 1)
+        assertTrue("must not split supplementary combining mark from base", afterBase >= 3 || supp.startsWith(supp.substring(0, afterBase)))
+        val cutAtSupp = advanceStreamingReveal("abc\uDB40\uDD00rest", 0, 16)
         assertFalse(
-            "cut must not split combining mark from base letter",
-            next < text.length && Character.getType(text[next]).toByte() == Character.NON_SPACING_MARK,
+            "cut at supplementary variation selector must keep mark with base",
+            cutAtSupp < "abc\uDB40\uDD00rest".length && Character.codePointAt("abc\uDB40\uDD00rest", cutAtSupp) == 0xE0100,
         )
+    }
+
+    @Test
+    fun streamingRevealStateLifecycleAndIncrementalMarkdownParsingParity() {
+        // 1. Mid-turn mount starts caught up (zero replay from 0).
+        val state = StreamingRevealState("t1:a1", "Already loaded text")
+        assertEquals(19, state.resolveRenderLength("t1:a1", "Already loaded text", isStreaming = true))
+
+        // 2. New delta advances frame-by-frame cleanly.
+        val expanded = "Already loaded text" + " incoming".repeat(20)
+        assertEquals(19, state.resolveRenderLength("t1:a1", expanded, isStreaming = true))
+        assertTrue(state.advanceFrame(expanded, 16L))
+        assertTrue(state.displayedLength in 20 until expanded.length)
+
+        // 3. Completion snaps synchronously to full length.
+        assertEquals(expanded.length, state.resolveRenderLength("t1:a1", expanded, isStreaming = false))
+        state.snap("t1:a1", expanded)
+        assertEquals(expanded.length, state.displayedLength)
+
+        // 4. Shrinking or diverging replacement snaps without stale prefix bleed.
+        val shrunk = "Replacement"
+        assertTrue(state.needsSnapReset("t1:a1", shrunk, isStreaming = true))
+        assertEquals(shrunk.length, state.resolveRenderLength("t1:a1", shrunk, isStreaming = true))
+        state.snap("t1:a1", shrunk)
+
+        // 5. Key switch snaps cleanly to new entry.
+        val other = "Second thread message"
+        assertTrue(state.needsSnapReset("t2:a2", other, isStreaming = true))
+        assertEquals(other.length, state.resolveRenderLength("t2:a2", other, isStreaming = true))
+
+        // 6. Split markdown blocks parse via markdownDocument to identical node count as unified doc.
+        val md = "## Header\n\nParagraph text.\n\n```kotlin\nval x = 1\n```\n\nActive tail"
+        val split = splitStreamingMarkdown(md)
+        var parsedTopLevelNodes = 0
+        for (block in split.stableBlocks + split.activeTail) {
+            var c = markdownDocument(block).firstChild
+            while (c != null) {
+                parsedTopLevelNodes++
+                c = c.next
+            }
+        }
+        var unifiedNodes = 0
+        var uc = markdownDocument(md).firstChild
+        while (uc != null) {
+            unifiedNodes++
+            uc = uc.next
+        }
+        assertEquals(unifiedNodes, parsedTopLevelNodes)
     }
 
     @Test

@@ -48,12 +48,48 @@ export function advanceStreamingReveal(target: string, currentLength: number, el
   }
 
   while (next < target.length) {
-    const cp = target.codePointAt(next);
-    if (cp !== undefined && /\p{M}/u.test(String.fromCodePoint(cp))) {
-      next += cp > 0xffff ? 2 : 1;
-    } else {
-      break;
+    if (next > 0 && target.charCodeAt(next - 1) === 0x200d) {
+      const joinedCp = target.codePointAt(next);
+      next += joinedCp !== undefined && joinedCp > 0xffff ? 2 : 1;
+      continue;
     }
+    const cp = target.codePointAt(next);
+    if (cp === undefined) break;
+    const cpLen = cp > 0xffff ? 2 : 1;
+    if (cp === 0x200d) {
+      next++;
+      if (next < target.length) {
+        const joinedCp = target.codePointAt(next);
+        next += joinedCp !== undefined && joinedCp > 0xffff ? 2 : 1;
+      }
+      continue;
+    }
+    if (/\p{M}/u.test(String.fromCodePoint(cp)) || (cp >= 0x1f3fb && cp <= 0x1f3ff)) {
+      next += cpLen;
+      continue;
+    }
+    if (cp >= 0x1f1e6 && cp <= 0x1f1ff && next >= 2) {
+      let riBefore = 0;
+      let scan = next;
+      while (scan >= 2) {
+        const prevLow = target.charCodeAt(scan - 1);
+        const prevHigh = target.charCodeAt(scan - 2);
+        if (prevHigh >= 0xd800 && prevHigh <= 0xdbff && prevLow >= 0xdc00 && prevLow <= 0xdfff) {
+          const prevCp = target.codePointAt(scan - 2)!;
+          if (prevCp >= 0x1f1e6 && prevCp <= 0x1f1ff) {
+            riBefore++;
+            scan -= 2;
+            continue;
+          }
+        }
+        break;
+      }
+      if (riBefore % 2 === 1) {
+        next += cpLen;
+        continue;
+      }
+    }
+    break;
   }
 
   return Math.min(next, target.length);

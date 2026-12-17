@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -70,6 +71,13 @@ func TestSplitTerminalMarkdownFencesAndUnbrokenLog(t *testing.T) {
 		t.Fatalf("unexpected fence-preserving split:\nsp=%q\ntail=%q", sp, tail)
 	}
 
+	// 4-space indented fence inside a list must NOT split at internal blank lines.
+	indentedFence := "- list item\n\n    ```go\n    x := 1\n\n    y := 2\n    ```\n\nAfter list"
+	spInd, tailInd := splitTerminalMarkdown(indentedFence)
+	if spInd != "- list item\n\n    ```go\n    x := 1\n\n    y := 2\n    ```" || tailInd != "After list" {
+		t.Fatalf("unexpected indented fence split:\nsp=%q\ntail=%q", spInd, tailInd)
+	}
+
 	tilde := "~~~sh\necho 1\n\necho 2\n~~~\n\nTail"
 	spT, tailT := splitTerminalMarkdown(tilde)
 	if spT != "~~~sh\necho 1\n\necho 2\n~~~" || tailT != "Tail" {
@@ -123,12 +131,15 @@ func TestTUIStreamingPacerBurstTicksFlushesAndCacheReuse(t *testing.T) {
 		t.Fatalf("expected partial opening slice (got len %d vs full %d)", len(firstVisible), len(fullWant))
 	}
 
-	// 3. Drive several streamPaceTickMsg steps and verify incremental prefix cache hits.
+	// 3. Drive several deterministic streamPaceTickMsg steps and verify incremental prefix cache hits.
 	m.View()
 	prevPrefixPtr := &m.txCache.entries[0].mdStableLines[0]
 	prevLen := len(firstVisible)
+	tickAt := time.Now()
+	staleGen := m.streamPaceGen - 1
 	for i := 0; i < 4; i++ {
-		_, nextCmd := m.Update(streamPaceTickMsg{})
+		tickAt = tickAt.Add(streamPaceInterval)
+		_, nextCmd := m.Update(streamPaceTickMsg{gen: m.streamPaceGen, at: tickAt})
 		if nextCmd == nil {
 			t.Fatalf("expected continuing streamPaceTickMsg at step %d", i)
 		}
@@ -143,6 +154,15 @@ func TestTUIStreamingPacerBurstTicksFlushesAndCacheReuse(t *testing.T) {
 		}
 	}
 
+	// Stale generation tick must be ignored cleanly without advancing or spawning duplicate loop.
+	beforeStaleLen := len(m.messages[len(m.messages)-1].Text)
+	if _, staleCmd := m.Update(streamPaceTickMsg{gen: staleGen, at: tickAt.Add(streamPaceInterval)}); staleCmd != nil {
+		t.Fatalf("expected stale generation tick to return nil cmd")
+	}
+	if len(m.messages[len(m.messages)-1].Text) != beforeStaleLen {
+		t.Fatalf("expected stale generation tick to leave revealed text unchanged")
+	}
+
 	// 4. Copy action flushes queued remainder synchronously so clipboard receives 100% text.
 	m.copyLastAssistantReply()
 	if m.messages[len(m.messages)-1].Text != fullWant {
@@ -155,48 +175,68 @@ func TestTUIStreamingPacerBurstTicksFlushesAndCacheReuse(t *testing.T) {
 		t.Fatalf("expected OSC 52 output written to clipboard")
 	}
 
-	// 5. Queue another burst and verify turn/completed flushes remaining buffer.
-	more := strings.Repeat("more text ", 100)
+	// 5. appendSystemMsg flushes pending text before appending notice so the reply never splits into 2 assistant bubbles.
+	sysBurst := strings.Repeat("pre-notice text ", 40)
+	genBeforeFlush := m.streamPaceGen
 	_ = m.handleHubEvent(supervisor.HubEvent{
 		Seq:    4,
 		Event:  "item/agentMessage/delta",
-		Params: json.RawMessage(`{"threadId":"cx:stream","itemId":"a0","delta":` + string(mustJSON(t, more)) + `}`),
+		Params: json.RawMessage(`{"threadId":"cx:stream","itemId":"a0","delta":` + string(mustJSON(t, sysBurst)) + `}`),
+	})
+	if m.streamPending == "" {
+		t.Fatalf("expected pending buffer before appendSystemMsg")
+	}
+	m.appendSystemMsg("Notice during stream", false)
+	if m.streamPending != "" || m.streamPaceOn || m.streamPaceGen == genBeforeFlush {
+		t.Fatalf("expected appendSystemMsg to flush and bump streamPaceGen")
+	}
+	if len(m.messages) != 2 || m.messages[0].Role != "assistant" || m.messages[0].Text != fullWant+sysBurst || m.messages[1].Role != "system" {
+		t.Fatalf("unexpected message structure after appendSystemMsg flush: %+v", m.messages)
+	}
+
+	// 6. Queue another burst and verify turn/completed flushes remaining buffer.
+	more := strings.Repeat("more text ", 100)
+	_ = m.handleHubEvent(supervisor.HubEvent{
+		Seq:    5,
+		Event:  "item/agentMessage/delta",
+		Params: json.RawMessage(`{"threadId":"cx:stream","itemId":"a-more","delta":` + string(mustJSON(t, more)) + `}`),
 	})
 	if m.streamPending == "" {
 		t.Fatalf("expected queued remainder before turn/completed")
 	}
-	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 5, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cx:stream","turn":{"id":"t1","status":"completed"}}`)}})
-	if m.messages[len(m.messages)-1].Text != fullWant+more || m.streamPending != "" || m.streamPaceOn {
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "turn/completed", Params: json.RawMessage(`{"threadId":"cx:stream","turn":{"id":"t1","status":"completed"}}`)}})
+	if m.messages[len(m.messages)-1].Text != more || m.streamPending != "" || m.streamPaceOn {
 		t.Fatalf("expected turn/completed to flush 100%% of pending stream")
 	}
 
-	// 6. item/completed reconciles cleanly after buffered burst.
-	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 6, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cx:stream","turn":{"id":"t2"}}`)}})
+	// 7. item/completed reconciles cleanly after buffered burst.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 7, Event: "turn/started", Params: json.RawMessage(`{"threadId":"cx:stream","turn":{"id":"t2"}}`)}})
 	secondBurst := strings.Repeat("second reply ", 80)
 	_ = m.handleHubEvent(supervisor.HubEvent{
-		Seq:    7,
+		Seq:    8,
 		Event:  "item/agentMessage/delta",
 		Params: json.RawMessage(`{"threadId":"cx:stream","itemId":"a1","delta":` + string(mustJSON(t, secondBurst)) + `}`),
 	})
-	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 8, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cx:stream","item":{"id":"a1","type":"agentMessage","text":` + string(mustJSON(t, secondBurst)) + `}}`)}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{Seq: 9, Event: "item/completed", Params: json.RawMessage(`{"threadId":"cx:stream","item":{"id":"a1","type":"agentMessage","text":` + string(mustJSON(t, secondBurst)) + `}}`)}})
 	if m.messages[len(m.messages)-1].Text != secondBurst || m.streamPending != "" {
 		t.Fatalf("expected item/completed flush without duplicate text: got len %d want %d", len(m.messages[len(m.messages)-1].Text), len(secondBurst))
 	}
 
-	// 7. Switching session / resetting home drops any pending buffer with zero cross-thread bleed.
+	// 8. Switching session / resetting home drops any pending buffer & invalidates old generation ticks cleanly.
 	_ = m.handleHubEvent(supervisor.HubEvent{
-		Seq:    9,
+		Seq:    10,
 		Event:  "item/agentMessage/delta",
 		Params: json.RawMessage(`{"threadId":"cx:stream","itemId":"a1","delta":` + string(mustJSON(t, strings.Repeat("leak ", 80))) + `}`),
 	})
 	if m.streamPending == "" {
 		t.Fatalf("expected pending buffer before thread switch")
 	}
+	abandonedGen := m.streamPaceGen
 	m.applyOpenedThread(threadOpenedMsg{threadID: "cx:other", agent: "codex", workspace: "/work"})
 	if m.streamPending != "" || m.streamPaceOn || m.streamPendingItemID != "" {
 		t.Fatalf("expected applyOpenedThread to clear pending pacer state")
 	}
-	m.Update(streamPaceTickMsg{})
+	m.Update(streamPaceTickMsg{gen: abandonedGen, at: tickAt.Add(time.Second)})
 	if len(m.messages) != 0 {
 		t.Fatalf("stale streamPaceTickMsg leaked text into newly opened thread: %+v", m.messages)
 	}

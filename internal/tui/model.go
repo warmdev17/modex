@@ -105,6 +105,7 @@ type Model struct {
 	streamPending       string
 	streamPaceOn        bool
 	streamPaceLast      time.Time
+	streamPaceGen       uint64
 
 	comp         composer
 	attachments  []AttachmentItem
@@ -275,11 +276,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.scheduleSpinnerTickCmd()
 
 	case streamPaceTickMsg:
+		if msg.gen != m.streamPaceGen {
+			return m, nil
+		}
 		if !m.streamPaceOn || m.quitting || m.streamPending == "" {
 			m.clearStreamPacer()
 			return m, nil
 		}
-		now := time.Now()
+		now := msg.at
+		if now.IsZero() {
+			now = time.Now()
+		}
 		elapsed := streamPaceInterval
 		if !m.streamPaceLast.IsZero() {
 			elapsed = now.Sub(m.streamPaceLast)
@@ -780,6 +787,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.stoppingTurn = false
 		}
 		if msg.clearActiveTurn {
+			m.flushStreamPacer()
 			m.activeTurn = ""
 			m.pendingTurn = false
 			m.stoppingTurn = false

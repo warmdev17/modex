@@ -5,7 +5,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -62,15 +61,48 @@ internal fun advanceStreamingReveal(target: String, currentLength: Int, elapsedM
         next++
     }
     while (next < target.length) {
-        val type = Character.getType(target[next]).toByte()
+        if (next > 0 && target[next - 1] == '\u200D') {
+            val joinedCp = Character.codePointAt(target, next)
+            next += Character.charCount(joinedCp)
+            continue
+        }
+        val cp = Character.codePointAt(target, next)
+        val cpLen = Character.charCount(cp)
+        if (cp == 0x200D) {
+            next++
+            if (next < target.length) {
+                val joinedCp = Character.codePointAt(target, next)
+                next += Character.charCount(joinedCp)
+            }
+            continue
+        }
+        val type = Character.getType(cp).toByte()
         if (type == Character.NON_SPACING_MARK ||
             type == Character.COMBINING_SPACING_MARK ||
-            type == Character.ENCLOSING_MARK
+            type == Character.ENCLOSING_MARK ||
+            cp in 0x1F3FB..0x1F3FF
         ) {
-            next++
-        } else {
-            break
+            next += cpLen
+            continue
         }
+        if (cp in 0x1F1E6..0x1F1FF && next >= 2) {
+            var riBefore = 0
+            var scan = next
+            while (scan >= 2) {
+                val prevCp = Character.codePointBefore(target, scan)
+                if (prevCp in 0x1F1E6..0x1F1FF) {
+                    riBefore++
+                    scan -= Character.charCount(prevCp)
+                } else {
+                    break
+                }
+            }
+            if (riBefore % 2 == 1) {
+                next += cpLen
+                continue
+            }
+        }
+        break
     }
 
     return next.coerceAtMost(target.length)
@@ -274,27 +306,70 @@ internal fun splitStreamingMarkdown(text: String): StreamingMarkdownSplit {
     return StreamingMarkdownSplit(stableBlocks, activeTail)
 }
 
+/** Pure state holder driving smooth per-frame reveal and synchronous snap resets. */
+internal class StreamingRevealState(
+    initialKey: String,
+    initialText: String,
+) {
+    var entryKey: String = initialKey
+        private set
+    var displayedLength: Int = initialText.length
+        private set
+    var lastRevealedPrefix: String = initialText
+        private set
+
+    fun needsSnapReset(entryKey: String, targetText: String, isStreaming: Boolean): Boolean {
+        if (entryKey != this.entryKey) return true
+        val safeCur = displayedLength.coerceIn(0, targetText.length)
+        val prefixMismatch = safeCur > 0 && (
+            lastRevealedPrefix.length < safeCur ||
+                !targetText.regionMatches(0, lastRevealedPrefix, 0, safeCur)
+            )
+        return !isStreaming || targetText.length < displayedLength || prefixMismatch
+    }
+
+    fun resolveRenderLength(entryKey: String, targetText: String, isStreaming: Boolean): Int {
+        if (!isStreaming || needsSnapReset(entryKey, targetText, isStreaming)) {
+            return targetText.length
+        }
+        return displayedLength.coerceIn(0, targetText.length)
+    }
+
+    fun snap(entryKey: String, targetText: String) {
+        this.entryKey = entryKey
+        displayedLength = targetText.length
+        lastRevealedPrefix = targetText
+    }
+
+    fun advanceFrame(targetText: String, elapsedMs: Long): Boolean {
+        val cur = displayedLength.coerceIn(0, targetText.length)
+        if (cur >= targetText.length) return false
+        val next = advanceStreamingReveal(targetText, cur, elapsedMs)
+        displayedLength = next
+        lastRevealedPrefix = targetText.substring(0, next)
+        return next < targetText.length
+    }
+}
+
 @Composable
 internal fun rememberPacedStreamingText(
     entryKey: String,
     targetText: String,
     isStreaming: Boolean,
 ): String {
-    var displayedLength by remember(entryKey) { mutableIntStateOf(targetText.length) }
-    var lastRevealedPrefix by remember(entryKey) { mutableStateOf(targetText) }
+    val state = remember(entryKey) { StreamingRevealState(entryKey, targetText) }
+    var renderLen by remember(entryKey) { mutableIntStateOf(targetText.length) }
     val latestTargetState = rememberUpdatedState(targetText)
 
-    val safeCur = displayedLength.coerceIn(0, targetText.length)
-    val prefixMismatch = safeCur > 0 && (
-        lastRevealedPrefix.length < safeCur ||
-            !targetText.regionMatches(0, lastRevealedPrefix, 0, safeCur)
-        )
-    val needsSnapReset = !isStreaming || targetText.length < displayedLength || prefixMismatch
+    val needsSnap = state.needsSnapReset(entryKey, targetText, isStreaming)
+    val effectiveLen = state.resolveRenderLength(entryKey, targetText, isStreaming)
 
     SideEffect {
-        if (needsSnapReset && (displayedLength != targetText.length || lastRevealedPrefix != targetText)) {
-            displayedLength = targetText.length
-            lastRevealedPrefix = targetText
+        if (needsSnap) {
+            state.snap(entryKey, targetText)
+            if (renderLen != targetText.length) {
+                renderLen = targetText.length
+            }
         }
     }
 
@@ -302,31 +377,28 @@ internal fun rememberPacedStreamingText(
         if (!isStreaming) return@LaunchedEffect
         while (isActive) {
             val currentTarget = latestTargetState.value
-            if (displayedLength >= currentTarget.length) {
+            if (state.displayedLength >= currentTarget.length) {
                 snapshotFlow { latestTargetState.value.length }
-                    .first { len -> len > displayedLength }
+                    .first { len -> len > state.displayedLength }
             }
             var lastNanos = 0L
-            while (isActive && displayedLength < latestTargetState.value.length) {
+            while (isActive && state.displayedLength < latestTargetState.value.length) {
                 val elapsedMs = withFrameNanos { frameNanos ->
                     val prev = lastNanos
                     lastNanos = frameNanos
                     if (prev == 0L) 16L else ((frameNanos - prev) / 1_000_000L).coerceAtLeast(1L)
                 }
                 val target = latestTargetState.value
-                val cur = displayedLength.coerceIn(0, target.length)
-                if (cur < target.length) {
-                    val next = advanceStreamingReveal(target, cur, elapsedMs)
-                    displayedLength = next
-                    lastRevealedPrefix = target.substring(0, next)
-                } else {
-                    break
-                }
+                val more = state.advanceFrame(target, elapsedMs)
+                renderLen = state.displayedLength
+                if (!more) break
             }
         }
     }
 
     if (!isStreaming) return targetText
-    val renderLen = if (needsSnapReset) targetText.length else safeCur
-    return targetText.substring(0, renderLen)
+    // Read renderLen so Compose subscribes to frame-by-frame updates while effectiveLen stays synchronous on snap.
+    val subscribedLen = renderLen.coerceIn(0, targetText.length)
+    val finalLen = if (needsSnap) effectiveLen else subscribedLen
+    return targetText.substring(0, finalLen)
 }

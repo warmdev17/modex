@@ -10,7 +10,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type streamPaceTickMsg struct{}
+type streamPaceTickMsg struct {
+	gen uint64
+	at  time.Time
+}
 
 const (
 	streamPaceInterval        = 24 * time.Millisecond
@@ -71,9 +74,19 @@ func nextStreamSlice(pending string, elapsed time.Duration) (chunk, rest string)
 			}
 			continue
 		}
-		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || r == '\uFE0F' {
+		if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r) || r == '\uFE0F' || (r >= 0x1F3FB && r <= 0x1F3FF) {
 			cut++
 			continue
+		}
+		if r >= 0x1F1E6 && r <= 0x1F1FF && cut > 0 {
+			riBefore := 0
+			for s := cut - 1; s >= 0 && runes[s] >= 0x1F1E6 && runes[s] <= 0x1F1FF; s-- {
+				riBefore++
+			}
+			if riBefore%2 == 1 {
+				cut++
+				continue
+			}
 		}
 		break
 	}
@@ -85,12 +98,13 @@ func nextStreamSlice(pending string, elapsed time.Duration) (chunk, rest string)
 }
 
 type termMarkdownLine struct {
-	start        int
-	contentEnd   int
-	end          int
-	blank        bool
-	inFenceAfter bool
-	tableLike    bool
+	start         int
+	contentEnd    int
+	end           int
+	blank         bool
+	leadingIndent int
+	inFenceAfter  bool
+	tableLike     bool
 }
 
 func isTermTableLikeLine(trimmed string) bool {
@@ -147,7 +161,7 @@ func scanTerminalMarkdownLines(raw string) []termMarkdownLine {
 		trimmedStart := raw[firstNonSpace:contentEnd]
 		blank := strings.TrimSpace(trimmedStart) == ""
 
-		if !blank && effectiveIndent <= 3 {
+		if !blank {
 			ch := trimmedStart[0]
 			if ch == '`' || ch == '~' {
 				run := 0
@@ -175,12 +189,13 @@ func scanTerminalMarkdownLines(raw string) []termMarkdownLine {
 
 		trimmed := strings.TrimSpace(trimmedStart)
 		lines = append(lines, termMarkdownLine{
-			start:        lineStart,
-			contentEnd:   contentEnd,
-			end:          lineEnd,
-			blank:        blank,
-			inFenceAfter: inFence,
-			tableLike:    !inFence && !blank && isTermTableLikeLine(trimmed),
+			start:         lineStart,
+			contentEnd:    contentEnd,
+			end:           lineEnd,
+			blank:         blank,
+			leadingIndent: effectiveIndent,
+			inFenceAfter:  inFence,
+			tableLike:     !inFence && !blank && isTermTableLikeLine(trimmed),
 		})
 		i = lineEnd
 	}
@@ -251,7 +266,7 @@ func splitTerminalMarkdown(raw string) (stablePrefix, activeTail string) {
 			for nextNonBlankIdx < len(lines) && lines[nextNonBlankIdx].blank {
 				nextNonBlankIdx++
 			}
-			if prevContentIdx >= regionStartLineIdx && nextNonBlankIdx < len(lines) {
+			if prevContentIdx >= regionStartLineIdx && nextNonBlankIdx < len(lines) && lines[nextNonBlankIdx].leadingIndent < 4 {
 				lastSplitContentEnd = lines[prevContentIdx].contentEnd
 				tailStart = lines[nextNonBlankIdx].start
 				regionStartLineIdx = nextNonBlankIdx
@@ -275,8 +290,10 @@ func splitTerminalMarkdown(raw string) (stablePrefix, activeTail string) {
 }
 
 func (m *Model) scheduleStreamPaceTickCmd() tea.Cmd {
-	return tea.Tick(streamPaceInterval, func(time.Time) tea.Msg {
-		return streamPaceTickMsg{}
+	m.streamPaceGen++
+	gen := m.streamPaceGen
+	return tea.Tick(streamPaceInterval, func(ts time.Time) tea.Msg {
+		return streamPaceTickMsg{gen: gen, at: ts}
 	})
 }
 
@@ -303,7 +320,7 @@ func (m *Model) enqueueAssistantDelta(itemID, delta string) tea.Cmd {
 		}
 		m.streamPending = rest
 		if m.streamPending == "" {
-			m.streamPendingItemID = ""
+			m.clearStreamPacer()
 			return nil
 		}
 		m.streamPaceOn = true
@@ -321,6 +338,7 @@ func (m *Model) flushStreamPacer() {
 }
 
 func (m *Model) clearStreamPacer() {
+	m.streamPaceGen++
 	m.streamPending = ""
 	m.streamPendingItemID = ""
 	m.streamPaceOn = false

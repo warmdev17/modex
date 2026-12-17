@@ -71,18 +71,23 @@ describe('streamingPacer', () => {
     expect(frames).toBeGreaterThanOrEqual(20);
     expect(frames).toBeLessThanOrEqual(120);
 
-    const text = 'ab \uD83D\uDE80 e\u0301 fghijkl';
-    const afterEmoji = advanceStreamingReveal(text, 0, 16);
-    if (afterEmoji > 0 && afterEmoji < text.length) {
-      const code = text.charCodeAt(afterEmoji - 1);
-      expect(code >= 0xd800 && code <= 0xdbff).toBe(false);
+    const text = 'ab \uD83D\uDE80 e\u0301 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\uFE0F \uD83D\uDC4B\uD83C\uDFFD \uD83C\uDDFB\uD83C\uDDF3 ok';
+    let pos = 0;
+    while (pos < text.length) {
+      const next = advanceStreamingReveal(text, pos, 1);
+      expect(next).toBeGreaterThan(pos);
+      if (next < text.length) {
+        const prevCode = text.charCodeAt(next - 1);
+        expect(prevCode >= 0xd800 && prevCode <= 0xdbff).toBe(false);
+        expect(prevCode).not.toBe(0x200d);
+        expect(text.charCodeAt(next)).not.toBe(0x200d);
+        const nextCp = text.codePointAt(next)!;
+        expect(/\p{M}/u.test(String.fromCodePoint(nextCp))).toBe(false);
+        expect(nextCp >= 0x1f3fb && nextCp <= 0x1f3ff).toBe(false);
+      }
+      pos = next;
     }
-
-    const baseIdx = text.indexOf('e');
-    const afterMark = advanceStreamingReveal(text, baseIdx, 1);
-    if (afterMark < text.length) {
-      expect(/\p{M}/u.test(text[afterMark])).toBe(false);
-    }
+    expect(pos).toBe(text.length);
   });
 
   it('splitStreamingMarkdown preserves fences, tables, and bounds giant unbroken logs', () => {

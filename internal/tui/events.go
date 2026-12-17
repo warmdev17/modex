@@ -762,6 +762,7 @@ func (m *Model) completeToolEvent(itemID, status, newTitle string, exitCode *int
 }
 
 func (m *Model) appendSystemMsg(text string, isErr bool) {
+	m.flushStreamPacer()
 	role := "system"
 	if isErr {
 		role = "error"
