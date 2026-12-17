@@ -32,6 +32,20 @@ class StreamingTextPacerTest {
     }
 
     @Test
+    fun advanceStreamingRevealSnapsOnSlowFrameToAvoidCompoundingJank() {
+        val singleLine = "word **bold** `code` ".repeat(1150)
+        assertTrue(singleLine.length >= 24_000)
+
+        val normal16 = advanceStreamingReveal(singleLine, 500, 16L)
+        val normal32 = advanceStreamingReveal(singleLine, 500, 32L)
+        assertTrue("16ms frame should keep pacing smoothly", normal16 in 501 until singleLine.length)
+        assertTrue("32ms frame should keep pacing smoothly", normal32 in (normal16 + 1) until singleLine.length)
+
+        assertEquals(singleLine.length, advanceStreamingReveal(singleLine, 500, 120L))
+        assertEquals(singleLine.length, advanceStreamingReveal(singleLine, 500, 300L))
+    }
+
+    @Test
     fun advanceStreamingRevealNeverSplitsSurrogatePairsCombiningMarksZwjOrFlags() {
         // Rocket emoji (\uD83D\uDE80), Vietnamese decomposed combining acute, ZWJ family emoji, skin tone, and VN flag
         val text = "ab \uD83D\uDE80 e\u0301 \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\uFE0F \uD83D\uDC4B\uD83C\uDFFD \uD83C\uDDFB\uD83C\uDDF3 ok"

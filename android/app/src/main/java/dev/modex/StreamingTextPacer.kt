@@ -29,6 +29,9 @@ internal fun advanceStreamingReveal(target: String, currentLength: Int, elapsedM
     if (target.isEmpty()) return 0
     val cur = currentLength.coerceIn(0, target.length)
     if (cur >= target.length) return target.length
+    // When Compose layout drops below ~8 fps (e.g., giant zero-newline dumps on low-end devices),
+    // snap to target instead of compounding multi-hundred-ms re-layouts across extra frames.
+    if (elapsedMs >= 120L) return target.length
 
     val backlog = target.length - cur
     val dt = elapsedMs.coerceIn(1L, 100L)
@@ -381,13 +384,17 @@ internal fun rememberPacedStreamingText(
                 snapshotFlow { latestTargetState.value.length }
                     .first { len -> len > state.displayedLength }
             }
-            var lastNanos = 0L
+            var lastWallNanos = System.nanoTime()
+            if (state.displayedLength < latestTargetState.value.length) {
+                val more = state.advanceFrame(latestTargetState.value, 16L)
+                renderLen = state.displayedLength
+                if (!more) continue
+            }
             while (isActive && state.displayedLength < latestTargetState.value.length) {
-                val elapsedMs = withFrameNanos { frameNanos ->
-                    val prev = lastNanos
-                    lastNanos = frameNanos
-                    if (prev == 0L) 16L else ((frameNanos - prev) / 1_000_000L).coerceAtLeast(1L)
-                }
+                withFrameNanos { }
+                val nowNanos = System.nanoTime()
+                val elapsedMs = ((nowNanos - lastWallNanos) / 1_000_000L).coerceAtLeast(1L)
+                lastWallNanos = nowNanos
                 val target = latestTargetState.value
                 val more = state.advanceFrame(target, elapsedMs)
                 renderLen = state.displayedLength
