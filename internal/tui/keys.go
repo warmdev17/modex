@@ -1335,6 +1335,7 @@ func (m *Model) refreshSlashMatches() {
 }
 
 func (m *Model) copyLastAssistantReply() {
+	m.flushStreamPacer()
 	for i := len(m.messages) - 1; i >= 0; i-- {
 		if m.messages[i].Role == "assistant" && strings.TrimSpace(m.messages[i].Text) != "" {
 			seq := OSC52Sequence(m.messages[i].Text, m.opts.InTmux)

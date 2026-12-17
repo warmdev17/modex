@@ -62,13 +62,18 @@ internal fun ChatTranscriptEntry(
                 }
             }
             "command", "web", "file_change" -> CommandCard(entry)
-            else -> MarkdownMessage(
-                text = entry.text,
-                selectable = false,
-                workspace = workspace,
-                onOpenFile = onOpenFile,
-                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-            )
+            else -> {
+                val isStreaming = entry.status == "inProgress" && (entry.role == "Codex" || entry.role == "plan")
+                val displayText = rememberPacedStreamingText("${entry.turnId}:${entry.id}", entry.text, isStreaming)
+                MarkdownMessage(
+                    text = displayText,
+                    selectable = false,
+                    workspace = workspace,
+                    onOpenFile = onOpenFile,
+                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                    isStreaming = isStreaming,
+                )
+            }
         }
     }
 }

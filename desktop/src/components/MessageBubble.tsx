@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { memo, useEffect, useMemo, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
 import { ActivitySteps } from './ActivitySteps';
@@ -7,8 +7,25 @@ import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
+import { splitStreamingMarkdown, useSmoothStreamingText } from '../lib/streamingPacer';
 import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
 import type { ModexWSClient } from '../lib/wsClient';
+
+const REMARK_PLUGINS = [remarkGfm];
+
+const MarkdownChunk = memo(function MarkdownChunk({
+  content,
+  components,
+}: {
+  content: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+      {content}
+    </ReactMarkdown>
+  );
+});
 
 interface MessageBubbleProps {
   t: Dict;
@@ -17,6 +34,7 @@ interface MessageBubbleProps {
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
+  onStreamingAdvance?: () => void;
 }
 
 function ImageAttachmentTile({
@@ -137,8 +155,67 @@ function CodeBlock({
   );
 }
 
-export function MessageBubble({ t, msg, detail, client, onPreviewImage, onOpenPreviewLink }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({
+  t,
+  msg,
+  detail,
+  client,
+  onPreviewImage,
+  onOpenPreviewLink,
+  onStreamingAdvance,
+}: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
+  const isAssistant = msg.role !== 'system' && msg.role !== 'error' && msg.role !== 'user';
+  const displayedText = useSmoothStreamingText(
+    msg.id,
+    msg.text,
+    Boolean(isAssistant && msg.streaming),
+    onStreamingAdvance,
+  );
+  const markdownSplit = useMemo(
+    () => (isAssistant && msg.streaming && displayedText ? splitStreamingMarkdown(displayedText) : null),
+    [isAssistant, msg.streaming, displayedText],
+  );
+  const markdownComponents = useMemo<Components>(
+    () => ({
+      code({ className, children }) {
+        const match = /language-([^\s]+)/.exec(className || '');
+        const text = String(children ?? '');
+        const isBlock = Boolean(match) || text.includes('\n');
+        if (!isBlock) {
+          return <code className="mx-inline-code">{children}</code>;
+        }
+        return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} />;
+      },
+      pre({ children }) {
+        return <>{children}</>;
+      },
+      a({ href, children }) {
+        const rawHref = typeof href === 'string' ? href.trim() : '';
+        const localTarget = rawHref ? parseLocalPreviewUrl(rawHref) : null;
+        if (localTarget && onOpenPreviewLink) {
+          return (
+            <a
+              href={rawHref}
+              title="Open in Modex Live Preview"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenPreviewLink(localTarget);
+              }}
+            >
+              {children}
+            </a>
+          );
+        }
+        return (
+          <a href={rawHref || undefined} target="_blank" rel="noreferrer">
+            {children}
+          </a>
+        );
+      },
+    }),
+    [t, onOpenPreviewLink],
+  );
 
   if (msg.role === 'system' || msg.role === 'error') {
     return (
@@ -193,53 +270,25 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage, onOpenPr
     return null;
   }
 
+  const markdownText = msg.streaming ? displayedText : msg.text;
+
   return (
     <div className="mx-msg-assistant">
       <ActivitySteps t={t} tools={msg.tools} detail={detail} streaming={msg.streaming} />
-      {msg.text && (
+      {markdownText && (
         <div className="mx-markdown">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              code({ className, children }) {
-                const match = /language-([^\s]+)/.exec(className || '');
-                const text = String(children ?? '');
-                const isBlock = Boolean(match) || text.includes('\n');
-                if (!isBlock) {
-                  return <code className="mx-inline-code">{children}</code>;
-                }
-                return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} />;
-              },
-              pre({ children }) {
-                return <>{children}</>;
-              },
-              a({ href, children }) {
-                const rawHref = typeof href === 'string' ? href.trim() : '';
-                const localTarget = rawHref ? parseLocalPreviewUrl(rawHref) : null;
-                if (localTarget && onOpenPreviewLink) {
-                  return (
-                    <a
-                      href={rawHref}
-                      title="Open in Modex Live Preview"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onOpenPreviewLink(localTarget);
-                      }}
-                    >
-                      {children}
-                    </a>
-                  );
-                }
-                return (
-                  <a href={rawHref || undefined} target="_blank" rel="noreferrer">
-                    {children}
-                  </a>
-                );
-              },
-            }}
-          >
-            {msg.text}
-          </ReactMarkdown>
+          {markdownSplit ? (
+            <>
+              {markdownSplit.stableBlocks.map((block, idx) => (
+                <MarkdownChunk key={idx} content={block} components={markdownComponents} />
+              ))}
+              {markdownSplit.activeTail && (
+                <MarkdownChunk key="tail" content={markdownSplit.activeTail} components={markdownComponents} />
+              )}
+            </>
+          ) : (
+            <MarkdownChunk content={msg.text} components={markdownComponents} />
+          )}
         </div>
       )}
       {msg.text && !msg.streaming && (
@@ -261,4 +310,4 @@ export function MessageBubble({ t, msg, detail, client, onPreviewImage, onOpenPr
       )}
     </div>
   );
-}
+});

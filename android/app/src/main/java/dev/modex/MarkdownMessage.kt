@@ -151,26 +151,83 @@ internal fun MarkdownMessage(
     onMantleCard: Boolean = false,
     bodyStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     compactLists: Boolean = false,
+    isStreaming: Boolean = false,
 ) {
-    val document = remember(text) { markdownDocument(text) }
     val content: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(if (inSurfaceBubble || compactLists) 8.dp else 12.dp),
         ) {
-            MarkdownBlocks(
-                parent = document,
-                workspace = workspace,
-                onOpenFile = onOpenFile,
-                onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                inSurfaceBubble = inSurfaceBubble,
-                onMantleCard = onMantleCard,
-                bodyStyle = bodyStyle,
-                compactLists = compactLists,
-            )
+            if (isStreaming) {
+                val split = remember(text) { splitStreamingMarkdown(text) }
+                split.stableBlocks.forEachIndexed { index, block ->
+                    key(index) {
+                        MemoizedMarkdownBlock(
+                            block = block,
+                            workspace = workspace,
+                            onOpenFile = onOpenFile,
+                            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                            inSurfaceBubble = inSurfaceBubble,
+                            onMantleCard = onMantleCard,
+                            bodyStyle = bodyStyle,
+                            compactLists = compactLists,
+                        )
+                    }
+                }
+                if (split.activeTail.isNotEmpty()) {
+                    key("tail") {
+                        MemoizedMarkdownBlock(
+                            block = split.activeTail,
+                            workspace = workspace,
+                            onOpenFile = onOpenFile,
+                            onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                            inSurfaceBubble = inSurfaceBubble,
+                            onMantleCard = onMantleCard,
+                            bodyStyle = bodyStyle,
+                            compactLists = compactLists,
+                        )
+                    }
+                }
+            } else {
+                val document = remember(text) { markdownDocument(text) }
+                MarkdownBlocks(
+                    parent = document,
+                    workspace = workspace,
+                    onOpenFile = onOpenFile,
+                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                    inSurfaceBubble = inSurfaceBubble,
+                    onMantleCard = onMantleCard,
+                    bodyStyle = bodyStyle,
+                    compactLists = compactLists,
+                )
+            }
         }
     }
     if (selectable) SelectionContainer { content() } else content()
+}
+
+@Composable
+private fun MemoizedMarkdownBlock(
+    block: String,
+    workspace: String,
+    onOpenFile: ((String) -> Unit)?,
+    onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)?,
+    inSurfaceBubble: Boolean,
+    onMantleCard: Boolean,
+    bodyStyle: TextStyle,
+    compactLists: Boolean,
+) {
+    val doc = remember(block) { markdownDocument(block) }
+    MarkdownBlocks(
+        parent = doc,
+        workspace = workspace,
+        onOpenFile = onOpenFile,
+        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+        inSurfaceBubble = inSurfaceBubble,
+        onMantleCard = onMantleCard,
+        bodyStyle = bodyStyle,
+        compactLists = compactLists,
+    )
 }
 
 @Composable
@@ -437,16 +494,22 @@ private fun InlineText(
 ) {
     val uri = LocalUriHandler.current
     val palette = LocalModexPalette.current
-    val content = buildInlineMarkdown(
-        node = node,
-        palette = palette,
-        workspace = workspace,
-        onOpenFile = onOpenFile,
-        onOpenUrl = { dest -> runCatching { uri.openUri(dest) } },
-        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-        inSurfaceBubble = inSurfaceBubble,
-        onMantleCard = onMantleCard,
-    )
+    val currentOnOpenFile by rememberUpdatedState(onOpenFile)
+    val currentOnOpenLocalPreviewUrl by rememberUpdatedState(onOpenLocalPreviewUrl)
+    val hasOpenFile = onOpenFile != null
+    val hasLocalPreview = onOpenLocalPreviewUrl != null
+    val content = remember(node, palette, workspace, inSurfaceBubble, onMantleCard, hasOpenFile, hasLocalPreview, uri) {
+        buildInlineMarkdown(
+            node = node,
+            palette = palette,
+            workspace = workspace,
+            onOpenFile = if (hasOpenFile) ({ path -> currentOnOpenFile?.invoke(path) }) else null,
+            onOpenUrl = { dest -> runCatching { uri.openUri(dest) } },
+            onOpenLocalPreviewUrl = if (hasLocalPreview) ({ link -> currentOnOpenLocalPreviewUrl?.invoke(link) }) else null,
+            inSurfaceBubble = inSurfaceBubble,
+            onMantleCard = onMantleCard,
+        )
+    }
     Text(content, style = style, modifier = Modifier.fillMaxWidth())
 }
 
