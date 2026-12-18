@@ -87,6 +87,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case msg.Type == tea.KeyEnd:
+		if m.jumpedActive {
+			m.exitPromptJump()
+			m.setToast("Returned to live transcript")
+			return m, nil
+		}
 		m.scrollOffset = 0
 		return m, nil
 	case m.keyMatches(msg, "switch_mode"):
@@ -221,6 +226,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEsc:
 		if m.pendingResume && m.threadID == "" && m.activeOrchRunID == "" {
 			m.pendingResume = false
+		}
+		if !m.isBusy() && m.jumpedActive {
+			m.clearNotice()
+			m.exitPromptJump()
+			m.setToast("Returned to live transcript")
+			return m, nil
 		}
 		if !m.isBusy() && (m.noticeText != "" || m.toast != "") {
 			m.clearNotice()
@@ -446,7 +457,6 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.renameInput = chosen.Title
 			m.renameReturnToSessions = true
 			m.overlay = OverlayRenameSession
-			m.ovFilter = ""
 			return m, nil
 		}
 		m.confirmAction = &PendingConfirmAction{

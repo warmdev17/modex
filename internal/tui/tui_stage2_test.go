@@ -3,12 +3,14 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 func TestTUICheckpointsListPreviewRestoreAndUndo(t *testing.T) {
@@ -278,7 +280,9 @@ func TestTUITranscriptSearchCtrlFAndPromptJump(t *testing.T) {
 		t.Fatalf("expected jump to prompt:0 to scroll upward and close overlay, overlay=%v scroll=%d", m.overlay, m.scrollOffset)
 	}
 
-	// 3. Selecting O(1) anchor triggers threads/read(cur-anchor-u0), prepends u-anc, and jumps to u-anc.
+	// 3. Selecting O(1) anchor loads isolated jumpedMessages view without mutating live m.messages or historyCursor, and End returns in 0 RPCs.
+	origLen := len(m.messages)
+	origCursor := m.historyCursor
 	m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	m.ovSelected = 2 // anchor:cur-anchor-u0
 	_, anchorCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -289,8 +293,19 @@ func TestTUITranscriptSearchCtrlFAndPromptJump(t *testing.T) {
 	if m.jumpingPrompt || len(readCursors) != 1 || readCursors[0] != "cur-anchor-u0" {
 		t.Fatalf("expected anchor cursor cur-anchor-u0 fetched cleanly, jumping=%v cursors=%v", m.jumpingPrompt, readCursors)
 	}
-	if m.messages[0].ID != "u-anc" || m.promptAnchor == nil || m.promptAnchor.Cursor != "cur-zero" || m.historyCursor != "cur-older" {
-		t.Fatalf("unexpected prepended anchor state: first=%+v anchor=%+v cursor=%q", m.messages[0], m.promptAnchor, m.historyCursor)
+	if !m.jumpedActive || len(m.jumpedMessages) != 2 || m.jumpedMessages[0].ID != "u-anc" ||
+		m.jumpedAnchor == nil || m.jumpedAnchor.Cursor != "cur-zero" || m.jumpedNextCursor != "cur-older" {
+		t.Fatalf("unexpected isolated jumped view state: active=%v msgs=%+v anchor=%+v cursor=%q", m.jumpedActive, m.jumpedMessages, m.jumpedAnchor, m.jumpedNextCursor)
+	}
+	if len(m.messages) != origLen || m.historyCursor != origCursor || m.promptAnchor == nil || m.promptAnchor.Cursor != "cur-anchor-u0" {
+		t.Fatalf("expected live m.messages/historyCursor/promptAnchor untouched during O(1) jump, msgs=%d cur=%q anchor=%+v", len(m.messages), m.historyCursor, m.promptAnchor)
+	}
+	if jumpedView := ansi.Strip(m.View()); !strings.Contains(jumpedView, "Viewing earlier prompt") || !strings.Contains(jumpedView, "Target anchored user prompt") {
+		t.Fatalf("expected isolated jumped view banner and prompt in View(), got:\n%s", jumpedView)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	if m.jumpedActive || len(readCursors) != 1 {
+		t.Fatalf("expected End to exit jumped view in 0 RPCs, active=%v reads=%v", m.jumpedActive, readCursors)
 	}
 
 	// 4. Custom bindings via isKeyBoundElsewhere override Ctrl+F and Ctrl+G.
@@ -434,5 +449,265 @@ func TestTUISessionsRenameAndDeleteModalAndSlash(t *testing.T) {
 	submitComposerLine(m, "/delete")
 	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "session_delete" || m.confirmAction.ThreadID != "cx:s2" {
 		t.Fatalf("expected /delete to open session_delete confirm for cx:s2, got overlay=%v confirm=%+v", m.overlay, m.confirmAction)
+	}
+}
+
+func TestTUIStage2ReviewHardeningAndEdgeCases(t *testing.T) {
+	// 1. OpenCode multi-user O(1) anchor jump targets exact anchor.ID + prompt_anchor backfill & /older preservation.
+	fake := newFakeHubTransport("inst-hard")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/read":
+			cur, _ := params["cursor"].(string)
+			switch cur {
+			case "":
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "p1",
+					"prompt_anchor": map[string]any{
+						"id":      "u-mid",
+						"preview": "Middle target prompt",
+						"cursor":  "p2-oc",
+					},
+					"messages": []map[string]any{
+						{"id": "t0", "role": "command", "command": "echo page0", "status": "completed"},
+					},
+				})
+			case "p1":
+				// Intermediate page where host omitted prompt_anchor (e.g. scan timeout), still has non-empty next_cursor.
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "p2-oc",
+					"messages": []map[string]any{
+						{"id": "u-recent", "role": "user", "text": "Recent question"},
+						{"id": "a-recent", "role": "assistant", "text": "Recent reply"},
+					},
+				})
+			case "p2-oc":
+				// Target OpenCode page contains multiple user prompts; anchor points specifically to the latest (u-mid).
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "p3-pre",
+					"messages": []map[string]any{
+						{"id": "u-older", "role": "user", "text": strings.Repeat("Earlier filler line\n", 14) + "Older filler"},
+						{"id": "u-mid", "role": "user", "text": "MIDDLE_ANCHOR_MARKER exact target"},
+						{"id": "a-mid", "role": "assistant", "text": "Middle answer"},
+					},
+				})
+			}
+		case "checkpoints/list":
+			return json.Marshal(map[string]any{
+				"data":               []any{},
+				"unsupported_reason": "worktree_cleaned",
+			})
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 96, Height: 20})
+
+	// Initial open backfills p1 and must preserve page 0's non-nil prompt_anchor (u-mid) even though p1 omitted it.
+	opened := openThreadStage1(context.Background(), fake, AgentInfo{ID: "opencode", Ready: true}, "oc:multi", "/repo/modex", false, "", "", nil, nil, nil)
+	m.Update(opened)
+	if m.promptAnchor == nil || m.promptAnchor.ID != "u-mid" {
+		t.Fatalf("expected initial backfill to preserve non-nil prompt_anchor u-mid, got %+v", m.promptAnchor)
+	}
+
+	// Open Ctrl+G, trigger anchor jump -> must land directly on u-mid ("MIDDLE_ANCHOR_MARKER"), NOT u-older!
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	var ancIdx = -1
+	for i, opt := range m.activeOverlayOptions() {
+		if strings.HasPrefix(opt.ID, "anchor:") {
+			ancIdx = i
+			if opt.PayloadText != "u-mid" {
+				t.Fatalf("expected anchor PayloadText=u-mid, got %q", opt.PayloadText)
+			}
+		}
+	}
+	if ancIdx < 0 {
+		t.Fatal("expected anchor item in OverlayPromptJump")
+	}
+	m.ovSelected = ancIdx
+	_, ancCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.Update(ancCmd())
+	viewJump := ansi.Strip(m.View())
+	if !strings.Contains(viewJump, "MIDDLE_ANCHOR_MARKER") {
+		t.Fatalf("expected viewport landed on target u-mid (MIDDLE_ANCHOR_MARKER), got:\n%s", viewJump)
+	}
+
+	// Idle Esc returns to live transcript (0 RPCs) cleanly; /older loading u-mid clears now-stale m.promptAnchor.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.jumpedActive {
+		t.Fatal("expected idle Esc to return from jumped view to live")
+	}
+	m.Update(m.loadOlderHistoryCmd()())
+	if m.promptAnchor != nil {
+		t.Fatalf("expected stale prompt_anchor u-mid cleared once /older loaded it, got %+v", m.promptAnchor)
+	}
+
+	// 2. Checkpoints restore gen isolation (concurrent /checkpoints open mid-restore must NOT lock checkpointRestoring),
+	// ConflictPath blocks restore, Esc cancels stale preview error, and /checkpoints works on active Orchestrator run.
+	m.checkpointPreview = &CheckpointPreview{CheckpointID: "chk_conflict", ConflictPath: "dirty.go"}
+	m.overlay = OverlayCheckpointPreview
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayCheckpointPreview || !strings.Contains(m.noticeText, "dirty.go") {
+		t.Fatalf("expected ConflictPath to block restore cleanly, overlay=%v notice=%q", m.overlay, m.noticeText)
+	}
+
+	// Esc during preview loading bumps checkpointGen so stale preview failure is ignored.
+	m.checkpointPreviewLoading = true
+	oldPrevGen := m.checkpointGen
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.checkpointGen == oldPrevGen || m.overlay != OverlayCheckpoints {
+		t.Fatalf("expected Preview Esc to bump checkpointGen and return to OverlayCheckpoints")
+	}
+	m.Update(checkpointPreviewLoadedMsg{gen: m.openGen, cpGen: oldPrevGen, threadID: m.threadID, err: errors.New("stale fail")})
+	if strings.Contains(m.noticeText, "stale fail") {
+		t.Fatal("expected stale preview error ignored after Esc")
+	}
+
+	// Start restore (sets checkpointRestoring + bumps checkpointRestoreGen), then open /checkpoints mid-flight (bumps checkpointGen).
+	m.confirmAction = &PendingConfirmAction{Kind: "checkpoint_restore", ThreadID: m.threadID, Workspace: m.workspace, Target: "chk_1"}
+	m.overlay = OverlayConfirmAction
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.checkpointRestoring {
+		t.Fatal("expected checkpointRestoring=true")
+	}
+	restGen := m.checkpointRestoreGen
+	m.openCheckpointsOverlay() // bumps m.checkpointGen, NOT m.checkpointRestoreGen
+	m.Update(checkpointRestoredMsg{gen: m.openGen, cpGen: restGen, threadID: m.threadID, restoredID: "chk_1", undoID: "chk_undo"})
+	if m.checkpointRestoring || m.lastUndoCheckpointID != "chk_undo" {
+		t.Fatalf("expected concurrent checkpointGen bump NOT to strand checkpointRestoring, restoring=%v undo=%q", m.checkpointRestoring, m.lastUndoCheckpointID)
+	}
+
+	// Active Orchestrator run supports /checkpoints using "orch:<runID>" target and surfaces worktree_cleaned.
+	m.orchRuns = []OrchRunSummary{{ID: "run-42", Title: "Orch CP", Workspace: "/repo/modex"}}
+	m.openOrchRun("run-42")
+	if m.searchActive || m.lastUndoCheckpointID != "" || m.jumpedActive {
+		t.Fatal("expected openOrchRun to clear transient chat state")
+	}
+	orchCPCmd := submitComposerLine(m, "/checkpoints")
+	if m.overlay != OverlayCheckpoints || orchCPCmd == nil {
+		t.Fatalf("expected /checkpoints allowed on active Orchestrator run, overlay=%v", m.overlay)
+	}
+	m.Update(orchCPCmd())
+	oOpts := m.activeOverlayOptions()
+	if len(oOpts) == 0 || !oOpts[0].Disabled || !strings.Contains(oOpts[0].Title, "worktree was cleaned up") {
+		t.Fatalf("expected worktree_cleaned option on Orchestrator run checkpoints, got %+v", oOpts)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	// 3. Decisions > searchActive precedence, search refresh on Vibe/Tech toggle + resize, and live-row scroll accuracy.
+	m.Update(applyOpenedThreadMsgForTest(m, "cx:s-live", "/repo/modex", []ChatMessage{
+		{ID: "u1", Role: "user", Text: "Prompt above"},
+		{ID: "a1", Role: "assistant", Text: "FoundTarget line", Tools: []ToolEvent{{ID: "tl-1", Kind: "command", Title: "$ FoundTarget tool", Status: "completed"}}},
+	}))
+	m.detail = DetailVibe
+	m.openSearch("FoundTarget")
+	if len(m.searchMatches) != 1 {
+		t.Fatalf("expected 1 FoundTarget match in Vibe mode, got %d", len(m.searchMatches))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD}) // Tech mode
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO}) // Expand latest tool step revealing "$ FoundTarget tool"
+	_ = m.View()
+	if len(m.searchMatches) != 2 {
+		t.Fatalf("expected searchMatches refreshed after Ctrl+D/Ctrl+O expand, got %d", len(m.searchMatches))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlO}) // Collapse step back -> back to 1 match
+	_ = m.View()
+	if len(m.searchMatches) != 1 {
+		t.Fatalf("expected searchMatches refreshed after collapsing tool step, got %d", len(m.searchMatches))
+	}
+	// Resize narrow -> View() recomputes wrapped lines & keeps searchMatches valid.
+	m.Update(tea.WindowSizeMsg{Width: 44, Height: 18})
+	_ = m.View()
+	for _, li := range m.searchMatches {
+		if li < 0 || li >= len(m.txCache.allLines) {
+			t.Fatalf("out-of-range searchMatch %d after resize (allLines=%d)", li, len(m.txCache.allLines))
+		}
+	}
+	// When a decision arrives while searchActive, handleDecisionKey takes priority over search keys.
+	m.decisions = []DecisionItem{{ID: "dec-1", ThreadID: m.threadID, Reason: "Approve?"}}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	if strings.HasSuffix(m.searchQuery, "x") {
+		t.Fatal("expected decision handler to intercept keys ahead of search bar when decision banner is active")
+	}
+	m.decisions = nil
+
+	// 4. Filtered /sessions Ctrl+R -> Esc preserves ovFilter + ovSelected; Delete deletes; non-active remote event closes modal; local delete avoids "another client" notice; UTF-8 rename <= 200 bytes.
+	m.sessions = []SessionItem{
+		{ID: "cx:a", Agent: "codex", Title: "Alpha Chat", Workspace: "/repo/modex", UpdatedAt: 300},
+		{ID: "cx:b1", Agent: "codex", Title: "Beta One", Workspace: "/repo/modex", UpdatedAt: 200},
+		{ID: "cx:b2", Agent: "codex", Title: "Beta Two", Workspace: "/repo/modex", UpdatedAt: 100},
+	}
+	submitComposerLine(m, "/sessions")
+	m.ovFilter = "beta"
+	m.ovSelected = 1 // cx:b2 in filtered view
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	if m.overlay != OverlayRenameSession || m.renameTargetID != "cx:b2" || m.ovFilter != "beta" {
+		t.Fatalf("expected Ctrl+R on filtered cx:b2 to keep filter, overlay=%v target=%q filter=%q", m.overlay, m.renameTargetID, m.ovFilter)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlaySessionPicker || m.ovFilter != "beta" || m.ovSelected != 1 {
+		t.Fatalf("expected Esc on rename to restore filtered picker + index 1, overlay=%v filter=%q sel=%d", m.overlay, m.ovFilter, m.ovSelected)
+	}
+
+	// Non-active remote threads/updated(deleted) closes open rename modal for cx:b1.
+	m.ovSelected = 0 // cx:b1
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	m.handleHubEvent(supervisor.HubEvent{Event: "threads/updated", Params: json.RawMessage(`{"action":"deleted","thread_id":"cx:b1"}`)})
+	if m.overlay != OverlayNone {
+		t.Fatalf("expected remote delete of non-active cx:b1 to close its OverlayRenameSession, got %v", m.overlay)
+	}
+
+	// Delete key in OverlaySessionPicker opens confirm; local active delete suppresses "from another client" notice.
+	m.threadID = "cx:b2"
+	m.ovFilter = ""
+	submitComposerLine(m, "/sessions")
+	// Select cx:b2 (after run-42? clear orchRuns so index is predictable).
+	m.orchRuns = nil
+	m.ovSelected = 1 // cx:b2
+	m.Update(tea.KeyMsg{Type: tea.KeyDelete})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.ThreadID != "cx:b2" {
+		t.Fatalf("expected Delete key on cx:b2 to open session_delete confirm, overlay=%v confirm=%+v", m.overlay, m.confirmAction)
+	}
+	m.deleteSessionCmd("cx:b2", "/repo/modex") // marks localDeletingThreads["cx:b2"]
+	m.handleHubEvent(supervisor.HubEvent{Event: "threads/updated", Params: json.RawMessage(`{"action":"deleted","thread_id":"cx:b2"}`)})
+	if strings.Contains(m.noticeText, "another client") || m.threadID != "" {
+		t.Fatalf("expected local delete event to suppress 'another client' notice and reset home, threadID=%q notice=%q", m.threadID, m.noticeText)
+	}
+
+	// UTF-8 multi-byte Vietnamese rename stays <= 200 bytes.
+	longVN := strings.Repeat("TiếngViệt ", 40) // > 400 bytes, < 400 runes
+	m.threadID = "cx:a"
+	m.renameTargetID = "cx:a"
+	m.renameTargetWS = "/repo/modex"
+	m.renameInput = longVN
+	m.overlay = OverlayRenameSession
+	_, capMsgCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if capMsgCmd == nil {
+		t.Fatal("expected Enter on long UTF-8 rename to emit sessionActionMsg")
+	}
+	msg := capMsgCmd().(sessionActionMsg)
+	if len(msg.newTitle) > 200 || msg.newTitle == "" {
+		t.Fatalf("expected truncated UTF-8 rename <= 200 bytes, got %d bytes", len(msg.newTitle))
+	}
+}
+
+func applyOpenedThreadMsgForTest(m *Model, tid, ws string, msgs []ChatMessage) threadOpenedMsg {
+	m.openGen++
+	return threadOpenedMsg{
+		gen:       m.openGen,
+		threadID:  tid,
+		agent:     "codex",
+		workspace: ws,
+		mode:      "default",
+		readOK:    true,
+		messages:  msgs,
 	}
 }

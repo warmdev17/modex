@@ -194,6 +194,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checkpointRestoring = false
 		m.jumpingPrompt = false
 		m.checkpointGen++
+		m.checkpointRestoreGen++
+		clear(m.localDeletingThreads)
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
 		m.connErr = "Reconnecting to modex-host…"
@@ -621,10 +623,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Older history failed: "+msg.err.Error(), true)
 		}
 		m.historyCursor = msg.nextCursor
-		if msg.promptAnchor != nil || m.historyCursor == "" {
-			m.promptAnchor = msg.promptAnchor
-		}
 		added := m.prependOlderMessages(msg.messages)
+		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
+			m.promptAnchor = msg.promptAnchor
+		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {
+			m.promptAnchor = nil
+		}
 		if m.searchActive {
 			m.recomputeSearchMatches(false)
 		}
@@ -641,41 +645,41 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, m.showNotice("Prompt jump failed: "+msg.err.Error(), true)
 		}
-		targetUserID := ""
-		for _, cm := range msg.messages {
-			if cm.Role == "user" && strings.TrimSpace(cm.ID) != "" {
-				targetUserID = cm.ID
-				break
-			}
-		}
-		m.historyCursor = msg.nextCursor
-		m.promptAnchor = msg.promptAnchor
-		m.prependOlderMessages(msg.messages)
+		settleHistoricalRunningTools(msg.messages, false)
+		m.jumpedActive = true
+		m.jumpedMessages = msg.messages
+		m.jumpedNextCursor = msg.nextCursor
+		m.jumpedAnchor = msg.promptAnchor
+		m.txCache.reset()
 		if m.searchActive {
 			m.recomputeSearchMatches(false)
 		}
 		jumped := false
-		if targetUserID != "" {
-			for i := range m.messages {
-				if m.messages[i].ID == targetUserID {
+		if msg.targetAnchorID != "" {
+			for i := range m.jumpedMessages {
+				if m.jumpedMessages[i].ID == msg.targetAnchorID {
 					jumped = m.jumpToPromptMessage(i)
 					break
 				}
 			}
 		}
 		if !jumped {
-			for i := range m.messages {
-				if m.messages[i].Role == "user" {
+			for i := range m.jumpedMessages {
+				if m.jumpedMessages[i].Role == "user" {
 					jumped = m.jumpToPromptMessage(i)
 					break
 				}
 			}
 		}
-		m.setToast("Jumped to earlier prompt (End returns to bottom)")
+		if !jumped {
+			m.scrollOffset = 0
+		}
+		m.setToast("Jumped to earlier prompt · End returns to live")
 		return m, nil
 
 	case checkpointsLoadedMsg:
-		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+		curTID, _ := m.checkpointTarget()
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != curTID {
 			return m, nil
 		}
 		m.checkpointsLoading = false
@@ -699,7 +703,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case checkpointPreviewLoadedMsg:
-		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+		curTID, _ := m.checkpointTarget()
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != curTID {
 			return m, nil
 		}
 		m.checkpointPreviewLoading = false
@@ -716,7 +721,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case checkpointRestoredMsg:
-		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+		curTID, curWS := m.checkpointTarget()
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointRestoreGen || msg.threadID != curTID {
 			return m, nil
 		}
 		m.checkpointRestoring = false
@@ -732,9 +738,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.checkpointGen++
 		m.checkpointsLoading = true
-		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace)
+		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, curTID, curWS)
 
 	case sessionActionMsg:
+		if msg.action == "delete" && msg.threadID != "" {
+			delete(m.localDeletingThreads, msg.threadID)
+		}
 		if msg.err != nil {
 			return m, m.showNotice("Session "+msg.action+" failed: "+msg.err.Error(), true)
 		}

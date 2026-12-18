@@ -14,8 +14,40 @@ import (
 	"github.com/warmdev/modex/internal/hubclient"
 )
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for idx := range s {
+		if idx > maxBytes {
+			return s[:n]
+		}
+		n = idx
+	}
+	if len(s) > maxBytes {
+		return s[:n]
+	}
+	return s
+}
+
+func (m *Model) activeTranscriptMessages() []ChatMessage {
+	if m != nil && m.jumpedActive {
+		return m.jumpedMessages
+	}
+	return m.messages
+}
+
+func (m *Model) activePromptAnchor() *PromptAnchor {
+	if m != nil && m.jumpedActive {
+		return m.jumpedAnchor
+	}
+	return m.promptAnchor
+}
+
 func (m *Model) ensureTranscriptLines(accent lipgloss.Color) {
-	if m == nil || len(m.messages) == 0 {
+	msgs := m.activeTranscriptMessages()
+	if m == nil || len(msgs) == 0 {
 		return
 	}
 	sideW := m.sidebarWidth()
@@ -23,23 +55,37 @@ func (m *Model) ensureTranscriptLines(accent lipgloss.Color) {
 	if mainW < 24 {
 		mainW = m.width
 	}
-	w := m.lastMainW - 4
-	if w < 12 {
-		w = max(12, mainW-4)
-	}
+	w := max(12, mainW-4)
 	h := m.transcriptViewportHeight()
 	_ = m.renderTranscript(w, h, accent)
 }
 
 func (m *Model) transcriptBannerHeight() int {
-	if m != nil && (m.loadingOlder || m.historyCursor != "") {
+	if m != nil && (m.jumpedActive || m.loadingOlder || m.historyCursor != "") {
+		return 2
+	}
+	return 0
+}
+
+func (m *Model) transcriptLiveRowTail(msgs []ChatMessage) int {
+	if m == nil || m.jumpedActive {
+		return 0
+	}
+	hasStreamingAsst := len(msgs) > 0 && msgs[len(msgs)-1].Role == "assistant" && msgs[len(msgs)-1].Streaming
+	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
 		return 2
 	}
 	return 0
 }
 
 func (m *Model) transcriptViewportHeight() int {
-	if m == nil || m.height <= 0 {
+	if m == nil {
+		return 16
+	}
+	if m.lastBodyH >= 3 {
+		return m.lastBodyH
+	}
+	if m.height <= 0 {
 		return 16
 	}
 	return max(3, m.height-11)
@@ -53,8 +99,10 @@ func (m *Model) scrollToTranscriptLine(allLineIdx int, center bool) {
 	if allLineIdx < 0 || allLineIdx >= len(m.txCache.allLines) {
 		return
 	}
+	msgs := m.activeTranscriptMessages()
 	banner := m.transcriptBannerHeight()
-	total := len(m.txCache.allLines) + banner
+	liveTail := m.transcriptLiveRowTail(msgs)
+	total := len(m.txCache.allLines) + banner + liveTail
 	bodyH := m.transcriptViewportHeight()
 	if total <= bodyH {
 		m.scrollOffset = 0
@@ -97,6 +145,48 @@ func (m *Model) closeSearch() {
 	m.searchMatchIdx = 0
 }
 
+func (m *Model) refreshSearchMatchesInPlace() {
+	prevActiveLine := -1
+	if m.searchMatchIdx >= 0 && m.searchMatchIdx < len(m.searchMatches) {
+		prevActiveLine = m.searchMatches[m.searchMatchIdx]
+	}
+	m.searchMatches = nil
+	q := strings.ToLower(strings.TrimSpace(m.searchQuery))
+	if q == "" {
+		m.searchMatchIdx = 0
+		return
+	}
+	for i, ln := range m.txCache.allLines {
+		plain := strings.ToLower(ansi.Strip(ln))
+		if plain != "" && strings.Contains(plain, q) {
+			m.searchMatches = append(m.searchMatches, i)
+		}
+	}
+	if len(m.searchMatches) == 0 {
+		m.searchMatchIdx = 0
+		return
+	}
+	if prevActiveLine >= 0 {
+		bestIdx := 0
+		bestDist := 1 << 30
+		for i, li := range m.searchMatches {
+			d := li - prevActiveLine
+			if d < 0 {
+				d = -d
+			}
+			if d < bestDist {
+				bestDist = d
+				bestIdx = i
+			}
+		}
+		m.searchMatchIdx = bestIdx
+		return
+	}
+	if m.searchMatchIdx < 0 || m.searchMatchIdx >= len(m.searchMatches) {
+		m.searchMatchIdx = len(m.searchMatches) - 1
+	}
+}
+
 func (m *Model) recomputeSearchMatches(jumpLatest bool) {
 	m.searchMatches = nil
 	m.searchMatchIdx = 0
@@ -105,16 +195,13 @@ func (m *Model) recomputeSearchMatches(jumpLatest bool) {
 		return
 	}
 	m.ensureTranscriptLines(m.p().activeAccent(m.planMode))
-	for i, ln := range m.txCache.allLines {
-		plain := strings.ToLower(ansi.Strip(ln))
-		if plain != "" && strings.Contains(plain, q) {
-			m.searchMatches = append(m.searchMatches, i)
-		}
-	}
+	m.refreshSearchMatchesInPlace()
 	if len(m.searchMatches) == 0 {
 		return
 	}
 	if jumpLatest {
+		m.searchMatchIdx = len(m.searchMatches) - 1
+	} else if m.searchMatchIdx >= len(m.searchMatches) {
 		m.searchMatchIdx = len(m.searchMatches) - 1
 	}
 	m.scrollToTranscriptLine(m.searchMatches[m.searchMatchIdx], true)
@@ -242,16 +329,25 @@ func (m *Model) openPromptJumpOverlay() tea.Cmd {
 }
 
 func (m *Model) promptJumpOptions() []PickerOption {
+	msgs := m.activeTranscriptMessages()
 	var userIdx []int
-	for i := range m.messages {
-		if m.messages[i].Role == "user" {
+	for i := range msgs {
+		if msgs[i].Role == "user" {
 			userIdx = append(userIdx, i)
 		}
 	}
 	var opts []PickerOption
+	if m.jumpedActive {
+		opts = append(opts, PickerOption{
+			ID:       "jump-live",
+			Title:    "↓ Return to live transcript (0 RPCs)",
+			Subtitle: "Restore latest messages and live scroll position",
+			Badge:    "live",
+		})
+	}
 	for k := len(userIdx) - 1; k >= 0; k-- {
 		idx := userIdx[k]
-		cm := m.messages[idx]
+		cm := msgs[idx]
 		preview := singleLineTruncate(hubclient.SanitizeTerminalText(cm.Text), 96)
 		if preview == "" && len(cm.Attachments) > 0 {
 			preview = fmt.Sprintf("[%d attachment(s)]", len(cm.Attachments))
@@ -266,13 +362,14 @@ func (m *Model) promptJumpOptions() []PickerOption {
 			Badge:    fmt.Sprintf("#%d", k+1),
 		})
 	}
-	if m.promptAnchor != nil && strings.TrimSpace(m.promptAnchor.Cursor) != "" {
-		prev := singleLineTruncate(hubclient.SanitizeTerminalText(m.promptAnchor.Preview), 96)
+	if anchor := m.activePromptAnchor(); anchor != nil && strings.TrimSpace(anchor.Cursor) != "" {
+		prev := singleLineTruncate(hubclient.SanitizeTerminalText(anchor.Preview), 96)
 		opts = append(opts, PickerOption{
-			ID:       "anchor:" + m.promptAnchor.Cursor,
-			Title:    "↑ Earlier prompt: " + firstNonEmpty(prev, "Jump via host anchor"),
-			Subtitle: "O(1) jump to earlier prompt without scrolling",
-			Badge:    "O(1)",
+			ID:          "anchor:" + anchor.Cursor,
+			Title:       "↑ Earlier prompt: " + firstNonEmpty(prev, "Jump via host anchor"),
+			Subtitle:    "O(1) jump to earlier prompt without scrolling",
+			Badge:       "O(1)",
+			PayloadText: strings.TrimSpace(anchor.ID),
 		})
 	}
 	if len(opts) == 0 {
@@ -288,7 +385,8 @@ func (m *Model) promptJumpOptions() []PickerOption {
 }
 
 func (m *Model) jumpToPromptMessage(msgIdx int) bool {
-	if m == nil || msgIdx < 0 || msgIdx >= len(m.messages) {
+	msgs := m.activeTranscriptMessages()
+	if m == nil || msgIdx < 0 || msgIdx >= len(msgs) {
 		return false
 	}
 	m.ensureTranscriptLines(m.p().activeAccent(m.planMode))
@@ -301,16 +399,17 @@ func (m *Model) jumpToPromptMessage(msgIdx int) bool {
 	return false
 }
 
-func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor string) tea.Cmd {
+func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor, anchorID string) tea.Cmd {
 	hub := m.hub
 	ctx := m.ctx
 	cleanCursor := strings.TrimSpace(cursor)
+	cleanAnchorID := strings.TrimSpace(anchorID)
 	if strings.TrimSpace(tid) == "" || cleanCursor == "" {
 		return nil
 	}
 	if hub == nil {
 		return func() tea.Msg {
-			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, err: errHubReconnecting}
+			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, targetAnchorID: cleanAnchorID, err: errHubReconnecting}
 		}
 	}
 	return func() tea.Msg {
@@ -324,11 +423,11 @@ func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor string) tea.
 			"limit":         defaultHistoryReadLimit,
 		})
 		if err != nil {
-			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, err: err}
+			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, targetAnchorID: cleanAnchorID, err: err}
 		}
 		var hist historyWirePayload
 		if json.Unmarshal(raw, &hist) != nil {
-			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, err: errors.New("invalid threads/read response")}
+			return promptAnchorJumpedMsg{gen: openGen, threadID: tid, targetAnchorID: cleanAnchorID, err: errors.New("invalid threads/read response")}
 		}
 		next := strings.TrimSpace(hist.NextCursor)
 		if next == cleanCursor {
@@ -336,11 +435,12 @@ func (m *Model) jumpPromptAnchorCmd(openGen uint64, tid, ws, cursor string) tea.
 		}
 		msgs, finalCursor, anchor := backfillHistoryPages(jctx, hub, tid, ws, hist.Messages, next, hist.PromptAnchor, cleanCursor)
 		return promptAnchorJumpedMsg{
-			gen:          openGen,
-			threadID:     tid,
-			messages:     msgs,
-			nextCursor:   finalCursor,
-			promptAnchor: anchor,
+			gen:            openGen,
+			threadID:       tid,
+			targetAnchorID: cleanAnchorID,
+			messages:       msgs,
+			nextCursor:     finalCursor,
+			promptAnchor:   anchor,
 		}
 	}
 }
@@ -450,11 +550,12 @@ func (m *Model) handleRenameSessionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.renameReturnToSessions {
 			m.renameReturnToSessions = false
 			m.overlay = OverlaySessionPicker
+			m.clampSessionOverlaySelection()
 		} else {
 			m.overlay = OverlayNone
+			m.ovFilter = ""
 			m.ovSelected = 0
 		}
-		m.ovFilter = ""
 		return m, nil
 	case tea.KeyEnter:
 		clean := strings.Join(strings.Fields(hubclient.SanitizeTerminalText(m.renameInput)), " ")
@@ -462,20 +563,19 @@ func (m *Model) handleRenameSessionKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setToast("Title cannot be empty")
 			return m, nil
 		}
-		if runed := []rune(clean); len(runed) > 200 {
-			clean = string(runed[:200])
-		}
+		clean = truncateUTF8Bytes(clean, 200)
 		tid := m.renameTargetID
 		ws := m.renameTargetWS
 		ret := m.renameReturnToSessions
 		m.renameReturnToSessions = false
 		if ret {
 			m.overlay = OverlaySessionPicker
+			m.clampSessionOverlaySelection()
 		} else {
 			m.overlay = OverlayNone
+			m.ovFilter = ""
 			m.ovSelected = 0
 		}
-		m.ovFilter = ""
 		return m, m.renameSessionCmd(tid, ws, clean)
 	case tea.KeyCtrlU:
 		m.renameInput = ""

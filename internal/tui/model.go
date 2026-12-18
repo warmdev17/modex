@@ -158,6 +158,7 @@ type Model struct {
 	stepHitRows              map[int]string
 	lastSideW                int
 	lastMainW                int
+	lastBodyH                int
 	quitting                 bool
 	accounts                 []AccountSummary
 	activeLogin              *AccountLoginInfo
@@ -179,16 +180,22 @@ type Model struct {
 	checkpointRestoring      bool
 	lastUndoCheckpointID     string
 	checkpointGen            uint64
+	checkpointRestoreGen     uint64
 	searchActive             bool
 	searchQuery              string
 	searchMatches            []int
 	searchMatchIdx           int
 	promptAnchor             *PromptAnchor
 	jumpingPrompt            bool
+	jumpedActive             bool
+	jumpedMessages           []ChatMessage
+	jumpedAnchor             *PromptAnchor
+	jumpedNextCursor         string
 	renameTargetID           string
 	renameTargetWS           string
 	renameInput              string
 	renameReturnToSessions   bool
+	localDeletingThreads     map[string]bool
 	hostUpdate               *HostUpdateInfo
 	confirmAction            *PendingConfirmAction
 	lastBlockedThreadID      string
@@ -294,48 +301,49 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		opts.Dialer = defaultDialer(clientID)
 	}
 	m := &Model{
-		ctx:                cctx,
-		cancel:             cancel,
-		opts:               opts,
-		clientID:           clientID,
-		backoff:            250 * time.Millisecond,
-		openGen:            1,
-		bootstrapGen:       1,
-		modeReqGen:         1,
-		optionReqGen:       1,
-		sessionsRefreshGen: 1,
-		spinnerGen:         1,
-		workspace:          filepath.Clean(ws),
-		repoWorkspace:      filepath.Clean(ws),
-		agentID:            strings.TrimSpace(opts.AgentID),
-		threadID:           strings.TrimSpace(opts.ThreadID),
-		detail:             opts.Detail,
-		cfg:                tuiCfg,
-		cfgStore:           cfgStore,
-		sharedCfg:          sharedCfg,
-		systemDark:         sysDark,
-		pal:                pal,
-		themeRev:           1,
-		windowFocused:      true,
-		notifDedup:         notify.NewDeduplicator(256),
-		notifDisp:          notifDisp,
-		knownDecThreads:    make(map[string]string),
-		sidebarOpen:        sidebarOpen,
-		width:              120,
-		height:             36,
-		streamed:           make(map[string]*strings.Builder),
-		historyUsers:       make(map[string]bool),
-		historyAsst:        make(map[string]string),
-		historyTools:       make(map[string]bool),
-		overlap:            make(map[string]int),
-		knownDecs:          make(map[string]bool),
-		modelsCache:        make(map[string][]ModelInfo),
-		slashCache:         make(map[string][]SlashItem),
-		usageCache:         make(map[string]*SessionUsage),
-		expandedSteps:      make(map[string]bool),
-		stepHitRows:        make(map[int]string),
-		orchExpandedSteps:  make(map[string]bool),
-		lastExitedSession:  loadLastSession(opts.StateDir, filepath.Clean(ws)),
+		ctx:                  cctx,
+		cancel:               cancel,
+		opts:                 opts,
+		clientID:             clientID,
+		backoff:              250 * time.Millisecond,
+		openGen:              1,
+		bootstrapGen:         1,
+		modeReqGen:           1,
+		optionReqGen:         1,
+		sessionsRefreshGen:   1,
+		spinnerGen:           1,
+		workspace:            filepath.Clean(ws),
+		repoWorkspace:        filepath.Clean(ws),
+		agentID:              strings.TrimSpace(opts.AgentID),
+		threadID:             strings.TrimSpace(opts.ThreadID),
+		detail:               opts.Detail,
+		cfg:                  tuiCfg,
+		cfgStore:             cfgStore,
+		sharedCfg:            sharedCfg,
+		systemDark:           sysDark,
+		pal:                  pal,
+		themeRev:             1,
+		windowFocused:        true,
+		notifDedup:           notify.NewDeduplicator(256),
+		notifDisp:            notifDisp,
+		knownDecThreads:      make(map[string]string),
+		sidebarOpen:          sidebarOpen,
+		width:                120,
+		height:               36,
+		streamed:             make(map[string]*strings.Builder),
+		historyUsers:         make(map[string]bool),
+		historyAsst:          make(map[string]string),
+		historyTools:         make(map[string]bool),
+		overlap:              make(map[string]int),
+		knownDecs:            make(map[string]bool),
+		modelsCache:          make(map[string][]ModelInfo),
+		slashCache:           make(map[string][]SlashItem),
+		usageCache:           make(map[string]*SessionUsage),
+		expandedSteps:        make(map[string]bool),
+		stepHitRows:          make(map[int]string),
+		orchExpandedSteps:    make(map[string]bool),
+		localDeletingThreads: make(map[string]bool),
+		lastExitedSession:    loadLastSession(opts.StateDir, filepath.Clean(ws)),
 	}
 	if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
 		m.agents = cachedAgents
@@ -924,8 +932,24 @@ func (m *Model) resetToHomeDiscardSession() tea.Cmd {
 	return m.resetToHomeInternal(false)
 }
 
+func (m *Model) exitPromptJump() {
+	if m == nil || !m.jumpedActive {
+		return
+	}
+	m.jumpedActive = false
+	m.jumpedMessages = nil
+	m.jumpedAnchor = nil
+	m.jumpedNextCursor = ""
+	m.scrollOffset = 0
+	m.txCache.reset()
+	if m.searchActive {
+		m.recomputeSearchMatches(false)
+	}
+}
+
 func (m *Model) resetTransientChatState() {
 	m.checkpointGen++
+	m.checkpointRestoreGen++
 	m.checkpoints = nil
 	m.currentCheckpointID = ""
 	m.checkpointsUnsupported = ""
@@ -941,6 +965,10 @@ func (m *Model) resetTransientChatState() {
 	m.searchMatchIdx = 0
 	m.promptAnchor = nil
 	m.jumpingPrompt = false
+	m.jumpedActive = false
+	m.jumpedMessages = nil
+	m.jumpedAnchor = nil
+	m.jumpedNextCursor = ""
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {

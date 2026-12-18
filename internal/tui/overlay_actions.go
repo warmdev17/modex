@@ -857,6 +857,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.openCheckpointsOverlay()
 		case strings.HasPrefix(chosen.ID, "cp:"):
 			cpID := strings.TrimPrefix(chosen.ID, "cp:")
+			tid, ws := m.checkpointTarget()
 			m.overlay = OverlayCheckpointPreview
 			m.ovFilter = prevFilter
 			m.ovSelected = prevSelected
@@ -864,9 +865,10 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.checkpointPreviewLoading = true
 			m.checkpointPreviewTitle = chosen.Title
 			m.checkpointGen++
-			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace, cpID, chosen.Title)
+			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
 		case strings.HasPrefix(chosen.ID, "cp-undo:"):
 			cpID := strings.TrimPrefix(chosen.ID, "cp-undo:")
+			tid, ws := m.checkpointTarget()
 			m.overlay = OverlayCheckpointPreview
 			m.ovFilter = prevFilter
 			m.ovSelected = prevSelected
@@ -874,10 +876,14 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.checkpointPreviewLoading = true
 			m.checkpointPreviewTitle = chosen.Title
 			m.checkpointGen++
-			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace, cpID, chosen.Title)
+			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
 		}
 	case OverlayPromptJump:
 		switch {
+		case chosen.ID == "jump-live":
+			m.exitPromptJump()
+			m.setToast("Returned to live transcript")
+			return m, nil
 		case strings.HasPrefix(chosen.ID, "prompt:"):
 			var idx int
 			if _, err := fmt.Sscanf(strings.TrimPrefix(chosen.ID, "prompt:"), "%d", &idx); err == nil {
@@ -893,7 +899,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			}
 			cursor := strings.TrimPrefix(chosen.ID, "anchor:")
 			m.jumpingPrompt = true
-			return m, m.jumpPromptAnchorCmd(m.openGen, m.threadID, m.workspace, cursor)
+			return m, m.jumpPromptAnchorCmd(m.openGen, m.threadID, m.workspace, cursor, chosen.PayloadText)
 		}
 	case OverlayConfirmAction:
 		act := m.confirmAction
@@ -922,8 +928,8 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.orchRunActionCmd("orchestrator/run/cancel", act.Target, "")
 		case "checkpoint_restore":
 			m.checkpointRestoring = true
-			m.checkpointGen++
-			return m, m.restoreCheckpointCmd(m.openGen, m.checkpointGen, act.ThreadID, act.Workspace, act.Target)
+			m.checkpointRestoreGen++
+			return m, m.restoreCheckpointCmd(m.openGen, m.checkpointRestoreGen, act.ThreadID, act.Workspace, act.Target)
 		case "session_delete":
 			return m, m.deleteSessionCmd(act.ThreadID, act.Workspace)
 		}

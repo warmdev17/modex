@@ -713,6 +713,19 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	return msg
 }
 
+func containsMessageID(msgs []ChatMessage, id string) bool {
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return false
+	}
+	for i := range msgs {
+		if strings.TrimSpace(msgs[i].ID) == clean {
+			return true
+		}
+	}
+	return false
+}
+
 func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, initialAnchor *PromptAnchor, priorCursors ...string) ([]ChatMessage, string, *PromptAnchor) {
 	seen := make(map[string]bool, len(priorCursors)+maxHistoryAutoBackfillPages+1)
 	for _, c := range priorCursors {
@@ -724,10 +737,16 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 	if seen[cursor] {
 		cursor = ""
 	}
-	anchor := initialAnchor
+	var anchor *PromptAnchor
+	if initialAnchor != nil && strings.TrimSpace(initialAnchor.Cursor) != "" {
+		anchor = initialAnchor
+	}
 	combined := slices.Clone(initialRaw)
 	decoded := decodeHistoryMessages(combined)
 	if hub == nil {
+		if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
+			anchor = nil
+		}
 		return decoded, cursor, anchor
 	}
 	for pages := 0; pages < maxHistoryAutoBackfillPages && !hasConversationText(decoded) && cursor != "" && ctx.Err() == nil; pages++ {
@@ -747,9 +766,12 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 			break
 		}
 		next := strings.TrimSpace(older.NextCursor)
-		anchor = older.PromptAnchor
+		if older.PromptAnchor != nil && strings.TrimSpace(older.PromptAnchor.Cursor) != "" {
+			anchor = older.PromptAnchor
+		}
 		if len(older.Messages) == 0 && (next == "" || seen[next]) {
 			cursor = ""
+			anchor = nil
 			break
 		}
 		if len(older.Messages) > 0 {
@@ -758,9 +780,13 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 		}
 		if seen[next] {
 			cursor = ""
+			anchor = nil
 			break
 		}
 		cursor = next
+	}
+	if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
+		anchor = nil
 	}
 	return decoded, cursor, anchor
 }

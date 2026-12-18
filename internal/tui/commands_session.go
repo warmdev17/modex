@@ -763,6 +763,10 @@ func (m *Model) deleteSessionCmd(threadID, ws string) tea.Cmd {
 			return sessionActionMsg{action: "delete", threadID: tid, err: errHubReconnecting}
 		}
 	}
+	if m.localDeletingThreads == nil {
+		m.localDeletingThreads = make(map[string]bool)
+	}
+	m.localDeletingThreads[tid] = true
 	return func() tea.Msg {
 		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()

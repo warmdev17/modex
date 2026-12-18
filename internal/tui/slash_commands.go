@@ -54,9 +54,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				m.ovSelected = 0
 				return m, nil
 			}
-			if runed := []rune(clean); len(runed) > 200 {
-				clean = string(runed[:200])
-			}
+			clean = truncateUTF8Bytes(clean, 200)
 			return m, m.renameSessionCmd(m.threadID, m.workspace, clean)
 		case "delete":
 			if strings.TrimSpace(m.threadID) == "" {
@@ -76,8 +74,13 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, nil
 		case "checkpoints", "cp":
 			if strings.EqualFold(strings.TrimSpace(arg), "undo") {
-				if strings.TrimSpace(m.threadID) == "" {
-					m.setToast("Open a conversation first to inspect checkpoints")
+				tid, ws := m.checkpointTarget()
+				if tid == "" {
+					m.setToast("Open a conversation or Orchestrator run first to inspect checkpoints")
+					return m, nil
+				}
+				if m.checkpointRestoring {
+					m.setToast("Checkpoint restore already in progress…")
 					return m, nil
 				}
 				if strings.TrimSpace(m.lastUndoCheckpointID) == "" {
@@ -85,11 +88,14 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 					return m, m.openCheckpointsOverlay()
 				}
 				m.overlay = OverlayCheckpointPreview
+				m.ovFilter = ""
+				m.ovSelected = 0
+				m.checkpointsLoading = false
 				m.checkpointPreview = nil
 				m.checkpointPreviewLoading = true
 				m.checkpointPreviewTitle = "Undo last restore (pre_restore safety backup)"
 				m.checkpointGen++
-				return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace, m.lastUndoCheckpointID, m.checkpointPreviewTitle)
+				return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, m.lastUndoCheckpointID, m.checkpointPreviewTitle)
 			}
 			return m, m.openCheckpointsOverlay()
 		case "find", "search":
@@ -362,6 +368,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	m.comp.Clear()
 	m.slashMatches = nil
 	m.atFiles = nil
+	if m.jumpedActive {
+		m.exitPromptJump()
+	}
 	atts := slices.Clone(m.attachments)
 	m.attachments = nil
 	m.scrollOffset = 0

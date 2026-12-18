@@ -14,9 +14,23 @@ import (
 	"github.com/warmdev/modex/internal/hubclient"
 )
 
+func (m *Model) checkpointTarget() (string, string) {
+	if m == nil {
+		return "", ""
+	}
+	if tid := strings.TrimSpace(m.threadID); tid != "" {
+		return tid, m.workspace
+	}
+	if rid := strings.TrimSpace(m.activeOrchRunID); rid != "" {
+		return "orch:" + rid, m.orchWorkspace()
+	}
+	return "", ""
+}
+
 func (m *Model) openCheckpointsOverlay() tea.Cmd {
-	if strings.TrimSpace(m.threadID) == "" {
-		m.setToast("Open a conversation first to inspect checkpoints")
+	tid, ws := m.checkpointTarget()
+	if tid == "" {
+		m.setToast("Open a conversation or Orchestrator run first to inspect checkpoints")
 		return nil
 	}
 	m.pendingResume = false
@@ -29,7 +43,7 @@ func (m *Model) openCheckpointsOverlay() tea.Cmd {
 	m.checkpointPreviewTitle = ""
 	m.checkpointPreviewLoading = false
 	m.checkpointGen++
-	return m.loadCheckpointsCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace)
+	return m.loadCheckpointsCmd(m.openGen, m.checkpointGen, tid, ws)
 }
 
 func (m *Model) loadCheckpointsCmd(openGen, cpGen uint64, tid, ws string) tea.Cmd {
@@ -252,6 +266,7 @@ func (m *Model) handleCheckpointPreviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 	switch msg.Type {
 	case tea.KeyEsc:
 		m.checkpointPreviewLoading = false
+		m.checkpointGen++
 		m.overlay = OverlayCheckpoints
 		return m, nil
 	case tea.KeyEnter:
@@ -274,12 +289,13 @@ func (m *Model) handleCheckpointPreviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) 
 		if p.ConflictPath != "" {
 			return m, m.showNotice("Restore blocked by conflict path: "+p.ConflictPath, true)
 		}
+		tid, ws := m.checkpointTarget()
 		m.confirmAction = &PendingConfirmAction{
 			Kind:      "checkpoint_restore",
 			Title:     "Restore workspace to checkpoint?",
 			Subtitle:  fmt.Sprintf("+%d added · ~%d modified · -%d deleted · creates pre_restore safety backup", p.FilesAdded, p.FilesModified, p.FilesDeleted),
-			ThreadID:  m.threadID,
-			Workspace: m.workspace,
+			ThreadID:  tid,
+			Workspace: ws,
 			Target:    p.CheckpointID,
 		}
 		m.overlay = OverlayConfirmAction

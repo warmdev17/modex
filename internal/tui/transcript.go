@@ -24,9 +24,10 @@ func stepToggleKey(cm ChatMessage, msgIdx int) string {
 }
 
 func (m *Model) toggleLatestStepExpanded(forceExpand bool) {
+	msgs := m.activeTranscriptMessages()
 	if !forceExpand {
 		hasExpanded := false
-		for i, cm := range m.messages {
+		for i, cm := range msgs {
 			if len(cm.Tools) > 0 && m.expandedSteps[stepToggleKey(cm, i)] {
 				hasExpanded = true
 				break
@@ -37,9 +38,9 @@ func (m *Model) toggleLatestStepExpanded(forceExpand bool) {
 			return
 		}
 	}
-	for i := len(m.messages) - 1; i >= 0; i-- {
-		if len(m.messages[i].Tools) > 0 {
-			m.expandedSteps[stepToggleKey(m.messages[i], i)] = true
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if len(msgs[i].Tools) > 0 {
+			m.expandedSteps[stepToggleKey(msgs[i], i)] = true
 			return
 		}
 	}
@@ -167,7 +168,8 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 	if width < 12 {
 		width = 12
 	}
-	if len(m.messages) == 0 && !m.isBusy() {
+	msgs := m.activeTranscriptMessages()
+	if len(msgs) == 0 && (!m.isBusy() || m.jumpedActive) {
 		m.txCache.visStepKeys = nil
 		kb := m.activeKeybinds()
 		welcome := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Ready to collaborate") + "\n\n" +
@@ -198,16 +200,16 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		}
 	}
 
-	dirty := widthChanged || planChanged || styleChanged || len(c.entries) != len(m.messages)
-	if len(c.entries) < len(m.messages) {
-		c.entries = slices.Grow(c.entries, len(m.messages)-len(c.entries))[:len(m.messages)]
-	} else if len(c.entries) > len(m.messages) {
-		clear(c.entries[len(m.messages):])
-		c.entries = c.entries[:len(m.messages)]
+	dirty := widthChanged || planChanged || styleChanged || len(c.entries) != len(msgs)
+	if len(c.entries) < len(msgs) {
+		c.entries = slices.Grow(c.entries, len(msgs)-len(c.entries))[:len(msgs)]
+	} else if len(c.entries) > len(msgs) {
+		clear(c.entries[len(msgs):])
+		c.entries = c.entries[:len(msgs)]
 	}
 
-	activeTurnOn := m.activeTurn != ""
-	for i, cm := range m.messages {
+	activeTurnOn := !m.jumpedActive && m.activeTurn != ""
+	for i, cm := range msgs {
 		streamLive := cm.Streaming && activeTurnOn
 		stepsExpanded := len(cm.Tools) > 0 && m.detail == DetailTech && m.expandedSteps[stepToggleKey(cm, i)]
 		if c.entries[i].rendered && c.entries[i].matches(cm, m.detail, stepsExpanded, streamLive) {
@@ -261,8 +263,8 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 				c.allLineStepKeys = append(c.allLineStepKeys, "")
 			}
 			stepKey := ""
-			if entry.hasStepHeader && i < len(m.messages) {
-				stepKey = stepToggleKey(m.messages[i], i)
+			if entry.hasStepHeader && i < len(msgs) {
+				stepKey = stepToggleKey(msgs[i], i)
 			}
 			for lineIdx, ln := range entry.lines {
 				c.allLines = append(c.allLines, ln)
@@ -279,6 +281,9 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			c.allLineMsgIdx = append(c.allLineMsgIdx, -1)
 			c.allLineStepKeys = append(c.allLineStepKeys, "")
 		}
+		if m.searchActive {
+			m.refreshSearchMatchesInPlace()
+		}
 	}
 
 	if m.prevTotalLines > 0 && len(c.allLines) > 0 {
@@ -290,12 +295,16 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	displayLines := c.allLines
 	displayStepKeys := c.allLineStepKeys
-	if m.loadingOlder || m.historyCursor != "" {
+	if m.jumpedActive || m.loadingOlder || m.historyCursor != "" {
 		bannerText := "↑ Scroll up or /older to load earlier messages"
-		if m.loadingOlder {
+		bannerFg := pal.Overlay0
+		if m.jumpedActive {
+			bannerText = "↑ Viewing earlier prompt · End or Esc returns to live transcript (0 RPCs)"
+			bannerFg = accent
+		} else if m.loadingOlder {
 			bannerText = spinnerFrames[m.spinnerIdx%len(spinnerFrames)] + " Loading earlier messages…"
 		}
-		bannerRow := lipgloss.NewStyle().Foreground(pal.Overlay0).Render(ansi.Truncate(bannerText, width, "…"))
+		bannerRow := lipgloss.NewStyle().Foreground(bannerFg).Render(ansi.Truncate(bannerText, width, "…"))
 		withBanner := make([]string, 0, len(displayLines)+2)
 		withBanner = append(withBanner, bannerRow, "")
 		withBanner = append(withBanner, displayLines...)
@@ -305,8 +314,8 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		withBannerKeys = append(withBannerKeys, displayStepKeys...)
 		displayStepKeys = withBannerKeys
 	}
-	hasStreamingAsst := len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" && m.messages[len(m.messages)-1].Streaming
-	if (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
+	hasStreamingAsst := len(msgs) > 0 && msgs[len(msgs)-1].Role == "assistant" && msgs[len(msgs)-1].Streaming
+	if !m.jumpedActive && (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
 		label := "Thinking…"
 		if m.pendingTurn && m.activeTurn == "" {
 			label = "Sending prompt…"
@@ -754,6 +763,10 @@ func (m *Model) triggerLoadOlderCommand() tea.Cmd {
 		m.setToast("Open a conversation first")
 		return nil
 	}
+	if m.jumpedActive {
+		m.setToast("Viewing jumped prompt — press End for live transcript or Ctrl+G for earlier anchor")
+		return nil
+	}
 	if m.loadingOlder {
 		m.setToast("Already loading earlier messages…")
 		return nil
@@ -767,7 +780,7 @@ func (m *Model) triggerLoadOlderCommand() tea.Cmd {
 }
 
 func (m *Model) maybeLoadOlderHistory() tea.Cmd {
-	if m.threadID == "" || m.historyCursor == "" || m.loadingOlder {
+	if m.jumpedActive || m.threadID == "" || m.historyCursor == "" || m.loadingOlder {
 		return nil
 	}
 	bodyH := max(6, m.height-9)

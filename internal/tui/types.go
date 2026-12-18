@@ -612,12 +612,13 @@ type checkpointRestoredMsg struct {
 }
 
 type promptAnchorJumpedMsg struct {
-	gen          uint64
-	threadID     string
-	messages     []ChatMessage
-	nextCursor   string
-	promptAnchor *PromptAnchor
-	err          error
+	gen            uint64
+	threadID       string
+	targetAnchorID string
+	messages       []ChatMessage
+	nextCursor     string
+	promptAnchor   *PromptAnchor
+	err            error
 }
 
 type sessionActionMsg struct {

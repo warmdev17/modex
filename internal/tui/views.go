@@ -284,6 +284,7 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	clear(m.stepHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
+	m.lastBodyH = bodyH
 	headerH := lipgloss.Height(header)
 	for visIdx, k := range m.txCache.visStepKeys {
 		if k != "" {
