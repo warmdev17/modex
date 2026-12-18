@@ -1,0 +1,204 @@
+import type React from 'react';
+import { useEffect } from 'react';
+import { eventToKeySpec, matchesKeySpec } from '../lib/keybindings';
+import type { DesktopKeybindings } from '../lib/types';
+
+export interface UseDesktopShortcutsDeps {
+  keybindings: DesktopKeybindings;
+  previewSupported: boolean;
+  paletteOpen: boolean;
+  projectModalOpen: boolean;
+  orchModalOpen: boolean;
+  settingsOpen: boolean;
+  takeoverConfirmOpen: boolean;
+  lightboxOpen: boolean;
+  activeOrchRunId: string;
+  activeTurnId: string;
+  pendingTurn: boolean;
+  cycleModeListLength: number;
+  cycleMode: () => void;
+  setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onToggleTerminal: () => void;
+  onToggleSidebar: () => void;
+  onToggleInspector: () => void;
+  onToggleDetail: () => void;
+  onAdjustZoom: (delta: number) => void;
+  onResetZoom: () => void;
+  onResetToHome: () => void;
+  onInterruptTurn: () => Promise<void> | void;
+}
+
+export function useDesktopShortcuts({
+  keybindings,
+  previewSupported,
+  paletteOpen,
+  projectModalOpen,
+  orchModalOpen,
+  settingsOpen,
+  takeoverConfirmOpen,
+  lightboxOpen,
+  activeOrchRunId,
+  activeTurnId,
+  pendingTurn,
+  cycleModeListLength,
+  cycleMode,
+  setPaletteOpen,
+  setPreviewOpen,
+  onToggleTerminal,
+  onToggleSidebar,
+  onToggleInspector,
+  onToggleDetail,
+  onAdjustZoom,
+  onResetZoom,
+  onResetToHome,
+  onInterruptTurn,
+}: UseDesktopShortcutsDeps): void {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.body.dataset.mxCapturingShortcut === 'true') return;
+
+      const hasDomOverlay = Boolean(
+        document.querySelector(
+          '.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-preview-annotate-overlay',
+        ),
+      );
+      const anyModalOpen =
+        paletteOpen ||
+        projectModalOpen ||
+        orchModalOpen ||
+        settingsOpen ||
+        takeoverConfirmOpen ||
+        lightboxOpen ||
+        hasDomOverlay;
+
+      const inTerminal =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Element &&
+        Boolean(document.activeElement.closest('.mx-term-drawer'));
+
+      const kb = keybindings;
+      const evSpec = eventToKeySpec(e);
+      const boundSpecs = new Set(Object.values(kb));
+      const blockingModalOpen =
+        projectModalOpen || orchModalOpen || settingsOpen || takeoverConfirmOpen || lightboxOpen;
+
+      if (matchesKeySpec(e, kb.toggle_terminal) && !anyModalOpen) {
+        if (inTerminal && (evSpec === 'shift+tab' || evSpec === 'alt+enter')) return;
+        e.preventDefault();
+        onToggleTerminal();
+        return;
+      }
+
+      if (inTerminal) return;
+
+      if ((matchesKeySpec(e, kb.palette) || (!boundSpecs.has('ctrl+p') && evSpec === 'ctrl+p')) && !blockingModalOpen) {
+        if (!anyModalOpen || paletteOpen) {
+          e.preventDefault();
+          setPaletteOpen((v) => !v);
+          return;
+        }
+      }
+
+      if (anyModalOpen) return;
+
+      const isAltM = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      const isShiftTab =
+        (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+
+      if (
+        matchesKeySpec(e, kb.toggle_mode) ||
+        (kb.toggle_mode === 'ctrl+m' &&
+          ((!boundSpecs.has('alt+m') && isAltM) || (!boundSpecs.has('shift+tab') && isShiftTab)))
+      ) {
+        if (activeOrchRunId) return;
+        if (cycleModeListLength > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          cycleMode();
+        }
+        return;
+      }
+
+      if (matchesKeySpec(e, kb.toggle_sidebar)) {
+        e.preventDefault();
+        onToggleSidebar();
+        return;
+      }
+      if (matchesKeySpec(e, kb.toggle_preview) && previewSupported) {
+        e.preventDefault();
+        setPreviewOpen((v) => !v);
+        return;
+      }
+      if (matchesKeySpec(e, kb.toggle_inspector)) {
+        e.preventDefault();
+        onToggleInspector();
+        return;
+      }
+      if (matchesKeySpec(e, kb.toggle_detail)) {
+        e.preventDefault();
+        onToggleDetail();
+        return;
+      }
+
+      if (matchesKeySpec(e, kb.zoom_in, !boundSpecs.has('ctrl+shift+='))) {
+        e.preventDefault();
+        onAdjustZoom(10);
+        return;
+      }
+      if (matchesKeySpec(e, kb.zoom_out)) {
+        e.preventDefault();
+        onAdjustZoom(-10);
+        return;
+      }
+      if (matchesKeySpec(e, kb.zoom_reset)) {
+        e.preventDefault();
+        onResetZoom();
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n' && !anyModalOpen) {
+        e.preventDefault();
+        onResetToHome();
+        return;
+      }
+      if (
+        e.key === 'Escape' &&
+        !anyModalOpen &&
+        !e.defaultPrevented &&
+        !activeOrchRunId &&
+        (activeTurnId || pendingTurn)
+      ) {
+        e.preventDefault();
+        void onInterruptTurn();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    activeOrchRunId,
+    activeTurnId,
+    cycleMode,
+    cycleModeListLength,
+    keybindings,
+    lightboxOpen,
+    onAdjustZoom,
+    onInterruptTurn,
+    onResetToHome,
+    onResetZoom,
+    onToggleDetail,
+    onToggleInspector,
+    onToggleSidebar,
+    onToggleTerminal,
+    orchModalOpen,
+    paletteOpen,
+    pendingTurn,
+    previewSupported,
+    projectModalOpen,
+    setPaletteOpen,
+    setPreviewOpen,
+    settingsOpen,
+    takeoverConfirmOpen,
+  ]);
+}
