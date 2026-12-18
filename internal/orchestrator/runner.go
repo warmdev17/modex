@@ -109,11 +109,13 @@ type Runner struct {
 	cpHooks  StepCheckpointHooks
 	wsGuard  func(run Run) error
 
-	mu       sync.Mutex
-	closing  bool
-	active   map[string]*activeRunHandle
-	cleaning map[string]bool
-	wg       sync.WaitGroup
+	mu            sync.Mutex
+	closing       bool
+	active        map[string]*activeRunHandle
+	cleaning      map[string]bool
+	transitioning map[string]bool
+	cancelWait    time.Duration
+	wg            sync.WaitGroup
 }
 
 // NewRunner creates a Runner with the supplied stores and executor.
@@ -125,15 +127,23 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		return nil, errors.New("orchestrator step executor is required")
 	}
 	return &Runner{
-		stateDir: cfg.StateDir,
-		store:    cfg.Store,
-		executor: cfg.Executor,
-		emitFn:   cfg.Emit,
-		bindFn:   cfg.BindExec,
-		cpHooks:  cfg.Checkpoints,
-		active:   map[string]*activeRunHandle{},
-		cleaning: map[string]bool{},
+		stateDir:      cfg.StateDir,
+		store:         cfg.Store,
+		executor:      cfg.Executor,
+		emitFn:        cfg.Emit,
+		bindFn:        cfg.BindExec,
+		cpHooks:       cfg.Checkpoints,
+		active:        map[string]*activeRunHandle{},
+		cleaning:      map[string]bool{},
+		transitioning: map[string]bool{},
 	}, nil
+}
+
+func (r *Runner) cancelWaitTimeout() time.Duration {
+	if r != nil && r.cancelWait > 0 {
+		return r.cancelWait
+	}
+	return 6 * time.Second
 }
 
 // SetCheckpointHooks installs or replaces the checkpoint hook adapter safely at runtime.
@@ -167,6 +177,9 @@ func (r *Runner) IsActive(runID string) bool {
 	if _, ok := r.active[runID]; ok {
 		return true
 	}
+	if r.transitioning[runID] {
+		return true
+	}
 	if r.store == nil {
 		return false
 	}
@@ -185,6 +198,9 @@ func (r *Runner) ActiveCount() int {
 		seen[id] = struct{}{}
 	}
 	for id := range r.cleaning {
+		seen[id] = struct{}{}
+	}
+	for id := range r.transitioning {
 		seen[id] = struct{}{}
 	}
 	store := r.store
@@ -277,9 +293,9 @@ func (r *Runner) Start(ctx context.Context, run Run, roles map[string]ResolvedRo
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is already active")
 	}
-	if r.cleaning[run.ID] {
+	if r.cleaning[run.ID] || r.transitioning[run.ID] {
 		r.mu.Unlock()
-		return Run{}, errors.New("orchestrator worktree cleanup in progress")
+		return Run{}, errors.New("orchestrator run transition in progress")
 	}
 	if existing, ok := r.store.ActiveForConversation(run.ConversationID); ok && existing.ID != run.ID {
 		r.mu.Unlock()
@@ -323,9 +339,9 @@ func (r *Runner) Approve(ctx context.Context, runID, action, feedback string, ro
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is currently executing")
 	}
-	if r.cleaning[runID] {
+	if r.cleaning[runID] || r.transitioning[runID] {
 		r.mu.Unlock()
-		return Run{}, errors.New("cannot approve orchestrator run while worktree cleanup is in progress")
+		return Run{}, errors.New("cannot approve orchestrator run while transition or worktree cleanup is in progress")
 	}
 	run, ok := r.store.Get(runID)
 	if !ok {
@@ -458,6 +474,10 @@ func (r *Runner) Cancel(runID string) (Run, error) {
 		r.mu.Unlock()
 		return cloneRun(run), nil
 	}
+	if r.transitioning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run transition is in progress; retry cancel")
+	}
 	h := r.active[runID]
 	if h == nil {
 		markRunCancelled(&run, time.Now().UnixMilli())
@@ -481,15 +501,19 @@ func (r *Runner) Cancel(runID string) (Run, error) {
 		r.executor.InterruptStep(ictx, agent, tid, turnID, ws)
 		icancel()
 	}
+	finished := false
+	timer := time.NewTimer(r.cancelWaitTimeout())
 	select {
 	case <-h.done:
-	case <-time.After(6 * time.Second):
+		finished = true
+		timer.Stop()
+	case <-timer.C:
 	}
 
 	r.mu.Lock()
 	latest, exists := r.store.Get(runID)
 	if !exists {
-		if r.active[runID] == h {
+		if finished && r.active[runID] == h {
 			delete(r.active, runID)
 		}
 		r.mu.Unlock()
@@ -502,7 +526,9 @@ func (r *Runner) Cancel(runID string) (Run, error) {
 	emitted := false
 	if !latest.Status.IsTerminal() {
 		markRunCancelled(&latest, time.Now().UnixMilli())
-		if r.active[runID] == h {
+		// Leave r.active[runID] intact until spawnPipeline's deferred detachActive
+		// runs if the worker goroutine is still unwinding.
+		if finished && r.active[runID] == h {
 			delete(r.active, runID)
 		}
 		if err := r.store.Save(latest); err != nil {
@@ -510,7 +536,7 @@ func (r *Runner) Cancel(runID string) (Run, error) {
 			return Run{}, err
 		}
 		emitted = true
-	} else if r.active[runID] == h {
+	} else if finished && r.active[runID] == h {
 		delete(r.active, runID)
 	}
 	r.mu.Unlock()
@@ -532,9 +558,9 @@ func (r *Runner) Retry(ctx context.Context, runID string, roles map[string]Resol
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is already active")
 	}
-	if r.cleaning[runID] {
+	if r.cleaning[runID] || r.transitioning[runID] {
 		r.mu.Unlock()
-		return Run{}, errors.New("cannot retry orchestrator run while worktree cleanup is in progress")
+		return Run{}, errors.New("cannot retry orchestrator run while transition or worktree cleanup is in progress")
 	}
 	run, ok := r.store.Get(runID)
 	if !ok {
@@ -629,9 +655,9 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 		r.mu.Unlock()
 		return Run{}, errors.New("orchestrator run is already active")
 	}
-	if r.cleaning[runID] {
+	if r.cleaning[runID] || r.transitioning[runID] {
 		r.mu.Unlock()
-		return Run{}, errors.New("cannot follow up while worktree cleanup is in progress")
+		return Run{}, errors.New("cannot follow up while transition or worktree cleanup is in progress")
 	}
 	run, ok := r.store.Get(runID)
 	if !ok {
@@ -657,25 +683,74 @@ func (r *Runner) FollowUp(ctx context.Context, runID, message string, replan boo
 		return Run{}, err
 	}
 
-	if run.WorktreeIsolation && run.WorktreePath != "" {
-		if info, err := os.Stat(run.WorktreePath); err != nil || !info.IsDir() {
-			run.WorktreePath = ""
+	if r.transitioning == nil {
+		r.transitioning = map[string]bool{}
+	}
+	r.transitioning[runID] = true
+	wtIsolation := run.WorktreeIsolation
+	wtPath := run.WorktreePath
+	ws := run.Workspace
+	r.mu.Unlock()
+
+	clearedWT := false
+	if wtIsolation && wtPath != "" {
+		if info, err := os.Stat(wtPath); err != nil || !info.IsDir() {
+			wtPath = ""
+			clearedWT = true
 		}
 	}
-	inspectWS := ResolveStepWorkspace(ctx, run.WorktreePath, run.Workspace)
+	inspectWS := ResolveStepWorkspace(ctx, wtPath, ws)
+	var gitBranch, gitStatus, capturedTreeSHA string
 	if replan {
-		_, gitBranch, gitStatus, _ := InspectGitWorkspace(ctx, inspectWS)
-		run.Brief.GitBranch = gitBranch
-		run.Brief.GitStatusSummary = gitStatus
+		_, gitBranch, gitStatus, _ = InspectGitWorkspace(ctx, inspectWS)
 	}
 	// Snapshot current workspace/worktree state before follow-up edits begin so
 	// the follow-up's first Reviewer diffs only changes from this iteration.
-	run.LastReviewTreeSHA = ""
-	if !run.WorktreeIsolation || run.WorktreePath != "" {
+	if !wtIsolation || wtPath != "" {
 		if treeSHA, okTree := CaptureWorktreeTree(ctx, inspectWS); okTree {
-			run.LastReviewTreeSHA = treeSHA
+			capturedTreeSHA = treeSHA
 		}
 	}
+
+	r.mu.Lock()
+	delete(r.transitioning, runID)
+	if r.closing {
+		r.mu.Unlock()
+		return Run{}, errors.New("host is shutting down")
+	}
+	if _, busy := r.active[runID]; busy {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run is already active")
+	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("cannot follow up while worktree cleanup is in progress")
+	}
+	run, ok = r.store.Get(runID)
+	if !ok {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	if !run.Status.IsTerminal() {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run is still active or awaiting approval")
+	}
+	if existing, active := r.store.ActiveForConversation(run.ConversationID); active && existing.ID != run.ID {
+		r.mu.Unlock()
+		return Run{}, errors.New("conversation already has another active orchestrator run")
+	}
+	if err := ensureRequiredRolesReady(roles, required...); err != nil {
+		r.mu.Unlock()
+		return Run{}, err
+	}
+	if clearedWT {
+		run.WorktreePath = ""
+	}
+	if replan {
+		run.Brief.GitBranch = gitBranch
+		run.Brief.GitStatusSummary = gitStatus
+	}
+	run.LastReviewTreeSHA = capturedTreeSHA
 	run.PendingAttachments = nil
 	for _, opt := range opts {
 		if opt != nil {
@@ -751,9 +826,9 @@ func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 		r.mu.Unlock()
 		return Run{}, errors.New("cannot clean up worktree while orchestrator run is active")
 	}
-	if r.cleaning[runID] {
+	if r.cleaning[runID] || r.transitioning[runID] {
 		r.mu.Unlock()
-		return Run{}, errors.New("worktree cleanup already in progress")
+		return Run{}, errors.New("worktree cleanup or transition already in progress")
 	}
 	run, ok := r.store.Get(runID)
 	if !ok {

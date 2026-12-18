@@ -70,13 +70,13 @@ type HubDialer func(ctx context.Context, stateDir string, opts supervisor.HubDia
 
 // Options configures a Bubble Tea Modex TUI run.
 type Options struct {
-	Workspace      string
-	StateDir       string
-	ConfigPath     string
-	ThreadID       string
-	AgentID        string
-	Detail         DetailLevel
-	DetailExplicit bool
+	Workspace        string
+	StateDir         string
+	ConfigPath       string
+	ThreadID         string
+	AgentID          string
+	Detail           DetailLevel
+	DetailExplicit   bool
 	Dialer           HubDialer
 	ClipboardOut     io.Writer
 	ClipboardPaste   func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
@@ -306,7 +306,9 @@ type hubDisconnectedMsg struct {
 
 type reconnectTickMsg struct{}
 
-type spinnerTickMsg struct{}
+type spinnerTickMsg struct {
+	gen uint64
+}
 
 type noticeExpireMsg struct {
 	seq uint64
@@ -322,12 +324,14 @@ type notifyOSFallbackMsg struct {
 }
 
 type bootstrapDataMsg struct {
-	agents    []AgentInfo
-	sessions  []SessionItem
-	orchRuns  []OrchRunSummary
-	workers   []worker.Record
-	worktrees []worktree.WorktreeInfo
-	err       error
+	gen         uint64
+	sessionsGen uint64
+	agents      []AgentInfo
+	sessions    []SessionItem
+	orchRuns    []OrchRunSummary
+	workers     []worker.Record
+	worktrees   []worktree.WorktreeInfo
+	err         error
 }
 
 type agentsLoadedMsg struct {
@@ -336,32 +340,32 @@ type agentsLoadedMsg struct {
 }
 
 type threadOpenedMsg struct {
-	gen               uint64
-	readOK            bool
-	threadID          string
-	agent             string
-	workspace         string
-	model             string
-	mode              string
-	effort            string
-	availableModes    []string
-	modeOptions       []ModeOption
-	thoughtOptions    []EffortOption
-	plannerOption     *SessionOption
-	executorOption    *SessionOption
-	permissionProfile string
-	permissionSandbox string
-	approvalPolicy    string
-	approvalsReviewer string
+	gen                 uint64
+	readOK              bool
+	threadID            string
+	agent               string
+	workspace           string
+	model               string
+	mode                string
+	effort              string
+	availableModes      []string
+	modeOptions         []ModeOption
+	thoughtOptions      []EffortOption
+	plannerOption       *SessionOption
+	executorOption      *SessionOption
+	permissionProfile   string
+	permissionSandbox   string
+	approvalPolicy      string
+	approvalsReviewer   string
 	messages            []ChatMessage
 	historyCursor       string
 	activeTurn          string
 	activeTurnStartedAt time.Time
 	historySeq          uint64
-	models            []ModelInfo
-	slashCmds         []SlashItem
-	decisions         []DecisionItem
-	err               error
+	models              []ModelInfo
+	slashCmds           []SlashItem
+	decisions           []DecisionItem
+	err                 error
 }
 
 type threadMetaHydratedMsg struct {
@@ -412,6 +416,7 @@ type usageLoadedMsg struct {
 }
 
 type modelsLoadedMsg struct {
+	gen    uint64
 	agent  string
 	models []ModelInfo
 	err    error
@@ -426,6 +431,7 @@ type homePromptStartedMsg struct {
 }
 
 type optionUpdatedMsg struct {
+	gen        uint64
 	threadID   string
 	optionID   string
 	prevValue  string
@@ -460,6 +466,7 @@ type clipboardPasteMsg struct {
 }
 
 type modeUpdatedMsg struct {
+	gen         uint64
 	threadID    string
 	prevMode    string
 	hasPrevMode bool

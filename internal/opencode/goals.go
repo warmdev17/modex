@@ -107,7 +107,8 @@ func (r *Router) onTurnSettled(source, workspace string, st TurnSettlement) {
 			return nil, errNoGoal
 		}
 		now := time.Now().Unix()
-		draining := r.coordinator != nil && r.coordinator.IsDraining()
+		coord := r.executionCoordinator()
+		draining := coord != nil && coord.IsDraining()
 		canContinue := !r.isClosing() && !cur.Archived && !cur.Dismissed && !draining
 		shouldContinue, goalGen = goal.AdvanceAfterTurn(
 			cur.Goal, st.Status, st.DeltaTokens, st.DurationMs, st.LastAssistantText, canContinue, now,
@@ -184,8 +185,8 @@ func (r *Router) scheduleGoalContinuation(threadID string, expectedGen uint64, i
 		if r.isClosing() {
 			return
 		}
-		if r.coordinator != nil {
-			releaseDrain, admitErr := r.coordinator.AdmitAutoTurn()
+		if coord := r.executionCoordinator(); coord != nil {
+			releaseDrain, admitErr := coord.AdmitAutoTurn()
 			if admitErr != nil {
 				r.pauseGoalOnDrain(threadID, expectedGen)
 				return

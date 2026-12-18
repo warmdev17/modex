@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 type unixPTYHandle struct {
@@ -88,6 +89,7 @@ func spawnPTY(cwd, shell string, command []string, cols, rows int, env []string)
 	if err != nil {
 		return "", nil, nil, err
 	}
+	ptm = promotePTYNonBlocking(ptm)
 	pid := 0
 	if cmd.Process != nil {
 		pid = cmd.Process.Pid
@@ -113,11 +115,45 @@ func (h *unixPTYHandle) Write(p []byte) (int, error) {
 	return h.ptm.Write(p)
 }
 
+// promotePTYNonBlocking duplicates the PTY master FD in O_NONBLOCK mode before
+// wrapping it with os.NewFile so Go registers it with the netpoller and Close()
+// immediately unblocks Read() even if a grandchild process retains the slave FD.
+func promotePTYNonBlocking(ptm *os.File) *os.File {
+	if ptm == nil {
+		return nil
+	}
+	dupFD, err := unix.FcntlInt(ptm.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return ptm
+	}
+	if err := unix.SetNonblock(dupFD, true); err != nil {
+		_ = unix.Close(dupFD)
+		return ptm
+	}
+	nb := os.NewFile(uintptr(dupFD), ptm.Name())
+	if nb == nil {
+		_ = unix.Close(dupFD)
+		return ptm
+	}
+	_ = ptm.Close()
+	return nb
+}
+
 func (h *unixPTYHandle) Resize(cols, rows int) error {
-	return pty.Setsize(h.ptm, &pty.Winsize{
-		Cols: uint16(cols),
-		Rows: uint16(rows),
-	})
+	raw, err := h.ptm.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ioctlErr error
+	if ctrlErr := raw.Control(func(fd uintptr) {
+		ioctlErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{
+			Col: uint16(cols),
+			Row: uint16(rows),
+		})
+	}); ctrlErr != nil {
+		return ctrlErr
+	}
+	return ioctlErr
 }
 
 func (h *unixPTYHandle) Signal(sig string) error {

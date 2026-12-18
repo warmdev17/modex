@@ -46,6 +46,43 @@ type controlResult struct {
 	err     error
 }
 
+type controlDenyReq struct {
+	requestID string
+	message   string
+}
+
+type limitedSyncBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedSyncBuffer) Write(p []byte) (int, error) {
+	if b == nil {
+		return len(p), nil
+	}
+	b.mu.Lock()
+	if b.buf.Len() < b.limit {
+		rem := b.limit - b.buf.Len()
+		chunk := p
+		if len(chunk) > rem {
+			chunk = chunk[:rem]
+		}
+		b.buf.Write(chunk)
+	}
+	b.mu.Unlock()
+	return len(p), nil
+}
+
+func (b *limitedSyncBuffer) String() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // Client owns one running `claude -p --input-format stream-json --output-format stream-json` process.
 type Client struct {
 	cfg     ClientConfig
@@ -60,7 +97,9 @@ type Client struct {
 	nextReqSeq uint64
 	pending    map[string]*controlCall
 	info       InitInfo
-	stderrBuf  bytes.Buffer
+	stderrBuf  *limitedSyncBuffer
+	replyCh    chan controlDenyReq
+	replyWG    sync.WaitGroup
 }
 
 // StartClient launches Claude Code in bidirectional stream-json mode and completes
@@ -114,6 +153,9 @@ func StartClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 	if len(cfg.Env) > 0 {
 		cmd.Env = cfg.Env
 	}
+	stderrBuf := &limitedSyncBuffer{limit: 4096}
+	cmd.Stderr = stderrBuf
+	cmd.WaitDelay = 500 * time.Millisecond
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -123,49 +165,25 @@ func StartClient(ctx context.Context, cfg ClientConfig) (*Client, error) {
 		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, err
 	}
 
 	c := &Client{
-		cfg:     cfg,
-		cmd:     cmd,
-		stdin:   stdin,
-		done:    make(chan struct{}),
-		pending: make(map[string]*controlCall),
+		cfg:       cfg,
+		cmd:       cmd,
+		stdin:     stdin,
+		done:      make(chan struct{}),
+		pending:   make(map[string]*controlCall),
+		stderrBuf: stderrBuf,
+		replyCh:   make(chan controlDenyReq, 64),
 	}
 
-	var stderrWG sync.WaitGroup
-	stderrWG.Add(1)
-	go func() {
-		defer stderrWG.Done()
-		buf := make([]byte, 2048)
-		for {
-			n, rerr := stderr.Read(buf)
-			if n > 0 {
-				c.mu.Lock()
-				if c.stderrBuf.Len() < 4096 {
-					rem := 4096 - c.stderrBuf.Len()
-					if n > rem {
-						n = rem
-					}
-					c.stderrBuf.Write(buf[:n])
-				}
-				c.mu.Unlock()
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}()
-
-	go c.readLoop(stdout, &stderrWG)
+	c.replyWG.Add(1)
+	go c.replyLoop()
+	go c.readLoop(stdout)
 
 	timeout := cfg.InitTimeout
 	if timeout <= 0 {
@@ -380,6 +398,31 @@ func (c *Client) ReplyControlDeny(requestID, message string) error {
 	})
 }
 
+func (c *Client) replyLoop() {
+	defer c.replyWG.Done()
+	for {
+		select {
+		case <-c.done:
+			return
+		case req := <-c.replyCh:
+			_ = c.ReplyControlDeny(req.requestID, req.message)
+		}
+	}
+}
+
+func (c *Client) queueControlDeny(requestID, message string) {
+	if c.replyCh == nil {
+		go func() { _ = c.ReplyControlDeny(requestID, message) }()
+		return
+	}
+	select {
+	case c.replyCh <- controlDenyReq{requestID: requestID, message: message}:
+	case <-c.done:
+	default:
+		go c.Close()
+	}
+}
+
 // Close shuts down stdin and terminates the child process cleanly.
 func (c *Client) Close() {
 	c.mu.Lock()
@@ -388,15 +431,15 @@ func (c *Client) Close() {
 		if c.done != nil {
 			<-c.done
 		}
+		c.replyWG.Wait()
 		return
 	}
 	c.closed = true
 	c.mu.Unlock()
 
+	// Close stdin without holding writeMu so any blocked writeJSON unblocks via netpoller.
 	if c.stdin != nil {
-		c.writeMu.Lock()
 		_ = c.stdin.Close()
-		c.writeMu.Unlock()
 	}
 
 	if c.done == nil {
@@ -406,18 +449,22 @@ func (c *Client) Close() {
 		return
 	}
 
+	timer := time.NewTimer(1500 * time.Millisecond)
 	select {
 	case <-c.done:
+		timer.Stop()
+		c.replyWG.Wait()
 		return
-	case <-time.After(1500 * time.Millisecond):
+	case <-timer.C:
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
 	}
 	<-c.done
+	c.replyWG.Wait()
 }
 
-func (c *Client) readLoop(stdout io.Reader, stderrWG *sync.WaitGroup) {
+func (c *Client) readLoop(stdout io.Reader) {
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for {
 		line, err := readBoundedLine(reader, maxControlLines)
@@ -429,7 +476,6 @@ func (c *Client) readLoop(stdout io.Reader, stderrWG *sync.WaitGroup) {
 		}
 	}
 	waitErr := c.cmd.Wait()
-	stderrWG.Wait()
 
 	c.mu.Lock()
 	c.closed = true
@@ -500,18 +546,18 @@ func (c *Client) dispatchLine(line []byte) {
 		}
 		var req CanUseToolRequest
 		if json.Unmarshal(env.Request, &req) != nil {
-			_ = c.ReplyControlDeny(env.RequestID, "unsupported control request")
+			c.queueControlDeny(env.RequestID, "unsupported control request")
 			return
 		}
 		if req.Subtype != "can_use_tool" {
-			_ = c.ReplyControlDeny(env.RequestID, "unsupported control subtype")
+			c.queueControlDeny(env.RequestID, "unsupported control subtype")
 			return
 		}
 		req.RequestID = env.RequestID
 		if c.cfg.OnControlRequest != nil {
 			c.cfg.OnControlRequest(c, req)
 		} else {
-			_ = c.ReplyControlDeny(env.RequestID, "no permission handler attached")
+			c.queueControlDeny(env.RequestID, "no permission handler attached")
 		}
 	case "stream_event":
 		if c.cfg.OnStreamEvent != nil {

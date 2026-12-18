@@ -591,6 +591,10 @@ func (r *Runner) executeAndRecordStep(
 	if captureCheckpoint {
 		if !succeededCandidate && res.ThreadID == "" && res.TurnID == "" {
 			cpHooks.DiscardPendingStep(cur, startedStep, workspace)
+		} else if h.ctx.Err() != nil {
+			capCtx, capCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			cpHooks.CaptureAfterStep(capCtx, cur, startedStep, workspace)
+			capCancel()
 		} else {
 			cpHooks.CaptureAfterStep(context.Background(), cur, startedStep, workspace)
 		}

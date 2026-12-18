@@ -522,7 +522,7 @@ func (r *Router) handleDecisionRespond(id string, rawResp json.RawMessage) (any,
 func (r *Router) onControlRequest(c *chat, client *Client, req CanUseToolRequest) {
 	tok, err := newToken()
 	if err != nil {
-		_ = client.ReplyControlDeny(req.RequestID, "internal decision token error")
+		client.queueControlDeny(req.RequestID, "internal decision token error")
 		return
 	}
 	decID := decisionPrefix + tok
@@ -530,7 +530,7 @@ func (r *Router) onControlRequest(c *chat, client *Client, req CanUseToolRequest
 	r.mu.Lock()
 	if c.active == "" || c.worker == nil || c.worker.client != client || len(r.pending) >= 128 {
 		r.mu.Unlock()
-		_ = client.ReplyControlDeny(req.RequestID, "session is not accepting approvals")
+		client.queueControlDeny(req.RequestID, "session is not accepting approvals")
 		return
 	}
 	ev, qs := buildDecisionEvent(decID, c.ID, c.active, req, c.Workspace)

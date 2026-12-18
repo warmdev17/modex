@@ -59,6 +59,7 @@ type Router struct {
 	mu                   sync.Mutex
 	closing              bool
 	process              *Process
+	processStarting      chan struct{}
 	workspaces           map[string]*managedWorkspace
 	externalServicePath  string
 	externalCtx          context.Context
@@ -85,8 +86,16 @@ type Router struct {
 	discoveryFingerprint [sha256.Size]byte
 	discoveryWarm        bool
 	discoveryWG          sync.WaitGroup
+	streamWG             sync.WaitGroup
 	goalWG               sync.WaitGroup
 	coordinator          *execution.Coordinator
+}
+
+func (r *Router) executionCoordinator() *execution.Coordinator {
+	r.mu.Lock()
+	c := r.coordinator
+	r.mu.Unlock()
+	return c
 }
 
 // SetExecutionCoordinator attaches a shared cross-runtime coordinator without
@@ -239,6 +248,7 @@ func (r *Router) Close() {
 	r.readinessWG.Wait()
 	r.discoveryWG.Wait()
 	r.goalWG.Wait()
+	r.streamWG.Wait()
 }
 
 // InvalidateReadinessCache clears cached OpenCode readiness probes.
@@ -416,35 +426,89 @@ func (r *Router) newWorkspaceLocked(source, path, baseURL string, httpClient *ht
 		}
 	}
 	w := &managedWorkspace{client: client, synth: synth, decisions: decisions, stream: stream}
-	go func() { _ = stream.Run(streamCtx) }()
+	r.streamWG.Add(1)
+	go func() {
+		defer r.streamWG.Done()
+		_ = stream.Run(streamCtx)
+	}()
 	return w
 }
 
 func (r *Router) workspace(path string) (*managedWorkspace, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.loadErr != nil {
-		return nil, r.loadErr
-	}
-	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
-		return nil, errors.New("OpenCode runtime is closed")
-	}
-	if r.workspaces == nil {
-		r.workspaces = map[string]*managedWorkspace{}
-	}
-	if w := r.workspaces[path]; w != nil {
-		return w, nil
-	}
-	if r.process == nil {
-		p, err := StartPersistentProcess(r.ctx, r.binary, r.cwd, os.Environ(), r.dir)
-		if err != nil {
+	for {
+		r.mu.Lock()
+		if r.loadErr != nil {
+			err := r.loadErr
+			r.mu.Unlock()
 			return nil, err
 		}
-		r.process = p
+		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+			r.mu.Unlock()
+			return nil, errors.New("OpenCode runtime is closed")
+		}
+		if r.workspaces == nil {
+			r.workspaces = map[string]*managedWorkspace{}
+		}
+		if w := r.workspaces[path]; w != nil {
+			r.mu.Unlock()
+			return w, nil
+		}
+		if r.process != nil {
+			w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
+			r.workspaces[path] = w
+			r.mu.Unlock()
+			return w, nil
+		}
+		if waitCh := r.processStarting; waitCh != nil {
+			rCtx := r.ctx
+			r.mu.Unlock()
+			var doneCh <-chan struct{}
+			if rCtx != nil {
+				doneCh = rCtx.Done()
+			}
+			select {
+			case <-waitCh:
+				continue
+			case <-doneCh:
+				return nil, errors.New("OpenCode runtime is closed")
+			}
+		}
+		waitCh := make(chan struct{})
+		r.processStarting = waitCh
+		binary, cwd, dir, rCtx := r.binary, r.cwd, r.dir, r.ctx
+		r.mu.Unlock()
+
+		p, err := StartPersistentProcess(rCtx, binary, cwd, os.Environ(), dir)
+
+		r.mu.Lock()
+		r.processStarting = nil
+		close(waitCh)
+		if err != nil {
+			r.mu.Unlock()
+			return nil, err
+		}
+		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+			r.mu.Unlock()
+			p.Close()
+			return nil, errors.New("OpenCode runtime is closed")
+		}
+		if r.process == nil {
+			r.process = p
+		} else {
+			p.Close()
+		}
+		if r.workspaces == nil {
+			r.workspaces = map[string]*managedWorkspace{}
+		}
+		if w := r.workspaces[path]; w != nil {
+			r.mu.Unlock()
+			return w, nil
+		}
+		w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
+		r.workspaces[path] = w
+		r.mu.Unlock()
+		return w, nil
 	}
-	w := r.newWorkspaceLocked(sourceManaged, path, r.process.BaseURL(), r.process.Client(), r.ctx)
-	r.workspaces[path] = w
-	return w, nil
 }
 func (r *Router) findNativeForSource(source, workspace, native string) (registeredChat, bool) {
 	if native == "" || r.registry == nil {
@@ -1014,8 +1078,9 @@ func (r *Router) handleInternal(ctx context.Context, cmd bridge.Command, emit fu
 		return raw, nil
 	}
 	if w.stream != nil && (cmd.Method == "turn/start" || cmd.Method == "turn/steer") {
-		w.stream.nativeMu.Lock()
-		defer w.stream.nativeMu.Unlock()
+		opMu := w.stream.nativeSessionLock(chat.Native)
+		opMu.Lock()
+		defer opMu.Unlock()
 		if err := w.stream.reconcileNativeLocked(ctx, chat.Native); err != nil {
 			return nil, true, err
 		}

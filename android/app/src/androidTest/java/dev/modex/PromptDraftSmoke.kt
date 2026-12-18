@@ -197,10 +197,23 @@ internal fun Instrumentation.promptDraftSmoke(args: Bundle) {
             }
             open(first, "same-thread")
             expect("FIRST HOST: café\nSecond line  ")
+            fun awaitSavedDrafts(description: String, checkFn: (org.json.JSONObject?) -> Boolean) {
+                val draftStore = SavedHost(app, "draft-smoke-a-prompts")
+                val deadline = System.currentTimeMillis() + 2_500L
+                var snapshot: org.json.JSONObject? = null
+                while (System.currentTimeMillis() < deadline) {
+                    snapshot = draftStore.load()
+                    if (checkFn(snapshot)) return
+                    Thread.sleep(25)
+                }
+                error("$description (disk keys=${snapshot?.keys()?.asSequence()?.toList()})")
+            }
             uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
             waitForIdleSync()
-            val saved = SavedHost(app, "draft-smoke-a-prompts").load()
-            check(saved?.optJSONObject("")?.optString("text") == "EMPTY CHAT DRAFT") { "Encrypted empty-chat draft was not committed" }
+            awaitSavedDrafts("Encrypted empty-chat draft was not committed") { saved ->
+                saved?.optJSONObject("")?.optString("text") == "EMPTY CHAT DRAFT" &&
+                    saved.has("with-reference")
+            }
         } else {
             check(first.promptDrafts[""]?.text == "EMPTY CHAT DRAFT") {
                 "Empty-chat draft was not loaded after relaunch. Disk keys: ${initialDisk?.keys()?.asSequence()?.toList()}, store error: ${first.promptDrafts.error}"
@@ -221,6 +234,14 @@ internal fun Instrumentation.promptDraftSmoke(args: Bundle) {
             if (args.getString("stage") == "restore") {
                 uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
                 waitForIdleSync()
+                val draftStore = SavedHost(app, "draft-smoke-a-prompts")
+                val deadline = System.currentTimeMillis() + 2_500L
+                while (System.currentTimeMillis() < deadline) {
+                    val saved = draftStore.load()
+                    if (saved != null && !saved.has("other-thread")) break
+                    Thread.sleep(25)
+                }
+                check(draftStore.load()?.has("other-thread") == false) { "Cleared draft was not committed to disk before relaunch" }
             }
         }
         result.putString("result", "PASS: prompt drafts ${args.getString("stage")}")

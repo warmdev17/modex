@@ -9,9 +9,15 @@ import (
 )
 
 func (r *Router) question(workspace string, source **acp.Client, q acp.QuestionRequest) bool {
+	if source == nil {
+		return false
+	}
+	return r.questionResolved(workspace, *source, q)
+}
+
+func (r *Router) questionResolved(workspace string, client *acp.Client, q acp.QuestionRequest) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	client := *source
 	if client == nil || r.clients[workspace] != client || len(r.pending) >= 128 || !client.QuestionPending(q.ID) {
 		return false
 	}

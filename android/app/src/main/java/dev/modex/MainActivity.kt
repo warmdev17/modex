@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as ModexApplication).apply {
             appInForeground = false
-            sessions.values.forEach { it.flushDrafts() }
+            sessions.values.forEach { it.flushDraftsAsync() }
         }
         super.onStop()
     }

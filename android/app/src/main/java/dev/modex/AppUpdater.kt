@@ -485,9 +485,11 @@ internal class AppUpdateManager internal constructor(
                 )
                 val latest = parseLatestAndroidRelease(raw.toString(Charsets.UTF_8))
                 host.writeLastCheckedAtMs(System.currentTimeMillis())
+                if (!isActive) return@launch
                 if (latest == null) {
-                    postState {
-                        it.copy(
+                    postState { cur ->
+                        if (cur.phase == AppUpdatePhase.DOWNLOADING || cur.phase == AppUpdatePhase.VERIFYING) cur
+                        else cur.copy(
                             phase = AppUpdatePhase.UP_TO_DATE,
                             release = null,
                             error = "",
@@ -500,7 +502,11 @@ internal class AppUpdateManager internal constructor(
                 val readyApk = File(updatesDir, latest.apkAssetName)
                 val readyApkFileExists = readyApk.isFile
                 val canInstall = if (hasUpdate && readyApkFileExists) host.canRequestPackageInstalls() else false
+                if (!isActive) return@launch
                 postState { cur ->
+                    if (cur.phase == AppUpdatePhase.DOWNLOADING || cur.phase == AppUpdatePhase.VERIFYING) {
+                        return@postState cur
+                    }
                     val alreadyDownloaded = hasUpdate &&
                         readyApkFileExists &&
                         cur.downloadedFilePath == readyApk.absolutePath &&
@@ -526,8 +532,10 @@ internal class AppUpdateManager internal constructor(
                 }
             } catch (_: CancellationException) {
             } catch (err: Exception) {
-                postState {
-                    it.copy(
+                if (!isActive) return@launch
+                postState { cur ->
+                    if (cur.phase == AppUpdatePhase.DOWNLOADING || cur.phase == AppUpdatePhase.VERIFYING) cur
+                    else cur.copy(
                         phase = AppUpdatePhase.ERROR,
                         error = cleanError(err.message, "Could not check for Modex updates."),
                     )
@@ -540,6 +548,8 @@ internal class AppUpdateManager internal constructor(
     fun downloadAndVerifyUpdate() {
         val rel = state.release ?: return
         if (downloadJob?.isActive == true) return
+        checkJob?.cancel()
+        checkJob = null
         val previousJob = downloadJob
         val token = downloadSeq.incrementAndGet()
         activeDownloadToken = token

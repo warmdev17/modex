@@ -1403,3 +1403,83 @@ func TestRunnerActiveCountExcludesAwaitingApprovalAndTerminal(t *testing.T) {
 		t.Fatalf("expected ActiveCount=1 for running orchestration, got %d", got)
 	}
 }
+
+func TestRunnerCancelTimeoutRetainsActiveHandleAndFollowUpTransition(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	store, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepEntered := make(chan struct{})
+	releaseStep := make(chan struct{})
+	exec := &fakeStepExecutor{
+		handler: func(_ context.Context, req StepRequest) StepResult {
+			if req.Role == RoleImplementer {
+				close(stepEntered)
+				<-releaseStep
+				return StepResult{ThreadID: "thr-cancel", TurnID: "turn-cancel", Status: "interrupted"}
+			}
+			return StepResult{ThreadID: "thr-other", TurnID: "turn-other", Output: "ok\nVERDICT: APPROVED", Status: "completed"}
+		},
+	}
+	runner, err := NewRunner(RunnerConfig{StateDir: stateDir, Store: store, Executor: exec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.cancelWait = 35 * time.Millisecond
+	defer runner.Close()
+
+	runID := "orch_c111111111111111"
+	if _, err := runner.Start(context.Background(), Run{
+		ID:                runID,
+		ConversationID:    "conv_cancel_wait",
+		EntryMode:         "new",
+		Workspace:         repo,
+		Title:             "Cancel active handle",
+		Goal:              "Verify unwind safety",
+		WorktreeIsolation: true,
+		SkipDeployer:      true,
+		Brief:             HandoffBrief{SkipPlanner: true},
+	}, readyRolesFixture()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-stepEntered
+
+	canceledRun, err := runner.Cancel(runID)
+	if err != nil || canceledRun.Status != RunCancelled {
+		t.Fatalf("Cancel: run=%+v err=%v", canceledRun, err)
+	}
+	// Worker goroutine is still blocked inside releaseStep, so active handle must remain protected!
+	if got := runner.ActiveCount(); got != 1 {
+		t.Fatalf("expected ActiveCount=1 while canceled handle unwinds, got %d", got)
+	}
+	if _, err := runner.Cleanup(context.Background(), runID); err == nil {
+		t.Fatal("expected Cleanup rejected while canceled step is still unwinding")
+	}
+	if _, err := runner.Retry(context.Background(), runID, readyRolesFixture()); err == nil {
+		t.Fatal("expected Retry rejected while canceled step is still unwinding")
+	}
+
+	close(releaseStep)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if runner.ActiveCount() == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := runner.ActiveCount(); got != 0 {
+		t.Fatalf("expected ActiveCount=0 after canceled worker unwound, got %d", got)
+	}
+}

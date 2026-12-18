@@ -168,3 +168,30 @@ func runGitMust(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 	}
 }
+
+func TestWorkspaceDiffSummaryBoundsLargeDiffs(t *testing.T) {
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	bigFile := filepath.Join(repo, "large.txt")
+	if err := os.WriteFile(bigFile, []byte("seed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	payload := strings.Repeat("MODEX_BOUNDED_LINE_0123456789abcdef\n", 40000) // ~1.4 MiB
+	if err := os.WriteFile(bigFile, []byte(payload), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := runGitBounded(context.Background(), repo, 8192, "diff", "HEAD")
+	if err != nil {
+		t.Fatalf("runGitBounded diff: %v", err)
+	}
+	if len(bounded) != 8192 {
+		t.Fatalf("expected runGitBounded output capped at 8192 bytes, got %d", len(bounded))
+	}
+	summary := WorkspaceDiffSummary(context.Background(), repo, 4096)
+	if len(summary) > 4096 || !strings.Contains(summary, "large.txt") {
+		t.Fatalf("unexpected bounded summary len=%d summary=%q", len(summary), summary)
+	}
+}

@@ -38,8 +38,9 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 			return nil, err
 		}
 		res, retry, err := func() (map[string]string, bool, error) {
-			w.stream.nativeMu.Lock()
-			defer w.stream.nativeMu.Unlock()
+			opMu := w.stream.nativeSessionLock(chat.Native)
+			opMu.Lock()
+			defer opMu.Unlock()
 			reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 			defer cancel()
 			session, err := w.client.ReadSession(reqCtx, chat.Native)
@@ -52,10 +53,16 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 			if _, active := w.synth.ActiveTurn(chat.Native); active || sessionExternallyBusy(session) {
 				return nil, false, errors.New("OpenCode session is busy")
 			}
-			watch := w.stream.native[chat.Native]
-			newWatch := false
-			if watch == nil {
-				if len(w.stream.native) >= 16 {
+			w.stream.nativeMu.Lock()
+			hasWatch := w.stream.native[chat.Native] != nil
+			watchCount := len(w.stream.native)
+			w.stream.nativeMu.Unlock()
+			var (
+				newWatch bool
+				anchor   string
+			)
+			if !hasWatch {
+				if watchCount >= 16 {
 					return nil, false, errors.New("too many native OpenCode sessions")
 				}
 				page, err := w.client.ListMessagesPage(reqCtx, chat.Native, 1, "desc", "")
@@ -75,10 +82,9 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 						return nil, false, err
 					}
 				}
-				watch = &nativeWatch{}
 				if len(page.Data) > 0 {
-					watch.anchor = page.Data[0].ID
-					if watch.anchor == "" {
+					anchor = page.Data[0].ID
+					if anchor == "" {
 						return nil, false, errors.New("invalid OpenCode history")
 					}
 				}
@@ -101,13 +107,25 @@ func (r *Router) NativeCLI(ctx context.Context, workspace, threadID string) (map
 			if serverURL == "" || serverPassword == "" {
 				return nil, false, errors.New("OpenCode runtime is unavailable")
 			}
-			if newWatch {
+			w.stream.nativeMu.Lock()
+			watch := w.stream.native[chat.Native]
+			if watch == nil {
+				if newWatch {
+					if len(w.stream.native) >= 16 {
+						w.stream.nativeMu.Unlock()
+						return nil, false, errors.New("too many native OpenCode sessions")
+					}
+					watch = &nativeWatch{anchor: anchor}
+				} else {
+					watch = &nativeWatch{}
+				}
 				if w.stream.native == nil {
 					w.stream.native = map[string]*nativeWatch{}
 				}
 				w.stream.native[chat.Native] = watch
 			}
 			watch.refs++
+			w.stream.nativeMu.Unlock()
 			return map[string]string{"binary": binary, "workspace": path, "session_id": chat.Native, "server": serverURL, "password": serverPassword}, false, nil
 		}()
 		if retry {
@@ -172,19 +190,24 @@ type nativeWatch struct {
 }
 
 // reconcileNative adopts only messages added after an explicit local handoff.
-// Keeping the native mutex across submission and polling prevents adopting a
-// Modex prompt before its normal acknowledgement has established its turn.
+// Serializing per-session operations prevents adopting a Modex prompt before its
+// normal acknowledgement has established its turn without blocking unrelated sessions.
 func (s *Stream) reconcileNative(ctx context.Context, sessionID string) {
-	s.nativeMu.Lock()
-	defer s.nativeMu.Unlock()
+	opMu := s.nativeSessionLock(sessionID)
+	opMu.Lock()
+	defer opMu.Unlock()
 	_ = s.reconcileNativeLocked(ctx, sessionID)
 }
 
 func (s *Stream) reconcileNativeLocked(ctx context.Context, sessionID string) error {
+	s.nativeMu.Lock()
 	watch := s.native[sessionID]
 	if watch == nil {
+		s.nativeMu.Unlock()
 		return nil
 	}
+	anchor := watch.anchor
+	s.nativeMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -194,14 +217,14 @@ func (s *Stream) reconcileNativeLocked(ctx context.Context, sessionID string) er
 	if err != nil || session.ID != sessionID || !sameWorkspaceDir(session.Location.Directory, s.client.cwd) {
 		return errors.New("cannot verify pending native OpenCode messages")
 	}
-	messages, ok := s.nativeMessages(ctx, sessionID, watch.anchor)
+	messages, ok := s.nativeMessages(ctx, sessionID, anchor)
 	if !ok {
 		return errors.New("cannot verify pending native OpenCode messages")
 	}
 	first := 0
-	if watch.anchor != "" {
+	if anchor != "" {
 		for i, m := range messages {
-			if m.ID == watch.anchor {
+			if m.ID == anchor {
 				first = i + 1
 				break
 			}
@@ -231,7 +254,11 @@ func (s *Stream) reconcileNativeLocked(ctx context.Context, sessionID string) er
 	}
 	s.synth.Reconcile(session, messages)
 	if len(messages) > 0 {
-		watch.anchor = messages[len(messages)-1].ID
+		s.nativeMu.Lock()
+		if cur := s.native[sessionID]; cur != nil {
+			cur.anchor = messages[len(messages)-1].ID
+		}
+		s.nativeMu.Unlock()
 	}
 	if _, active := s.synth.ActiveTurn(sessionID); active {
 		s.reconcile(ctx, sessionID, true)

@@ -37,8 +37,9 @@ type Stream struct {
 	Filter              func(typ string, properties json.RawMessage, directory string) bool
 	ScopedPoll          bool
 
-	nativeMu sync.Mutex
-	native   map[string]*nativeWatch
+	nativeOpMus [64]sync.Mutex
+	nativeMu    sync.Mutex
+	native      map[string]*nativeWatch
 
 	subMu           sync.Mutex
 	watchParents    map[string]parentSubagentWatch
@@ -54,6 +55,15 @@ type Stream struct {
 
 func NewStream(client *Client, synth *Synthesizer, observers ...func(typ string, properties json.RawMessage, directory string)) *Stream {
 	return &Stream{client: client, synth: synth, observers: observers, seen: map[string]bool{}}
+}
+
+func (s *Stream) nativeSessionLock(sessionID string) *sync.Mutex {
+	var h uint32 = 2166136261
+	for i := 0; i < len(sessionID); i++ {
+		h ^= uint32(sessionID[i])
+		h *= 16777619
+	}
+	return &s.nativeOpMus[h%uint32(len(s.nativeOpMus))]
 }
 
 // Run blocks until ctx is canceled. The polling reconciler runs alongside the

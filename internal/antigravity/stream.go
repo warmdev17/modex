@@ -13,12 +13,19 @@ import (
 )
 
 func (r *Router) update(workspace string, source **acp.Client, u acp.Update) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	var client *acp.Client
 	if source != nil {
 		client = *source
+		if client == nil {
+			return
+		}
 	}
+	r.updateResolved(workspace, client, u)
+}
+
+func (r *Router) updateResolved(workspace string, client *acp.Client, u acp.Update) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.clients[workspace] != client {
 		return
 	}

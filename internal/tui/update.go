@@ -1,0 +1,1060 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case tea.FocusMsg:
+		m.windowFocused = true
+		return m, nil
+
+	case tea.BlurMsg:
+		m.windowFocused = false
+		return m, nil
+
+	case notifyOSFallbackMsg:
+		if m.cfg.OSCNotifications {
+			m.emitNotificationOSC(msg.title, msg.body)
+		}
+		return m, nil
+
+	case spinnerTickMsg:
+		if msg.gen != 0 && (!m.spinnerOn || msg.gen != m.spinnerGen) {
+			return m, nil
+		}
+		if !m.isBusy() || m.quitting {
+			m.stopSpinner()
+			return m, nil
+		}
+		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
+		m.beamTick++
+		return m, m.scheduleSpinnerTickCmd()
+
+	case streamPaceTickMsg:
+		if msg.gen != m.streamPaceGen {
+			return m, nil
+		}
+		if !m.streamPaceOn || m.quitting || m.streamPending == "" {
+			m.clearStreamPacer()
+			return m, nil
+		}
+		now := msg.at
+		if now.IsZero() {
+			now = time.Now()
+		}
+		elapsed := streamPaceInterval
+		if !m.streamPaceLast.IsZero() {
+			elapsed = now.Sub(m.streamPaceLast)
+		}
+		m.streamPaceLast = now
+		chunk, rest := nextStreamSlice(m.streamPending, elapsed)
+		if chunk != "" {
+			m.appendAssistantDelta(m.streamPendingItemID, chunk)
+		}
+		m.streamPending = rest
+		if m.streamPending == "" {
+			m.clearStreamPacer()
+			return m, nil
+		}
+		return m, m.scheduleStreamPaceTickCmd()
+
+	case noticeExpireMsg:
+		if msg.seq == m.noticeSeq {
+			m.noticeText = ""
+			m.noticeIsErr = false
+		}
+		return m, nil
+
+	case toastExpireMsg:
+		if msg.seq == m.toastSeq {
+			m.toast = ""
+			m.hasToastTone = false
+		}
+		return m, nil
+
+	case hubConnectedMsg:
+		if m.quitting {
+			if msg.client != nil {
+				_ = msg.client.Close()
+			}
+			return m, nil
+		}
+		if msg.err != nil {
+			m.connected = false
+			m.connErr = msg.err.Error()
+			// Retry automatically after service reload swap without crashing the TUI.
+			wait := m.backoff
+			if m.backoff < 2*time.Second {
+				m.backoff *= 2
+			}
+			if strings.Contains(m.connErr, "instance changed") ||
+				strings.Contains(m.connErr, "replay gap") ||
+				strings.Contains(m.connErr, "cursor ahead") {
+				m.cursor = 0
+			}
+			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
+		}
+		if m.hub != nil {
+			_ = m.hub.Close()
+		}
+		m.hub = msg.client
+		m.connected = true
+		m.connErr = ""
+		m.backoff = 250 * time.Millisecond
+		ready := msg.client.Ready()
+		instanceChanged := m.instance != "" && ready.Instance != "" && m.instance != ready.Instance
+		m.instance = ready.Instance
+		if ready.Cursor > 0 {
+			m.cursor = ready.Cursor
+		}
+		if instanceChanged {
+			m.flushStreamPacer()
+			m.cursor = ready.Cursor
+			m.historySeq = 0
+			m.bootstrapGen++
+			m.modeReqGen++
+			m.optionReqGen++
+			m.sessionsRefreshGen++
+			m.sessionsRefreshSeq++
+			m.activeTurn = ""
+			m.pendingTurn = false
+			m.stoppingTurn = false
+			m.turnStartedAt = time.Time{}
+			m.stopSpinner()
+			m.clearThreadLoading()
+			clear(m.modelsCache)
+			clear(m.slashCache)
+			clear(m.usageCache)
+			m.usage = nil
+			m.usageErr = ""
+			m.usageLoading = false
+			m.decisions = nil
+			m.allDecisions = nil
+			clear(m.knownDecs)
+			clear(m.knownDecThreads)
+			m.attachSynced = false
+			m.qIdx = 0
+			m.qInput = ""
+			m.qAnswers = nil
+			m.setToast("Reconnected to reloaded modex-host (" + m.instance + ")")
+		}
+		if m.threadID != "" || m.activeOrchRunID != "" || len(m.agents) == 0 || m.agentsFromCache || instanceChanged {
+			m.pendingBootstrapOpen = true
+		}
+		return m, tea.Batch(listenHubCmd(m.hub), m.loadAgentsFastCmd(), m.bootstrapCmd())
+
+	case reconnectTickMsg:
+		if m.connected || m.quitting {
+			return m, nil
+		}
+		return m, m.dialHubCmd()
+
+	case hubDisconnectedMsg:
+		if m.quitting {
+			return m, nil
+		}
+		m.flushStreamPacer()
+		m.connected = false
+		m.bootstrapGen++
+		m.modeReqGen++
+		m.optionReqGen++
+		m.sessionsRefreshGen++
+		m.sessionsRefreshSeq++
+		m.activeTurn = ""
+		m.pendingTurn = false
+		m.stoppingTurn = false
+		m.turnStartedAt = time.Time{}
+		m.stopSpinner()
+		m.usageLoading = false
+		m.clearThreadLoading()
+		m.orchLoadingRunID = ""
+		m.connErr = "Reconnecting to modex-host…"
+		if m.hub != nil {
+			_ = m.hub.Close()
+			m.hub = nil
+		}
+		wait := m.backoff
+		if m.backoff < 2*time.Second {
+			m.backoff *= 2
+		}
+		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
+
+	case agentsLoadedMsg:
+		if msg.err == nil && len(msg.agents) > 0 {
+			m.agents = msg.agents
+			m.agentsFromCache = false
+			var cmds []tea.Cmd
+			if m.threadID == "" && m.activeOrchRunID == "" && m.loadingThread == "" {
+				if m.agentID == "" || !m.findAgent(m.agentID).Ready {
+					if m.agentID != "" {
+						m.resetUnreadyHomeSelection()
+						m.agentID = ""
+					}
+					if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+						m.agentID = ag.ID
+						m.homeAgentAutoPicked = m.opts.AgentID == ""
+					}
+				}
+				if ag := m.findAgent(m.agentID); ag.Ready && len(m.models) == 0 {
+					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
+						m.models = slices.Clone(cached)
+						if m.modelID == "" {
+							m.modelID = defaultModelID(m.models)
+						}
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+					} else {
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+						cmds = append(cmds, m.loadModelsCmd(ag.ID))
+					}
+				}
+			}
+			cmds = append(cmds, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+			return m, batchNonNil(cmds...)
+		}
+		return m, nil
+
+	case bootstrapDataMsg:
+		if msg.gen != 0 && msg.gen != m.bootstrapGen {
+			return m, nil
+		}
+		m.bootstrapLoaded = true
+		if msg.err != nil {
+			m.setErrorToast("Host load warning: " + msg.err.Error())
+			return m, nil
+		}
+		m.attachSynced = true
+		m.agents = msg.agents
+		m.agentsFromCache = false
+		if msg.sessionsGen == 0 || msg.sessionsGen == m.sessionsRefreshGen {
+			m.sessions = msg.sessions
+			m.clampSessionOverlaySelection()
+		}
+		if len(msg.orchRuns) > 0 || m.orchRuns == nil {
+			m.orchRuns = msg.orchRuns
+		}
+		m.workers = msg.workers
+		m.worktrees = msg.worktrees
+		if m.pendingBootstrapOpen {
+			m.pendingBootstrapOpen = false
+			if m.activeOrchRunID != "" {
+				m.orchOpenGen++
+				m.orchLoadingRunID = m.activeOrchRunID
+				return m, tea.Batch(m.ensureSpinnerCmd(), m.loadOrchRunCmd(m.activeOrchRunID, m.orchOpenGen))
+			}
+			if m.threadID != "" {
+				agID := m.agentID
+				title := ""
+				for _, s := range msg.sessions {
+					if s.ID == m.threadID {
+						if agID == "" {
+							agID = s.Agent
+						}
+						title = s.Title
+						break
+					}
+				}
+				m.beginThreadLoading(agID, m.threadID, title)
+				return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(m.findAgent(agID), m.threadID, m.workspace, false))
+			}
+			// Bare launch stays on Modex Home Screen rather than auto-opening an old session.
+			prevAgent := m.agentID
+			prevAutoPicked := m.homeAgentAutoPicked
+			if m.homeAgentAutoPicked && m.opts.AgentID == "" && len(msg.sessions) > 0 {
+				if recentAg := m.findAgent(msg.sessions[0].Agent); recentAg.Ready && recentAg.ID != m.agentID {
+					m.agentID = recentAg.ID
+					m.resetUnreadyHomeSelection()
+				}
+			}
+			if m.agentID != "" && !m.findAgent(m.agentID).Ready {
+				m.resetUnreadyHomeSelection()
+				m.agentID = ""
+			}
+			if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+				if ag.ID != prevAgent && m.agentID != ag.ID {
+					m.resetUnreadyHomeSelection()
+				}
+				m.agentID = ag.ID
+				if prevAgent == "" {
+					m.homeAgentAutoPicked = m.opts.AgentID == ""
+				} else if !prevAutoPicked {
+					m.homeAgentAutoPicked = false
+				}
+				var modelCmd tea.Cmd
+				if len(m.models) == 0 {
+					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
+						m.models = slices.Clone(cached)
+						if m.modelID == "" {
+							m.modelID = defaultModelID(m.models)
+						}
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+					} else {
+						if m.usage == nil {
+							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
+						}
+						modelCmd = m.loadModelsCmd(ag.ID)
+					}
+				}
+				return m, batchNonNil(modelCmd, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+			}
+		}
+		return m, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID())
+
+	case homePromptStartedMsg:
+		if msg.opened.gen != 0 && msg.opened.gen != m.openGen {
+			return m, nil
+		}
+		m.clearThreadLoading()
+		if msg.opened.err != nil {
+			m.pendingTurn = false
+			m.turnStartedAt = time.Time{}
+			m.stopSpinner()
+			m.comp.SetText(msg.restoreText)
+			m.attachments = msg.restoreAttachments
+			m.setErrorToast(msg.opened.err.Error())
+			return m, nil
+		}
+		spinCmd := m.applyOpenedThread(msg.opened)
+		if msg.turnErr != nil {
+			m.pendingTurn = false
+			m.turnStartedAt = time.Time{}
+			m.stopSpinner()
+			m.comp.SetText(msg.restoreText)
+			m.attachments = msg.restoreAttachments
+			m.appendSystemMsg(msg.turnErr.Error(), true)
+			return m, tea.Batch(m.bootstrapCmd(), spinCmd)
+		}
+		if m.activeTurn == "" {
+			if !msg.opened.readOK && msg.turnID != "" {
+				m.activeTurn = msg.turnID
+				m.pendingTurn = false
+			} else {
+				m.pendingTurn = false
+				m.turnStartedAt = time.Time{}
+			}
+		}
+		return m, tea.Batch(m.bootstrapCmd(), m.ensureSpinnerCmd(), spinCmd)
+
+	case threadOpenedMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		m.clearThreadLoading()
+		if msg.err != nil {
+			errText := "Error opening session: " + msg.err.Error()
+			m.appendSystemMsg(errText, true)
+			m.toast = errText
+			if isTakeoverErrorText(msg.err.Error()) && msg.threadID != "" && m.agentSupportsTakeover(msg.agent) {
+				m.lastBlockedThreadID = msg.threadID
+				m.lastBlockedAgent = msg.agent
+				m.lastBlockedWorkspace = msg.workspace
+				return m, m.showNotice("Session owned by another client — run /takeover to claim ownership", true)
+			}
+			return m, m.showNotice(errText, true)
+		}
+		return m, m.applyOpenedThread(msg)
+
+	case threadMetaHydratedMsg:
+		if len(msg.models) > 0 && msg.agent != "" {
+			m.modelsCache[msg.agent] = slices.Clone(msg.models)
+		}
+		if len(msg.slashCmds) > 0 && msg.agent != "" {
+			m.slashCache[slashCacheKey(msg.agent, msg.workspace)] = slices.Clone(msg.slashCmds)
+		}
+		if msg.usage != nil && msg.agent != "" {
+			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
+		}
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
+		if len(msg.models) > 0 && len(m.models) == 0 {
+			m.models = slices.Clone(msg.models)
+		}
+		if !m.userSetModel {
+			if msg.model != "" {
+				m.modelID = msg.model
+			} else if m.modelID == "" {
+				m.modelID = defaultModelID(m.models)
+			}
+		}
+		if !m.userSetEffort {
+			if msg.effort != "" {
+				m.effort = msg.effort
+			} else if m.effort == "" && !m.findAgent(m.agentID).HasCapability("session_options") {
+				m.syncEffortForSelectedModel()
+			}
+		}
+		if len(msg.availableModes) > 0 {
+			m.availableModes = slices.Clone(msg.availableModes)
+		}
+		if len(msg.modeOptions) > 0 {
+			m.modeOptions = slices.Clone(msg.modeOptions)
+		}
+		if msg.permissionProfile != "" {
+			m.permissionProfile = msg.permissionProfile
+		}
+		if msg.permissionSandbox != "" {
+			m.permissionSandbox = msg.permissionSandbox
+		}
+		if msg.approvalPolicy != "" {
+			m.approvalPolicy = msg.approvalPolicy
+		}
+		if msg.approvalsReviewer != "" {
+			m.approvalsReviewer = msg.approvalsReviewer
+		}
+		if len(msg.permProfiles) > 0 {
+			m.permissionProfiles = slices.Clone(msg.permProfiles)
+		}
+		if !m.userSetMode && msg.mode != "" {
+			m.mode = msg.mode
+			m.planMode = strings.EqualFold(msg.mode, "plan")
+		}
+		if len(msg.slashCmds) > 0 {
+			m.slashCmds = slices.Clone(msg.slashCmds)
+			m.refreshSlashMatches()
+		}
+		if msg.usage != nil {
+			m.usage = mergeSessionUsage(m.usage, msg.usage)
+			m.usageErr = ""
+		}
+		return m, nil
+
+	case usageLoadedMsg:
+		if msg.usage != nil && msg.agent != "" {
+			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
+		}
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.agent != "" && m.agentID != "" && msg.agent != m.agentID {
+			return m, nil
+		}
+		m.usageLoading = false
+		if msg.err != nil {
+			m.usageErr = msg.err.Error()
+			return m, nil
+		}
+		m.usageErr = ""
+		if m.threadID == "" {
+			if msg.usage != nil {
+				m.usage = mergeSessionUsage(quotaFromUsageWithoutContext(m.usageCache[m.agentID]), quotaFromUsageWithoutContext(msg.usage))
+			}
+			return m, nil
+		}
+		if msg.threadID != m.threadID {
+			return m, nil
+		}
+		if msg.usage != nil {
+			m.usage = mergeSessionUsage(m.usage, msg.usage)
+		}
+		return m, nil
+
+	case sessionsRefreshTickMsg:
+		if msg.seq != m.sessionsRefreshSeq || m.hub == nil || !m.connected {
+			return m, nil
+		}
+		return m, m.refreshSessionsCmd()
+
+	case sessionsRefreshedMsg:
+		if msg.gen != m.sessionsRefreshGen || msg.err != nil {
+			return m, nil
+		}
+		m.sessions = msg.sessions
+		m.clampSessionOverlaySelection()
+		return m, nil
+
+	case modelsLoadedMsg:
+		if msg.err == nil && msg.agent != "" {
+			m.modelsCache[msg.agent] = slices.Clone(msg.models)
+		}
+		if msg.err == nil && msg.agent == m.agentID && (msg.gen == 0 || msg.gen == m.openGen) && (m.threadID == "" || len(m.models) == 0) {
+			m.models = msg.models
+			if m.modelID == "" {
+				m.modelID = defaultModelID(msg.models)
+			}
+			if !m.userSetEffort && m.effort == "" && !m.findAgent(m.agentID).HasCapability("session_options") {
+				m.syncEffortForSelectedModel()
+			}
+		}
+		return m, nil
+
+	case optionUpdatedMsg:
+		if (msg.gen != 0 && msg.gen != m.optionReqGen) || (msg.threadID != "" && msg.threadID != m.threadID) {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.orchChainStep = 0
+			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
+				m.modelID = msg.prevValue
+			}
+			if msg.threadID == m.threadID && msg.optionID == "thought_level" && m.effort == msg.value {
+				m.effort = msg.prevValue
+			}
+			if msg.threadID == m.threadID && msg.optionID == "orchestrator_planner" && m.plannerOption != nil {
+				m.plannerOption.CurrentValue = msg.prevValue
+			}
+			if msg.threadID == m.threadID && msg.optionID == "orchestrator_executor" && m.executorOption != nil {
+				m.executorOption.CurrentValue = msg.prevValue
+			}
+			return m, m.showNotice(fmt.Sprintf("Failed setting %s: %v", msg.optionID, msg.err), true)
+		}
+		if msg.threadID == m.threadID && len(msg.rawOptions) > 0 {
+			parsed := parseSessionOptionsFull(msg.rawOptions)
+			if parsed.HasOptions {
+				if parsed.Model != "" {
+					m.modelID = parsed.Model
+				}
+				if parsed.Mode != "" {
+					m.mode = parsed.Mode
+					m.planMode = strings.EqualFold(parsed.Mode, "plan")
+				}
+				m.effort = parsed.ThoughtLevel
+				if len(parsed.Models) > 0 {
+					m.models = parsed.Models
+				}
+				if len(parsed.Modes) > 0 {
+					m.availableModes = parsed.Modes
+				}
+				if len(parsed.ModeOptions) > 0 {
+					m.modeOptions = parsed.ModeOptions
+				}
+				m.thoughtOptions = parsed.ThoughtOpts
+				m.plannerOption = parsed.Planner
+				m.executorOption = parsed.Executor
+			}
+		}
+		if msg.threadID == m.threadID && msg.optionID == "model" && msg.value != "" {
+			m.modelID = msg.value
+		}
+		if msg.threadID == m.threadID && msg.optionID == "thought_level" {
+			m.effort = msg.value
+		}
+		if msg.threadID == m.threadID && msg.optionID == "model" && m.orchChainStep == 1 {
+			m.toast = ""
+			if m.plannerOption != nil && len(m.plannerOption.Options) > 0 {
+				m.overlay = OverlayPlannerPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.plannerOption)
+				m.orchChainStep = 2
+				return m, nil
+			}
+			if m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+				m.orchChainStep = 0
+				return m, nil
+			}
+			m.orchChainStep = 0
+		}
+		if msg.threadID == m.threadID && msg.optionID == "orchestrator_planner" && m.orchChainStep == 3 {
+			m.orchChainStep = 0
+			m.toast = ""
+			if m.overlay == OverlayNone && m.executorOption != nil && len(m.executorOption.Options) > 0 {
+				m.overlay = OverlayExecutorPicker
+				m.ovFilter = ""
+				m.ovSelected = indexOfCurrentChoice(m.executorOption)
+				return m, nil
+			}
+		}
+		if msg.optionID != "mode" {
+			shown := firstNonEmpty(modelDisplayName(msg.value, m.models), msg.label, msg.value)
+			m.setToast(fmt.Sprintf("%s set to %s", msg.optionID, shown))
+		}
+		return m, nil
+
+	case olderHistoryLoadedMsg:
+		if msg.gen != m.openGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.loadingOlder = false
+		if msg.err != nil {
+			return m, m.showNotice("Older history failed: "+msg.err.Error(), true)
+		}
+		m.historyCursor = msg.nextCursor
+		added := m.prependOlderMessages(msg.messages)
+		if added == 0 && m.historyCursor == "" {
+			m.setToast("Reached start of conversation")
+		}
+		return m, nil
+
+	case permissionsLoadedMsg:
+		if msg.gen != m.openGen || (msg.threadID != "" && msg.threadID != m.threadID) {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Permissions failed: "+msg.err.Error(), true)
+		}
+		if msg.profile != "" {
+			m.permissionProfile = msg.profile
+		}
+		if msg.sandbox != "" {
+			m.permissionSandbox = msg.sandbox
+		}
+		if msg.approvalPolicy != "" {
+			m.approvalPolicy = msg.approvalPolicy
+		}
+		if msg.approvalsReviewer != "" {
+			m.approvalsReviewer = msg.approvalsReviewer
+		}
+		if len(msg.profiles) > 0 {
+			m.permissionProfiles = slices.Clone(msg.profiles)
+		}
+		if msg.profile != "" {
+			m.setToast("Permissions: " + firstNonEmpty(permissionProfileLabel(msg.profile), msg.profile))
+		}
+		return m, nil
+
+	case workspaceFilesMsg:
+		if msg.err == nil && msg.query == m.atQuery {
+			m.atFiles = msg.files
+			m.atSelected = 0
+		}
+		return m, nil
+
+	case modeUpdatedMsg:
+		if (msg.gen != 0 && msg.gen != m.modeReqGen) || (msg.threadID != "" && msg.threadID != m.threadID) {
+			return m, nil
+		}
+		if msg.err != nil {
+			if msg.hasPrevMode || msg.prevMode != "" {
+				m.mode = msg.prevMode
+				m.planMode = strings.EqualFold(msg.prevMode, "plan")
+			}
+			return m, m.showNotice("Mode update failed: "+msg.err.Error(), true)
+		}
+		m.mode = msg.mode
+		m.planMode = strings.EqualFold(msg.mode, "plan")
+		return m, nil
+
+	case rpcNoticeMsg:
+		if msg.restoreGen != 0 && msg.restoreGen != m.openGen {
+			return m, nil
+		}
+		if msg.restoreThreadID != "" && msg.restoreThreadID != m.threadID {
+			return m, nil
+		}
+		if msg.clearStopping {
+			m.stoppingTurn = false
+		}
+		if msg.clearActiveTurn {
+			m.flushStreamPacer()
+			m.activeTurn = ""
+			m.pendingTurn = false
+			m.stoppingTurn = false
+			m.turnStartedAt = time.Time{}
+		}
+		if msg.restoreText != "" && strings.TrimSpace(m.comp.Text()) == "" && (msg.restoreThreadID == "" || msg.restoreThreadID == m.threadID) {
+			m.comp.SetText(msg.restoreText)
+			m.refreshSlashMatches()
+		}
+		if len(msg.restoreAttachments) > 0 && (msg.restoreThreadID == "" || msg.restoreThreadID == m.threadID) {
+			seen := make(map[string]bool, len(msg.restoreAttachments)+len(m.attachments))
+			var merged []AttachmentItem
+			for _, a := range append(slices.Clone(msg.restoreAttachments), m.attachments...) {
+				if seen[a.Path] {
+					continue
+				}
+				seen[a.Path] = true
+				merged = append(merged, a)
+				if len(merged) >= maxAttachments {
+					break
+				}
+			}
+			m.attachments = merged
+		}
+		if msg.isError {
+			m.pendingTurn = false
+			if !m.isBusy() {
+				m.turnStartedAt = time.Time{}
+			}
+		}
+		if msg.text != "" {
+			m.appendSystemMsg(msg.text, msg.isError)
+			if msg.isError && isTakeoverErrorText(msg.text) && m.threadID != "" && m.agentSupportsTakeover(m.agentID) {
+				m.lastBlockedThreadID = m.threadID
+				m.lastBlockedAgent = m.agentID
+				m.lastBlockedWorkspace = m.workspace
+				return m, m.showNotice("Active writer detected — run /takeover to claim ownership", true)
+			}
+		} else if msg.title != "" {
+			m.setToast(msg.title)
+		}
+		return m, nil
+
+	case accountsLoadedMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Accounts failed: "+msg.err.Error(), true)
+		}
+		m.accounts = msg.summaries
+		return m, nil
+
+	case accountActionMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Account action failed: "+msg.err.Error(), true)
+		}
+		if msg.clearLogin {
+			m.activeLogin = nil
+		} else if msg.login != nil {
+			m.activeLogin = msg.login
+		}
+		if msg.login != nil && (msg.login.Mode == "device_code" || msg.login.Mode == "host_cli") {
+			var detail string
+			if msg.login.Mode == "device_code" {
+				detail = fmt.Sprintf("Device login (%s/%s): code %s · open %s", msg.login.Agent, msg.login.AccountID, msg.login.UserCode, msg.login.VerificationURL)
+			} else {
+				detail = fmt.Sprintf("Host login (%s/%s): run %s", msg.login.Agent, msg.login.AccountID, msg.login.Command)
+			}
+			if m.threadID != "" {
+				m.appendSystemMsg(detail, false)
+			}
+			m.toast = detail
+			return m, m.showNotice(detail, false)
+		}
+		if msg.toast != "" {
+			m.setToast(msg.toast)
+		}
+		if msg.refreshAgents {
+			return m, tea.Batch(m.loadAccountsCmd(true), m.refreshWorktreesCmd())
+		}
+		return m, nil
+
+	case orchLoadedMsg:
+		if msg.cfg != nil {
+			m.orchConfig = msg.cfg
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Orchestrator load failed: "+msg.err.Error(), true)
+		}
+		m.orchRuns = msg.runs
+		m.syncVisibleDecisions()
+		m.clampSessionOverlaySelection()
+		return m, m.ensureSpinnerCmd()
+
+	case orchRunLoadedMsg:
+		if msg.gen != 0 && msg.gen != m.orchOpenGen {
+			return m, nil
+		}
+		m.orchLoadingRunID = ""
+		if msg.err != nil {
+			return m, m.showNotice("Orchestrator run load failed: "+msg.err.Error(), true)
+		}
+		if msg.run != nil {
+			if strings.TrimSpace(msg.run.Workspace) != "" && m.activeOrchRunID == msg.run.ID {
+				m.repoWorkspace = msg.run.Workspace
+				m.workspace = msg.run.Workspace
+			}
+			m.upsertOrchRun(*msg.run)
+		}
+		m.syncVisibleDecisions()
+		return m, m.ensureSpinnerCmd()
+
+	case orchActionMsg:
+		if msg.err != nil {
+			if msg.restoreDraft != "" && strings.TrimSpace(m.comp.Text()) == "" {
+				m.comp.SetText(msg.restoreDraft)
+			}
+			return m, m.showNotice("Orchestrator action failed: "+msg.err.Error(), true)
+		}
+		if msg.run != nil {
+			if strings.TrimSpace(msg.run.Workspace) != "" && m.activeOrchRunID == msg.run.ID {
+				m.repoWorkspace = msg.run.Workspace
+				m.workspace = msg.run.Workspace
+			}
+			m.upsertOrchRun(*msg.run)
+		}
+		if msg.toast != "" {
+			m.setToast(msg.toast)
+		}
+		var cmds []tea.Cmd
+		if msg.openRunID != "" {
+			cmds = append(cmds, m.openOrchRun(msg.openRunID))
+		} else if msg.reload {
+			cmds = append(cmds, m.loadOrchOverviewCmd())
+		}
+		if c := m.ensureSpinnerCmd(); c != nil {
+			cmds = append(cmds, c)
+		}
+		return m, tea.Batch(cmds...)
+
+	case stashesLoadedMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
+		if msg.err != nil {
+			if m.overlay == OverlayStashPicker {
+				m.overlay = OverlayNone
+			}
+			return m, m.showNotice("Git stashes failed: "+msg.err.Error(), true)
+		}
+		m.stashes = msg.stashes
+		return m, nil
+
+	case stashActionMsg:
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m, m.showNotice("Git stash failed: "+msg.err.Error(), true)
+		}
+		if msg.toast != "" {
+			m.setToast(msg.toast)
+		}
+		if m.overlay == OverlayStashPicker {
+			return m, m.loadStashesCmd()
+		}
+		return m, nil
+
+	case hostUpdateCheckMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Update check failed: "+msg.err.Error(), true)
+		}
+		info := msg.info
+		m.hostUpdate = &info
+		if info.UpdateAvailable {
+			msgText := fmt.Sprintf("Host update available: %s -> %s (run /update apply)", info.CurrentVersion, info.LatestVersion)
+			if m.threadID != "" {
+				m.appendSystemMsg(msgText, false)
+			}
+			return m, m.showNotice(msgText, false)
+		}
+		m.setToast(fmt.Sprintf("Host %s is up to date (latest %s)", info.CurrentVersion, info.LatestVersion))
+		return m, nil
+
+	case hostUpdateApplyMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Host update failed: "+msg.err.Error(), true)
+		}
+		noteText := firstNonEmpty(msg.res.ReloadNote, fmt.Sprintf("Host updated %s -> %s", msg.res.CurrentVersion, msg.res.TargetVersion))
+		if m.threadID != "" {
+			m.appendSystemMsg(noteText, false)
+		}
+		m.toast = noteText
+		return m, m.showNotice(noteText, false)
+
+	case clipboardPasteMsg:
+		if msg.err != nil {
+			m.setErrorToast(msg.err.Error())
+			return m, nil
+		}
+		if len(msg.attachments) > 0 {
+			m.addAttachments(msg.attachments)
+			return m, nil
+		}
+		if msg.text != "" {
+			m.comp.Insert(msg.text)
+			m.refreshSlashMatches()
+		} else {
+			m.setToast("Clipboard is empty")
+		}
+		return m, nil
+
+	case decisionAckMsg:
+		if msg.err != nil {
+			errMsg := "Decision response failed: " + msg.err.Error()
+			if m.activeOrchRunID != "" {
+				return m, m.showNotice(errMsg, true)
+			}
+			m.appendSystemMsg(errMsg, true)
+			return m, nil
+		}
+		m.removeDecision(msg.decisionID)
+		return m, nil
+
+	case hubEventMsg:
+		if msg.ev.Seq > m.cursor {
+			m.cursor = msg.ev.Seq
+		}
+		cmd := m.handleHubEvent(msg.ev)
+		return m, tea.Batch(listenHubCmd(m.hub), cmd)
+
+	case tea.MouseMsg:
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
+			m.scrollOffset += 3
+			if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+				return m, cmd
+			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
+			m.scrollOffset -= 3
+			if m.scrollOffset < 0 {
+				m.scrollOffset = 0
+			}
+		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && ((m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "") {
+			mainStart := m.lastSideW
+			if m.isSidebarRight() {
+				mainStart = 0
+			}
+			if msg.X >= mainStart && msg.X < mainStart+m.lastMainW {
+				if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
+					if m.activeOrchRunID != "" {
+						m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
+					} else {
+						m.expandedSteps[key] = !m.expandedSteps[key]
+					}
+				}
+			}
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
+	m.clearStreamPacer()
+	m.clearThreadLoading()
+	m.clearNotice()
+	isChild := m.isOrchChildThread(msg.threadID)
+	m.activeOrchRunID = ""
+	m.orchLoadingRunID = ""
+	m.orchReplanMode = false
+	m.orchOpenGen++
+	m.modeReqGen++
+	m.optionReqGen++
+	clear(m.orchExpandedSteps)
+	m.hasOpenedThread = true
+	m.orchChainStep = 0
+	m.txCache.reset()
+	clear(m.expandedSteps)
+	clear(m.stepHitRows)
+	m.prevTotalLines = 0
+	m.userSetModel = false
+	m.userSetMode = false
+	m.userSetEffort = false
+	m.orchChainStep = 0
+	m.qIdx = 0
+	m.qInput = ""
+	m.qAnswers = nil
+	if msg.threadID != m.threadID {
+		m.attachments = nil
+	}
+	m.threadID = msg.threadID
+	m.agentID = msg.agent
+	m.workspace = msg.workspace
+	if msg.workspace != "" && (!isChild || m.repoWorkspace == "") {
+		m.repoWorkspace = msg.workspace
+	}
+	m.modelID = msg.model
+	m.mode = msg.mode
+	m.effort = msg.effort
+	m.availableModes = slices.Clone(msg.availableModes)
+	m.modeOptions = slices.Clone(msg.modeOptions)
+	m.thoughtOptions = slices.Clone(msg.thoughtOptions)
+	m.plannerOption = msg.plannerOption
+	m.executorOption = msg.executorOption
+	m.permissionProfile = msg.permissionProfile
+	m.permissionSandbox = msg.permissionSandbox
+	m.approvalPolicy = msg.approvalPolicy
+	m.approvalsReviewer = msg.approvalsReviewer
+	m.permissionProfiles = nil
+	m.historyCursor = msg.historyCursor
+	m.loadingOlder = false
+	m.planMode = strings.EqualFold(msg.mode, "plan")
+	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")
+	m.messages = msg.messages
+	m.activeTurn = msg.activeTurn
+	m.pendingTurn = false
+	m.stoppingTurn = false
+	m.historySeq = msg.historySeq
+	m.models = msg.models
+	m.slashCmds = msg.slashCmds
+	m.scrollOffset = 0
+	m.usage = quotaFromUsageWithoutContext(m.usageCache[msg.agent])
+	m.usageLoading = false
+	m.usageErr = ""
+	m.stashes = nil
+	m.confirmAction = nil
+	m.lastBlockedThreadID = ""
+	m.lastBlockedAgent = ""
+	m.lastBlockedWorkspace = ""
+	if len(msg.models) > 0 && msg.agent != "" {
+		m.modelsCache[msg.agent] = slices.Clone(msg.models)
+	}
+	if len(msg.slashCmds) > 0 && msg.agent != "" {
+		m.slashCache[slashCacheKey(msg.agent, msg.workspace)] = slices.Clone(msg.slashCmds)
+	}
+	clear(m.streamed)
+	clear(m.overlap)
+	clear(m.historyUsers)
+	clear(m.historyAsst)
+	clear(m.historyTools)
+	for _, cm := range msg.messages {
+		if cm.ID != "" && cm.Role == "user" {
+			m.historyUsers[cm.ID] = true
+		}
+		if cm.ID != "" && cm.Role == "assistant" {
+			m.historyAsst[cm.ID] = cm.Text
+		}
+		for _, tl := range cm.Tools {
+			if tl.ID != "" {
+				m.historyTools[tl.ID] = true
+			}
+		}
+	}
+	if m.activeTurn != "" && len(m.messages) > 0 && m.messages[len(m.messages)-1].Role == "assistant" {
+		m.messages[len(m.messages)-1].Streaming = true
+		m.messages[len(m.messages)-1].Rev++
+	}
+	for _, d := range msg.decisions {
+		if !m.knownDecs[d.ID] {
+			m.knownDecs[d.ID] = true
+			m.allDecisions = append(m.allDecisions, d)
+		}
+	}
+	m.syncVisibleDecisions()
+
+	var cmds []tea.Cmd
+	if m.activeTurn != "" {
+		if !msg.activeTurnStartedAt.IsZero() {
+			m.turnStartedAt = msg.activeTurnStartedAt
+		} else if m.turnStartedAt.IsZero() {
+			m.turnStartedAt = time.Now()
+		}
+		if c := m.ensureSpinnerCmd(); c != nil {
+			cmds = append(cmds, c)
+		}
+	} else if !m.isBusy() {
+		m.turnStartedAt = time.Time{}
+		m.stopSpinner()
+	}
+
+	ag := m.findAgent(msg.agent)
+	needStatus := m.threadID != "" && (ag.HasCapability("session_status") || ag.HasCapability("context_usage") || m.modelID == "" || m.mode == "")
+	needModels := len(m.models) == 0 && msg.agent != ""
+	needCommands := m.threadID != "" && ag.HasCapability("slash_commands") && len(m.slashCmds) == 0
+	needPerms := m.threadID != "" && ag.HasCapability("permission_profiles")
+	if needStatus || needModels || needCommands || needPerms {
+		if hcmd := m.hydrateThreadMetaCmd(m.openGen, ag, m.threadID, m.workspace, needStatus, needModels, needCommands); hcmd != nil {
+			cmds = append(cmds, hcmd)
+		}
+	}
+	return tea.Batch(cmds...)
+}

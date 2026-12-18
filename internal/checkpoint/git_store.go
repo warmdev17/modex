@@ -666,7 +666,7 @@ func (s *GitStore) captureWorkspaceTree(ctx context.Context, shadowRepo, workspa
 	return capturedTree{treeOID: treeOID, skippedPaths: skipped}, nil
 }
 
-func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonWS string, ev execution.TurnEvent, kind string, captured capturedTree) (Checkpoint, error) {
+func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonWS string, ev execution.TurnEvent, kind string, captured capturedTree, protectID string) (Checkpoint, error) {
 	now := s.now().UTC()
 	id, err := newCheckpointID(now)
 	if err != nil {
@@ -707,7 +707,7 @@ func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonW
 	s.indexMu.Lock()
 	prev := append([]Checkpoint(nil), s.checkpoints...)
 	s.checkpoints = append(s.checkpoints, cp)
-	pruned = s.pruneWorkspaceLocked(canonWS)
+	pruned = s.pruneWorkspaceLocked(canonWS, protectID)
 	saveErr := s.saveIndexLocked()
 	if saveErr != nil {
 		s.checkpoints = prev
@@ -727,7 +727,7 @@ func (s *GitStore) persistSnapshotLocked(ctx context.Context, shadowRepo, canonW
 	return cp, nil
 }
 
-func (s *GitStore) pruneWorkspaceLocked(canonWS string) []Checkpoint {
+func (s *GitStore) pruneWorkspaceLocked(canonWS, protectID string) []Checkpoint {
 	var indices []int
 	for i, cp := range s.checkpoints {
 		if cp.Workspace == canonWS {
@@ -740,12 +740,15 @@ func (s *GitStore) pruneWorkspaceLocked(canonWS string) []Checkpoint {
 	}
 	dropSet := make(map[int]bool, excess)
 	pruned := make([]Checkpoint, 0, excess)
-	for i := 0; i < excess; i++ {
+	for i := 0; i < len(indices) && len(pruned) < excess; i++ {
 		idx := indices[i]
+		if protectID != "" && s.checkpoints[idx].ID == protectID {
+			continue
+		}
 		dropSet[idx] = true
 		pruned = append(pruned, s.checkpoints[idx])
 	}
-	kept := make([]Checkpoint, 0, len(s.checkpoints)-excess)
+	kept := make([]Checkpoint, 0, len(s.checkpoints)-len(pruned))
 	for i, cp := range s.checkpoints {
 		if !dropSet[i] {
 			kept = append(kept, cp)
@@ -1021,12 +1024,12 @@ func (s *GitStore) CaptureBefore(ctx context.Context, ev execution.TurnEvent) (C
 	if len(candidates) == 0 {
 		baselineEv := ev
 		baselineEv.Summary = ""
-		return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, baselineEv, KindInitial, captured)
+		return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, baselineEv, KindInitial, captured, "")
 	}
 	if _, matched := s.matchCheckpointForTreeLocked(ctx, shadowRepo, candidates, captured); matched {
 		return Checkpoint{}, nil
 	}
-	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, ev, KindBeforeTurn, captured)
+	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, ev, KindBeforeTurn, captured, "")
 }
 
 // CaptureAfter persists an "after_turn" version-history checkpoint when a turn finishes
@@ -1068,7 +1071,7 @@ func (s *GitStore) CaptureAfter(ctx context.Context, ev execution.TurnEvent) (Ch
 	}
 	afterEv := ev
 	afterEv.Summary = summary
-	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, afterEv, KindAfterTurn, captured)
+	return s.persistSnapshotLocked(ctx, shadowRepo, canonWS, afterEv, KindAfterTurn, captured, "")
 }
 
 // CurrentCheckpointID returns the ID of the newest owned checkpoint whose tree and skipped
@@ -1656,7 +1659,7 @@ func (s *GitStore) Restore(ctx context.Context, threadID, conversationID, checkp
 			Runtime:        target.Runtime,
 			Workspace:      target.Workspace,
 			Summary:        "Safety backup before restore",
-		}, KindPreRestore, plan.current)
+		}, KindPreRestore, plan.current, target.ID)
 		if saveErr != nil {
 			return RestoreResult{}, fmt.Errorf("failed to create safety backup before restore: %w", saveErr)
 		}

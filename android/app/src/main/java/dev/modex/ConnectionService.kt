@@ -17,7 +17,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 
 class ModexApplication : Application(), ViewModelStoreOwner {
     var session: ModexViewModel? = null
-    internal val sessions = mutableMapOf<String, ModexViewModel>()
+    internal val sessions = java.util.concurrent.ConcurrentHashMap<String, ModexViewModel>()
     internal val appPrefs by lazy { AppPreferences(this) }
     internal val connections by lazy { ConnectionManager(this) }
     internal val cloudAccount by lazy { CloudAccountManager(this) }
@@ -60,8 +60,8 @@ class ModexApplication : Application(), ViewModelStoreOwner {
                     val handle = network.networkHandle
                     val previous = activeHandle
                     activeHandle = handle
-                    if (previous != handle && appInForeground && sessions.isNotEmpty()) {
-                        mainHandler.post { if (appInForeground) connections.onNetworkChanged() }
+                    if (previous != handle && appInForeground) {
+                        mainHandler.post { if (appInForeground && sessions.isNotEmpty()) connections.onNetworkChanged() }
                     }
                 }
                 override fun onLost(network: Network) {

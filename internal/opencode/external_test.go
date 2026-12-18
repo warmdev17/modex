@@ -971,3 +971,26 @@ func TestExternalDiscoveryPropagatesUpdatedAtAndSortsThreadsFiltered(t *testing.
 		t.Fatalf("expected unstamped chat last without fabricated timestamp, got %+v", list[2])
 	}
 }
+
+func TestRouterWarmDiscoveryCloseRaceAndStreamWG(t *testing.T) {
+	ws := t.TempDir()
+	for iter := 0; iter < 60; iter++ {
+		router := NewRouter(context.Background(), "missing-opencode", ws, t.TempDir())
+		router.SetDiscoveryCacheTTL(time.Minute)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			router.WarmDiscovery()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			router.Close()
+		}()
+		close(start)
+		wg.Wait()
+	}
+}

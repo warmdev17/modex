@@ -272,9 +272,9 @@ fun remoteCommand(
 
 class JournalState(instance: String? = null, cursor: Long = 0) {
     init { require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank())) }
-    var instance: String? = instance
+    @Volatile var instance: String? = instance
         private set
-    var cursor = cursor
+    @Volatile var cursor = cursor
         private set
     internal var backendCapabilities = BackendCapabilities.LegacyCodex
         private set

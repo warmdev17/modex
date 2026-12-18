@@ -13,10 +13,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -620,4 +624,167 @@ func TestWebUIPreviewAllowsTUIAndAndroidAttachmentDirs(t *testing.T) {
 	if outResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unlisted state subdir, got %d", outResp.StatusCode)
 	}
+}
+
+type blockingCloseHub struct {
+	*fakeHubConn
+	closingStarted chan struct{}
+	releaseClose   chan struct{}
+}
+
+func (b *blockingCloseHub) Close() error {
+	b.closeOnce.Do(func() {
+		close(b.closingStarted)
+		<-b.releaseClose
+		close(b.done)
+		close(b.events)
+	})
+	return nil
+}
+
+func TestWebUIServerCloseLockFreeRunHubLoopBackoffAndOpenBrowserReap(t *testing.T) {
+	// 1. Server.Close() must not hold s.hubMu across hub.Close(), and rapid immediate-EOF closes must back off.
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var dials atomic.Int32
+	blockHub := &blockingCloseHub{
+		fakeHubConn:    newFakeHubConn("inst-blk"),
+		closingStarted: make(chan struct{}),
+		releaseClose:   make(chan struct{}),
+	}
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		Workspace:  t.TempDir(),
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			if dials.Add(1) == 1 {
+				return blockHub, supervisor.Endpoint{Instance: "inst-blk"}, nil
+			}
+			// Subsequent hubs close events immediately to test runHubLoop backoff.
+			immediate := newFakeHubConn("inst-eof")
+			_ = immediate.Close()
+			return immediate, supervisor.Endpoint{Instance: "inst-eof"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if connected, _ := srv.infoSnapshot()["hub_connected"].(bool); connected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for initial hub connection")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		srv.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-blockHub.closingStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Server.Close() to enter blockHub.Close()")
+	}
+
+	infoDone := make(chan struct{})
+	go func() {
+		_ = srv.infoSnapshot()
+		close(infoDone)
+	}()
+	select {
+	case <-infoDone:
+	case <-time.After(300 * time.Millisecond):
+		close(blockHub.releaseClose)
+		t.Fatal("infoSnapshot deadlocked on s.hubMu while Server.Close() waited for hub.Close()")
+	}
+	close(blockHub.releaseClose)
+	<-closeDone
+
+	// 2. runHubLoop immediate-EOF backoff test.
+	var spinDials atomic.Int32
+	srvSpin, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		Workspace:  t.TempDir(),
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			spinDials.Add(1)
+			c := newFakeHubConn("inst-spin")
+			_ = c.Close()
+			return c, supervisor.Endpoint{Instance: "inst-spin"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer spin: %v", err)
+	}
+	time.Sleep(220 * time.Millisecond)
+	srvSpin.Close()
+	if got := spinDials.Load(); got > 2 {
+		t.Fatalf("expected runHubLoop backoff to limit immediate-EOF dials <= 2 in 220ms, got %d", got)
+	}
+
+	// 3. OpenBrowser must reap exited child processes on Unix (no defunct zombie).
+	if runtime.GOOS != "windows" {
+		binDir := t.TempDir()
+		toolName := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			toolName = "open"
+		}
+		pidFile := filepath.Join(binDir, "pid.txt")
+		script := filepath.Join(binDir, toolName)
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if err := OpenBrowser("http://127.0.0.1:12345"); err != nil {
+			t.Fatalf("OpenBrowser: %v", err)
+		}
+		var childPID int
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if raw, rerr := os.ReadFile(pidFile); rerr == nil {
+				if p, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && p > 0 {
+					childPID = p
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if childPID <= 0 {
+			t.Fatal("dummy browser launcher did not record child PID")
+		}
+		reaped := false
+		reapDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(reapDeadline) {
+			if _, statErr := os.Stat("/proc"); statErr == nil {
+				statData, perr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(childPID), "stat"))
+				if perr != nil {
+					reaped = true
+					break
+				}
+				if strings.Contains(string(statData), ") Z ") {
+					time.Sleep(15 * time.Millisecond)
+					continue
+				}
+			} else if proc, ferr := os.FindProcess(childPID); ferr == nil {
+				kerr := proc.Signal(syscall.Signal(0))
+				if errors.Is(kerr, os.ErrProcessDone) || errors.Is(kerr, syscall.ESRCH) {
+					reaped = true
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !reaped {
+			t.Fatalf("expected OpenBrowser child pid %d to be reaped (remained zombie/live)", childPID)
+		}
+	}
+	_ = exec.Command // keep import checked
 }

@@ -53,10 +53,7 @@ func (r *Router) handlePlanRespond(ctx context.Context, c *chat, p map[string]js
 		r.mu.Unlock()
 		return nil, true, errors.New("completed plan is unavailable; refresh")
 	}
-	if r.handledPlans == nil {
-		r.handledPlans = map[string]bool{}
-	}
-	r.handledPlans[receiptKey] = true
+	r.markPlanHandledLocked(receiptKey)
 	if matchedIdx >= 0 {
 		c.messages[matchedIdx].PlanProposal = true
 		c.messages[matchedIdx].PlanHandled = true
@@ -223,7 +220,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 		return err
 	}
 	r.mu.Lock()
-	if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) {
+	if c.active != "" || c.setting || c.optionsDirty || c.ModeRestoreRequired || !c.loaded || !client.SessionLoaded(c.Native) || !r.startTurnWorkerLocked() {
 		r.mu.Unlock()
 		if beforeStarted && coord != nil {
 			coord.CancelBeforeStart(beforeEv)
@@ -259,6 +256,7 @@ func (r *Router) dispatchPlanTurn(ctx context.Context, client *acp.Client, c *ch
 	done := make(chan error, 1)
 	var startedInCoord atomic.Bool
 	go func() {
+		defer r.turnWG.Done()
 		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
 		defer cancelPrompt()
 		timer := time.AfterFunc(20*time.Second, cancelPrompt)

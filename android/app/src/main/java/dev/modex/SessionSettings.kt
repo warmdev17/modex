@@ -396,8 +396,9 @@ internal fun modelCatalogueCacheScope(
 
 internal class ModelCatalogueCache(
     private val freshTtlMs: Long = MODEL_CATALOGUE_FRESH_TTL_MS,
+    private val maxEntries: Int = 32,
 ) {
-    private val entries = mutableMapOf<RuntimeScope, CachedModelCatalogue>()
+    private val entries = LinkedHashMap<RuntimeScope, CachedModelCatalogue>()
 
     fun get(scope: RuntimeScope): CachedModelCatalogue? = entries[scope]
 
@@ -407,7 +408,21 @@ internal class ModelCatalogueCache(
     }
 
     fun put(scope: RuntimeScope, models: List<ModelOption>, status: String, nowMs: Long) {
+        entries.remove(scope)
+        val iter = entries.entries.iterator()
+        while (iter.hasNext()) {
+            val existing = iter.next().value
+            if (nowMs < existing.fetchedAtMs || (nowMs - existing.fetchedAtMs) >= freshTtlMs) {
+                iter.remove()
+            }
+        }
         entries[scope] = CachedModelCatalogue(models, status, nowMs)
+        while (entries.size > maxEntries) {
+            val oldest = entries.entries.iterator()
+            if (!oldest.hasNext()) break
+            oldest.next()
+            oldest.remove()
+        }
     }
 
     fun clear() {

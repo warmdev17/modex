@@ -147,6 +147,9 @@ internal class PreviewStateHolder(
     fun resetTransientState(closeTunnel: Boolean, clearScopeRunId: Boolean = false) {
         if (closeTunnel) {
             closeTunnel()
+        } else {
+            tunnelGeneration++
+            tunnelConnecting = false
         }
         clearJobs()
         pendingListRetry = false
@@ -305,6 +308,7 @@ internal class PreviewStateHolder(
                 if (tunnelGeneration != gen || host.activeTransport() !== currentTransport || !host.isConnected() ||
                     currentScopeThread() != originThread || currentGeneration() != originGen
                 ) {
+                    if (tunnelGeneration == gen) tunnelConnecting = false
                     return@withLock
                 }
                 val result = withContext(Dispatchers.IO) {
@@ -313,6 +317,7 @@ internal class PreviewStateHolder(
                 if (tunnelGeneration != gen || host.activeTransport() !== currentTransport || !host.isConnected() ||
                     currentScopeThread() != originThread || currentGeneration() != originGen
                 ) {
+                    if (tunnelGeneration == gen) tunnelConnecting = false
                     if (result.isSuccess && host.activeTransport() === currentTransport) {
                         withContext(Dispatchers.IO) { runCatching { currentTransport.closePreviewTunnel() } }
                     }

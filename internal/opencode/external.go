@@ -163,25 +163,24 @@ func (r *Router) PrepareThreadDiscovery() func(context.Context, string, bool) er
 
 // WarmDiscovery pre-warms external OpenCode session discovery asynchronously at startup.
 func (r *Router) WarmDiscovery() {
-	r.discoveryMu.Lock()
-	ttl := r.discoveryTTL
-	r.discoveryMu.Unlock()
 	r.mu.Lock()
-	if r.closing || ttl <= 0 || r.cwd == "" || r.ctx == nil || r.ctx.Err() != nil {
+	if r.closing || r.cwd == "" || r.ctx == nil || r.ctx.Err() != nil {
 		r.mu.Unlock()
 		return
 	}
-	workspace := r.cwd
-	r.mu.Unlock()
-
 	r.discoveryMu.Lock()
-	if r.discoveryWarm {
+	if r.discoveryTTL <= 0 || r.discoveryWarm {
 		r.discoveryMu.Unlock()
+		r.mu.Unlock()
 		return
 	}
 	r.discoveryWarm = true
+	workspace := r.cwd
+	// Register with discoveryWG while r.mu is still held (!r.closing) so Close() cannot
+	// reach discoveryWG.Wait() concurrently with discoveryWG.Add(1).
 	r.discoveryWG.Add(1)
 	r.discoveryMu.Unlock()
+	r.mu.Unlock()
 	go func() {
 		defer r.discoveryWG.Done()
 		defer func() {

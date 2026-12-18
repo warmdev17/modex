@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -13,7 +14,20 @@ import org.json.JSONObject
 
 internal data class PromptDraft(val text: String = "", val references: List<PromptReference> = emptyList())
 
-internal class PromptDrafts(private val store: SavedHost, private val scope: CoroutineScope) {
+internal class PromptDrafts(
+    private val loadFn: () -> JSONObject?,
+    private val saveFn: (JSONObject) -> Unit,
+    private val clearFn: () -> Unit,
+    private val scope: CoroutineScope,
+) {
+    internal constructor(store: SavedHost, scope: CoroutineScope) : this(
+        loadFn = { store.load() },
+        saveFn = { store.save(it) },
+        clearFn = { store.clear() },
+        scope = scope,
+    )
+
+    private val writeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var job: Job? = null
     private var writable = true
     @Volatile private var revision = 0L
@@ -24,7 +38,7 @@ internal class PromptDrafts(private val store: SavedHost, private val scope: Cor
     private var drafts by mutableStateOf(load())
 
     private fun load(): Map<String, PromptDraft> = try {
-        val data = store.load()
+        val data = loadFn()
         buildMap {
             if (data != null) for (thread in data.keys()) {
                 val draft = data.getJSONObject(thread)
@@ -49,7 +63,7 @@ internal class PromptDrafts(private val store: SavedHost, private val scope: Cor
         job = scope.launch {
             delay(200)
             val snapshot = drafts
-            val success = withContext(Dispatchers.IO) { write(snapshot, requested) }
+            val success = withContext(writeDispatcher + NonCancellable) { write(snapshot, requested) }
             if (requested == revision) showResult(success)
         }
     }
@@ -60,13 +74,24 @@ internal class PromptDrafts(private val store: SavedHost, private val scope: Cor
         showResult(write(drafts, revision))
     }
 
+    fun flushAsync() {
+        if (!writable || savedRevision == revision) return
+        job?.cancel()
+        val snapshot = drafts
+        val requested = revision
+        job = scope.launch {
+            val success = withContext(writeDispatcher + NonCancellable) { write(snapshot, requested) }
+            if (requested == revision) showResult(success)
+        }
+    }
+
     fun clear() {
         job?.cancel()
         drafts = emptyMap()
         val requested = ++revision
         val success = synchronized(this) {
             try {
-                store.clear()
+                clearFn()
                 savedRevision = requested
                 true
             } catch (_: Exception) {
@@ -81,7 +106,7 @@ internal class PromptDrafts(private val store: SavedHost, private val scope: Cor
     private fun write(snapshot: Map<String, PromptDraft>, requested: Long): Boolean {
         if (requested != revision || requested == savedRevision) return true
         return try {
-            store.save(JSONObject().apply {
+            saveFn(JSONObject().apply {
                 snapshot.forEach { (thread, draft) ->
                     put(thread, JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
                 }

@@ -39,7 +39,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     private var executions by mutableStateOf(emptyMap<String, ThreadExecution>())
     private var stoppingTurns by mutableStateOf(emptyMap<String, String>())
     val stopping: Boolean get() = selected in stoppingTurns
-    private val activityVersions = mutableMapOf<String, Long>()
+    private val activityVersions = LinkedHashMap<String, Long>()
     val runningThreads: Set<String> get() = executions.keys
     val activeTurnId: String get() = executions[selected]?.turnId.orEmpty()
     val activeTurnStartedAtMs: Long? get() = executions[selected]?.startedAtMs
@@ -53,7 +53,19 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     fun open(id: String) { clearSelection(); selected = id }
     fun reset() { clearSelection(); executions = emptyMap(); stoppingTurns = emptyMap(); activityVersions.clear() }
     fun activityVersion(id: String): Long = activityVersions[id] ?: 0
-    private fun changed(id: String) { activityVersions[id] = activityVersion(id) + 1 }
+    private fun changed(id: String) {
+        val next = (activityVersions.remove(id) ?: 0L) + 1L
+        activityVersions[id] = next
+        if (activityVersions.size > MAX_TRACKED_ACTIVITY_VERSIONS) {
+            val iter = activityVersions.entries.iterator()
+            while (iter.hasNext() && activityVersions.size > MAX_TRACKED_ACTIVITY_VERSIONS) {
+                val entry = iter.next()
+                if (entry.key != selected && entry.key !in executions && entry.key !in stoppingTurns) {
+                    iter.remove()
+                }
+            }
+        }
+    }
 
     private fun resolveActiveStart(id: String, effectiveTurn: String, elapsedMs: Long?, entries: List<ChatEntry>): Long? {
         if (elapsedMs != null && elapsedMs > 0) return (now() - elapsedMs).coerceAtLeast(0)
@@ -111,17 +123,18 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
     }
 
     fun remove(id: String) {
-        executions = executions - id; stoppingTurns = stoppingTurns - id; changed(id)
+        executions = executions - id; stoppingTurns = stoppingTurns - id
+        activityVersions.remove(id)
         if (selected == id) clearSelection()
     }
 
     fun pruneThreadIds(ids: Set<String>) {
         if (ids.isEmpty()) return
+        ids.forEach { activityVersions.remove(it) }
         val matched = ids.filter { it in executions || it in stoppingTurns }.toSet()
         if (matched.isEmpty()) return
         executions = executions - matched
         stoppingTurns = stoppingTurns - matched
-        matched.forEach(::changed)
     }
 
     fun loadHistory(
@@ -343,5 +356,9 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         }
         stoppingTurns = emptyMap()
         activityVersions.clear()
+    }
+
+    private companion object {
+        const val MAX_TRACKED_ACTIVITY_VERSIONS = 512
     }
 }

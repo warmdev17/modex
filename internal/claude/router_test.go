@@ -13,6 +13,7 @@ import (
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/goal"
 )
 
 func writeFakeClaudeBinary(t *testing.T, dir string) string {
@@ -994,6 +995,49 @@ func TestSetConfigDirGuardsAndEpochIsolation(t *testing.T) {
 	if pdir := r.resolveProjectsDir(); pdir != filepath.Join(altDir, "projects") {
 		t.Fatalf("resolveProjectsDir = %q, want %q", pdir, filepath.Join(altDir, "projects"))
 	}
+}
+
+func TestRouterGoalCoordinatorConcurrentSetRace(t *testing.T) {
+	ws := t.TempDir()
+	r := New(context.Background(), "missing-claude", ws, t.TempDir())
+	defer r.Close()
+
+	c := &chat{
+		chatRecord: chatRecord{
+			ID:        "cc:race",
+			Native:    "native-race",
+			Workspace: ws,
+			Goal: &goal.Record{
+				Objective: "Finish cleanly",
+				Status:    "active",
+				Gen:       1,
+			},
+		},
+	}
+	r.mu.Lock()
+	r.chats[c.ID] = c
+	r.mu.Unlock()
+
+	coord := execution.NewCoordinator()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			if i%2 == 0 {
+				r.SetExecutionCoordinator(coord)
+			} else {
+				r.SetExecutionCoordinator(nil)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			r.scheduleGoalContinuation(c, 1, true)
+		}
+	}()
+	wg.Wait()
 }
 
 func TestRouterDrainProbesPendingAndNativeCLI(t *testing.T) {
