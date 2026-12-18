@@ -30,7 +30,7 @@ Hoặc tải về đọc trước / ghim phiên bản cụ thể:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.101
+sh install.sh --version v0.1.0-dev.103
 # Tùy chọn: --prefix /duong/dan/tuyet/doi/toi/bin
 
 modex doctor
@@ -53,7 +53,7 @@ modex service start
 modex service status
 ```
 
-Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.101`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
+Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.103`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
 
 - **Dịch vụ theo user (zero UAC):** Đăng ký Scheduled Task `\ModexHost` chạy `--service-watch` trong Win32 Job Object và lưu state riêng tại `%USERPROFILE%\.local\state\modex-phone` với NTFS DACL chủ sở hữu + `LockFileEx`. `modex service reload` xả phiên an toàn rồi tráo binary (`exit 75`).
 - **Windows OpenSSH Server:** Nếu tài khoản Windows nằm trong nhóm `Administrators`, OpenSSH đọc `%PROGRAMDATA%\ssh\administrators_authorized_keys` (trừ khi bạn bỏ block `Match Group administrators` trong `sshd_config`). Kết nối host Windows từ Android cần Modex `v0.1.0-dev.91` trở lên.
@@ -86,7 +86,7 @@ go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Sau khi build, chạy `modex ui` để mở Web Cockpit qua `127.0.0.1` hoặc chạy thẳng `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn (hoặc kết nối qua Direct SSH / Cloud Relay).
+Sau khi build, chạy `modex ui` để mở Web Cockpit qua `127.0.0.1` hoặc chạy thẳng `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn (hoặc kết nối qua Direct SSH / Cloud Relay). Cả `modex` TUI (hỗ trợ `modex --host <id|name>`) và `modex-desktop` dùng chung thư mục `~/.config/modex/` (`config.json` cho theme/accent/thông báo, `tui.json`, `desktop.json`, và `snippets.json` đồng bộ `/snip`).
 
 ## Chẩn đoán môi trường (`modex doctor`)
 

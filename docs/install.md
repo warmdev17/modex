@@ -41,7 +41,7 @@ To inspect first or pin a specific version/destination:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.101
+sh install.sh --version v0.1.0-dev.103
 # Optional: --prefix /absolute/path/to/bin
 
 modex doctor
@@ -147,7 +147,7 @@ modex service start
 modex service status
 ```
 
-Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.101`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
+Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.103`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -200,4 +200,4 @@ go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Once built, run `modex ui` to open the browser cockpit over `127.0.0.1` or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor (or any saved Direct SSH / Cloud Relay host profile).
+Once built, run `modex ui` to open the browser cockpit over `127.0.0.1` or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor (or any saved Direct SSH / Cloud Relay host profile). Both `modex` TUI (also supporting `modex --host <id|name>`) and `modex-desktop` share `~/.config/modex/` (`config.json` for theme/accent/notifications, `tui.json`, `desktop.json`, and `snippets.json` for synced `/snip` prompt snippets).

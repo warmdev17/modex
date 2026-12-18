@@ -8,6 +8,7 @@ Start here for the product and current support. Detailed implementation and oper
 
 - [Architecture](architecture.md) — Android, TUI/CLI, Desktop/Web UI, multi-client host supervisor, runtimes, and providers.
 - [Agent support](agents.md) — capability-specific support for Codex, Claude Code, OpenCode, and Antigravity.
+- [Modex Cloud Relay](modex-cloud-relay.md) — Zero-Trust Multi-POP relay architecture, free community relay, and self-hosting guide.
 - [Current status](status.md) — preview scope and known limits.
 - [Roadmap](roadmap.md) — current direction and future-only work.
 
