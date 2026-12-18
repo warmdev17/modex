@@ -78,6 +78,7 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 	m.openGen++
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
+	m.pendingResume = false
 	if workspace == "" {
 		workspace = m.workspace
 	}
@@ -234,6 +235,7 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	m.openGen++
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
+	m.pendingResume = false
 	m.lastBlockedThreadID = ""
 	m.lastBlockedAgent = ""
 	m.lastBlockedWorkspace = ""
@@ -595,11 +597,12 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 		if json.Unmarshal(raw, &hist) != nil {
 			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: errors.New("invalid threads/read response")}
 		}
+		msgs, finalCursor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, cursor)
 		return olderHistoryLoadedMsg{
 			gen:        gen,
 			threadID:   tid,
-			messages:   decodeHistoryMessages(hist.Messages),
-			nextCursor: strings.TrimSpace(hist.NextCursor),
+			messages:   msgs,
+			nextCursor: finalCursor,
 		}
 	}
 }
@@ -718,24 +721,32 @@ func (m *Model) pruneLocalSessions(ids []string) {
 	if len(ids) == 0 {
 		return
 	}
-	m.sessionsRefreshGen++
-	if len(m.sessions) == 0 {
-		return
-	}
 	drop := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if clean := strings.TrimSpace(id); clean != "" {
 			drop[clean] = true
 		}
 	}
-	kept := make([]SessionItem, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		if !drop[s.ID] {
-			kept = append(kept, s)
-		}
+	if len(drop) == 0 {
+		return
 	}
-	m.sessions = kept
-	m.clampSessionOverlaySelection()
+	m.sessionsRefreshGen++
+	if len(m.sessions) > 0 {
+		kept := make([]SessionItem, 0, len(m.sessions))
+		for _, s := range m.sessions {
+			if !drop[s.ID] {
+				kept = append(kept, s)
+			}
+		}
+		m.sessions = kept
+		m.clampSessionOverlaySelection()
+	}
+	if m.lastExitedSession != nil && drop[strings.TrimSpace(m.lastExitedSession.ThreadID)] {
+		m.lastExitedSession = nil
+	}
+	if m.opts.StateDir != "" {
+		_ = clearLastSessionForIDs(m.opts.StateDir, ids)
+	}
 }
 
 func (m *Model) bumpSessionIfPresent(tid string) {

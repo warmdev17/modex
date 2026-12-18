@@ -29,13 +29,17 @@ func defaultDialer(clientID string) HubDialer {
 	}
 }
 
-const defaultHistoryReadLimit = 25
+const (
+	defaultHistoryReadLimit     = 50
+	maxHistoryAutoBackfillPages = 6
+)
 
 func builtinSlashCommands() []SlashItem {
 	return []SlashItem{
 		{Name: "new", Description: "Start a new chat with any ready runtime", Kind: "builtin", Builtin: true},
 		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
 		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
+		{Name: "resume", Description: "Resume the most recent exited conversation", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
 		{Name: "effort", Description: "Select reasoning or thinking effort level", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
@@ -656,8 +660,7 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	} else if hist.Thread.Model != "" {
 		msg.model = hist.Thread.Model
 	}
-	msg.messages = decodeHistoryMessages(hist.Messages)
-	msg.historyCursor = strings.TrimSpace(hist.NextCursor)
+	msg.messages, msg.historyCursor = backfillHistoryPages(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor)
 
 	var optModels []ModelInfo
 	if optsErr == nil && len(optsRaw) > 0 {
@@ -703,6 +706,56 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	}
 	sort.SliceStable(msg.decisions, func(i, j int) bool { return msg.decisions[i].ID < msg.decisions[j].ID })
 	return msg
+}
+
+func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, priorCursors ...string) ([]ChatMessage, string) {
+	seen := make(map[string]bool, len(priorCursors)+maxHistoryAutoBackfillPages+1)
+	for _, c := range priorCursors {
+		if clean := strings.TrimSpace(c); clean != "" {
+			seen[clean] = true
+		}
+	}
+	cursor := strings.TrimSpace(initialCursor)
+	if seen[cursor] {
+		cursor = ""
+	}
+	combined := slices.Clone(initialRaw)
+	decoded := decodeHistoryMessages(combined)
+	if hub == nil {
+		return decoded, cursor
+	}
+	for pages := 0; pages < maxHistoryAutoBackfillPages && !hasConversationText(decoded) && cursor != "" && ctx.Err() == nil; pages++ {
+		seen[cursor] = true
+		raw, err := hub.Call(ctx, "threads/read", map[string]any{
+			"thread_id":     threadID,
+			"workspace":     workspace,
+			"include_turns": true,
+			"cursor":        cursor,
+			"limit":         defaultHistoryReadLimit,
+		})
+		if err != nil {
+			break
+		}
+		var older historyWirePayload
+		if json.Unmarshal(raw, &older) != nil {
+			break
+		}
+		next := strings.TrimSpace(older.NextCursor)
+		if len(older.Messages) == 0 && (next == "" || seen[next]) {
+			cursor = ""
+			break
+		}
+		if len(older.Messages) > 0 {
+			combined = slices.Concat(older.Messages, combined)
+			decoded = decodeHistoryMessages(combined)
+		}
+		if seen[next] {
+			cursor = ""
+			break
+		}
+		cursor = next
+	}
+	return decoded, cursor
 }
 
 func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, needStatus, needModels, needCommands bool) threadMetaHydratedMsg {

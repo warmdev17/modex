@@ -23,6 +23,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "new_chat", Title: "New chat session", Description: "Pick a ready runtime and start a fresh thread", Shortcut: "/new"},
 		{ID: "go_home", Title: "Launch / Home screen", Description: "Return to welcome screen and agent switcher", Shortcut: "/home"},
 		{ID: "switch_session", Title: "Switch conversation", Description: "Open another thread ordered by last used", Shortcut: "/sessions"},
+		{ID: "resume_last", Title: "Resume last session", Description: "Reopen the most recent exited conversation or run", Shortcut: "/resume"},
 		{ID: "switch_model", Title: "Switch model", Description: "Select runtime model for this session", Shortcut: "/model"},
 		{ID: "switch_effort", Title: "Reasoning / thinking effort", Description: "Choose effort or Antigravity thinking level", Shortcut: "/effort"},
 		{ID: "switch_mode", Title: "Switch mode", Description: "Toggle Plan mode or ACP/OpenCode session mode", Shortcut: "/mode"},
@@ -147,14 +148,21 @@ func renderSwatchPills(hexes []string, bg lipgloss.Color) (string, int) {
 	if len(hexes) == 0 {
 		return "", 0
 	}
-	space := lipgloss.NewStyle().Background(bg).Render(" ")
+	space := " "
+	if bg != "" {
+		space = lipgloss.NewStyle().Background(bg).Render(" ")
+	}
 	var parts []string
 	for _, raw := range hexes {
 		clean := strings.TrimSpace(raw)
 		if clean == "" {
 			continue
 		}
-		parts = append(parts, lipgloss.NewStyle().Foreground(lipgloss.Color(clean)).Background(bg).Render("■"))
+		st := lipgloss.NewStyle().Foreground(lipgloss.Color(clean))
+		if bg != "" {
+			st = st.Background(bg)
+		}
+		parts = append(parts, st.Render("■"))
 	}
 	if len(parts) == 0 {
 		return "", 0
@@ -164,7 +172,29 @@ func renderSwatchPills(hexes []string, bg lipgloss.Color) (string, int) {
 }
 
 func renderModalOverlayWithPalette(title, filter string, items []PickerOption, selected, termWidth, maxHeight int, accent lipgloss.Color, pal tuiPalette) string {
+	return renderModalOverlayStateWithPalette(title, filter, items, selected, termWidth, maxHeight, accent, pal, false)
+}
+
+func renderModalOverlayStateWithPalette(title, filter string, items []PickerOption, selected, termWidth, maxHeight int, accent lipgloss.Color, pal tuiPalette, loading bool) string {
 	pal = pal.resolved()
+	transparent := pal.Transparent
+	optBg := func(st lipgloss.Style, bg lipgloss.Color) lipgloss.Style {
+		if bg == "" {
+			return st
+		}
+		return st.Background(bg)
+	}
+	bgSpaces := func(n int, bg lipgloss.Color) string {
+		if n <= 0 {
+			return ""
+		}
+		s := strings.Repeat(" ", n)
+		if bg == "" {
+			return s
+		}
+		return lipgloss.NewStyle().Background(bg).Render(s)
+	}
+
 	modalW := termWidth - 6
 	if modalW > 96 {
 		modalW = 96
@@ -174,21 +204,38 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 	} else if modalW < 36 {
 		modalW = 36
 	}
+	boxW := modalW
 	innerW := modalW - 4
+	containerBg := pal.Surface0
+	inputBg := pal.Mantle
+	if transparent {
+		boxW = max(16, modalW-2)
+		innerW = max(12, boxW-4)
+		containerBg = ""
+		inputBg = ""
+	}
 
-	titleLeft := lipgloss.NewStyle().Foreground(accent).Background(pal.Surface0).Bold(true).Render(hubclient.SanitizeTerminalText(title))
-	titleRight := lipgloss.NewStyle().Foreground(pal.Overlay0).Background(pal.Surface0).Render("Enter · Esc")
+	titleText := singleLineTruncate(hubclient.SanitizeTerminalText(title), 0)
+	titleLeft := optBg(lipgloss.NewStyle().Foreground(accent).Bold(true), containerBg).Render(titleText)
+	rightLabel := "Enter · Esc"
+	if loading && len(items) == 0 {
+		rightLabel = "Loading… · Esc"
+	}
+	titleRight := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0), containerBg).Render(rightLabel)
 	titleGap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
 	if titleGap < 1 {
 		avail := max(1, innerW-lipgloss.Width(titleRight)-2)
-		titleLeft = lipgloss.NewStyle().Foreground(accent).Background(pal.Surface0).Bold(true).Render(ansi.Truncate(singleLineTruncate(hubclient.SanitizeTerminalText(title), 0), avail, "…"))
+		titleLeft = optBg(lipgloss.NewStyle().Foreground(accent).Bold(true), containerBg).Render(ansi.Truncate(titleText, avail, "…"))
 		titleGap = innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
 		if titleGap < 1 {
 			titleGap = 1
 		}
 	}
-	titleBar := titleLeft + lipgloss.NewStyle().Background(pal.Surface0).Render(strings.Repeat(" ", titleGap)) + titleRight
-	modalBlank := lipgloss.NewStyle().Background(pal.Surface0).Width(innerW).Render("")
+	titleBar := titleLeft + bgSpaces(titleGap, containerBg) + titleRight
+	modalBlank := ""
+	if containerBg != "" {
+		modalBlank = lipgloss.NewStyle().Background(containerBg).Width(innerW).Render("")
+	}
 	rowInnerW := innerW - 2
 	if rowInnerW < 10 {
 		rowInnerW = 10
@@ -196,7 +243,19 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 	filterReplacer := strings.NewReplacer("\r", " ", "\n", " ", "\t", " ")
 	cleanFilter := filterReplacer.Replace(hubclient.SanitizeTerminalText(filter))
 	cleanFilter = ansi.Truncate(cleanFilter, max(4, rowInnerW-3), "…")
-	filterBar := lipgloss.NewStyle().Foreground(pal.Text).Background(pal.Mantle).Width(innerW).Padding(0, 1).Render("> " + cleanFilter + "_")
+	var filterBar string
+	if transparent {
+		filterContent := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("> ") +
+			lipgloss.NewStyle().Foreground(pal.Text).Render(cleanFilter) +
+			lipgloss.NewStyle().Foreground(accent).Render("_")
+		filterBar = lipgloss.NewStyle().Width(innerW).Padding(0, 1).Render(filterContent)
+	} else {
+		filterBar = lipgloss.NewStyle().Foreground(pal.Text).Background(inputBg).Width(innerW).Padding(0, 1).Render("> " + cleanFilter + "_")
+	}
+	filterSep := modalBlank
+	if transparent {
+		filterSep = lipgloss.NewStyle().Foreground(pal.Surface1).Width(innerW).Render(strings.Repeat("─", innerW))
+	}
 
 	hasAnySubtitle := false
 	maxTitleW := 0
@@ -213,6 +272,12 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 	maxRows := maxHeight - 9
 	if hasAnySubtitle {
 		maxRows = maxHeight - 11
+	}
+	if transparent {
+		maxRows = maxHeight - 10
+		if hasAnySubtitle {
+			maxRows = maxHeight - 12
+		}
 	}
 	if maxRows < 4 {
 		maxRows = 4
@@ -237,7 +302,31 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 	selectedInk := pal.contrastInk(accent, false)
 	var listLines []string
 	if len(items) == 0 {
-		listLines = append(listLines, lipgloss.NewStyle().Foreground(pal.Overlay0).Background(pal.Surface0).Width(innerW).Padding(0, 1).Render("No matching items."))
+		if loading {
+			titlePcts := []int{54, 42, 60, 38, 48}
+			metaPcts := []int{16, 13, 18, 12, 15}
+			skelCount := min(5, maxRows)
+			rowSt := optBg(lipgloss.NewStyle(), containerBg).Width(innerW).Padding(0, 1)
+			for i := 0; i < skelCount; i++ {
+				titleW := max(4, min(48, rowInnerW*titlePcts[i%len(titlePcts)]/100))
+				if rowInnerW < 14 {
+					leftW := max(4, min(titleW, rowInnerW-2))
+					listLines = append(listLines, rowSt.Render(bgSpaces(2, containerBg)+renderBoneLineWithPalette(leftW, containerBg, pal)))
+					continue
+				}
+				metaW := min(min(18, max(5, rowInnerW*metaPcts[i%len(metaPcts)]/100)), rowInnerW/3)
+				leftW := min(titleW, rowInnerW-metaW-4)
+				if leftW < 4 {
+					leftW = 4
+				}
+				leftBone := bgSpaces(2, containerBg) + renderBoneLineWithPalette(leftW, containerBg, pal)
+				rightBone := renderBoneLineWithPalette(metaW, containerBg, pal)
+				gap := max(1, rowInnerW-lipgloss.Width(leftBone)-lipgloss.Width(rightBone))
+				listLines = append(listLines, rowSt.Render(leftBone+bgSpaces(gap, containerBg)+rightBone))
+			}
+		} else {
+			listLines = append(listLines, optBg(lipgloss.NewStyle().Foreground(pal.Overlay0), containerBg).Width(innerW).Padding(0, 1).Render("No matching items."))
+		}
 	} else {
 		start := 0
 		if selected >= maxRows {
@@ -251,7 +340,7 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 			opt := items[i]
 			prefix := "  "
 			fg := pal.Text
-			bg := pal.Surface0
+			bg := containerBg
 			subFg := pal.Overlay0
 			badgeFg := pal.Overlay0
 			if opt.Disabled {
@@ -264,10 +353,17 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 				subFg = selectedInk
 				badgeFg = selectedInk
 				if opt.Disabled {
-					bg = pal.Surface1
-					fg = pal.Subtext
-					subFg = pal.Subtext
-					badgeFg = pal.Subtext
+					if transparent {
+						bg = ""
+						fg = pal.Subtext
+						subFg = pal.Overlay0
+						badgeFg = pal.Overlay0
+					} else {
+						bg = pal.Surface1
+						fg = pal.Subtext
+						subFg = pal.Subtext
+						badgeFg = pal.Subtext
+					}
 				}
 			}
 
@@ -276,14 +372,14 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 			badgeSpan := ""
 			badgeW := 0
 			if badgeText != "" && rowInnerW > ansi.StringWidth(badgeText)+swatchW+10 {
-				badgeSpan = lipgloss.NewStyle().Foreground(badgeFg).Background(bg).Render(badgeText)
+				badgeSpan = optBg(lipgloss.NewStyle().Foreground(badgeFg), bg).Render(badgeText)
 				badgeW = lipgloss.Width(badgeSpan)
 			}
 			rightSpan := ""
 			rightW := 0
 			switch {
 			case swatchSpan != "" && badgeSpan != "":
-				rightSpan = swatchSpan + lipgloss.NewStyle().Background(bg).Render("  ") + badgeSpan
+				rightSpan = swatchSpan + bgSpaces(2, bg) + badgeSpan
 				rightW = swatchW + 2 + badgeW
 			case swatchSpan != "" && rowInnerW > swatchW+10:
 				rightSpan = swatchSpan
@@ -299,7 +395,7 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 
 			rawTitle := prefix + singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 0)
 			rawSub := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Subtitle), 0)
-			titleStyle := lipgloss.NewStyle().Foreground(fg).Background(bg)
+			titleStyle := optBg(lipgloss.NewStyle().Foreground(fg), bg)
 			if i == selected {
 				titleStyle = titleStyle.Bold(true)
 			}
@@ -311,8 +407,8 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 				subBudget := max(6, availLeft-titleColW-2)
 				sText := ansi.Truncate(rawSub, subBudget, "…")
 				leftSpan = titleStyle.Render(tText) +
-					lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", padW+2)) +
-					lipgloss.NewStyle().Foreground(subFg).Background(bg).Render(sText)
+					bgSpaces(padW+2, bg) +
+					optBg(lipgloss.NewStyle().Foreground(subFg), bg).Render(sText)
 			} else {
 				leftSpan = titleStyle.Render(ansi.Truncate(rawTitle, max(6, availLeft), "…"))
 			}
@@ -323,27 +419,36 @@ func renderModalOverlayWithPalette(title, filter string, items []PickerOption, s
 				if gap < 1 {
 					gap = 1
 				}
-				renderedRow = leftSpan + lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", gap)) + rightSpan
+				renderedRow = leftSpan + bgSpaces(gap, bg) + rightSpan
 			}
 
-			rowStyle := lipgloss.NewStyle().Foreground(fg).Background(bg).Width(innerW).Padding(0, 1)
+			rowStyle := optBg(lipgloss.NewStyle().Foreground(fg), bg).Width(innerW).Padding(0, 1)
 			listLines = append(listLines, rowStyle.Render(renderedRow))
 		}
 	}
 
-	content := titleBar + "\n" + modalBlank + "\n" + filterBar + "\n" + modalBlank + "\n" + strings.Join(listLines, "\n")
+	content := titleBar + "\n" + modalBlank + "\n" + filterBar + "\n" + filterSep + "\n" + strings.Join(listLines, "\n")
 	if hasAnySubtitle {
-		divider := lipgloss.NewStyle().Foreground(pal.Surface1).Background(pal.Surface0).Width(innerW).Render(strings.Repeat("─", innerW))
+		divider := optBg(lipgloss.NewStyle().Foreground(pal.Surface1), containerBg).Width(innerW).Render(strings.Repeat("─", innerW))
 		desc := " "
 		if len(items) > 0 && selected >= 0 && selected < len(items) {
 			if cleanSub := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(items[selected].Subtitle), 0)); cleanSub != "" {
 				desc = ansi.Truncate(cleanSub, max(10, rowInnerW), "…")
 			}
 		}
-		descBar := lipgloss.NewStyle().Foreground(pal.Subtext).Background(pal.Mantle).Width(innerW).Padding(0, 1).Render(desc)
+		descBar := optBg(lipgloss.NewStyle().Foreground(pal.Subtext), inputBg).Width(innerW).Padding(0, 1).Render(desc)
 		content += "\n" + divider + "\n" + descBar
 	}
 
+	if transparent {
+		box := lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(pal.Surface1).
+			Foreground(pal.Text).
+			Padding(1, 2).
+			Width(boxW)
+		return box.Render(content)
+	}
 	topRule := lipgloss.NewStyle().Foreground(accent).Background(pal.Surface0).Render(strings.Repeat("━", modalW))
 	box := lipgloss.NewStyle().
 		Background(pal.Surface0).
@@ -543,31 +648,47 @@ func renderInlinePopupSizedWithPalette(title string, items []PickerOption, selec
 	if end > len(items) {
 		end = len(items)
 	}
+	containerBg := pal.Surface0
+	if pal.Transparent {
+		containerBg = ""
+	}
+	optBg := func(st lipgloss.Style, bg lipgloss.Color) lipgloss.Style {
+		if bg == "" {
+			return st
+		}
+		return st.Background(bg)
+	}
 	var rows []string
 	if withRule {
-		rows = append(rows, lipgloss.NewStyle().Foreground(pal.Surface1).Background(pal.Surface0).Render(strings.Repeat("─", max(1, width))))
+		rows = append(rows, optBg(lipgloss.NewStyle().Foreground(pal.Surface1), containerBg).Render(strings.Repeat("─", max(1, width))))
 	}
 	if maxItems >= 1 && width >= 4 {
-		header := lipgloss.NewStyle().Foreground(accent).Background(pal.Surface0).Bold(true).Width(width).Padding(0, 2).Render(ansi.Truncate(singleLineTruncate(hubclient.SanitizeTerminalText(title), 0), max(1, width-4), "…"))
+		header := optBg(lipgloss.NewStyle().Foreground(accent).Bold(true), containerBg).Width(width).Padding(0, 2).Render(ansi.Truncate(singleLineTruncate(hubclient.SanitizeTerminalText(title), 0), max(1, width-4), "…"))
 		rows = append(rows, header)
 	}
 	selectedInk := pal.contrastInk(accent, false)
 	innerW := max(1, width-4)
 	for i := start; i < end; i++ {
 		opt := items[i]
-		fg := pal.Text
-		bg := pal.Surface0
-		prefix := "  "
+		cleanTitle := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 0)
+		cleanSub := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Subtitle), 0)
 		if i == selected {
-			fg = selectedInk
-			bg = accent
-			prefix = "▸ "
+			line := "▸ " + cleanTitle
+			if cleanSub != "" {
+				line += "  — " + cleanSub
+			}
+			rows = append(rows, lipgloss.NewStyle().Foreground(selectedInk).Background(accent).Bold(true).Width(width).Padding(0, 2).Render(ansi.Truncate(line, innerW, "…")))
+			continue
 		}
-		line := prefix + singleLineTruncate(hubclient.SanitizeTerminalText(opt.Title), 0)
-		if sub := singleLineTruncate(hubclient.SanitizeTerminalText(opt.Subtitle), 0); sub != "" {
-			line += "  — " + sub
+		titlePart := ansi.Truncate("  "+cleanTitle, innerW, "…")
+		titleSpan := optBg(lipgloss.NewStyle().Foreground(pal.Text), containerBg).Render(titlePart)
+		subSpan := ""
+		if cleanSub != "" {
+			if rem := innerW - ansi.StringWidth(titlePart) - 4; rem >= 4 {
+				subSpan = optBg(lipgloss.NewStyle().Foreground(pal.Overlay0), containerBg).Render("  — " + ansi.Truncate(cleanSub, rem, "…"))
+			}
 		}
-		rows = append(rows, lipgloss.NewStyle().Foreground(fg).Background(bg).Width(width).Padding(0, 2).Render(ansi.Truncate(line, innerW, "…")))
+		rows = append(rows, optBg(lipgloss.NewStyle(), containerBg).Width(width).Padding(0, 2).Render(titleSpan+subSpan))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -581,7 +702,13 @@ func renderDecisionBannerWithPalette(d *DecisionItem, qIdx int, qInput string, w
 	if d == nil {
 		return ""
 	}
-	bar := lipgloss.NewStyle().Foreground(pal.Yellow).Background(pal.Mantle).Render("┃ ")
+	barSt := lipgloss.NewStyle().Foreground(pal.Yellow)
+	rowStyle := lipgloss.NewStyle().Width(width - 2)
+	if !pal.Transparent {
+		barSt = barSt.Background(pal.Mantle)
+		rowStyle = rowStyle.Background(pal.Mantle)
+	}
+	bar := barSt.Render("┃ ")
 	innerW := width - 3
 	if innerW < 12 {
 		innerW = 12
@@ -615,7 +742,6 @@ func renderDecisionBannerWithPalette(d *DecisionItem, qIdx int, qInput string, w
 	} else {
 		lines = append(lines, lipgloss.NewStyle().Foreground(pal.Subtext).Render("  Press [a] accept · [d] decline · [c] cancel"))
 	}
-	rowStyle := lipgloss.NewStyle().Background(pal.Mantle).Width(width - 2)
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
 		out = append(out, bar+rowStyle.Render(l))
@@ -925,6 +1051,24 @@ func renderUsageModal(m *Model, termWidth, maxHeight int, accent lipgloss.Color)
 
 func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipgloss.Color, pal tuiPalette) string {
 	pal = pal.resolved()
+	transparent := pal.Transparent
+	optBg := func(st lipgloss.Style, bg lipgloss.Color) lipgloss.Style {
+		if bg == "" {
+			return st
+		}
+		return st.Background(bg)
+	}
+	bgSpaces := func(n int, bg lipgloss.Color) string {
+		if n <= 0 {
+			return ""
+		}
+		s := strings.Repeat(" ", n)
+		if bg == "" {
+			return s
+		}
+		return lipgloss.NewStyle().Background(bg).Render(s)
+	}
+
 	modalW := termWidth - 8
 	if modalW > 74 {
 		modalW = 74
@@ -932,24 +1076,43 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 	if modalW < 40 {
 		modalW = 40
 	}
+	boxW := modalW
 	innerW := modalW - 4
 	bg := pal.Surface0
+	maxRows := max(6, maxHeight-8)
+	if transparent {
+		boxW = max(16, modalW-2)
+		innerW = max(12, boxW-4)
+		bg = ""
+		maxRows = max(6, maxHeight-9)
+	}
 
+	lead := "▲ "
+	if m.usageLoading {
+		lead = spinnerFrames[m.spinnerIdx%len(spinnerFrames)] + " "
+	}
 	ag := m.findAgent(m.agentID)
-	agTitle := hubclient.SanitizeTerminalText(firstNonEmpty(ag.Label, m.agentID, "Active Runtime"))
-	titleLeft := lipgloss.NewStyle().Foreground(accent).Background(bg).Bold(true).Render("Usage & Quota · " + agTitle)
-	titleRight := lipgloss.NewStyle().Foreground(pal.Overlay0).Background(bg).Render("r refresh · Esc close")
+	agTitle := singleLineTruncate(hubclient.SanitizeTerminalText(firstNonEmpty(ag.Label, m.agentID, "Active Runtime")), 0)
+	titleLeft := optBg(lipgloss.NewStyle().Foreground(accent).Bold(true), bg).Render(lead + "Usage & Quota · " + agTitle)
+	titleRight := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0), bg).Render("r refresh · Esc close")
 	gap := innerW - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
 	if gap < 1 {
 		avail := max(10, innerW-lipgloss.Width(titleRight)-2)
-		titleLeft = lipgloss.NewStyle().Foreground(accent).Background(bg).Bold(true).Render(ansi.Truncate("Usage · "+agTitle, avail, "…"))
+		titleLeft = optBg(lipgloss.NewStyle().Foreground(accent).Bold(true), bg).Render(ansi.Truncate(lead+"Usage · "+agTitle, avail, "…"))
 		gap = max(1, innerW-lipgloss.Width(titleLeft)-lipgloss.Width(titleRight))
 	}
-	titleBar := titleLeft + lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", gap)) + titleRight
-	blank := lipgloss.NewStyle().Background(bg).Width(innerW).Render("")
+	titleBar := titleLeft + bgSpaces(gap, bg) + titleRight
+	blank := ""
+	if bg != "" {
+		blank = lipgloss.NewStyle().Background(bg).Width(innerW).Render("")
+	}
+	headerSep := blank
+	if transparent {
+		headerSep = lipgloss.NewStyle().Foreground(pal.Surface1).Width(innerW).Render(strings.Repeat("─", innerW))
+	}
 
 	rowRender := func(content string, fg lipgloss.Color, bold bool) string {
-		st := lipgloss.NewStyle().Foreground(fg).Background(bg).Width(innerW).Padding(0, 1)
+		st := optBg(lipgloss.NewStyle().Foreground(fg), bg).Width(innerW).Padding(0, 1)
 		if bold {
 			st = st.Bold(true)
 		}
@@ -957,15 +1120,20 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 	}
 
 	var rows []string
-	if m.usageLoading {
-		rows = append(rows, rowRender("Refreshing context & quota limits…", accent, false))
-	} else if m.usageErr != "" {
+	if m.usageErr != "" {
 		rows = append(rows, rowRender("Refresh failed: "+hubclient.SanitizeTerminalText(m.usageErr), pal.Red, false))
 	}
 
 	u := m.usage
 	if u == nil {
-		if !m.usageLoading && m.usageErr == "" {
+		if m.usageLoading {
+			skelSt := optBg(lipgloss.NewStyle(), bg).Width(innerW).Padding(0, 1)
+			boneArea := max(6, innerW-2)
+			for _, pct := range []int{45, 70, 58, 64} {
+				bw := max(4, boneArea*pct/100)
+				rows = append(rows, skelSt.Render(renderBoneLineWithPalette(bw, bg, pal)))
+			}
+		} else if m.usageErr == "" {
 			rows = append(rows, rowRender("No usage metrics loaded yet. Press r to refresh.", pal.Subtext, false))
 		}
 	} else {
@@ -980,11 +1148,11 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 			usedPct := clampPercent(float64(*u.ContextTokens) / float64(*u.ContextWindow) * 100)
 			ctxFg := remainingQuotaColorWithPalette(100-usedPct, pal)
 			bar := renderMiniBarWithPalette(usedPct, barW, ctxFg, bg, pal)
-			label := lipgloss.NewStyle().Foreground(pal.Text).Background(bg).Bold(true).Render("Context ")
-			info := lipgloss.NewStyle().Foreground(pal.Subtext).Background(bg).Render(
+			label := optBg(lipgloss.NewStyle().Foreground(pal.Text).Bold(true), bg).Render("Context ")
+			info := optBg(lipgloss.NewStyle().Foreground(pal.Subtext), bg).Render(
 				fmt.Sprintf(" %d%% · %s / %s", int(math.Round(usedPct)), formatTokenCount(*u.ContextTokens), formatTokenCount(*u.ContextWindow)),
 			)
-			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(label+bar+info, innerW-2, "…")))
+			rows = append(rows, optBg(lipgloss.NewStyle(), bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(label+bar+info, innerW-2, "…")))
 		} else if m.threadID != "" {
 			rows = append(rows, rowRender("Context window: unavailable for current thread", pal.Overlay0, false))
 		}
@@ -1000,14 +1168,14 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 			rem := clampPercent(100 - *w.UsedPercent)
 			fg := remainingQuotaColorWithPalette(rem, pal)
 			lbl := formatWindowDurationLabel(w.WindowDurationMins, defLabel)
-			leftSpan := lipgloss.NewStyle().Foreground(pal.Subtext).Background(bg).Render(fmt.Sprintf("%s%-4s ", prefix, lbl))
+			leftSpan := optBg(lipgloss.NewStyle().Foreground(pal.Subtext), bg).Render(fmt.Sprintf("%s%-4s ", prefix, lbl))
 			bar := renderMiniBarWithPalette(rem, barW, fg, bg, pal)
 			remText := fmt.Sprintf(" %3d%% left", int(math.Round(rem)))
 			if w.ResetsAt != nil && *w.ResetsAt > 0 {
 				remText += " · " + formatResetCountdown(*w.ResetsAt, now)
 			}
-			rightSpan := lipgloss.NewStyle().Foreground(fg).Background(bg).Render(remText)
-			rows = append(rows, lipgloss.NewStyle().Background(bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(leftSpan+bar+rightSpan, innerW-2, "…")))
+			rightSpan := optBg(lipgloss.NewStyle().Foreground(fg), bg).Render(remText)
+			rows = append(rows, optBg(lipgloss.NewStyle(), bg).Width(innerW).Padding(0, 1).Render(ansi.Truncate(leftSpan+bar+rightSpan, innerW-2, "…")))
 		}
 
 		if len(u.Groups) > 0 {
@@ -1032,12 +1200,20 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 		}
 	}
 
-	maxRows := max(6, maxHeight-8)
 	if len(rows) > maxRows {
 		rows = rows[:maxRows]
 	}
 
-	content := titleBar + "\n" + blank + "\n" + strings.Join(rows, "\n")
+	content := titleBar + "\n" + headerSep + "\n" + strings.Join(rows, "\n")
+	if transparent {
+		box := lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(pal.Surface1).
+			Foreground(pal.Text).
+			Padding(1, 2).
+			Width(boxW)
+		return box.Render(content)
+	}
 	topRule := lipgloss.NewStyle().Foreground(accent).Background(bg).Render(strings.Repeat("━", modalW))
 	box := lipgloss.NewStyle().
 		Background(bg).

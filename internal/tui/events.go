@@ -76,7 +76,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 						m.ovSelected = 0
 						m.confirmAction = nil
 					}
-					resetCmd := m.resetToHome()
+					resetCmd := m.resetToHomeDiscardSession()
 					noticeCmd := m.showNotice("Active session was "+label+" from another client", true)
 					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
 				}
@@ -95,7 +95,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 						m.ovSelected = 0
 						m.confirmAction = nil
 					}
-					resetCmd := m.resetToHome()
+					resetCmd := m.resetToHomeDiscardSession()
 					noticeCmd := m.showNotice("Active session's project was deleted from another client", true)
 					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
 				}

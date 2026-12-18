@@ -10,9 +10,14 @@ import (
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.Type == tea.KeyCtrlC {
+		m.flushLastSessionOnExit()
 		m.quitting = true
 		m.closeHub()
 		return m, tea.Quit
+	}
+	if msg.Type == tea.KeyCtrlL && !(m.overlay == OverlayKeys && m.keyCaptureAction != "") && !m.isKeyBoundElsewhere("ctrl+l", "") {
+		m.focusResyncPending = true
+		return m, tea.Batch(tea.ClearScreen, tea.WindowSize())
 	}
 
 	if m.overlay != OverlayNone {
@@ -29,7 +34,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.loadingThread != "" {
 		if msg.Type == tea.KeyEsc {
 			if !m.hasOpenedThread {
-				cmd := m.resetToHome()
+				cmd := m.resetToHomeDiscardSession()
 				m.setToast("Cancelled opening session")
 				return m, cmd
 			}
@@ -204,6 +209,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.Type {
 	case tea.KeyEsc:
+		if m.pendingResume && m.threadID == "" && m.activeOrchRunID == "" {
+			m.pendingResume = false
+		}
 		if !m.isBusy() && (m.noticeText != "" || m.toast != "") {
 			m.clearNotice()
 			m.clearToast()
@@ -377,7 +385,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case 'r', 'R':
 				m.usageLoading = true
 				m.usageErr = ""
-				return m, m.refreshUsageCmd(true)
+				return m, batchNonNil(m.ensureSpinnerCmd(), m.refreshUsageCmd(true))
 			}
 		}
 		return m, nil

@@ -43,6 +43,7 @@ type Model struct {
 	settingsStatus       string
 	sessionsRefreshSeq   uint64
 	sessionsRefreshGen   uint64
+	sessionsLoading      bool
 	modelsCache          map[string][]ModelInfo
 	slashCache           map[string][]SlashItem
 	usageCache           map[string]*SessionUsage
@@ -173,6 +174,8 @@ type Model struct {
 	lastBlockedThreadID  string
 	lastBlockedAgent     string
 	lastBlockedWorkspace string
+	lastExitedSession    *tuiLastSessionEntry
+	pendingResume        bool
 
 	cfgStore         *clientconfig.Store
 	sharedCfg        clientconfig.SharedConfig
@@ -183,6 +186,8 @@ type Model struct {
 	keyCaptureAction string
 
 	windowFocused      bool
+	hasWindowSize      bool
+	focusResyncPending bool
 	attachSynced       bool
 	notifDedup         *notify.Deduplicator
 	notifDisp          *notify.Dispatcher
@@ -213,7 +218,9 @@ func (m *Model) p() tuiPalette {
 	if m == nil {
 		return defaultTUIPalette()
 	}
-	return m.pal.resolved()
+	pal := m.pal.resolved()
+	pal.Transparent = m.cfg.TransparentPrompt
+	return pal
 }
 
 func (m *Model) refreshPalette() {
@@ -267,10 +274,10 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		opts.Dialer = defaultDialer(clientID)
 	}
 	m := &Model{
-		ctx:               cctx,
-		cancel:            cancel,
-		opts:              opts,
-		clientID:          clientID,
+		ctx:                cctx,
+		cancel:             cancel,
+		opts:               opts,
+		clientID:           clientID,
 		backoff:            250 * time.Millisecond,
 		openGen:            1,
 		bootstrapGen:       1,
@@ -278,36 +285,37 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		optionReqGen:       1,
 		sessionsRefreshGen: 1,
 		spinnerGen:         1,
-		workspace:         filepath.Clean(ws),
-		repoWorkspace:     filepath.Clean(ws),
-		agentID:           strings.TrimSpace(opts.AgentID),
-		threadID:          strings.TrimSpace(opts.ThreadID),
-		detail:            opts.Detail,
-		cfg:               tuiCfg,
-		cfgStore:          cfgStore,
-		sharedCfg:         sharedCfg,
-		systemDark:        sysDark,
-		pal:               pal,
-		themeRev:          1,
-		windowFocused:     true,
-		notifDedup:        notify.NewDeduplicator(256),
-		notifDisp:         notifDisp,
-		knownDecThreads:   make(map[string]string),
-		sidebarOpen:       sidebarOpen,
-		width:             120,
-		height:            36,
-		streamed:          make(map[string]*strings.Builder),
-		historyUsers:      make(map[string]bool),
-		historyAsst:       make(map[string]string),
-		historyTools:      make(map[string]bool),
-		overlap:           make(map[string]int),
-		knownDecs:         make(map[string]bool),
-		modelsCache:       make(map[string][]ModelInfo),
-		slashCache:        make(map[string][]SlashItem),
-		usageCache:        make(map[string]*SessionUsage),
-		expandedSteps:     make(map[string]bool),
-		stepHitRows:       make(map[int]string),
-		orchExpandedSteps: make(map[string]bool),
+		workspace:          filepath.Clean(ws),
+		repoWorkspace:      filepath.Clean(ws),
+		agentID:            strings.TrimSpace(opts.AgentID),
+		threadID:           strings.TrimSpace(opts.ThreadID),
+		detail:             opts.Detail,
+		cfg:                tuiCfg,
+		cfgStore:           cfgStore,
+		sharedCfg:          sharedCfg,
+		systemDark:         sysDark,
+		pal:                pal,
+		themeRev:           1,
+		windowFocused:      true,
+		notifDedup:         notify.NewDeduplicator(256),
+		notifDisp:          notifDisp,
+		knownDecThreads:    make(map[string]string),
+		sidebarOpen:        sidebarOpen,
+		width:              120,
+		height:             36,
+		streamed:           make(map[string]*strings.Builder),
+		historyUsers:       make(map[string]bool),
+		historyAsst:        make(map[string]string),
+		historyTools:       make(map[string]bool),
+		overlap:            make(map[string]int),
+		knownDecs:          make(map[string]bool),
+		modelsCache:        make(map[string][]ModelInfo),
+		slashCache:         make(map[string][]SlashItem),
+		usageCache:         make(map[string]*SessionUsage),
+		expandedSteps:      make(map[string]bool),
+		stepHitRows:        make(map[int]string),
+		orchExpandedSteps:  make(map[string]bool),
+		lastExitedSession:  loadLastSession(opts.StateDir, filepath.Clean(ws)),
 	}
 	if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
 		m.agents = cachedAgents
@@ -341,7 +349,10 @@ func runProgram(ctx context.Context, opts Options, programOpts ...tea.ProgramOpt
 		ctx = context.Background()
 	}
 	m := NewModel(ctx, opts)
-	defer m.closeHub()
+	defer func() {
+		m.flushLastSessionOnExit()
+		m.closeHub()
+	}()
 	allOpts := append([]tea.ProgramOption{tea.WithContext(ctx)}, programOpts...)
 	p := tea.NewProgram(m, allOpts...)
 	m.sendMsg = p.Send
@@ -591,6 +602,20 @@ func (m *Model) isBusy() bool {
 	return m.loadingThread != "" || m.orchLoadingRunID != "" || m.activeTurn != "" || m.pendingTurn || m.hasRunningTool() || m.activeOrchRunIsExecuting()
 }
 
+func (m *Model) needsSpinner() bool {
+	return m.isBusy() || (m.overlay == OverlayUsage && m.usageLoading)
+}
+
+func (m *Model) isSessionsLoading() bool {
+	if len(m.visibleSessions()) > 0 || len(m.orchRuns) > 0 {
+		return false
+	}
+	if strings.TrimSpace(m.ovFilter) != "" {
+		return false
+	}
+	return !m.bootstrapLoaded || m.sessionsLoading
+}
+
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
 	m.loadingAgent = agentID
 	m.loadingThread = threadID
@@ -623,7 +648,7 @@ func (m *Model) scheduleSpinnerTickCmd() tea.Cmd {
 }
 
 func (m *Model) ensureSpinnerCmd() tea.Cmd {
-	if !m.isBusy() || m.spinnerOn {
+	if !m.needsSpinner() || m.spinnerOn {
 		return nil
 	}
 	m.spinnerOn = true
@@ -719,7 +744,174 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	return next, batchNonNil(m.loadModelsCmd(next.ID), cacheCmd)
 }
 
+func (m *Model) currentSessionEntry() *tuiLastSessionEntry {
+	if m == nil {
+		return nil
+	}
+	ws := cleanWorkspaceKey(firstNonEmpty(m.repoWorkspace, m.workspace))
+	if strings.TrimSpace(m.activeOrchRunID) != "" {
+		title := m.activeOrchRunID
+		if r := m.activeOrchRun(); r != nil {
+			title = firstNonEmpty(r.Title, r.Goal, r.ID)
+			ws = firstNonEmpty(cleanWorkspaceKey(r.Workspace), ws)
+		}
+		return &tuiLastSessionEntry{
+			Kind:      "orch",
+			OrchRunID: m.activeOrchRunID,
+			Workspace: ws,
+			Title:     title,
+			UpdatedAt: time.Now().UTC(),
+		}
+	}
+	if strings.TrimSpace(m.threadID) != "" {
+		return &tuiLastSessionEntry{
+			Kind:          "thread",
+			ThreadID:      m.threadID,
+			Agent:         firstNonEmpty(m.agentID, m.sessionAgentByID(m.threadID)),
+			Workspace:     ws,
+			ExecWorkspace: cleanWorkspaceKey(firstNonEmpty(m.workspace, ws)),
+			Title:         firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID),
+			UpdatedAt:     time.Now().UTC(),
+		}
+	}
+	return nil
+}
+
+func (m *Model) rememberExitedSession(entry *tuiLastSessionEntry, syncDisk bool) tea.Cmd {
+	if m == nil || entry == nil || !entry.valid() {
+		return nil
+	}
+	cp := *entry
+	m.lastExitedSession = &cp
+	if syncDisk {
+		_ = saveLastSession(m.opts.StateDir, cp)
+		return nil
+	}
+	return saveLastSessionCmd(m.opts.StateDir, cp)
+}
+
+func (m *Model) flushLastSessionOnExit() {
+	if m == nil {
+		return
+	}
+	if entry := m.currentSessionEntry(); entry != nil {
+		m.rememberExitedSession(entry, true)
+		return
+	}
+	if m.lastExitedSession != nil && m.lastExitedSession.valid() {
+		_ = saveLastSession(m.opts.StateDir, *m.lastExitedSession)
+	}
+}
+
+func (m *Model) resumeLastSession() tea.Cmd {
+	m.overlay = OverlayNone
+	m.ovFilter = ""
+	m.ovSelected = 0
+	curr := m.currentSessionEntry()
+
+	var target *tuiLastSessionEntry
+	if m.lastExitedSession != nil && m.lastExitedSession.valid() && (curr == nil || !m.lastExitedSession.sameTarget(*curr)) {
+		cp := *m.lastExitedSession
+		target = &cp
+	} else {
+		bestUpdated := int64(-1)
+		for _, s := range m.visibleSessions() {
+			if strings.TrimSpace(s.ID) == "" {
+				continue
+			}
+			cand := tuiLastSessionEntry{
+				Kind:      "thread",
+				ThreadID:  s.ID,
+				Agent:     s.Agent,
+				Workspace: cleanWorkspaceKey(firstNonEmpty(s.Workspace, m.orchWorkspace())),
+				Title:     firstNonEmpty(s.Title, s.ID),
+			}
+			if curr != nil && cand.sameTarget(*curr) {
+				continue
+			}
+			if s.UpdatedAt > bestUpdated {
+				bestUpdated = s.UpdatedAt
+				cp := cand
+				target = &cp
+			}
+		}
+		for _, r := range m.orchRuns {
+			if strings.TrimSpace(r.ID) == "" {
+				continue
+			}
+			cand := tuiLastSessionEntry{
+				Kind:      "orch",
+				OrchRunID: r.ID,
+				Workspace: cleanWorkspaceKey(firstNonEmpty(r.Workspace, m.orchWorkspace())),
+				Title:     firstNonEmpty(r.Title, r.Goal, r.ID),
+			}
+			if curr != nil && cand.sameTarget(*curr) {
+				continue
+			}
+			if r.UpdatedAt > bestUpdated {
+				bestUpdated = r.UpdatedAt
+				cp := cand
+				target = &cp
+			}
+		}
+	}
+
+	if target == nil {
+		if !m.bootstrapLoaded && curr == nil {
+			m.pendingResume = true
+			m.setToast("Loading recent session to resume…")
+			return nil
+		}
+		if curr != nil {
+			m.setToast("Already in the most recent session")
+			return nil
+		}
+		m.setToast("No recent session to resume in this workspace")
+		return nil
+	}
+
+	if m.hub == nil || !m.connected {
+		cp := *target
+		m.lastExitedSession = &cp
+		m.pendingResume = true
+		m.setToast("Waiting for host connection to resume…")
+		return nil
+	}
+
+	m.pendingResume = false
+	if target.normalizedKind() == "orch" {
+		return m.openOrchRun(target.OrchRunID)
+	}
+	agID := firstNonEmpty(target.Agent, m.sessionAgentByID(target.ThreadID))
+	ws := firstNonEmpty(target.ExecWorkspace, target.Workspace, m.workspaceForThread(target.ThreadID), m.orchWorkspace())
+	if m.isOrchChildThread(target.ThreadID) {
+		ws = firstNonEmpty(target.ExecWorkspace, m.workspaceForThread(target.ThreadID), target.Workspace, m.orchWorkspace())
+	}
+	title := firstNonEmpty(m.sessionTitleByID(target.ThreadID), target.Title, target.ThreadID)
+	ag := m.findAgent(agID)
+	if ag.ID == "" {
+		ag.ID = agID
+	}
+	m.beginThreadLoading(ag.ID, target.ThreadID, title)
+	return tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(ag, target.ThreadID, ws, false))
+}
+
 func (m *Model) resetToHome() tea.Cmd {
+	return m.resetToHomeInternal(true)
+}
+
+func (m *Model) resetToHomeDiscardSession() tea.Cmd {
+	return m.resetToHomeInternal(false)
+}
+
+func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
+	m.pendingResume = false
+	var saveCmd tea.Cmd
+	if remember {
+		saveCmd = m.rememberExitedSession(m.currentSessionEntry(), false)
+	} else if exited := m.currentSessionEntry(); exited != nil && m.lastExitedSession != nil && m.lastExitedSession.sameTarget(*exited) {
+		m.lastExitedSession = nil
+	}
 	m.clearStreamPacer()
 	m.openGen++
 	m.modeReqGen++
@@ -789,15 +981,17 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.usageLoading = false
 	m.usageErr = ""
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[m.agentID])
+	var loadCmd tea.Cmd
 	if cached := m.modelsCache[m.agentID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
 		m.modelID = defaultModelID(m.models)
 		if !ag.HasCapability("session_options") {
 			m.syncEffortForSelectedModel()
 		}
-		return nil
+	} else {
+		loadCmd = m.loadModelsCmd(m.agentID)
 	}
-	return m.loadModelsCmd(m.agentID)
+	return batchNonNil(saveCmd, loadCmd)
 }
 
 func (m *Model) defaultNonPlanMode() string {
@@ -1148,6 +1342,8 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	if cleanID == "" {
 		return nil
 	}
+	prevEntry := m.currentSessionEntry()
+	m.pendingResume = false
 	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
@@ -1177,6 +1373,15 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	cmds := []tea.Cmd{m.loadOrchRunCmd(cleanID, m.orchOpenGen)}
 	if c := m.ensureSpinnerCmd(); c != nil {
 		cmds = append(cmds, c)
+	}
+	if curr := m.currentSessionEntry(); curr != nil {
+		if prevEntry != nil && !prevEntry.sameTarget(*curr) {
+			cp := *prevEntry
+			m.lastExitedSession = &cp
+		}
+		if scmd := saveLastSessionCmd(m.opts.StateDir, *curr); scmd != nil {
+			cmds = append(cmds, scmd)
+		}
 	}
 	return tea.Batch(cmds...)
 }

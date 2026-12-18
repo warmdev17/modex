@@ -534,6 +534,7 @@ func (m *Model) takeoverThreadCmd(agent AgentInfo, threadID, ws string) tea.Cmd 
 	m.openGen++
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
+	m.pendingResume = false
 	if ws == "" {
 		ws = m.workspace
 	}
