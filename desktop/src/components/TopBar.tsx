@@ -1,15 +1,19 @@
-import { Activity, ChevronDown, Check, Command, Eye, Laptop, PanelLeft, PanelRight, RefreshCw, Server, Settings, SquareTerminal, Workflow } from 'lucide-react';
+import { PanelLeft, PanelRight, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { UsagePopover } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
+import { formatKeySpecLabel } from '../lib/keybindings';
 import { formatOrchStatusLabel, orchStatusTone } from '../lib/parsers';
+import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { HubStatusMsg } from '../lib/wsClient';
 import type { DetailLevel, HostProfile, OrchestratorRun, SessionUsage } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
   sidebarOpen: boolean;
+  sidebarPosition?: SidebarPositionChoice;
   onToggleSidebar: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
@@ -26,6 +30,12 @@ interface TopBarProps {
   sessionTitle: string;
   activeAgent: string;
   workspacePath: string;
+  showUsage?: boolean;
+  showWorkspacePath?: boolean;
+  paletteShortcut?: string;
+  inspectorShortcut?: string;
+  terminalShortcut?: string;
+  previewShortcut?: string;
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   onRefreshUsage: () => void;
@@ -45,6 +55,7 @@ interface TopBarProps {
 export function TopBar({
   t,
   sidebarOpen,
+  sidebarPosition = 'left',
   onToggleSidebar,
   inspectorOpen,
   onToggleInspector,
@@ -61,6 +72,12 @@ export function TopBar({
   sessionTitle,
   activeAgent,
   workspacePath,
+  showUsage = true,
+  showWorkspacePath = true,
+  paletteShortcut = 'ctrl+k',
+  inspectorShortcut = 'ctrl+i',
+  terminalShortcut = 'ctrl+`',
+  previewShortcut = 'ctrl+shift+l',
   usage,
   loadingUsage = false,
   onRefreshUsage,
@@ -119,6 +136,11 @@ export function TopBar({
         ? 'SSH'
         : '';
 
+  const paletteHint = formatKeySpecLabel(paletteShortcut) || 'Ctrl+K';
+  const inspectorHint = formatKeySpecLabel(inspectorShortcut) || 'Ctrl+I';
+  const terminalHint = formatKeySpecLabel(terminalShortcut) || 'Ctrl+`';
+  const previewHint = formatKeySpecLabel(previewShortcut) || 'Ctrl+Shift+L';
+
   return (
     <header className="mx-topbar">
       <div className="mx-topbar-left">
@@ -130,7 +152,7 @@ export function TopBar({
           aria-label={t.sessions}
           aria-pressed={sidebarOpen}
         >
-          <PanelLeft size={16} />
+          {sidebarPosition === 'right' ? <PanelRight size={16} /> : <PanelLeft size={16} />}
         </button>
 
         <div className="mx-topbar-title-group">
@@ -149,7 +171,7 @@ export function TopBar({
               {formatOrchStatusLabel(activeOrchRun.status)}
             </span>
           )}
-          {workspacePath && (
+          {showWorkspacePath && workspacePath && (
             <span className="mx-topbar-subtitle mono" title={workspacePath}>
               {workspacePath}
             </span>
@@ -158,7 +180,9 @@ export function TopBar({
       </div>
 
       <div className="mx-topbar-right">
-        <UsagePopover t={t} usage={usage} loading={loadingUsage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
+        {showUsage && (
+          <UsagePopover t={t} usage={usage} loading={loadingUsage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
+        )}
 
         <div className="mx-seg" role="group" aria-label="Transcript detail">
           <button
@@ -184,10 +208,10 @@ export function TopBar({
             type="button"
             className={`mx-btn mx-btn-sm ${previewOpen ? 'mx-btn-outlined' : ''}`}
             onClick={onTogglePreview}
-            title={`${t.preview} (Ctrl+Shift+L)`}
+            title={`${t.preview} (${previewHint})`}
             aria-pressed={previewOpen}
           >
-            {previewPort ? <span className="mx-dot ok" /> : <Eye size={14} />}
+            {previewPort ? <span className="mx-dot ok" /> : <ChatGlyph name="preview" size={14} />}
             <span>{previewPort ? `${t.preview} :${previewPort}` : t.preview}</span>
           </button>
         )}
@@ -196,10 +220,10 @@ export function TopBar({
           type="button"
           className={`mx-btn mx-btn-sm ${terminalOpen ? 'mx-btn-outlined' : ''}`}
           onClick={onToggleTerminal}
-          title={`${t.terminal} (Ctrl+\`)`}
+          title={`${t.terminal} (${terminalHint})`}
           aria-pressed={terminalOpen}
         >
-          <SquareTerminal size={14} />
+          <ChatGlyph name="terminal" size={14} />
           <span>{t.terminal}</span>
         </button>
 
@@ -207,7 +231,7 @@ export function TopBar({
           type="button"
           className={`mx-btn mx-btn-sm ${inspectorOpen ? 'mx-btn-outlined' : ''}`}
           onClick={onToggleInspector}
-          title={`${t.inspector} (Ctrl+I)`}
+          title={`${t.inspector} (${inspectorHint})`}
           aria-pressed={inspectorOpen}
         >
           <PanelRight size={14} />
@@ -218,11 +242,11 @@ export function TopBar({
           type="button"
           className="mx-btn mx-btn-sm mx-btn-outlined"
           onClick={onOpenPalette}
-          title={`${t.commandPalette} (Ctrl+K)`}
+          title={`${t.commandPalette} (${paletteHint})`}
         >
-          <Command size={13} />
+          <ChatGlyph name="search" size={13} />
           <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
-            Ctrl+K
+            {paletteHint}
           </span>
         </button>
 
@@ -239,7 +263,7 @@ export function TopBar({
             <span className={`mx-dot ${switchingHost ? 'warn' : dotClass}`} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pillLabel}</span>
             {isRemote && transportTag && <span className="mx-host-transport-badge">{transportTag}</span>}
-            <ChevronDown size={12} style={{ color: 'var(--mx-subtext)', flexShrink: 0 }} />
+            <ChatGlyph name="chevronDown" size={12} style={{ color: 'var(--mx-subtext)' }} />
           </button>
 
           {hostMenuOpen && (
@@ -259,7 +283,7 @@ export function TopBar({
                       if (!selected && !switchingHost) onSelectHost?.(h.id);
                     }}
                   >
-                    {h.local ? <Laptop size={14} style={{ flexShrink: 0 }} /> : <Server size={14} style={{ flexShrink: 0 }} />}
+                    {h.local ? <ChatGlyph name="computer" size={14} /> : <ChatGlyph name="cloud" size={14} />}
                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {h.local ? t.hostLocal : h.name}
                     </span>
@@ -268,7 +292,7 @@ export function TopBar({
                         {h.mode === 'relay' ? 'Relay' : h.mode === 'auto' ? 'Auto' : 'SSH'}
                       </span>
                     )}
-                    {selected && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                    {selected && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
                   </button>
                 );
               })}
@@ -284,7 +308,7 @@ export function TopBar({
                     onRetryHub();
                   }}
                 >
-                  <RefreshCw size={13} />
+                  <ChatGlyph name="refresh" size={13} />
                   <span>{statusLabel} — Retry</span>
                 </button>
               )}
@@ -301,7 +325,7 @@ export function TopBar({
                   onManageHosts?.();
                 }}
               >
-                <Activity size={13} />
+                <ChatGlyph name="activity" size={13} />
                 <span>{t.manageHosts}</span>
               </button>
             </div>
@@ -315,7 +339,7 @@ export function TopBar({
           title={t.settings}
           aria-label={t.settings}
         >
-          <Settings size={16} />
+          <ChatGlyph name="settings" size={16} />
         </button>
       </div>
     </header>

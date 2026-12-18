@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, RefreshCw } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { RateLimitWindow, SessionUsage } from '../lib/types';
@@ -129,7 +129,7 @@ export function UsagePopover({ t, usage, loading = false, activeThreadId, onRefr
         title={`${t.contextWindow} & ${t.quotaUsage}`}
         aria-expanded={open}
       >
-        <Activity size={13} style={{ color: lowQuota ? 'var(--mx-danger)' : 'var(--mx-accent)' }} />
+        <ChatGlyph name="activity" size={13} style={{ color: lowQuota ? 'var(--mx-danger)' : 'var(--mx-accent)' }} />
         <span className="tabular">{pillText}</span>
       </button>
 
@@ -148,7 +148,7 @@ export function UsagePopover({ t, usage, loading = false, activeThreadId, onRefr
                 title={t.refresh}
                 aria-label={t.refresh}
               >
-                <RefreshCw size={12} />
+                <ChatGlyph name="refresh" size={12} />
               </button>
             )}
           </div>

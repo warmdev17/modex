@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import type { ToastItem } from '../lib/types';
 
 interface ToastBannerProps {
@@ -18,7 +18,7 @@ export function ToastBanner({ toasts }: ToastBannerProps) {
         >
           <span className={`mx-dot ${item.isError ? 'err' : 'accent'}`} />
           <span style={{ flex: 1 }}>{item.text}</span>
-          <X size={13} style={{ opacity: 0.45 }} />
+          <ChatGlyph name="close" size={13} style={{ opacity: 0.45 }} />
         </div>
       ))}
     </div>

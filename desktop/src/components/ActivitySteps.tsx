@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Loader2, XCircle } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { formatWorkDuration } from '../lib/parsers';
 import type { DetailLevel, ToolEvent } from '../lib/types';
@@ -78,9 +79,9 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
         {runningTool || streaming ? (
           <Loader2 size={14} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
         ) : expanded ? (
-          <ChevronDown size={14} style={{ flexShrink: 0 }} />
+          <ChatGlyph name="chevronDown" size={14} />
         ) : (
-          <ChevronRight size={14} style={{ flexShrink: 0 }} />
+          <ChatGlyph name="chevronRight" size={14} />
         )}
         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {summaryText}
@@ -102,9 +103,9 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
                   {tool.status === 'running' ? (
                     <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
                   ) : tool.status === 'failed' ? (
-                    <XCircle size={13} style={{ color: 'var(--mx-danger)' }} />
+                    <ChatGlyph name="error" size={13} style={{ color: 'var(--mx-danger)' }} />
                   ) : (
-                    <Check size={13} style={{ color: 'var(--mx-success)' }} />
+                    <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-success)' }} />
                   )}
                 </span>
                 <span className="mx-step-kind mono">{KIND_LABELS[tool.kind]}</span>
@@ -125,9 +126,9 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
                 )}
                 {hasDetail && (
                   detailOpen ? (
-                    <ChevronDown size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)', flexShrink: 0 }} />
+                    <ChatGlyph name="chevronDown" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
                   ) : (
-                    <ChevronRight size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)', flexShrink: 0 }} />
+                    <ChatGlyph name="chevronRight" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
                   )
                 )}
               </>

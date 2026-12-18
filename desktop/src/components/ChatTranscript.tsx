@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -95,7 +95,7 @@ export function ChatTranscript({
           {historyCursor && (
             <div style={{ display: 'flex', justifyContent: 'center' }}>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onLoadOlder}>
-                <ArrowUp size={13} />
+                <ChatGlyph name="send" size={13} />
                 <span>{t.loadOlder}</span>
               </button>
             </div>
@@ -173,7 +173,7 @@ export function ChatTranscript({
             background: 'var(--mx-surface)',
           }}
         >
-          <ArrowDown size={13} />
+          <ChatGlyph name="down" size={13} />
           <span>{t.jumpToBottom}</span>
         </button>
       )}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, RefreshCw, ShieldAlert, WifiOff, X } from 'lucide-react';
+import { ShieldAlert, WifiOff } from 'lucide-react';
+import { ChatGlyph } from './components/icons/ChatGlyph';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
@@ -27,6 +28,8 @@ import {
   type PreviewSuggestion,
 } from './lib/previewModel';
 import { useModexStore } from './state/useModexStore';
+import { eventToKeySpec, matchesKeySpec } from './lib/keybindings';
+import { resolveMonoFontStack } from './theme/applyTheme';
 import type { PreviewTarget, PreviewTunnelSession } from './lib/types';
 
 export function App() {
@@ -143,7 +146,8 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
+      if (document.body.dataset.mxCapturingShortcut === 'true') return;
+
       const hasDomOverlay = Boolean(
         document.querySelector('.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-preview-annotate-overlay'),
       );
@@ -153,12 +157,39 @@ export function App() {
         typeof document !== 'undefined' &&
         document.activeElement instanceof Element &&
         Boolean(document.activeElement.closest('.mx-term-drawer'));
-      const isCtrlM = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
-      const isAltM = e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
-      const isShiftTab = (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey;
 
-      if (isCtrlM || isAltM || isShiftTab) {
-        if (anyModalOpen || inTerminal || store.activeOrchRunId) return;
+      const kb = store.prefs.keybindings;
+      const evSpec = eventToKeySpec(e);
+      const boundSpecs = new Set(Object.values(kb));
+      const blockingModalOpen = projectModalOpen || orchModalOpen || settingsOpen || takeoverConfirmOpen || Boolean(lightbox);
+
+      if (matchesKeySpec(e, kb.toggle_terminal) && !anyModalOpen) {
+        if (inTerminal && (evSpec === 'shift+tab' || evSpec === 'alt+enter')) return;
+        e.preventDefault();
+        store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }));
+        return;
+      }
+
+      if (inTerminal) return;
+
+      if ((matchesKeySpec(e, kb.palette) || (!boundSpecs.has('ctrl+p') && evSpec === 'ctrl+p')) && !blockingModalOpen) {
+        if (!anyModalOpen || paletteOpen) {
+          e.preventDefault();
+          setPaletteOpen((v) => !v);
+          return;
+        }
+      }
+
+      if (anyModalOpen) return;
+
+      const isAltM = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      const isShiftTab = (e.key === 'Tab' || e.key === 'ISO_Left_Tab') && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+
+      if (
+        matchesKeySpec(e, kb.toggle_mode) ||
+        (kb.toggle_mode === 'ctrl+m' && ((!boundSpecs.has('alt+m') && isAltM) || (!boundSpecs.has('shift+tab') && isShiftTab)))
+      ) {
+        if (store.activeOrchRunId) return;
         if (cycleModeList.length > 0) {
           e.preventDefault();
           e.stopPropagation();
@@ -167,32 +198,45 @@ export function App() {
         return;
       }
 
-      if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'p')) {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-        return;
-      }
-      if (mod && e.key.toLowerCase() === 'b') {
+      if (matchesKeySpec(e, kb.toggle_sidebar)) {
         e.preventDefault();
         store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }));
         return;
       }
-      if (mod && e.shiftKey && e.key.toLowerCase() === 'l' && !anyModalOpen && !inTerminal && store.previewSupported) {
+      if (matchesKeySpec(e, kb.toggle_preview) && store.previewSupported) {
         e.preventDefault();
         setPreviewOpen((v) => !v);
         return;
       }
-      if (mod && e.key.toLowerCase() === 'i') {
+      if (matchesKeySpec(e, kb.toggle_inspector)) {
         e.preventDefault();
         store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }));
         return;
       }
-      if (mod && e.key === '`') {
+      if (matchesKeySpec(e, kb.toggle_detail)) {
         e.preventDefault();
-        store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen }));
+        store.setPrefs((p) => ({ ...p, detail: p.detail === 'tech' ? 'vibe' : 'tech' }));
         return;
       }
-      if (mod && e.key.toLowerCase() === 'n' && !anyModalOpen) {
+
+      if (matchesKeySpec(e, kb.zoom_in, !boundSpecs.has('ctrl+shift+='))) {
+        e.preventDefault();
+        store.adjustZoom(10);
+        return;
+      }
+      if (matchesKeySpec(e, kb.zoom_out)) {
+        e.preventDefault();
+        store.adjustZoom(-10);
+        return;
+      }
+      if (matchesKeySpec(e, kb.zoom_reset)) {
+        e.preventDefault();
+        store.resetZoom();
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n' && !anyModalOpen) {
         e.preventDefault();
         store.resetToHome();
         return;
@@ -277,11 +321,42 @@ export function App() {
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
+  const sidebarEl = store.prefs.sidebarOpen ? (
+    <Sidebar
+      t={store.t}
+      client={store.client}
+      agents={store.agents}
+      projects={store.projects}
+      sessions={store.sessions}
+      orchestratorRuns={store.orchestratorRuns}
+      orchestratorSupported={store.orchestratorSupported}
+      loading={store.loadingCatalogue}
+      position={store.prefs.sidebarPosition}
+      activeThreadId={store.activeThreadId}
+      activeOrchRunId={store.activeOrchRunId}
+      showArchived={store.showArchived}
+      expandedProjects={store.prefs.expandedProjects}
+      hostname={store.hostname}
+      versionStr={store.versionStr}
+      onSetShowArchived={store.setShowArchived}
+      onToggleProject={store.toggleProjectExpanded}
+      onNewChat={() => store.resetToHome()}
+      onNewProject={() => setProjectModalOpen(true)}
+      onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+      onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
+      onNewOrchestratorRun={() => setOrchModalOpen(true)}
+      onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
+      onRefresh={() => void store.refreshAll()}
+      onToast={store.pushToast}
+    />
+  ) : null;
+
   return (
     <div className="mx-shell">
       <TopBar
         t={store.t}
         sidebarOpen={store.prefs.sidebarOpen}
+        sidebarPosition={store.prefs.sidebarPosition}
         onToggleSidebar={() => store.setPrefs((p) => ({ ...p, sidebarOpen: !p.sidebarOpen }))}
         inspectorOpen={store.prefs.inspectorOpen}
         onToggleInspector={() => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen }))}
@@ -298,6 +373,12 @@ export function App() {
         sessionTitle={activeSession?.title ?? ''}
         activeAgent={effectiveAgent}
         workspacePath={effectiveWorkspace}
+        showUsage={store.prefs.showTopbarUsage}
+        showWorkspacePath={store.prefs.showTopbarPath}
+        paletteShortcut={store.prefs.keybindings.palette}
+        inspectorShortcut={store.prefs.keybindings.toggle_inspector}
+        terminalShortcut={store.prefs.keybindings.toggle_terminal}
+        previewShortcut={store.prefs.keybindings.toggle_preview}
         usage={store.usage}
         loadingUsage={store.loadingUsage}
         onRefreshUsage={() => void store.refreshUsage()}
@@ -315,34 +396,7 @@ export function App() {
       />
 
       <div className="mx-workspace-body" ref={bodyWrapRef}>
-        {store.prefs.sidebarOpen && (
-          <Sidebar
-            t={store.t}
-            client={store.client}
-            agents={store.agents}
-            projects={store.projects}
-            sessions={store.sessions}
-            orchestratorRuns={store.orchestratorRuns}
-            orchestratorSupported={store.orchestratorSupported}
-            loading={store.loadingCatalogue}
-            activeThreadId={store.activeThreadId}
-            activeOrchRunId={store.activeOrchRunId}
-            showArchived={store.showArchived}
-            expandedProjects={store.prefs.expandedProjects}
-            hostname={store.hostname}
-            versionStr={store.versionStr}
-            onSetShowArchived={store.setShowArchived}
-            onToggleProject={store.toggleProjectExpanded}
-            onNewChat={() => store.resetToHome()}
-            onNewProject={() => setProjectModalOpen(true)}
-            onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
-            onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
-            onNewOrchestratorRun={() => setOrchModalOpen(true)}
-            onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
-            onRefresh={() => void store.refreshAll()}
-            onToast={store.pushToast}
-          />
-        )}
+        {store.prefs.sidebarPosition === 'left' && sidebarEl}
 
         <main className="mx-main-col" style={previewOpen && previewMaximized ? { display: 'none' } : undefined}>
           <div className="mx-chat-stage">
@@ -366,7 +420,7 @@ export function App() {
                   <span>{store.bridgeError || store.hubStatus.error || store.t.hostOfflineBanner}</span>
                 </span>
                 <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
-                  <RefreshCw size={12} />
+                  <ChatGlyph name="refresh" size={12} />
                   <span>Retry</span>
                 </button>
               </div>
@@ -409,7 +463,7 @@ export function App() {
                     onClick={() => store.dismissTakeoverPrompt()}
                     aria-label={store.t.close}
                   >
-                    <X size={13} />
+                    <ChatGlyph name="close" size={13} />
                   </button>
                 </div>
               </div>
@@ -425,6 +479,8 @@ export function App() {
                 connected={store.hubStatus.connected}
                 decisions={store.decisions}
                 previewSupported={store.previewSupported}
+                transparentComposer={store.prefs.transparentComposer}
+                sendOnEnter={store.prefs.sendOnEnter}
                 onRefresh={() =>
                   store.activeOrchRunId
                     ? void store.openOrchestratorRun(store.activeOrchRunId)
@@ -541,7 +597,7 @@ export function App() {
                     className="mx-btn mx-btn-sm mx-btn-primary"
                     onClick={() => setPreviewOpen(true)}
                   >
-                    <Eye size={12} />
+                    <ChatGlyph name="preview" size={12} />
                     <span>{store.t.previewOpenAction}</span>
                   </button>
                   <button
@@ -584,7 +640,7 @@ export function App() {
                       setPreviewOpen(true);
                     }}
                   >
-                    <Eye size={12} />
+                    <ChatGlyph name="preview" size={12} />
                     <span>{store.t.previewOpenAction}</span>
                   </button>
                   <button
@@ -627,6 +683,10 @@ export function App() {
                 draftText={store.draftText}
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
+                transparentComposer={store.prefs.transparentComposer}
+                sendOnEnter={store.prefs.sendOnEnter}
+                showComposerHints={store.prefs.showComposerHints}
+                modeShortcut={store.prefs.keybindings.toggle_mode}
                 onChangeDraft={store.setDraftText}
                 onChangeAttachments={store.setAttachments}
                 onSend={() => void store.sendPrompt()}
@@ -656,6 +716,8 @@ export function App() {
             workspace={effectiveWorkspace}
             palette={store.palette}
             syntax={store.syntax}
+            fontSize={Math.max(10, Math.round(store.prefs.terminalFontSize * (store.prefs.zoom / 100)))}
+            fontFamily={resolveMonoFontStack(store.prefs.monoFont)}
             onClose={() => store.setPrefs((p) => ({ ...p, terminalOpen: false }))}
             onToast={store.pushToast}
           />
@@ -773,6 +835,8 @@ export function App() {
             onToast={store.pushToast}
           />
         )}
+
+        {store.prefs.sidebarPosition === 'right' && sidebarEl}
       </div>
 
       <CommandPalette
@@ -781,6 +845,7 @@ export function App() {
         agents={store.agents}
         sessions={store.sessions}
         orchestratorRuns={store.orchestratorRuns}
+        keybindings={store.prefs.keybindings}
         onClose={() => setPaletteOpen(false)}
         onNewChat={(agentId) => {
           store.resetToHome();
@@ -845,6 +910,9 @@ export function App() {
         lang={store.prefs.lang}
         configDir={store.configDir}
         notifications={store.prefs.notifications}
+        prefs={store.prefs}
+        onUpdatePrefs={store.setPrefs}
+        onResetDesktopConfig={store.resetDesktopConfig}
         onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
         onSelectTheme={(id, isDark) =>
           store.setPrefs((p) =>

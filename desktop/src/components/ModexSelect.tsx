@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 
 export interface ModexSelectOption {
   value: string;
@@ -169,10 +169,12 @@ export function ModexSelect({
     setOpen(false);
   };
 
+  const inModal = open && Boolean(rootRef.current?.closest('.mx-modal-backdrop'));
+
   const popoverNode = open ? (
     <div
       ref={menuRef}
-      className={`mx-popover mx-popover-portal ${resolvedPlacement} ${align}`}
+      className={`mx-popover mx-popover-portal ${inModal ? 'in-modal' : ''} ${resolvedPlacement} ${align}`}
       role="listbox"
       aria-label={ariaLabel}
       style={menuStyle}
@@ -213,7 +215,7 @@ export function ModexSelect({
               </div>
               {opt.description && <div className="mx-popover-desc">{opt.description}</div>}
             </div>
-            {active && <Check size={14} style={{ color: isPlanChoice ? 'var(--mx-plan)' : 'var(--mx-accent)', flexShrink: 0, marginTop: 2 }} />}
+            {active && <ChatGlyph name="check" size={14} style={{ color: isPlanChoice ? 'var(--mx-plan)' : 'var(--mx-accent)', marginTop: 2 }} />}
           </button>
         );
       })}
@@ -258,7 +260,7 @@ export function ModexSelect({
             {selectedOpt?.label || value || placeholder}
           </span>
         </span>
-        <ChevronDown size={quiet ? 11 : 13} style={{ flexShrink: 0, opacity: 0.75 }} />
+        <ChatGlyph name="chevronDown" size={quiet ? 11 : 13} style={{ opacity: 0.75 }} />
       </button>
 
       {popoverNode && (typeof document !== 'undefined' ? createPortal(popoverNode, document.body) : popoverNode)}

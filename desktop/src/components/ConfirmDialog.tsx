@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -57,7 +57,7 @@ export function ConfirmDialog({
         <div className="mx-modal-head">
           <h3 className="mx-modal-title">{title}</h3>
           <button type="button" className="mx-btn mx-btn-icon" onClick={onCancel} disabled={busy} aria-label={cancelLabel}>
-            <X size={16} />
+            <ChatGlyph name="close" size={16} />
           </button>
         </div>
         <div className="mx-modal-body">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { ModelIcon, isOrchestratorModel } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatEffortLabel, groupOrchestratorRoleChoices } from '../lib/parsers';
@@ -272,7 +273,7 @@ export function ModelEffortPopover({
                   </div>
                   {eff.description && <div className="mx-popover-desc">{eff.description}</div>}
                 </div>
-                {active && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                {active && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
               </button>
             );
           })}
@@ -370,8 +371,8 @@ export function ModelEffortPopover({
                       {isSelectedFamily && activeChoice?.effortLabel && (
                         <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>{activeChoice.effortLabel}</span>
                       )}
-                      {isSelectedFamily && <Check size={13} style={{ color: 'var(--mx-accent)' }} />}
-                      {hasMultiple && <ChevronRight size={13} style={{ opacity: 0.65 }} />}
+                      {isSelectedFamily && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
+                      {hasMultiple && <ChatGlyph name="chevronRight" size={13} style={{ opacity: 0.65 }} />}
                     </span>
                   </button>
                 );
@@ -392,7 +393,7 @@ export function ModelEffortPopover({
                     onClick={() => onSelectOption?.(activeRoleOptionId, ch.value)}
                   >
                     <span style={{ fontSize: 12.5, fontWeight: active ? 600 : 500 }}>{ch.effortLabel || 'Default'}</span>
-                    {active && <Check size={13} style={{ color: 'var(--mx-accent)' }} />}
+                    {active && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
                   </button>
                 );
               })}
@@ -417,7 +418,7 @@ export function ModelEffortPopover({
                       onClick={() => onSelectOption?.(activeRoleOptionId, ch.value)}
                     >
                       <span style={{ fontSize: 12.5, fontWeight: active ? 600 : 500 }}>{ch.effortLabel || 'Default'}</span>
-                      {active && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                      {active && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
                     </button>
                   );
                 })}
@@ -445,7 +446,7 @@ export function ModelEffortPopover({
             {triggerSuffix && <span style={{ color: 'var(--mx-subtext)', fontWeight: 400 }}>{triggerSuffix}</span>}
           </span>
         </span>
-        <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.75 }} />
+        <ChatGlyph name="chevronDown" size={13} style={{ opacity: 0.75 }} />
       </button>
 
       {open && (
@@ -530,8 +531,8 @@ export function ModelEffortPopover({
                           {activeRowEff && (
                             <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>{activeRowEff}</span>
                           )}
-                          {active && <Check size={13} style={{ color: 'var(--mx-accent)' }} />}
-                          {hasSub && <ChevronRight size={13} style={{ opacity: 0.65 }} />}
+                          {active && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
+                          {hasSub && <ChatGlyph name="chevronRight" size={13} style={{ opacity: 0.65 }} />}
                         </span>
                       </button>
                     );

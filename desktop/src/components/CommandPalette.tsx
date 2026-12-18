@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Eye, FolderPlus, MessageSquarePlus, Search, Settings, ShieldCheck, SquareTerminal, SunMoon, Users, Workflow, X } from 'lucide-react';
+import { ArrowLeftRight, ShieldCheck, SunMoon, Users, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import type { SettingsTab } from './SettingsModal';
 import type { Dict } from '../i18n/strings';
+import { DEFAULT_DESKTOP_KEYBINDINGS, formatKeySpecLabel } from '../lib/keybindings';
 import { formatOrchStatusLabel } from '../lib/parsers';
-import type { AgentInfo, OrchestratorRun, SessionItem } from '../lib/types';
+import type { AgentInfo, DesktopKeybindings, OrchestratorRun, SessionItem } from '../lib/types';
 
 interface PaletteAction {
   id: string;
@@ -21,6 +23,7 @@ interface CommandPaletteProps {
   agents: AgentInfo[];
   sessions: SessionItem[];
   orchestratorRuns?: OrchestratorRun[];
+  keybindings?: DesktopKeybindings;
   onClose: () => void;
   onNewChat: (agentId?: string) => void;
   onNewProject: () => void;
@@ -40,6 +43,7 @@ export function CommandPalette({
   agents,
   sessions,
   orchestratorRuns = [],
+  keybindings = DEFAULT_DESKTOP_KEYBINDINGS,
   onClose,
   onNewChat,
   onNewProject,
@@ -67,14 +71,14 @@ export function CommandPalette({
       { id: 'act-new', label: t.newChat, subtitle: 'Start fresh launchpad', icon: 'chat', run: () => onNewChat() },
       { id: 'act-proj', label: t.newProject, subtitle: 'Add workspace folder', icon: 'project', run: onNewProject },
       ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
-      ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: 'Ctrl+M', icon: 'mode' as const, run: onCycleMode }] : []),
-      ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: 'Ctrl+Shift+L', icon: 'preview' as const, run: onTogglePreview }] : []),
-      { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: 'Ctrl+`', icon: 'term', run: onToggleTerminal },
+      ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: formatKeySpecLabel(keybindings.toggle_mode), icon: 'mode' as const, run: onCycleMode }] : []),
+      ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: formatKeySpecLabel(keybindings.toggle_preview), icon: 'preview' as const, run: onTogglePreview }] : []),
+      { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: formatKeySpecLabel(keybindings.toggle_terminal), icon: 'term', run: onToggleTerminal },
       { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
       { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
       { id: 'act-hosts', label: t.hostsTab, subtitle: t.hostsSubtitle, icon: 'host', run: () => onOpenSettings('hosts') },
       { id: 'act-host', label: `${t.hostDiagnostics} & Updates`, subtitle: 'Doctor, storage, host updates', icon: 'host', run: () => onOpenSettings('host') },
-      { id: 'act-settings', label: t.settings, subtitle: 'Themes, language, host diagnostics', icon: 'settings', run: () => onOpenSettings('appearance') },
+      { id: 'act-settings', label: t.settings, subtitle: 'Themes, layout, shortcuts, host diagnostics', icon: 'settings', run: () => onOpenSettings('appearance') },
     ];
     for (const ag of agents) {
       if (ag.ready) {
@@ -111,7 +115,7 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, onCycleMode, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, t]);
+  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, t]);
 
   useEffect(() => {
     setSelected(0);
@@ -125,7 +129,7 @@ export function CommandPalette({
     <div className="mx-modal-backdrop" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={t.commandPalette}>
       <div className="mx-modal-card" style={{ maxWidth: 560 }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="mx-modal-head" style={{ gap: 10 }}>
-          <Search size={16} style={{ color: 'var(--mx-subtext)' }} />
+          <ChatGlyph name="search" size={16} style={{ color: 'var(--mx-subtext)' }} />
           <input
             type="text"
             className="mx-input"
@@ -152,7 +156,7 @@ export function CommandPalette({
             }}
           />
           <button type="button" className="mx-btn mx-btn-icon" onClick={onClose}>
-            <X size={15} />
+            <ChatGlyph name="close" size={15} />
           </button>
         </div>
 
@@ -171,15 +175,15 @@ export function CommandPalette({
                 {act.agent ? (
                   <AgentIcon agent={act.agent} size={15} />
                 ) : act.icon === 'chat' ? (
-                  <MessageSquarePlus size={15} />
+                  <ChatGlyph name="new" size={15} />
                 ) : act.icon === 'project' ? (
-                  <FolderPlus size={15} />
+                  <ChatGlyph name="folderPlus" size={15} />
                 ) : act.icon === 'mode' ? (
                   <ArrowLeftRight size={15} />
                 ) : act.icon === 'term' ? (
-                  <SquareTerminal size={15} />
+                  <ChatGlyph name="terminal" size={15} />
                 ) : act.icon === 'preview' ? (
-                  <Eye size={15} />
+                  <ChatGlyph name="preview" size={15} />
                 ) : act.icon === 'theme' ? (
                   <SunMoon size={15} />
                 ) : act.icon === 'accounts' ? (
@@ -189,7 +193,7 @@ export function CommandPalette({
                 ) : act.icon === 'orch' ? (
                   <Workflow size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : (
-                  <Settings size={15} />
+                  <ChatGlyph name="settings" size={15} />
                 )}
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>
                   {act.label}

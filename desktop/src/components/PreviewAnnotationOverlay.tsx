@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, Mic, RefreshCw, Trash2, Undo2, X } from 'lucide-react';
+import { Camera } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import {
   buildPreviewAnnotationParts,
   composeAnnotatedCanvasBlob,
@@ -323,7 +324,7 @@ export function PreviewAnnotationOverlay({
     <div className="mx-preview-annotate-overlay" role="dialog" aria-modal="true" aria-label={t.previewAnnotate}>
       <div className="mx-preview-annotate-bar">
         <button type="button" className="mx-btn mx-btn-sm" disabled={sending} onClick={onClose}>
-          <X size={13} />
+          <ChatGlyph name="close" size={13} />
           <span>{t.cancel}</span>
         </button>
         <strong style={{ fontSize: 13 }}>{t.previewAnnotate}</strong>
@@ -346,7 +347,7 @@ export function PreviewAnnotationOverlay({
             onClick={() => setStrokes((prev) => prev.slice(0, -1))}
             aria-label="Undo stroke"
           >
-            <Undo2 size={13} />
+            <ChatGlyph name="undo" size={13} />
             <span>Undo</span>
           </button>
           <button
@@ -355,7 +356,7 @@ export function PreviewAnnotationOverlay({
             disabled={strokes.length === 0 || sending}
             onClick={() => setStrokes([])}
           >
-            <Trash2 size={13} />
+            <ChatGlyph name="delete" size={13} />
             <span>Clear</span>
           </button>
         </div>
@@ -440,7 +441,7 @@ export function PreviewAnnotationOverlay({
                 aria-label="Remove inspected element"
                 onClick={() => setAttachedElement(null)}
               >
-                <X size={11} />
+                <ChatGlyph name="close" size={11} />
               </button>
             </span>
           )}
@@ -474,7 +475,7 @@ export function PreviewAnnotationOverlay({
                 aria-label="Clear voice note"
                 onClick={() => setVoiceTranscript('')}
               >
-                <X size={11} />
+                <ChatGlyph name="close" size={11} />
               </button>
             </span>
           )}
@@ -509,7 +510,7 @@ export function PreviewAnnotationOverlay({
               disabled={sending}
               onClick={handleVoiceDictate}
             >
-              <Mic size={15} style={dictating ? { color: 'var(--mx-danger)' } : undefined} />
+              <ChatGlyph name="mic" size={15} style={dictating ? { color: 'var(--mx-danger)' } : undefined} />
             </button>
           )}
           <button
@@ -518,7 +519,7 @@ export function PreviewAnnotationOverlay({
             disabled={!canSend}
             onClick={() => void handleSend()}
           >
-            {sending ? <RefreshCw size={13} className="mx-spin" /> : <Check size={14} />}
+            {sending ? <ChatGlyph name="refresh" size={13} className="mx-spin" /> : <ChatGlyph name="check" size={14} />}
             <span>{t.previewSendToAgent}</span>
           </button>
         </div>

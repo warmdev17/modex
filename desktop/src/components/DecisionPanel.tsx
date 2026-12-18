@@ -115,7 +115,7 @@ export function DecisionPanel({
   if (!visibleDecision && !pendingPlan) return null;
 
   return (
-    <div style={{ width: '100%', maxWidth: 820, margin: '0 auto 8px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="mx-decision-wrap">
       {visibleDecision && (
         <div className="mx-decision-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

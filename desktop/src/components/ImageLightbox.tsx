@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { X } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 
 interface ImageLightboxProps {
   open: boolean;
@@ -49,7 +49,7 @@ export function ImageLightbox({ open, src, alt, onClose }: ImageLightboxProps) {
           onClick={onClose}
           aria-label="Close preview"
         >
-          <X size={14} />
+          <ChatGlyph name="close" size={14} />
         </button>
       </div>
     </div>
