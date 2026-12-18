@@ -46,6 +46,7 @@ interface SettingsModalProps {
   lightThemeId: string;
   accentId: string;
   lang: Lang;
+  configDir?: string;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
@@ -136,6 +137,7 @@ export function SettingsModal({
   lightThemeId,
   accentId,
   lang,
+  configDir,
   onChangeThemeMode,
   onSelectTheme,
   onSelectAccent,
@@ -466,6 +468,21 @@ export function SettingsModal({
                 </span>
                 {renderThemeGrid(lightThemes, lightThemeId, false)}
               </div>
+
+              {configDir ? (
+                <div
+                  className="mx-card"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '10px 12px', marginTop: 4 }}
+                >
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+                    {t.configFolderLabel}
+                  </span>
+                  <span className="mono" style={{ fontSize: 12, color: 'var(--mx-text)', wordBreak: 'break-all' }}>
+                    {configDir}
+                  </span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-overlay)' }}>{t.configFolderHint}</span>
+                </div>
+              ) : null}
             </>
           ) : tab === 'accounts' ? (
             <AccountsSection

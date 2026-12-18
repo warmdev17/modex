@@ -842,6 +842,7 @@ export function App() {
         lightThemeId={store.prefs.lightThemeId}
         accentId={store.prefs.accentId}
         lang={store.prefs.lang}
+        configDir={store.configDir}
         onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
         onSelectTheme={(id, isDark) =>
           store.setPrefs((p) =>

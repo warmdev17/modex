@@ -1,6 +1,8 @@
 import type {
   AttachmentItem,
   BridgeConfig,
+  ClientConfigBundle,
+  ClientConfigPatch,
   HostListResponse,
   HostProfile,
   HostSaveInput,
@@ -406,6 +408,24 @@ export class ModexWSClient {
 
   previewStatus(): Promise<PreviewTunnelSession & { active: boolean }> {
     return this.apiJson<PreviewTunnelSession & { active: boolean }>('/api/preview/status');
+  }
+
+  getConfig(): Promise<ClientConfigBundle> {
+    return this.apiJson<ClientConfigBundle>('/api/config');
+  }
+
+  saveConfig(patch: ClientConfigPatch): Promise<ClientConfigBundle> {
+    return this.apiJson<ClientConfigBundle>('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  resetConfig(scope: 'shared' | 'desktop' | 'tui' | 'all' = 'all'): Promise<ClientConfigBundle> {
+    return this.apiJson<ClientConfigBundle>('/api/config/reset', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    });
   }
 
   private emitStatus(status: HubStatusMsg): void {

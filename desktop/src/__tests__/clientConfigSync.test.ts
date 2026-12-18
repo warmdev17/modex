@@ -1,0 +1,295 @@
+import React, { StrictMode } from 'react';
+import { act, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SettingsModal } from '../components/SettingsModal';
+import { stringsFor } from '../i18n/strings';
+import type { ClientConfigBundle, ClientConfigPatch } from '../lib/types';
+import {
+  bundleToPrefs,
+  prefsToConfigPatch,
+  shouldMigrateLegacyPrefs,
+  syncInitialConfig,
+  useModexStore,
+} from '../state/useModexStore';
+
+function makeBundle(overrides: Partial<ClientConfigBundle> = {}): ClientConfigBundle {
+  return {
+    config_dir: '/home/tester/.config/modex',
+    shared_exists: false,
+    desktop_exists: false,
+    tui_exists: false,
+    shared: {
+      version: 1,
+      theme_mode: 'dark',
+      dark_theme: 'catppuccin-mocha',
+      light_theme: 'catppuccin-latte',
+      accent: 'theme',
+      lang: 'en',
+      detail_mode: 'vibe',
+      notifications: {
+        in_app: true,
+        os: true,
+        on_turn_completed: true,
+        on_turn_failed: true,
+        on_decision_required: true,
+        sound: false,
+        when_unfocused_only: true,
+      },
+    },
+    desktop: {
+      zoom: 120,
+      ui_font: 'roboto',
+      ui_font_size: 14,
+      mono_font: 'jetbrains-mono',
+      mono_font_size: 13,
+      terminal_font_size: 13,
+      chat_width: 'wide',
+      density: 'comfortable',
+      sidebar_position: 'left',
+      sidebar_open: true,
+      inspector_open: false,
+      inspector_tab: 'session',
+      terminal_open: false,
+      transparent_composer: false,
+      send_on_enter: true,
+      show_topbar_usage: true,
+      show_topbar_path: true,
+      show_composer_hints: true,
+      expanded_projects: ['/repo/modex'],
+      keybindings: {
+        palette: 'ctrl+k',
+        toggle_sidebar: 'ctrl+b',
+        toggle_inspector: 'ctrl+i',
+        toggle_terminal: 'ctrl+`',
+        toggle_preview: 'ctrl+shift+l',
+        toggle_mode: 'ctrl+m',
+        toggle_detail: 'ctrl+d',
+        zoom_in: 'ctrl+=',
+        zoom_out: 'ctrl+-',
+        zoom_reset: 'ctrl+0',
+      },
+    },
+    ...overrides,
+  };
+}
+
+describe('Desktop Disk Config Sync', () => {
+  it('maps bundle <-> prefs without emitting non-Wave-1 desktop or shared fields in patches', () => {
+    const bundle = makeBundle({
+      shared_exists: true,
+      desktop_exists: true,
+      shared: {
+        ...makeBundle().shared,
+        theme_mode: 'light',
+        light_theme: 'github-light',
+        accent: 'cyan',
+        lang: 'vi',
+        detail_mode: 'tech',
+      },
+      desktop: {
+        ...makeBundle().desktop,
+        zoom: 135,
+        sidebar_open: false,
+        inspector_open: true,
+        inspector_tab: 'orch',
+        terminal_open: true,
+        expanded_projects: ['p1', 'p2'],
+      },
+    });
+
+    const prefs = bundleToPrefs(bundle);
+    expect(prefs).toEqual({
+      themeMode: 'light',
+      darkThemeId: 'catppuccin-mocha',
+      lightThemeId: 'github-light',
+      accentId: 'cyan',
+      lang: 'vi',
+      detail: 'tech',
+      sidebarOpen: false,
+      inspectorOpen: true,
+      inspectorTab: 'orch',
+      terminalOpen: true,
+      expandedProjects: ['p1', 'p2'],
+    });
+
+    const patch = prefsToConfigPatch(prefs);
+    expect(patch.shared).toEqual({
+      theme_mode: 'light',
+      dark_theme: 'catppuccin-mocha',
+      light_theme: 'github-light',
+      accent: 'cyan',
+      lang: 'vi',
+      detail_mode: 'tech',
+    });
+    expect(Object.keys(patch.shared!)).not.toContain('notifications');
+    expect(patch.desktop).toEqual({
+      sidebar_open: false,
+      inspector_open: true,
+      inspector_tab: 'orch',
+      terminal_open: true,
+      expanded_projects: ['p1', 'p2'],
+    });
+    expect(Object.keys(patch.desktop!)).not.toContain('zoom');
+    expect(Object.keys(patch.desktop!)).not.toContain('keybindings');
+  });
+
+  it('migrates legacy localStorage once only when both shared_exists and desktop_exists are false', async () => {
+    const legacyPrefs = bundleToPrefs(
+      makeBundle({
+        shared: {
+          ...makeBundle().shared,
+          dark_theme: 'tokyo-night',
+          accent: 'purple',
+        },
+      }),
+    );
+
+    expect(shouldMigrateLegacyPrefs(makeBundle(), true)).toBe(true);
+    expect(shouldMigrateLegacyPrefs(makeBundle(), false)).toBe(false);
+    expect(shouldMigrateLegacyPrefs(makeBundle({ shared_exists: true }), true)).toBe(false);
+    expect(shouldMigrateLegacyPrefs(makeBundle({ desktop_exists: true }), true)).toBe(false);
+
+    const savedBundle = makeBundle({
+      shared_exists: true,
+      desktop_exists: true,
+      shared: { ...makeBundle().shared, dark_theme: 'tokyo-night', accent: 'purple' },
+    });
+    const getConfig = vi.fn().mockResolvedValue(makeBundle());
+    const saveConfig = vi.fn<(patch: ClientConfigPatch) => Promise<ClientConfigBundle>>().mockResolvedValue(savedBundle);
+
+    const resMigrated = await syncInitialConfig({ getConfig, saveConfig }, legacyPrefs, true);
+    expect(resMigrated.migrated).toBe(true);
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(resMigrated.bundle.shared.dark_theme).toBe('tokyo-night');
+
+    // Disk wins when shared_exists is already true (e.g. TUI created config.json first).
+    const tuiConfiguredBundle = makeBundle({
+      shared_exists: true,
+      shared: { ...makeBundle().shared, dark_theme: 'nord', accent: 'green' },
+    });
+    const getDiskConfig = vi.fn().mockResolvedValue(tuiConfiguredBundle);
+    const saveDiskConfig = vi.fn();
+    const resDisk = await syncInitialConfig({ getConfig: getDiskConfig, saveConfig: saveDiskConfig }, legacyPrefs, true);
+    expect(resDisk.migrated).toBe(false);
+    expect(saveDiskConfig).not.toHaveBeenCalled();
+    expect(resDisk.bundle.shared.dark_theme).toBe('nord');
+  });
+
+  describe('StrictMode store hydration and SettingsModal configDir display', () => {
+    const origFetch = globalThis.fetch;
+    const origWS = globalThis.WebSocket;
+    const origMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      globalThis.fetch = origFetch;
+      globalThis.WebSocket = origWS;
+      window.matchMedia = origMatchMedia;
+      window.localStorage?.clear?.();
+      window.sessionStorage?.clear?.();
+      window.history.replaceState(null, '', '/');
+    });
+
+    it('renders configDir in SettingsModal and flushes pre-hydration toggleProjectExpanded under StrictMode', async () => {
+      vi.useFakeTimers();
+      window.history.replaceState(null, '', '/#token=tok-sync');
+      window.matchMedia = vi.fn().mockImplementation(() => ({
+        matches: true,
+        media: '(prefers-color-scheme: dark)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      class NoopWS {
+        readyState = 1;
+        close = vi.fn();
+        send = vi.fn();
+      }
+      globalThis.WebSocket = NoopWS as unknown as typeof WebSocket;
+
+      let resolveInitialGet!: (res: Response) => void;
+      const getPromise = new Promise<Response>((resolve) => {
+        resolveInitialGet = resolve;
+      });
+      const saveCalls: ClientConfigPatch[] = [];
+      const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/config') && (!init?.method || init.method === 'GET')) {
+          return getPromise;
+        }
+        if (url.endsWith('/api/config') && init?.method === 'PUT') {
+          const parsed = JSON.parse(String(init.body)) as ClientConfigPatch;
+          saveCalls.push(parsed);
+          return Promise.resolve(new Response(JSON.stringify(makeBundle({ shared_exists: true, desktop_exists: true })), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ hosts: [], active_host_id: 'local' }), { status: 200 }));
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      let storeRef: ReturnType<typeof useModexStore> | null = null;
+      function Harness() {
+        const store = useModexStore();
+        storeRef = store;
+        return React.createElement(SettingsModal, {
+          t: stringsFor('en'),
+          open: true,
+          client: null,
+          themeMode: store.prefs.themeMode,
+          darkThemeId: store.prefs.darkThemeId,
+          lightThemeId: store.prefs.lightThemeId,
+          accentId: store.prefs.accentId,
+          lang: store.prefs.lang,
+          configDir: store.configDir,
+          onChangeThemeMode: vi.fn(),
+          onSelectTheme: vi.fn(),
+          onSelectAccent: vi.fn(),
+          onChangeLang: vi.fn(),
+          onClose: vi.fn(),
+          onToast: vi.fn(),
+        });
+      }
+
+      render(React.createElement(StrictMode, null, React.createElement(Harness)));
+
+      // Flush resolveBridgeConfig microtasks up to GET /api/config
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Pre-hydration toggle must be tracked as dirty so disk hydration cannot clobber it
+      // and it must flush via debounced PUT once configHydrated transitions to true.
+      act(() => {
+        storeRef!.toggleProjectExpanded('/repo/early');
+      });
+
+      await act(async () => {
+        resolveInitialGet(
+          new Response(
+            JSON.stringify(
+              makeBundle({
+                shared_exists: true,
+                desktop_exists: true,
+                config_dir: '/home/tester/.config/modex',
+              }),
+            ),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('/home/tester/.config/modex')).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+
+      expect(saveCalls.length).toBe(1);
+      expect(saveCalls[0].desktop?.expanded_projects).toEqual(['/repo/early']);
+    });
+  });
+});

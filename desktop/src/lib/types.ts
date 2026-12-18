@@ -663,3 +663,74 @@ export interface InputPart {
   transcript?: string;
   audio_path?: string;
 }
+
+export interface NotificationClientConfig {
+  in_app: boolean;
+  os: boolean;
+  on_turn_completed: boolean;
+  on_turn_failed: boolean;
+  on_decision_required: boolean;
+  sound: boolean;
+  when_unfocused_only: boolean;
+}
+
+export interface SharedClientConfig {
+  version: number;
+  theme_mode: 'system' | 'dark' | 'light';
+  dark_theme: string;
+  light_theme: string;
+  accent: string;
+  lang: 'en' | 'vi';
+  detail_mode: 'vibe' | 'tech';
+  notifications: NotificationClientConfig;
+}
+
+export interface DesktopKeybindings {
+  palette: string;
+  toggle_sidebar: string;
+  toggle_inspector: string;
+  toggle_terminal: string;
+  toggle_preview: string;
+  toggle_mode: string;
+  toggle_detail: string;
+  zoom_in: string;
+  zoom_out: string;
+  zoom_reset: string;
+}
+
+export interface DesktopClientConfig {
+  zoom: number;
+  ui_font: string;
+  ui_font_size: number;
+  mono_font: string;
+  mono_font_size: number;
+  terminal_font_size: number;
+  chat_width: 'standard' | 'wide' | 'full';
+  density: 'comfortable' | 'compact';
+  sidebar_position: 'left' | 'right';
+  sidebar_open: boolean;
+  inspector_open: boolean;
+  inspector_tab: InspectorTab;
+  terminal_open: boolean;
+  transparent_composer: boolean;
+  send_on_enter: boolean;
+  show_topbar_usage: boolean;
+  show_topbar_path: boolean;
+  show_composer_hints: boolean;
+  expanded_projects: string[];
+  keybindings: DesktopKeybindings;
+}
+
+export interface ClientConfigBundle {
+  config_dir: string;
+  shared_exists: boolean;
+  desktop_exists: boolean;
+  tui_exists: boolean;
+  shared: SharedClientConfig;
+  desktop: DesktopClientConfig;
+}
+
+export interface ClientConfigPatch {
+  shared?: Partial<SharedClientConfig>;
+  desktop?: Partial<DesktopClientConfig>;
+}
