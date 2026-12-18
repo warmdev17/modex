@@ -1,23 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Archive,
-  ArchiveRestore,
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  FolderPlus,
-  GitBranch,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Search,
-  ShieldAlert,
-  Trash2,
-  Workflow,
-} from 'lucide-react';
+import { ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Skeleton } from './Skeleton';
+import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { Dict } from '../i18n/strings';
 import { formatOrchStatusLabel, isOrchestratorRunActive, orchStatusTone } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -32,6 +19,7 @@ interface SidebarProps {
   orchestratorRuns?: OrchestratorRun[];
   orchestratorSupported?: boolean;
   loading?: boolean;
+  position?: SidebarPositionChoice;
   activeThreadId: string;
   activeOrchRunId?: string;
   showArchived: boolean;
@@ -76,6 +64,7 @@ export function Sidebar({
   orchestratorRuns = [],
   orchestratorSupported = false,
   loading = false,
+  position = 'left',
   activeThreadId,
   activeOrchRunId = '',
   showArchived,
@@ -305,29 +294,30 @@ export function Sidebar({
             });
           }}
         >
-          <MoreHorizontal size={14} />
+          <ChatGlyph name="more" size={14} />
         </button>
       </div>
     );
   };
 
   return (
-    <aside className="mx-sidebar" aria-label={t.sessions}>
+    <aside className={`mx-sidebar${position === 'right' ? ' right' : ''}`} aria-label={t.sessions}>
       <div className="mx-sidebar-header">
         <div className="mx-sidebar-actions">
           <button type="button" className="mx-btn mx-btn-primary" onClick={onNewChat}>
-            <Plus size={15} />
+            <ChatGlyph name="new" size={15} />
             <span>{t.newChat}</span>
           </button>
           <button type="button" className="mx-btn mx-btn-outlined" onClick={onNewProject}>
-            <FolderPlus size={15} />
+            <ChatGlyph name="folderPlus" size={15} />
             <span>{t.newProject}</span>
           </button>
         </div>
 
         <div className="mx-sidebar-controls">
           <div style={{ position: 'relative', flex: 1 }}>
-            <Search
+            <ChatGlyph
+              name="search"
               size={13}
               style={{
                 position: 'absolute',
@@ -403,7 +393,7 @@ export function Sidebar({
                         className="mx-btn mx-btn-sm mx-orch-new-btn"
                         onClick={onNewOrchestratorRun}
                       >
-                        <Plus size={11} />
+                        <ChatGlyph name="attach" size={11} />
                         <span>{t.newOrchRun}</span>
                       </button>
                     )}
@@ -489,8 +479,8 @@ export function Sidebar({
                           }
                         }}
                       >
-                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                        <Folder size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+                        {expanded ? <ChatGlyph name="chevronDown" size={14} /> : <ChatGlyph name="chevronRight" size={14} />}
+                        <ChatGlyph name="folder" size={14} style={{ color: 'var(--mx-accent)' }} />
                         <span className="mx-project-name" title={p.root}>
                           {p.name}
                         </span>
@@ -509,7 +499,7 @@ export function Sidebar({
                               setDeleteProjTarget(p);
                             }}
                           >
-                            <Trash2 size={12} />
+                            <ChatGlyph name="delete" size={12} />
                           </button>
                         )}
                       </div>
@@ -569,15 +559,15 @@ export function Sidebar({
               setRenameTarget(target);
             }}
           >
-            <Pencil size={14} />
+            <ChatGlyph name="edit" size={14} />
             <span>{t.rename}</span>
           </button>
           <button type="button" className="mx-menu-item" onClick={() => handleFork(menuState.session)}>
-            <GitBranch size={14} />
+            <ChatGlyph name="fork" size={14} />
             <span>{t.fork}</span>
           </button>
           <button type="button" className="mx-menu-item" onClick={() => handleArchiveToggle(menuState.session)}>
-            {menuState.session.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+            {menuState.session.archived ? <ChatGlyph name="restore" size={14} /> : <ChatGlyph name="archive" size={14} />}
             <span>{menuState.session.archived ? t.unarchive : t.archive}</span>
           </button>
           {onTakeoverSession && agents.find((a) => a.id === menuState.session.agent)?.capabilities.includes('takeover') && (
@@ -603,7 +593,7 @@ export function Sidebar({
               setDeleteTarget(target);
             }}
           >
-            <Trash2 size={14} />
+            <ChatGlyph name="delete" size={14} />
             <span>{t.deleteAction}</span>
           </button>
         </div>

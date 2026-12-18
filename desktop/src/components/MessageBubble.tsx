@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileText, Image as ImageIcon } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
@@ -78,7 +78,7 @@ function ImageAttachmentTile({
         <img src={blobUrl} alt={caption} />
       ) : failed ? (
         <>
-          <ImageIcon size={18} style={{ color: 'var(--mx-subtext)' }} />
+          <ChatGlyph name="image" size={18} style={{ color: 'var(--mx-subtext)' }} />
           <span>{caption}</span>
         </>
       ) : (
@@ -148,7 +148,7 @@ export const MessageBubble = memo(function MessageBubble({
           <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
             {fileAtts.map((att, idx) => (
               <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
-                <FileText size={13} style={{ color: 'var(--mx-accent)' }} />
+                <ChatGlyph name="file" size={13} style={{ color: 'var(--mx-accent)' }} />
                 <span>{att.name || 'Attachment'}</span>
               </span>
             ))}
@@ -197,7 +197,7 @@ export const MessageBubble = memo(function MessageBubble({
               window.setTimeout(() => setCopied(false), 1600);
             }}
           >
-            {copied ? <Check size={12} /> : <Copy size={12} />}
+            {copied ? <ChatGlyph name="check" size={12} /> : <ChatGlyph name="copy" size={12} />}
             <span>{copied ? t.copied : t.copy}</span>
           </button>
         </div>

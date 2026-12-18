@@ -1,5 +1,6 @@
-import { FolderPlus, Shield } from 'lucide-react';
+import { Shield } from 'lucide-react';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect } from './ModexSelect';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -68,7 +69,7 @@ export function HomeLaunchView({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.workspaceLabel}</span>
             <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onNewProject}>
-              <FolderPlus size={13} />
+              <ChatGlyph name="folderPlus" size={13} />
               <span>{t.newProject}</span>
             </button>
           </div>

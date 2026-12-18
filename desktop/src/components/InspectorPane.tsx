@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { SessionInspector } from './SessionInspector';
 import { GitPanel } from './GitPanel';
 import { CheckpointsPanel } from './CheckpointsPanel';
@@ -90,7 +90,7 @@ export function InspectorPane({
         </div>
 
         <button type="button" className="mx-btn mx-btn-icon" style={{ width: 28, height: 28 }} onClick={onClose} aria-label={t.close}>
-          <X size={15} />
+          <ChatGlyph name="close" size={15} />
         </button>
       </div>
 

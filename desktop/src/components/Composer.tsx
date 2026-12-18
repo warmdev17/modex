@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, Image as ImageIcon, Loader2, Paperclip, Shield, ShieldAlert, Square, X } from 'lucide-react';
+import { Loader2, Shield, ShieldAlert } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
 import type { Dict } from '../i18n/strings';
+import { formatKeySpecLabel } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import type {
   AgentInfo,
@@ -44,6 +46,10 @@ interface ComposerProps {
   draftText: string;
   attachments: AttachmentItem[];
   slashCommands: SlashCommand[];
+  transparentComposer?: boolean;
+  sendOnEnter?: boolean;
+  showComposerHints?: boolean;
+  modeShortcut?: string;
   onChangeDraft: (next: string) => void;
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
   onSend: () => void;
@@ -125,7 +131,7 @@ function ComposerImageTile({
         {blobUrl ? (
           <img className="mx-att-tile-img" src={blobUrl} alt={caption} />
         ) : (
-          <ImageIcon size={20} style={{ color: 'var(--mx-accent)' }} />
+          <ChatGlyph name="image" size={20} style={{ color: 'var(--mx-accent)' }} />
         )}
       </button>
       <button
@@ -137,7 +143,7 @@ function ComposerImageTile({
           onRemove();
         }}
       >
-        <X size={11} />
+        <ChatGlyph name="close" size={11} />
       </button>
     </div>
   );
@@ -167,6 +173,10 @@ export function Composer({
   draftText,
   attachments,
   slashCommands,
+  transparentComposer = false,
+  sendOnEnter = true,
+  showComposerHints = true,
+  modeShortcut = 'ctrl+m',
   onChangeDraft,
   onChangeAttachments,
   onSend,
@@ -452,7 +462,7 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
-        <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''}`}>
+        <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
           {attachments.length > 0 && (
             <div className="mx-att-row">
               {attachments.map((att, idx) =>
@@ -475,7 +485,7 @@ export function Composer({
                       aria-label="Remove attachment"
                       onClick={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
                     >
-                      <X size={12} />
+                      <ChatGlyph name="close" size={12} />
                     </button>
                   </span>
                 ),
@@ -488,7 +498,13 @@ export function Composer({
             rows={2}
             className="mx-composer-textarea"
             value={draftText}
-            placeholder={isBusy && canSteer ? t.steerPlaceholder : t.startPromptPlaceholder}
+            placeholder={
+              isBusy && canSteer
+                ? t.steerPlaceholder
+                : sendOnEnter
+                  ? t.startPromptPlaceholder
+                  : t.startPromptCtrlEnterPlaceholder || t.startPromptPlaceholder
+            }
             onChange={(e) => onChangeDraft(e.target.value)}
             onPaste={(e) => {
               const items = Array.from(e.clipboardData?.files ?? []);
@@ -509,7 +525,10 @@ export function Composer({
                   setSelIndex((i) => Math.max(0, i - 1));
                   return;
                 }
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                if (
+                  e.key === 'Tab' ||
+                  (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing)
+                ) {
                   e.preventDefault();
                   applyOption(popupOptions[selIndex] ?? popupOptions[0]);
                   return;
@@ -522,9 +541,16 @@ export function Composer({
                 return;
               }
 
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                submitOrLocal();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                if (sendOnEnter) {
+                  if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                    e.preventDefault();
+                    submitOrLocal();
+                  }
+                } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+                  e.preventDefault();
+                  submitOrLocal();
+                }
               }
             }}
           />
@@ -545,12 +571,13 @@ export function Composer({
               />
               <button
                 type="button"
-                className="mx-btn mx-btn-sm mx-btn-outlined"
+                className="mx-composer-circle-btn"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
                 title={t.attachFiles}
+                aria-label={t.attachFiles}
               >
-                {uploading ? <Loader2 size={13} className="mx-spin" /> : <Paperclip size={13} />}
+                {uploading ? <Loader2 size={14} className="mx-spin" /> : <ChatGlyph name="attach" size={16} />}
               </button>
 
               {activeAgent && (
@@ -637,7 +664,7 @@ export function Composer({
                               </div>
                               {p.description && <div className="mx-popover-desc">{p.description}</div>}
                             </div>
-                            {active && <Check size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0, marginTop: 2 }} />}
+                            {active && <ChatGlyph name="check" size={14} style={{ color: 'var(--mx-accent)', marginTop: 2 }} />}
                           </button>
                         );
                       })}
@@ -660,7 +687,7 @@ export function Composer({
                   title={t.interruptHint}
                   aria-label={t.stop}
                 >
-                  {stoppingTurn ? <Loader2 size={14} className="mx-spin" /> : <Square size={13} fill="currentColor" />}
+                  {stoppingTurn ? <Loader2 size={14} className="mx-spin" /> : <ChatGlyph name="stop" size={15} />}
                 </button>
               )}
 
@@ -672,60 +699,70 @@ export function Composer({
                 title={t.send}
                 aria-label={t.send}
               >
-                <ArrowUp size={16} strokeWidth={2.4} />
+                <ChatGlyph name="send" size={18} />
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      <div className="mx-composer-pulse">
-        {isBusy ? (
-          <>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                <ModexSelect
-                  quiet
-                  disabled
-                  placement="up"
-                  value={activeMode || defaultBuildMode}
-                  options={selectModeOptions}
-                  planAccent={isPlan}
-                  ariaLabel={t.modeLabel}
-                  minMenuWidth={260}
-                  onChange={onChangeMode}
-                />
-              )}
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
-                <Loader2 size={12} className="mx-spin" />
-                <span className="tabular">
-                  {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${formatWorkDuration(elapsedMs)}`}
+      {(isBusy || supportsPlanOrMode || showComposerHints) && (
+        <div className="mx-composer-pulse">
+          {isBusy ? (
+            <>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                  <ModexSelect
+                    quiet
+                    disabled
+                    placement="up"
+                    value={activeMode || defaultBuildMode}
+                    options={selectModeOptions}
+                    planAccent={isPlan}
+                    ariaLabel={t.modeLabel}
+                    minMenuWidth={260}
+                    onChange={onChangeMode}
+                  />
+                )}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
+                  <Loader2 size={12} className="mx-spin" />
+                  <span className="tabular">
+                    {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${formatWorkDuration(elapsedMs)}`}
+                  </span>
                 </span>
               </span>
-            </span>
-            <span>{t.interruptHint}</span>
-          </>
-        ) : (
-          <>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                <ModexSelect
-                  quiet
-                  placement="up"
-                  value={activeMode || defaultBuildMode}
-                  options={selectModeOptions}
-                  planAccent={isPlan}
-                  ariaLabel={t.modeLabel}
-                  minMenuWidth={260}
-                  onChange={onChangeMode}
-                />
+              <span>{t.interruptHint}</span>
+            </>
+          ) : (
+            <>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                  <ModexSelect
+                    quiet
+                    placement="up"
+                    value={activeMode || defaultBuildMode}
+                    options={selectModeOptions}
+                    planAccent={isPlan}
+                    ariaLabel={t.modeLabel}
+                    minMenuWidth={260}
+                    onChange={onChangeMode}
+                  />
+                )}
+                {showComposerHints && (
+                  <span style={{ opacity: 0.78 }}>
+                    {`${formatKeySpecLabel(modeShortcut) || 'Ctrl+M'} ${t.modeLabel.toLowerCase()} · Ctrl+V image`}
+                  </span>
+                )}
+              </span>
+              {showComposerHints && (
+                <span>
+                  {sendOnEnter ? '@ file · / cmd' : 'Ctrl+Enter send · @ file · / cmd'}
+                </span>
               )}
-              <span style={{ opacity: 0.78 }}>Ctrl+M {t.modeLabel.toLowerCase()} · Ctrl+V image</span>
-            </span>
-            <span>@ file · / cmd</span>
-          </>
-        )}
-      </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

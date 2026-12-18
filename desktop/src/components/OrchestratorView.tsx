@@ -1,27 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Eye,
-  FileText,
-  FolderGit2,
-  GitBranch,
-  History,
-  MessageSquare,
-  RefreshCw,
-  RotateCcw,
-  Settings2,
-  Square,
-  Trash2,
-  Workflow,
-  X,
-} from 'lucide-react';
+import { Clock, FolderGit2, MessageSquare, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DecisionPanel } from './DecisionPanel';
 import { MarkdownText } from './MarkdownView';
@@ -54,6 +34,8 @@ interface OrchestratorViewProps {
   connected: boolean;
   decisions: DecisionItem[];
   previewSupported?: boolean;
+  transparentComposer?: boolean;
+  sendOnEnter?: boolean;
   onRefresh: () => void;
   onOpenRoles: () => void;
   onOpenPreview?: () => void;
@@ -116,6 +98,8 @@ export function OrchestratorView({
   connected,
   decisions,
   previewSupported = false,
+  transparentComposer = false,
+  sendOnEnter = true,
   onRefresh,
   onOpenRoles,
   onOpenPreview,
@@ -293,7 +277,7 @@ export function OrchestratorView({
                   aria-label={t.refresh}
                   title={t.refresh}
                 >
-                  <RefreshCw size={12} className={loading ? 'mx-spin' : ''} />
+                  <ChatGlyph name="refresh" size={12} className={loading ? 'mx-spin' : ''} />
                 </button>
                 <button
                   type="button"
@@ -301,7 +285,7 @@ export function OrchestratorView({
                   onClick={onOpenRoles}
                   disabled={!connected}
                 >
-                  <Settings2 size={12} />
+                  <ChatGlyph name="settings" size={12} />
                   <span>{t.orchRolesConfig}</span>
                 </button>
               </div>
@@ -394,25 +378,25 @@ export function OrchestratorView({
                     className="mx-btn mx-btn-sm mx-btn-outlined"
                     onClick={() => onBackToSourceChat(run.sourceThreadId!)}
                   >
-                    <ArrowLeft size={12} />
+                    <ChatGlyph name="back" size={12} />
                     <span>{t.orchSourceChat}</span>
                   </button>
                 )}
                 {previewSupported && onOpenPreview && (
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onOpenPreview} disabled={!connected}>
-                    <Eye size={12} />
+                    <ChatGlyph name="preview" size={12} />
                     <span>{t.preview}</span>
                   </button>
                 )}
                 {onOpenGit && (
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onOpenGit} disabled={!connected}>
-                    <GitBranch size={12} />
+                    <ChatGlyph name="fork" size={12} />
                     <span>{t.tabGit}</span>
                   </button>
                 )}
                 {onOpenCheckpoints && (
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onOpenCheckpoints} disabled={!connected}>
-                    <History size={12} />
+                    <ChatGlyph name="refresh" size={12} />
                     <span>{t.tabCheckpoints}</span>
                   </button>
                 )}
@@ -438,7 +422,7 @@ export function OrchestratorView({
                 fontSize: 12.5,
               }}
             >
-              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+              <ChatGlyph name="error" size={15} style={{ marginTop: 1 }} />
               <span style={{ wordBreak: 'break-word' }}>{run.error}</span>
             </div>
           )}
@@ -452,10 +436,10 @@ export function OrchestratorView({
                 onClick={() => setSummaryCollapsed((v) => !v)}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--mx-success)', fontWeight: 600 }}>
-                  <Check size={16} />
+                  <ChatGlyph name="check" size={16} />
                   <span>{t.orchDeliverySummary}</span>
                 </span>
-                {summaryCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                {summaryCollapsed ? <ChatGlyph name="chevronRight" size={15} /> : <ChatGlyph name="chevronDown" size={15} />}
               </button>
               {!summaryCollapsed && (
                 <MarkdownText text={run.finalSummary} t={t} onOpenPreviewLink={onOpenPreviewLink} />
@@ -478,7 +462,8 @@ export function OrchestratorView({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <FileText
+                <ChatGlyph
+                  name="file"
                   size={16}
                   style={{
                     color:
@@ -520,7 +505,7 @@ export function OrchestratorView({
                   disabled={actionBusy || !connected}
                   onClick={() => setConfirmMode('reject_gate')}
                 >
-                  <X size={13} />
+                  <ChatGlyph name="close" size={13} />
                   <span>{t.orchStopRun}</span>
                 </button>
                 {run.pendingGate.gate !== 'budget_approval' && (
@@ -530,7 +515,7 @@ export function OrchestratorView({
                     disabled={actionBusy || !connected}
                     onClick={() => void onApproveGate('revise', gateFeedback)}
                   >
-                    <RotateCcw size={12} />
+                    <ChatGlyph name="undo" size={12} />
                     <span>{t.orchRequestRevision}</span>
                   </button>
                 )}
@@ -540,7 +525,7 @@ export function OrchestratorView({
                   disabled={actionBusy || !connected}
                   onClick={() => void onApproveGate('approve', gateFeedback)}
                 >
-                  <Check size={13} />
+                  <ChatGlyph name="check" size={13} />
                   <span>{t.orchApproveContinue}</span>
                 </button>
               </div>
@@ -576,7 +561,7 @@ export function OrchestratorView({
 
           {run.steps.length === 0 ? (
             <div className="mx-card" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, fontSize: 13, color: 'var(--mx-subtext)' }}>
-              <RefreshCw size={14} className={isActive ? 'mx-spin' : ''} style={{ color: 'var(--mx-accent)' }} />
+              <ChatGlyph name="refresh" size={14} className={isActive ? 'mx-spin' : ''} style={{ color: 'var(--mx-accent)' }} />
               <span>Starting multi-agent pipeline…</span>
             </div>
           ) : (
@@ -655,7 +640,7 @@ export function OrchestratorView({
                           {stepDur || step.status}
                           {step.usage?.totalTokens ? ` · ${formatCompactTokens(step.usage.totalTokens, step.usage.estimated)} tok` : ''}
                         </span>
-                        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        {expanded ? <ChatGlyph name="chevronDown" size={14} /> : <ChatGlyph name="chevronRight" size={14} />}
                       </button>
 
                       {expanded && (
@@ -731,7 +716,7 @@ export function OrchestratorView({
               disabled={!connected || actionBusy}
               onClick={() => setConfirmMode('stop')}
             >
-              <Square size={12} />
+              <ChatGlyph name="stop" size={12} />
               <span>{t.stop}</span>
             </button>
           </div>
@@ -769,7 +754,7 @@ export function OrchestratorView({
                     disabled={!connected || actionBusy}
                     onClick={() => void onRetryRun()}
                   >
-                    <RotateCcw size={12} />
+                    <ChatGlyph name="undo" size={12} />
                     <span>{t.orchRetryRun}</span>
                   </button>
                 )}
@@ -780,14 +765,14 @@ export function OrchestratorView({
                     disabled={!connected || actionBusy}
                     onClick={() => setConfirmMode('cleanup')}
                   >
-                    <Trash2 size={12} />
+                    <ChatGlyph name="delete" size={12} />
                     <span>{t.orchCleanupWorktree}</span>
                   </button>
                 )}
               </div>
             </div>
 
-            <div className={`mx-composer-card ${followUpReplan ? 'plan-mode' : ''}`} style={{ padding: '7px 10px' }}>
+            <div className={`mx-composer-card ${followUpReplan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`} style={{ padding: '7px 10px' }}>
               <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
                 <textarea
                   rows={1}
@@ -798,20 +783,27 @@ export function OrchestratorView({
                   value={followUpText}
                   onChange={(e) => setFollowUpText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleFollowUpSubmit();
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      if (sendOnEnter) {
+                        if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                          e.preventDefault();
+                          void handleFollowUpSubmit();
+                        }
+                      } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+                        e.preventDefault();
+                        void handleFollowUpSubmit();
+                      }
                     }
                   }}
                 />
                 <button
                   type="button"
-                  className={`mx-btn mx-btn-icon ${followUpReplan ? 'mx-btn-plan' : 'mx-btn-primary'}`}
+                  className={`mx-send-icon-btn ${followUpReplan ? 'send-plan' : 'send-default'}`}
                   aria-label={t.orchSendFollowUp}
                   disabled={!connected || actionBusy || !followUpText.trim()}
                   onClick={() => void handleFollowUpSubmit()}
                 >
-                  <ArrowUp size={15} />
+                  <ChatGlyph name="send" size={18} />
                 </button>
               </div>
             </div>

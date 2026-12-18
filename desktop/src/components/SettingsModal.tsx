@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Activity, Bell, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, Download, HardDrive, ShieldCheck } from 'lucide-react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
 import { HostsSection } from './HostsSection';
+import { ModexSelect } from './ModexSelect';
 import { Skeleton, SkeletonLines } from './Skeleton';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { isTauriRuntime } from '../lib/bridgeConfig';
+import {
+  DEFAULT_DESKTOP_KEYBINDINGS,
+  DESKTOP_KEYBINDING_KEYS,
+  type DesktopKeybindingAction,
+  eventToKeySpec,
+  findKeybindingConflict,
+  formatKeySpecLabel,
+} from '../lib/keybindings';
 import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
 import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../lib/parsers';
+import type { ChatWidthChoice, DensityChoice, MonoFontChoice, SidebarPositionChoice, UIFontChoice } from '../theme/applyTheme';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
+import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/useModexStore';
 import type { Dict, Lang } from '../i18n/strings';
 import type {
   HostProfile,
@@ -21,7 +33,7 @@ import type {
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
-export type SettingsTab = 'appearance' | 'notifications' | 'accounts' | 'hosts' | 'host';
+export type SettingsTab = 'appearance' | 'layout' | 'shortcuts' | 'notifications' | 'accounts' | 'hosts' | 'host';
 
 interface SettingsModalProps {
   t: Dict;
@@ -51,6 +63,9 @@ interface SettingsModalProps {
   lang: Lang;
   configDir?: string;
   notifications?: NotificationClientConfig;
+  prefs?: PersistedPrefs;
+  onUpdatePrefs?: (updater: (prev: PersistedPrefs) => PersistedPrefs) => void;
+  onResetDesktopConfig?: () => Promise<void> | void;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
@@ -122,6 +137,84 @@ function fmtBytes(bytes: number): string {
   return `${val < 10 && idx > 0 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
 }
 
+function SheetSwitchControl({
+  label,
+  checked,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`mx-switch ${checked ? 'on' : ''}`}
+      onClick={onToggle}
+    >
+      <span className="mx-switch-thumb" />
+    </button>
+  );
+}
+
+function StepperControl({
+  label,
+  value,
+  min,
+  max,
+  step,
+  suffix = '',
+  defaultValue,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  suffix?: string;
+  defaultValue?: number;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="mx-stepper" role="group" aria-label={label}>
+      <button
+        type="button"
+        className="mx-stepper-btn"
+        aria-label={`Decrease ${label}`}
+        disabled={value <= min}
+        onClick={() => onChange(Math.max(min, value - step))}
+      >
+        -
+      </button>
+      <button
+        type="button"
+        className="mx-stepper-val"
+        disabled={defaultValue === undefined || value === defaultValue}
+        title={defaultValue !== undefined ? `Reset ${label} (${defaultValue}${suffix})` : undefined}
+        onClick={() => {
+          if (defaultValue !== undefined) onChange(defaultValue);
+        }}
+      >
+        {value}
+        {suffix}
+      </button>
+      <button
+        type="button"
+        className="mx-stepper-btn"
+        aria-label={`Increase ${label}`}
+        disabled={value >= max}
+        onClick={() => onChange(Math.min(max, value + step))}
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
 export function SettingsModal({
   t,
   open,
@@ -145,6 +238,9 @@ export function SettingsModal({
   lang,
   configDir,
   notifications,
+  prefs,
+  onUpdatePrefs,
+  onResetDesktopConfig,
   onChangeThemeMode,
   onSelectTheme,
   onSelectAccent,
@@ -156,10 +252,26 @@ export function SettingsModal({
   onToast,
 }: SettingsModalProps) {
   const notifPrefs = normalizeNotificationPrefs(notifications ?? DEFAULT_NOTIFICATION_PREFS);
+  const effectivePrefs = useMemo<PersistedPrefs>(
+    () =>
+      prefs ?? {
+        ...defaultDesktopPrefsSlice(),
+        themeMode,
+        darkThemeId,
+        lightThemeId,
+        accentId,
+        lang,
+        detail: 'vibe',
+        notifications: notifPrefs,
+      },
+    [accentId, darkThemeId, lang, lightThemeId, notifPrefs, prefs, themeMode],
+  );
   const [browserPerm, setBrowserPerm] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
   );
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [capturingAction, setCapturingAction] = useState<DesktopKeybindingAction | null>(null);
+  const [confirmResetDesktop, setConfirmResetDesktop] = useState(false);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [loadingDoctor, setLoadingDoctor] = useState(false);
   const [storage, setStorage] = useState<StorageStatusReport | null>(null);
@@ -174,15 +286,102 @@ export function SettingsModal({
   const [applyResult, setApplyResult] = useState<HostUpdateApplyResult | null>(null);
   const [accountsSubDialogOpen, setAccountsSubDialogOpen] = useState(false);
 
+  const shortcutLabel = useCallback(
+    (action: DesktopKeybindingAction): string => {
+      switch (action) {
+        case 'palette':
+          return t.kbPalette;
+        case 'toggle_sidebar':
+          return t.kbToggleSidebar;
+        case 'toggle_inspector':
+          return t.kbToggleInspector;
+        case 'toggle_terminal':
+          return t.kbToggleTerminal;
+        case 'toggle_preview':
+          return t.kbTogglePreview;
+        case 'toggle_mode':
+          return t.kbToggleMode;
+        case 'toggle_detail':
+          return t.kbToggleDetail;
+        case 'zoom_in':
+          return t.kbZoomIn;
+        case 'zoom_out':
+          return t.kbZoomOut;
+        case 'zoom_reset':
+          return t.kbZoomReset;
+      }
+    },
+    [t],
+  );
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
     } else {
+      setCapturingAction(null);
+      setConfirmResetDesktop(false);
       setAccountsSubDialogOpen(false);
       setConfirmCleanup(false);
       setConfirmUpdateApply(false);
     }
   }, [initialTab, open]);
+
+  useEffect(() => {
+    if (tab !== 'shortcuts') {
+      setCapturingAction(null);
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (!open || !capturingAction) {
+      delete document.body.dataset.mxCapturingShortcut;
+      return;
+    }
+    document.body.dataset.mxCapturingShortcut = 'true';
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setCapturingAction(null);
+        return;
+      }
+      if (['Control', 'Meta', 'Shift', 'Alt', 'AltGraph', 'CapsLock', 'OS', 'Super'].includes(e.key)) {
+        return;
+      }
+      const candidate = eventToKeySpec(e);
+      if (!candidate) {
+        onToast(t.shortcutInvalidError, true);
+        return;
+      }
+      const conflict = findKeybindingConflict(effectivePrefs.keybindings, capturingAction, candidate);
+      if (conflict) {
+        onToast(`${t.shortcutConflictError} (${shortcutLabel(conflict)})`, true);
+        return;
+      }
+      onUpdatePrefs?.((prev) => ({
+        ...prev,
+        keybindings: {
+          ...prev.keybindings,
+          [capturingAction]: candidate,
+        },
+      }));
+      setCapturingAction(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      delete document.body.dataset.mxCapturingShortcut;
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [
+    capturingAction,
+    effectivePrefs.keybindings,
+    onToast,
+    onUpdatePrefs,
+    open,
+    shortcutLabel,
+    t.shortcutConflictError,
+    t.shortcutInvalidError,
+  ]);
 
   const loadStorage = useCallback(async () => {
     if (!client) return;
@@ -219,7 +418,7 @@ export function SettingsModal({
   }, [loadStorage, open, storage, tab]);
 
   useEffect(() => {
-    if (!open || confirmCleanup || confirmUpdateApply || accountsSubDialogOpen) return;
+    if (!open || confirmCleanup || confirmUpdateApply || confirmResetDesktop || accountsSubDialogOpen || capturingAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -229,7 +428,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [accountsSubDialogOpen, confirmCleanup, confirmUpdateApply, onClose, open]);
+  }, [accountsSubDialogOpen, capturingAction, confirmCleanup, confirmResetDesktop, confirmUpdateApply, onClose, open]);
 
   if (!open) return null;
 
@@ -318,7 +517,7 @@ export function SettingsModal({
               <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {lang === 'vi' ? spec.nameVi : spec.nameEn}
               </span>
-              {selected && <Check size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+              {selected && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {lang === 'vi' ? spec.subtitleVi : spec.subtitleEn}
@@ -359,6 +558,20 @@ export function SettingsModal({
               </button>
               <button
                 type="button"
+                className={`mx-seg-item ${tab === 'layout' ? 'active' : ''}`}
+                onClick={() => setTab('layout')}
+              >
+                {t.layoutTab}
+              </button>
+              <button
+                type="button"
+                className={`mx-seg-item ${tab === 'shortcuts' ? 'active' : ''}`}
+                onClick={() => setTab('shortcuts')}
+              >
+                {t.shortcutsTab}
+              </button>
+              <button
+                type="button"
                 className={`mx-seg-item ${tab === 'notifications' ? 'active' : ''}`}
                 onClick={() => setTab('notifications')}
               >
@@ -388,7 +601,7 @@ export function SettingsModal({
             </div>
           </div>
           <button type="button" className="mx-btn mx-btn-icon" onClick={onClose} aria-label={t.close}>
-            <X size={16} />
+            <ChatGlyph name="close" size={16} />
           </button>
         </div>
 
@@ -489,21 +702,394 @@ export function SettingsModal({
                 {renderThemeGrid(lightThemes, lightThemeId, false)}
               </div>
 
-              {configDir ? (
-                <div
-                  className="mx-card"
-                  style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '10px 12px', marginTop: 4 }}
-                >
-                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
-                    {t.configFolderLabel}
-                  </span>
-                  <span className="mono" style={{ fontSize: 12, color: 'var(--mx-text)', wordBreak: 'break-all' }}>
-                    {configDir}
-                  </span>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-overlay)' }}>{t.configFolderHint}</span>
+              {(configDir || onResetDesktopConfig) ? (
+                <div className="mx-sheet-section" style={{ marginTop: 4 }}>
+                  <div className="mx-sheet-group-header">{t.configFolderLabel}</div>
+                  <div className="mx-sheet-group">
+                    {configDir && (
+                      <div className="mx-sheet-row">
+                        <div className="mx-sheet-row-text">
+                          <span className="mono" style={{ fontSize: 12, color: 'var(--mx-text)', wordBreak: 'break-all' }}>
+                            {configDir}
+                          </span>
+                          <span className="mx-sheet-row-desc">{t.configFolderHint}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-sm mx-btn-outlined"
+                          onClick={() => {
+                            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(configDir).then(
+                                () => onToast(t.copied),
+                                () => onToast(configDir),
+                              );
+                            } else {
+                              onToast(configDir);
+                            }
+                          }}
+                        >
+                          <ChatGlyph name="copy" size={12} />
+                          <span>{t.copyPath}</span>
+                        </button>
+                      </div>
+                    )}
+                    {onResetDesktopConfig && (
+                      <div className="mx-sheet-row">
+                        <div className="mx-sheet-row-text">
+                          <span className="mx-sheet-row-title">{t.resetDesktopDefaults}</span>
+                          <span className="mx-sheet-row-desc">{t.resetDesktopConfirmMsg}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-sm mx-btn-danger"
+                          onClick={() => setConfirmResetDesktop(true)}
+                        >
+                          <ChatGlyph name="undo" size={12} />
+                          <span>{t.resetShortcut}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : null}
             </>
+          ) : tab === 'layout' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="mx-sheet-section">
+                <div className="mx-sheet-group-header">{t.typographySection}</div>
+                <div className="mx-sheet-group">
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.uiZoom}</span>
+                      <span className="mx-sheet-row-desc">{t.uiZoomDesc}</span>
+                    </div>
+                    <StepperControl
+                      label={t.uiZoom}
+                      value={effectivePrefs.zoom}
+                      min={80}
+                      max={150}
+                      step={10}
+                      suffix="%"
+                      defaultValue={100}
+                      onChange={(zoom) => onUpdatePrefs?.((prev) => ({ ...prev, zoom }))}
+                    />
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.uiFont}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ width: 150 }}>
+                        <ModexSelect
+                          compact
+                          value={effectivePrefs.uiFont}
+                          options={[
+                            { value: 'roboto', label: 'Roboto' },
+                            { value: 'inter', label: 'Inter' },
+                            { value: 'system', label: 'System UI' },
+                          ]}
+                          ariaLabel={t.uiFont}
+                          onChange={(val) =>
+                            onUpdatePrefs?.((prev) => ({ ...prev, uiFont: val as UIFontChoice }))
+                          }
+                        />
+                      </div>
+                      <StepperControl
+                        label={t.uiFontSize}
+                        value={effectivePrefs.uiFontSize}
+                        min={12}
+                        max={18}
+                        step={1}
+                        suffix="px"
+                        defaultValue={14}
+                        onChange={(uiFontSize) => onUpdatePrefs?.((prev) => ({ ...prev, uiFontSize }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.monoFont}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ width: 150 }}>
+                        <ModexSelect
+                          compact
+                          value={effectivePrefs.monoFont}
+                          options={[
+                            { value: 'jetbrains-mono', label: 'JetBrains Mono' },
+                            { value: 'fira-code', label: 'Fira Code' },
+                            { value: 'system-mono', label: 'System Mono' },
+                          ]}
+                          ariaLabel={t.monoFont}
+                          onChange={(val) =>
+                            onUpdatePrefs?.((prev) => ({ ...prev, monoFont: val as MonoFontChoice }))
+                          }
+                        />
+                      </div>
+                      <StepperControl
+                        label={t.monoFontSize}
+                        value={effectivePrefs.monoFontSize}
+                        min={11}
+                        max={17}
+                        step={1}
+                        suffix="px"
+                        defaultValue={13}
+                        onChange={(monoFontSize) => onUpdatePrefs?.((prev) => ({ ...prev, monoFontSize }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.termFontSize}</span>
+                    </div>
+                    <StepperControl
+                      label={t.termFontSize}
+                      value={effectivePrefs.terminalFontSize}
+                      min={10}
+                      max={20}
+                      step={1}
+                      suffix="px"
+                      defaultValue={13}
+                      onChange={(terminalFontSize) =>
+                        onUpdatePrefs?.((prev) => ({ ...prev, terminalFontSize }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="mx-sheet-section">
+                <div className="mx-sheet-group-header">{t.workspaceSection}</div>
+                <div className="mx-sheet-group">
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.chatWidth}</span>
+                    </div>
+                    <div className="mx-seg" role="group" aria-label={t.chatWidth}>
+                      {(
+                        [
+                          ['standard', `${t.chatWidthStandard} (840px)`],
+                          ['wide', `${t.chatWidthWide} (1120px)`],
+                          ['full', t.chatWidthFull],
+                        ] as Array<[ChatWidthChoice, string]>
+                      ).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`mx-seg-item ${effectivePrefs.chatWidth === val ? 'active' : ''}`}
+                          onClick={() => onUpdatePrefs?.((prev) => ({ ...prev, chatWidth: val }))}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.density}</span>
+                    </div>
+                    <div className="mx-seg" role="group" aria-label={t.density}>
+                      {(
+                        [
+                          ['comfortable', t.densityComfortable],
+                          ['compact', t.densityCompact],
+                        ] as Array<[DensityChoice, string]>
+                      ).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`mx-seg-item ${effectivePrefs.density === val ? 'active' : ''}`}
+                          onClick={() => onUpdatePrefs?.((prev) => ({ ...prev, density: val }))}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.sidebarSide}</span>
+                    </div>
+                    <div className="mx-seg" role="group" aria-label={t.sidebarSide}>
+                      {(
+                        [
+                          ['left', t.sidebarLeft],
+                          ['right', t.sidebarRight],
+                        ] as Array<[SidebarPositionChoice, string]>
+                      ).map(([val, lbl]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`mx-seg-item ${effectivePrefs.sidebarPosition === val ? 'active' : ''}`}
+                          onClick={() => onUpdatePrefs?.((prev) => ({ ...prev, sidebarPosition: val }))}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.transparentComposer}</span>
+                      <span className="mx-sheet-row-desc">{t.transparentComposerDesc}</span>
+                    </div>
+                    <SheetSwitchControl
+                      label={t.transparentComposer}
+                      checked={effectivePrefs.transparentComposer}
+                      onToggle={() =>
+                        onUpdatePrefs?.((prev) => ({
+                          ...prev,
+                          transparentComposer: !prev.transparentComposer,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.sendOnEnter}</span>
+                      <span className="mx-sheet-row-desc">{t.sendOnEnterDesc}</span>
+                    </div>
+                    <SheetSwitchControl
+                      label={t.sendOnEnter}
+                      checked={effectivePrefs.sendOnEnter}
+                      onToggle={() =>
+                        onUpdatePrefs?.((prev) => ({
+                          ...prev,
+                          sendOnEnter: !prev.sendOnEnter,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="mx-sheet-section">
+                <div className="mx-sheet-group-header">{t.chromeSection}</div>
+                <div className="mx-sheet-group">
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.showTopbarUsage}</span>
+                    </div>
+                    <SheetSwitchControl
+                      label={t.showTopbarUsage}
+                      checked={effectivePrefs.showTopbarUsage}
+                      onToggle={() =>
+                        onUpdatePrefs?.((prev) => ({
+                          ...prev,
+                          showTopbarUsage: !prev.showTopbarUsage,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.showTopbarPath}</span>
+                    </div>
+                    <SheetSwitchControl
+                      label={t.showTopbarPath}
+                      checked={effectivePrefs.showTopbarPath}
+                      onToggle={() =>
+                        onUpdatePrefs?.((prev) => ({
+                          ...prev,
+                          showTopbarPath: !prev.showTopbarPath,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="mx-sheet-row">
+                    <div className="mx-sheet-row-text">
+                      <span className="mx-sheet-row-title">{t.showComposerHints}</span>
+                    </div>
+                    <SheetSwitchControl
+                      label={t.showComposerHints}
+                      checked={effectivePrefs.showComposerHints}
+                      onToggle={() =>
+                        onUpdatePrefs?.((prev) => ({
+                          ...prev,
+                          showComposerHints: !prev.showComposerHints,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : tab === 'shortcuts' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.shortcutsSubtitle}</span>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  onClick={() => {
+                    setCapturingAction(null);
+                    onUpdatePrefs?.((prev) => ({
+                      ...prev,
+                      keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
+                    }));
+                  }}
+                >
+                  <ChatGlyph name="undo" size={12} />
+                  <span>{t.resetAllShortcuts}</span>
+                </button>
+              </div>
+
+              <div className="mx-sheet-group">
+                {DESKTOP_KEYBINDING_KEYS.map((action) => {
+                  const curSpec = effectivePrefs.keybindings[action] || DEFAULT_DESKTOP_KEYBINDINGS[action];
+                  const defSpec = DEFAULT_DESKTOP_KEYBINDINGS[action];
+                  const isCapturing = capturingAction === action;
+                  const modified = curSpec !== defSpec;
+                  const label = shortcutLabel(action);
+                  return (
+                    <div key={action} className="mx-sheet-row">
+                      <div className="mx-sheet-row-text">
+                        <span className="mx-sheet-row-title">{label}</span>
+                        <span className="mx-sheet-row-desc mono">{curSpec}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {modified && (
+                          <button
+                            type="button"
+                            className="mx-btn mx-btn-sm"
+                            aria-label={`${t.resetShortcut} ${label}`}
+                            onClick={() => {
+                              setCapturingAction(null);
+                              onUpdatePrefs?.((prev) => ({
+                                ...prev,
+                                keybindings: {
+                                  ...prev.keybindings,
+                                  [action]: defSpec,
+                                },
+                              }));
+                            }}
+                          >
+                            {t.resetShortcut}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`mx-kbd-btn ${isCapturing ? 'capturing' : ''}`}
+                          aria-label={`${label}: ${isCapturing ? t.pressShortcutPrompt : formatKeySpecLabel(curSpec)}`}
+                          onClick={() => setCapturingAction((cur) => (cur === action ? null : action))}
+                        >
+                          {isCapturing ? t.pressShortcutPrompt : formatKeySpecLabel(curSpec)}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           ) : tab === 'notifications' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
@@ -534,7 +1120,7 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <div className="mx-card" style={{ padding: 0, overflow: 'hidden' }}>
+              <div className="mx-sheet-group">
                 {(
                   [
                     ['in_app', t.notifInApp, t.notifInAppDesc],
@@ -545,34 +1131,19 @@ export function SettingsModal({
                     ['sound', t.notifSound, t.notifSoundDesc],
                     ['when_unfocused_only', t.notifWhenUnfocused, t.notifWhenUnfocusedDesc],
                   ] as Array<[keyof NotificationClientConfig, string, string]>
-                ).map(([key, label, desc], idx) => {
+                ).map(([key, label, desc]) => {
                   const enabled = Boolean(notifPrefs[key]);
                   return (
-                    <div
-                      key={key}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 14,
-                        padding: '10px 14px',
-                        borderTop: idx > 0 ? '1px solid var(--mx-hairline)' : 'none',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                        <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--mx-text)' }}>{label}</span>
-                        <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{desc}</span>
+                    <div key={key} className="mx-sheet-row">
+                      <div className="mx-sheet-row-text">
+                        <span className="mx-sheet-row-title">{label}</span>
+                        <span className="mx-sheet-row-desc">{desc}</span>
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={enabled}
-                        aria-label={label}
-                        className={`mx-switch ${enabled ? 'on' : ''}`}
-                        onClick={() => onChangeNotifications?.({ ...notifPrefs, [key]: !enabled })}
-                      >
-                        <span className="mx-switch-thumb" />
-                      </button>
+                      <SheetSwitchControl
+                        label={label}
+                        checked={enabled}
+                        onToggle={() => onChangeNotifications?.({ ...notifPrefs, [key]: !enabled })}
+                      />
                     </div>
                   );
                 })}
@@ -613,7 +1184,7 @@ export function SettingsModal({
                     <span>{t.hostDiagnostics}</span>
                   </span>
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={loadingDoctor || !client} onClick={runDoctor}>
-                    <Activity size={13} className={loadingDoctor ? 'mx-spin' : ''} />
+                    <ChatGlyph name="activity" size={13} className={loadingDoctor ? 'mx-spin' : ''} />
                     <span>{t.runDoctor}</span>
                   </button>
                 </div>
@@ -668,13 +1239,13 @@ export function SettingsModal({
                   </span>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button type="button" className="mx-btn mx-btn-icon" style={{ width: 28, height: 28 }} onClick={loadStorage} disabled={loadingStorage}>
-                      <RefreshCw size={12} className={loadingStorage ? 'mx-spin' : ''} />
+                      <ChatGlyph name="refresh" size={12} className={loadingStorage ? 'mx-spin' : ''} />
                     </button>
                     <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={cleaning || !client} onClick={() => runCleanup(true)}>
                       {t.pruneStorage}
                     </button>
                     <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" disabled={cleaning || !client} onClick={() => setConfirmCleanup(true)}>
-                      <Trash2 size={12} />
+                      <ChatGlyph name="delete" size={12} />
                       <span>{t.applyCleanup}</span>
                     </button>
                   </div>
@@ -741,7 +1312,7 @@ export function SettingsModal({
                       disabled={checkingUpdate || applyingUpdate || !client}
                       onClick={checkUpdates}
                     >
-                      {checkingUpdate ? <RefreshCw size={12} className="mx-spin" /> : 'Check updates'}
+                      {checkingUpdate ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : 'Check updates'}
                     </button>
                     {updateInfo?.updateAvailable && (
                       <button
@@ -842,6 +1413,20 @@ export function SettingsModal({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmResetDesktop}
+        title={t.resetDesktopDefaults}
+        message={t.resetDesktopConfirmMsg}
+        confirmLabel={t.resetDesktopDefaults}
+        cancelLabel={t.cancel}
+        danger
+        onConfirm={() => {
+          setConfirmResetDesktop(false);
+          void onResetDesktopConfig?.();
+        }}
+        onCancel={() => setConfirmResetDesktop(false)}
+      />
 
       <ConfirmDialog
         open={confirmCleanup}

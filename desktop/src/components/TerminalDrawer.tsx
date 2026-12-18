@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { Plus, SquareTerminal, Trash2, X } from 'lucide-react';
-import { buildXtermTheme } from '../theme/applyTheme';
+import { ChatGlyph } from './icons/ChatGlyph';
+import { buildXtermTheme, resolveMonoFontStack } from '../theme/applyTheme';
 import type { ModexPalette, SyntaxPalette } from '../theme/catalog';
 import type { Dict } from '../i18n/strings';
 import type { TermSession } from '../lib/types';
@@ -15,6 +15,8 @@ interface TerminalDrawerProps {
   workspace: string;
   palette: ModexPalette;
   syntax: SyntaxPalette;
+  fontSize?: number;
+  fontFamily?: string;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -48,6 +50,8 @@ export function TerminalDrawer({
   workspace,
   palette,
   syntax,
+  fontSize = 13,
+  fontFamily = resolveMonoFontStack('jetbrains-mono'),
   onClose,
   onToast,
 }: TerminalDrawerProps) {
@@ -74,8 +78,12 @@ export function TerminalDrawer({
 
   const paletteRef = useRef(palette);
   const syntaxRef = useRef(syntax);
+  const fontSizeRef = useRef(fontSize);
+  const fontFamilyRef = useRef(fontFamily);
   paletteRef.current = palette;
   syntaxRef.current = syntax;
+  fontSizeRef.current = fontSize;
+  fontFamilyRef.current = fontFamily;
 
   const refreshList = useCallback(async () => {
     if (!client || !open) return;
@@ -130,8 +138,8 @@ export function TerminalDrawer({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 12.5,
-      fontFamily: "'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace",
+      fontSize: fontSizeRef.current,
+      fontFamily: fontFamilyRef.current,
       theme: buildXtermTheme(paletteRef.current, syntaxRef.current),
       convertEol: false,
       scrollback: 5000,
@@ -190,19 +198,22 @@ export function TerminalDrawer({
         .catch(() => undefined);
     });
 
-    const ro = new ResizeObserver(() => {
-      try {
-        fit.fit();
-        sendResize();
-      } catch {
-        // Ignore teardown race
-      }
-    });
-    ro.observe(containerRef.current);
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            try {
+              fit.fit();
+              sendResize();
+            } catch {
+              // Ignore teardown race
+            }
+          })
+        : null;
+    ro?.observe(containerRef.current);
 
     return () => {
       disposed = true;
-      ro.disconnect();
+      ro?.disconnect();
       dataDisp.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -216,6 +227,28 @@ export function TerminalDrawer({
       xtermRef.current.options.theme = buildXtermTheme(palette, syntax);
     }
   }, [palette, syntax]);
+
+  // Live font family & size sync without tearing down PTY session
+  useEffect(() => {
+    const term = xtermRef.current;
+    if (!term) return;
+    term.options.fontSize = fontSize;
+    term.options.fontFamily = fontFamily;
+    try {
+      fitRef.current?.fit();
+      if (client && activeIdRef.current) {
+        void client
+          .call('term/resize', {
+            term_id: activeIdRef.current,
+            cols: Math.max(20, term.cols),
+            rows: Math.max(5, term.rows),
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore fit race during teardown
+    }
+  }, [client, fontFamily, fontSize]);
 
   const createTerminal = async () => {
     if (!client || !workspace || creating) return;
@@ -293,7 +326,7 @@ export function TerminalDrawer({
 
       <div className="mx-term-bar">
         <div className="mx-term-tabs">
-          <SquareTerminal size={14} style={{ color: 'var(--mx-accent)', marginRight: 4, flexShrink: 0 }} />
+          <ChatGlyph name="terminal" size={14} style={{ color: 'var(--mx-accent)', marginRight: 4 }} />
           {terms.map((tm, idx) => (
             <div
               key={tm.term_id}
@@ -317,7 +350,7 @@ export function TerminalDrawer({
                   void closeTerminal(tm.term_id);
                 }}
               >
-                <Trash2 size={10} />
+                <ChatGlyph name="delete" size={10} />
               </button>
             </div>
           ))}
@@ -328,13 +361,13 @@ export function TerminalDrawer({
             disabled={creating || !workspace}
             onClick={createTerminal}
           >
-            <Plus size={12} />
+            <ChatGlyph name="attach" size={12} />
             <span>{t.newTerminal}</span>
           </button>
         </div>
 
         <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={onClose} aria-label={t.close}>
-          <X size={14} />
+          <ChatGlyph name="close" size={14} />
         </button>
       </div>
 
@@ -344,7 +377,7 @@ export function TerminalDrawer({
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--mx-subtext)', fontSize: 13 }}>
           <span>{t.noTerminals}</span>
           <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={creating || !workspace} onClick={createTerminal}>
-            <Plus size={13} />
+            <ChatGlyph name="attach" size={13} />
             <span>{t.newTerminal}</span>
           </button>
         </div>

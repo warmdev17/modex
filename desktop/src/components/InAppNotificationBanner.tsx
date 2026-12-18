@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { inAppBannerAutoDismissMs, type InAppNotificationItem } from '../lib/notifications';
 import type { Dict } from '../i18n/strings';
 
@@ -70,7 +70,7 @@ function NotificationBannerCard({ t, item, onOpen, onDismiss }: BannerCardProps)
           onDismiss(item.id);
         }}
       >
-        <X size={15} />
+        <ChatGlyph name="close" size={15} />
       </button>
     </div>
   );

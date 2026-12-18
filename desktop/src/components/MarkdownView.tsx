@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
@@ -31,7 +31,7 @@ export function CodeBlock({
       <div className="mx-codeblock-head">
         <span className="mono">{lang || 'text'}</span>
         <button type="button" className="mx-btn mx-btn-sm" style={{ height: 22, padding: '0 6px', fontSize: 11 }} onClick={doCopy}>
-          {copied ? <Check size={12} /> : <Copy size={12} />}
+          {copied ? <ChatGlyph name="check" size={12} /> : <ChatGlyph name="copy" size={12} />}
           <span>{copied ? t.copied : t.copy}</span>
         </button>
       </div>

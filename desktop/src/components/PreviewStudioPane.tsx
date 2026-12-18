@@ -1,19 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Crosshair,
-  ExternalLink,
-  Maximize2,
-  Minimize2,
-  Monitor,
-  Pencil,
-  RefreshCw,
-  Server,
-  Smartphone,
-  Tablet,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, Monitor, Tablet } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { PreviewAnnotationOverlay } from './PreviewAnnotationOverlay';
 import { SkeletonLines } from './Skeleton';
 import {
@@ -480,7 +467,7 @@ export function PreviewStudioPane({
             }}
             aria-expanded={serversOpen}
           >
-            <Server size={13} />
+            <ChatGlyph name="computer" size={13} />
             <span>{activeTarget ? `:${activeTarget.port}` : t.previewServers}</span>
           </button>
 
@@ -496,7 +483,7 @@ export function PreviewStudioPane({
                   aria-label={t.previewRefresh}
                   onClick={() => void refreshTargets()}
                 >
-                  <RefreshCw size={12} className={loadingTargets ? 'mx-spin' : ''} />
+                  <ChatGlyph name="refresh" size={12} className={loadingTargets ? 'mx-spin' : ''} />
                 </button>
               </div>
 
@@ -555,7 +542,7 @@ export function PreviewStudioPane({
                           aria-label={`Remove ${previewDisplayLabel(tg)}`}
                           onClick={() => void handleUnregister(tg.id)}
                         >
-                          <Trash2 size={12} />
+                          <ChatGlyph name="delete" size={12} />
                         </button>
                       )}
                     </div>
@@ -649,7 +636,7 @@ export function PreviewStudioPane({
                 setReloadNonce((n) => n + 1);
               }}
             >
-              <RefreshCw size={13} />
+              <ChatGlyph name="refresh" size={13} />
             </button>
           )}
         </form>
@@ -672,11 +659,11 @@ export function PreviewStudioPane({
         <div className="mx-seg" role="group" aria-label="Viewport preset">
           {(
             [
-              ['mobile', Smartphone, t.previewMobile],
-              ['tablet', Tablet, t.previewTablet],
-              ['desktop', Monitor, t.previewDesktop],
+              ['mobile', 'phone' as const, t.previewMobile],
+              ['tablet', 'tablet' as const, t.previewTablet],
+              ['desktop', 'monitor' as const, t.previewDesktop],
             ] as const
-          ).map(([preset, Icon, label]) => (
+          ).map(([preset, iconKind, label]) => (
             <button
               key={preset}
               type="button"
@@ -687,7 +674,13 @@ export function PreviewStudioPane({
               style={{ padding: '0 7px' }}
               onClick={() => setViewport(preset)}
             >
-              <Icon size={13} />
+              {iconKind === 'phone' ? (
+                <ChatGlyph name="phone" size={13} />
+              ) : iconKind === 'tablet' ? (
+                <Tablet size={13} />
+              ) : (
+                <Monitor size={13} />
+              )}
             </button>
           ))}
         </div>
@@ -699,7 +692,7 @@ export function PreviewStudioPane({
           aria-pressed={inspectActive}
           onClick={() => setInspectActive((v) => !v)}
         >
-          <Crosshair size={13} />
+          <ChatGlyph name="inspect" size={13} />
           <span>{t.previewInspect}</span>
         </button>
 
@@ -709,7 +702,7 @@ export function PreviewStudioPane({
           disabled={!tunnel || capturing}
           onClick={startAnnotateCapture}
         >
-          {capturing ? <RefreshCw size={13} className="mx-spin" /> : <Pencil size={13} />}
+          {capturing ? <ChatGlyph name="refresh" size={13} className="mx-spin" /> : <ChatGlyph name="annotate" size={13} />}
           <span>{t.previewAnnotate}</span>
         </button>
 
@@ -720,7 +713,7 @@ export function PreviewStudioPane({
             onClick={() => setIssuesOpen((v) => !v)}
             aria-expanded={issuesOpen}
           >
-            <AlertTriangle size={12} />
+            <ChatGlyph name="error" size={12} />
             <span>
               {t.previewIssues} ({totalIssues})
             </span>
@@ -744,7 +737,7 @@ export function PreviewStudioPane({
           aria-label={t.close}
           onClick={onClosePane}
         >
-          <X size={14} />
+          <ChatGlyph name="close" size={14} />
         </button>
       </div>
 
@@ -761,7 +754,7 @@ export function PreviewStudioPane({
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" onClick={startAnnotateCapture}>
-                <Pencil size={11} />
+                <ChatGlyph name="annotate" size={11} />
                 <span>{t.previewAnnotate}</span>
               </button>
               <button
@@ -771,7 +764,7 @@ export function PreviewStudioPane({
                 aria-label="Clear inspected element"
                 onClick={() => setInspectedElement(null)}
               >
-                <X size={12} />
+                <ChatGlyph name="close" size={12} />
               </button>
             </div>
           </div>
@@ -816,7 +809,7 @@ export function PreviewStudioPane({
                   void refreshTargets();
                 }}
               >
-                <Server size={13} />
+                <ChatGlyph name="computer" size={13} />
                 <span>{t.previewServers}</span>
               </button>
               <button

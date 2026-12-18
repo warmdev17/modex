@@ -74,7 +74,7 @@ function makeBundle(overrides: Partial<ClientConfigBundle> = {}): ClientConfigBu
 }
 
 describe('Desktop Disk Config Sync', () => {
-  it('maps bundle <-> prefs including shared.notifications without emitting non-Wave-2 desktop fields in patches', () => {
+  it('maps bundle <-> prefs including full desktop layout, typography, notifications, and keybindings', () => {
     const bundle = makeBundle({
       shared_exists: true,
       desktop_exists: true,
@@ -98,11 +98,29 @@ describe('Desktop Disk Config Sync', () => {
       desktop: {
         ...makeBundle().desktop,
         zoom: 135,
+        ui_font: 'inter',
+        ui_font_size: 16,
+        mono_font: 'fira-code',
+        mono_font_size: 14,
+        terminal_font_size: 15,
+        chat_width: 'full',
+        density: 'compact',
+        sidebar_position: 'right',
         sidebar_open: false,
         inspector_open: true,
         inspector_tab: 'orch',
         terminal_open: true,
+        transparent_composer: true,
+        send_on_enter: false,
+        show_topbar_usage: false,
+        show_topbar_path: false,
+        show_composer_hints: false,
         expanded_projects: ['p1', 'p2'],
+        keybindings: {
+          ...makeBundle().desktop.keybindings,
+          palette: 'ctrl+space' as unknown as string, // invalid normalized back to default
+          toggle_sidebar: 'ctrl+\\',
+        },
       },
     });
 
@@ -114,10 +132,24 @@ describe('Desktop Disk Config Sync', () => {
       accentId: 'cyan',
       lang: 'vi',
       detail: 'tech',
+      zoom: 135,
+      uiFont: 'inter',
+      uiFontSize: 16,
+      monoFont: 'fira-code',
+      monoFontSize: 14,
+      terminalFontSize: 15,
+      chatWidth: 'full',
+      density: 'compact',
+      sidebarPosition: 'right',
       sidebarOpen: false,
       inspectorOpen: true,
       inspectorTab: 'orch',
       terminalOpen: true,
+      transparentComposer: true,
+      sendOnEnter: false,
+      showTopbarUsage: false,
+      showTopbarPath: false,
+      showComposerHints: false,
       expandedProjects: ['p1', 'p2'],
       notifications: {
         in_app: false,
@@ -127,6 +159,11 @@ describe('Desktop Disk Config Sync', () => {
         on_decision_required: true,
         sound: true,
         when_unfocused_only: false,
+      },
+      keybindings: {
+        ...makeBundle().desktop.keybindings,
+        palette: 'ctrl+k',
+        toggle_sidebar: 'ctrl+\\',
       },
     });
 
@@ -149,14 +186,31 @@ describe('Desktop Disk Config Sync', () => {
       },
     });
     expect(patch.desktop).toEqual({
+      zoom: 135,
+      ui_font: 'inter',
+      ui_font_size: 16,
+      mono_font: 'fira-code',
+      mono_font_size: 14,
+      terminal_font_size: 15,
+      chat_width: 'full',
+      density: 'compact',
+      sidebar_position: 'right',
       sidebar_open: false,
       inspector_open: true,
       inspector_tab: 'orch',
       terminal_open: true,
+      transparent_composer: true,
+      send_on_enter: false,
+      show_topbar_usage: false,
+      show_topbar_path: false,
+      show_composer_hints: false,
       expanded_projects: ['p1', 'p2'],
+      keybindings: {
+        ...makeBundle().desktop.keybindings,
+        palette: 'ctrl+k',
+        toggle_sidebar: 'ctrl+\\',
+      },
     });
-    expect(Object.keys(patch.desktop!)).not.toContain('zoom');
-    expect(Object.keys(patch.desktop!)).not.toContain('keybindings');
   });
 
   it('migrates legacy localStorage once only when both shared_exists and desktop_exists are false', async () => {
@@ -316,6 +370,88 @@ describe('Desktop Disk Config Sync', () => {
 
       expect(saveCalls.length).toBe(1);
       expect(saveCalls[0].desktop?.expanded_projects).toEqual(['/repo/early']);
+    });
+
+    it('calls POST /api/config/reset with desktop scope and restores defaults while preserving shared config', async () => {
+      window.history.replaceState(null, '', '/#token=tok-reset');
+      window.matchMedia = vi.fn().mockImplementation(() => ({
+        matches: true,
+        media: '(prefers-color-scheme: dark)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      class NoopWS {
+        readyState = 1;
+        close = vi.fn();
+        send = vi.fn();
+      }
+      globalThis.WebSocket = NoopWS as unknown as typeof WebSocket;
+
+      const customBundle = makeBundle({
+        shared_exists: true,
+        desktop_exists: true,
+        shared: { ...makeBundle().shared, dark_theme: 'nord', accent: 'purple' },
+        desktop: {
+          ...makeBundle().desktop,
+          zoom: 140,
+          sidebar_position: 'right',
+          transparent_composer: true,
+          send_on_enter: false,
+        },
+      });
+      const resetBundle = makeBundle({
+        shared_exists: true,
+        desktop_exists: true,
+        shared: { ...makeBundle().shared, dark_theme: 'nord', accent: 'purple' },
+        desktop: {
+          ...makeBundle().desktop,
+          zoom: 100,
+          sidebar_position: 'left',
+          transparent_composer: false,
+          send_on_enter: true,
+        },
+      });
+
+      const resetBodies: unknown[] = [];
+      globalThis.fetch = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/config/reset') && init?.method === 'POST') {
+          resetBodies.push(JSON.parse(String(init.body)));
+          return Promise.resolve(new Response(JSON.stringify(resetBundle), { status: 200 }));
+        }
+        if (url.endsWith('/api/config') && (!init?.method || init.method === 'GET')) {
+          return Promise.resolve(new Response(JSON.stringify(customBundle), { status: 200 }));
+        }
+        if (url.endsWith('/api/config') && init?.method === 'PUT') {
+          return Promise.resolve(new Response(JSON.stringify(customBundle), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ hosts: [], active_host_id: 'local' }), { status: 200 }));
+      }) as unknown as typeof fetch;
+
+      let storeRef: ReturnType<typeof useModexStore> | null = null;
+      function Harness() {
+        storeRef = useModexStore();
+        return null;
+      }
+
+      render(React.createElement(Harness));
+      await vi.waitFor(() => {
+        expect(storeRef?.prefs.zoom).toBe(140);
+        expect(storeRef?.prefs.sidebarPosition).toBe('right');
+      });
+
+      await act(async () => {
+        await storeRef!.resetDesktopConfig();
+      });
+
+      expect(resetBodies).toEqual([{ scope: 'desktop' }]);
+      expect(storeRef!.prefs.zoom).toBe(100);
+      expect(storeRef!.prefs.sidebarPosition).toBe('left');
+      expect(storeRef!.prefs.transparentComposer).toBe(false);
+      expect(storeRef!.prefs.sendOnEnter).toBe(true);
+      expect(storeRef!.prefs.darkThemeId).toBe('nord');
+      expect(storeRef!.prefs.accentId).toBe('purple');
     });
   });
 });

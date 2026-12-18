@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { stringsFor, type Lang } from '../i18n/strings';
-import { applyThemeVariables } from '../theme/applyTheme';
+import {
+  applyDesktopDisplaySettings,
+  applyThemeVariables,
+  type ChatWidthChoice,
+  type DensityChoice,
+  type MonoFontChoice,
+  type SidebarPositionChoice,
+  type UIFontChoice,
+} from '../theme/applyTheme';
+import {
+  DEFAULT_DESKTOP_KEYBINDINGS,
+  normalizeDesktopKeybindings,
+} from '../lib/keybindings';
 import { resolveActiveThemeId, resolveThemeAndSyntax, type ThemeMode } from '../theme/catalog';
 import { resolveBridgeConfig, restartTauriBridge, isTauriRuntime, focusTauriMainWindow } from '../lib/bridgeConfig';
 import {
@@ -50,6 +62,7 @@ import type {
   ClientConfigBundle,
   ClientConfigPatch,
   DecisionItem,
+  DesktopKeybindings,
   DetailLevel,
   EffortOption,
   HostProfile,
@@ -83,19 +96,64 @@ function agentSupportsTakeover(agentsList: AgentInfo[], agentId: string): boolea
   return ag.capabilities.includes('takeover');
 }
 
-interface PersistedPrefs {
+export interface PersistedPrefs {
   themeMode: ThemeMode;
   darkThemeId: string;
   lightThemeId: string;
   accentId: string;
   lang: Lang;
   detail: DetailLevel;
+  zoom: number;
+  uiFont: UIFontChoice;
+  uiFontSize: number;
+  monoFont: MonoFontChoice;
+  monoFontSize: number;
+  terminalFontSize: number;
+  chatWidth: ChatWidthChoice;
+  density: DensityChoice;
+  sidebarPosition: SidebarPositionChoice;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   inspectorTab: InspectorTab;
   terminalOpen: boolean;
+  transparentComposer: boolean;
+  sendOnEnter: boolean;
+  showTopbarUsage: boolean;
+  showTopbarPath: boolean;
+  showComposerHints: boolean;
   expandedProjects: string[];
   notifications: NotificationClientConfig;
+  keybindings: DesktopKeybindings;
+}
+
+function normalizePositiveClamp(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val === 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+function normalizeUIFont(val: unknown): UIFontChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'inter' || s === 'system' ? s : 'roboto';
+}
+
+function normalizeMonoFont(val: unknown): MonoFontChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'fira-code' || s === 'system-mono' ? s : 'jetbrains-mono';
+}
+
+function normalizeChatWidth(val: unknown): ChatWidthChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'standard' || s === 'full' ? s : 'wide';
+}
+
+function normalizeDensity(val: unknown): DensityChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'compact' ? 'compact' : 'comfortable';
+}
+
+function normalizeSidebarPosition(val: unknown): SidebarPositionChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'right' ? 'right' : 'left';
 }
 
 export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
@@ -113,12 +171,27 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     accentId: s.accent || 'theme',
     lang: s.lang === 'vi' ? 'vi' : 'en',
     detail: s.detail_mode === 'tech' ? 'tech' : 'vibe',
+    zoom: normalizePositiveClamp(d.zoom, 80, 150, 100),
+    uiFont: normalizeUIFont(d.ui_font),
+    uiFontSize: normalizePositiveClamp(d.ui_font_size, 12, 18, 14),
+    monoFont: normalizeMonoFont(d.mono_font),
+    monoFontSize: normalizePositiveClamp(d.mono_font_size, 11, 17, 13),
+    terminalFontSize: normalizePositiveClamp(d.terminal_font_size, 10, 20, 13),
+    chatWidth: normalizeChatWidth(d.chat_width),
+    density: normalizeDensity(d.density),
+    sidebarPosition: normalizeSidebarPosition(d.sidebar_position),
     sidebarOpen: typeof d.sidebar_open === 'boolean' ? d.sidebar_open : true,
     inspectorOpen: typeof d.inspector_open === 'boolean' ? d.inspector_open : false,
     inspectorTab,
     terminalOpen: typeof d.terminal_open === 'boolean' ? d.terminal_open : false,
+    transparentComposer: typeof d.transparent_composer === 'boolean' ? d.transparent_composer : false,
+    sendOnEnter: typeof d.send_on_enter === 'boolean' ? d.send_on_enter : true,
+    showTopbarUsage: typeof d.show_topbar_usage === 'boolean' ? d.show_topbar_usage : true,
+    showTopbarPath: typeof d.show_topbar_path === 'boolean' ? d.show_topbar_path : true,
+    showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
     notifications: normalizeNotificationPrefs(s.notifications),
+    keybindings: normalizeDesktopKeybindings(d.keybindings),
   };
 }
 
@@ -134,11 +207,26 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       notifications: normalizeNotificationPrefs(prefs.notifications),
     },
     desktop: {
+      zoom: normalizePositiveClamp(prefs.zoom, 80, 150, 100),
+      ui_font: normalizeUIFont(prefs.uiFont),
+      ui_font_size: normalizePositiveClamp(prefs.uiFontSize, 12, 18, 14),
+      mono_font: normalizeMonoFont(prefs.monoFont),
+      mono_font_size: normalizePositiveClamp(prefs.monoFontSize, 11, 17, 13),
+      terminal_font_size: normalizePositiveClamp(prefs.terminalFontSize, 10, 20, 13),
+      chat_width: normalizeChatWidth(prefs.chatWidth),
+      density: normalizeDensity(prefs.density),
+      sidebar_position: normalizeSidebarPosition(prefs.sidebarPosition),
       sidebar_open: prefs.sidebarOpen,
       inspector_open: prefs.inspectorOpen,
       inspector_tab: prefs.inspectorTab,
       terminal_open: prefs.terminalOpen,
+      transparent_composer: prefs.transparentComposer,
+      send_on_enter: prefs.sendOnEnter,
+      show_topbar_usage: prefs.showTopbarUsage,
+      show_topbar_path: prefs.showTopbarPath,
+      show_composer_hints: prefs.showComposerHints,
       expanded_projects: prefs.expandedProjects,
+      keybindings: normalizeDesktopKeybindings(prefs.keybindings),
     },
   };
 }
@@ -170,7 +258,36 @@ function hasLegacyLocalStoragePrefs(): boolean {
   }
 }
 
+export function defaultDesktopPrefsSlice(): Omit<
+  PersistedPrefs,
+  'themeMode' | 'darkThemeId' | 'lightThemeId' | 'accentId' | 'lang' | 'detail' | 'notifications'
+> {
+  return {
+    zoom: 100,
+    uiFont: 'roboto',
+    uiFontSize: 14,
+    monoFont: 'jetbrains-mono',
+    monoFontSize: 13,
+    terminalFontSize: 13,
+    chatWidth: 'wide',
+    density: 'comfortable',
+    sidebarPosition: 'left',
+    sidebarOpen: true,
+    inspectorOpen: false,
+    inspectorTab: 'session',
+    terminalOpen: false,
+    transparentComposer: false,
+    sendOnEnter: true,
+    showTopbarUsage: true,
+    showTopbarPath: true,
+    showComposerHints: true,
+    expandedProjects: [],
+    keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
+  };
+}
+
 function loadPrefs(): PersistedPrefs {
+  const defDesktop = defaultDesktopPrefsSlice();
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
@@ -182,12 +299,27 @@ function loadPrefs(): PersistedPrefs {
         accentId: typeof p.accentId === 'string' ? p.accentId : 'theme',
         lang: p.lang === 'vi' ? 'vi' : 'en',
         detail: p.detail === 'tech' ? 'tech' : 'vibe',
-        sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : true,
-        inspectorOpen: typeof p.inspectorOpen === 'boolean' ? p.inspectorOpen : false,
+        zoom: normalizePositiveClamp(p.zoom, 80, 150, defDesktop.zoom),
+        uiFont: normalizeUIFont(p.uiFont),
+        uiFontSize: normalizePositiveClamp(p.uiFontSize, 12, 18, defDesktop.uiFontSize),
+        monoFont: normalizeMonoFont(p.monoFont),
+        monoFontSize: normalizePositiveClamp(p.monoFontSize, 11, 17, defDesktop.monoFontSize),
+        terminalFontSize: normalizePositiveClamp(p.terminalFontSize, 10, 20, defDesktop.terminalFontSize),
+        chatWidth: normalizeChatWidth(p.chatWidth),
+        density: normalizeDensity(p.density),
+        sidebarPosition: normalizeSidebarPosition(p.sidebarPosition),
+        sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : defDesktop.sidebarOpen,
+        inspectorOpen: typeof p.inspectorOpen === 'boolean' ? p.inspectorOpen : defDesktop.inspectorOpen,
         inspectorTab: p.inspectorTab === 'git' || p.inspectorTab === 'checkpoints' || p.inspectorTab === 'orch' ? p.inspectorTab : 'session',
-        terminalOpen: typeof p.terminalOpen === 'boolean' ? p.terminalOpen : false,
+        terminalOpen: typeof p.terminalOpen === 'boolean' ? p.terminalOpen : defDesktop.terminalOpen,
+        transparentComposer: typeof p.transparentComposer === 'boolean' ? p.transparentComposer : defDesktop.transparentComposer,
+        sendOnEnter: typeof p.sendOnEnter === 'boolean' ? p.sendOnEnter : defDesktop.sendOnEnter,
+        showTopbarUsage: typeof p.showTopbarUsage === 'boolean' ? p.showTopbarUsage : defDesktop.showTopbarUsage,
+        showTopbarPath: typeof p.showTopbarPath === 'boolean' ? p.showTopbarPath : defDesktop.showTopbarPath,
+        showComposerHints: typeof p.showComposerHints === 'boolean' ? p.showComposerHints : defDesktop.showComposerHints,
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
         notifications: normalizeNotificationPrefs(p.notifications),
+        keybindings: normalizeDesktopKeybindings(p.keybindings),
       };
     }
   } catch {
@@ -200,12 +332,8 @@ function loadPrefs(): PersistedPrefs {
     accentId: 'theme',
     lang: 'en',
     detail: 'vibe',
-    sidebarOpen: true,
-    inspectorOpen: false,
-    inspectorTab: 'session',
-    terminalOpen: false,
-    expandedProjects: [],
     notifications: { ...DEFAULT_NOTIFICATION_PREFS },
+    ...defDesktop,
   };
 }
 
@@ -300,6 +428,32 @@ export function useModexStore() {
   useEffect(() => {
     applyThemeVariables(palette, syntax);
   }, [palette, syntax]);
+
+  useEffect(() => {
+    applyDesktopDisplaySettings({
+      zoom: prefs.zoom,
+      uiFont: prefs.uiFont,
+      uiFontSize: prefs.uiFontSize,
+      monoFont: prefs.monoFont,
+      monoFontSize: prefs.monoFontSize,
+      terminalFontSize: prefs.terminalFontSize,
+      chatWidth: prefs.chatWidth,
+      density: prefs.density,
+      sidebarPosition: prefs.sidebarPosition,
+      transparentComposer: prefs.transparentComposer,
+    });
+  }, [
+    prefs.chatWidth,
+    prefs.density,
+    prefs.monoFont,
+    prefs.monoFontSize,
+    prefs.sidebarPosition,
+    prefs.terminalFontSize,
+    prefs.transparentComposer,
+    prefs.uiFont,
+    prefs.uiFontSize,
+    prefs.zoom,
+  ]);
 
   const t = useMemo(() => stringsFor(prefs.lang), [prefs.lang]);
 
@@ -2553,6 +2707,45 @@ export function useModexStore() {
     });
   }, [setPrefsTracked]);
 
+  const adjustZoom = useCallback((delta: number) => {
+    setPrefsTracked((prev) => ({
+      ...prev,
+      zoom: normalizePositiveClamp(prev.zoom + delta, 80, 150, 100),
+    }));
+  }, [setPrefsTracked]);
+
+  const resetZoom = useCallback(() => {
+    setPrefsTracked((prev) => ({ ...prev, zoom: 100 }));
+  }, [setPrefsTracked]);
+
+  const resetDesktopConfig = useCallback(async () => {
+    const c = clientRef.current;
+    if (configSaveTimerRef.current !== null) {
+      window.clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+    }
+    if (c) {
+      try {
+        const nextBundle = await c.resetConfig('desktop');
+        const nextPrefs = bundleToPrefs(nextBundle);
+        lastSyncedPatchJsonRef.current = JSON.stringify(prefsToConfigPatch(nextPrefs));
+        configHydratedRef.current = true;
+        prefsDirtyBeforeHydrateRef.current = false;
+        setPrefs(nextPrefs);
+        pushToast(prefsRef.current.lang === 'vi' ? 'Đã đặt lại cài đặt Desktop mặc định' : 'Desktop settings reset to defaults');
+        return;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Reset failed', true);
+        return;
+      }
+    }
+    setPrefsTracked((prev) => ({
+      ...prev,
+      ...defaultDesktopPrefsSlice(),
+    }));
+    pushToast(prefsRef.current.lang === 'vi' ? 'Đã đặt lại cài đặt Desktop mặc định' : 'Desktop settings reset to defaults');
+  }, [pushToast, setPrefsTracked]);
+
   const retryHostConnection = useCallback(async () => {
     if (isTauriRuntime()) {
       try {
@@ -2989,6 +3182,9 @@ export function useModexStore() {
     changePermissionProfile,
     refreshUsage,
     toggleProjectExpanded,
+    adjustZoom,
+    resetZoom,
+    resetDesktopConfig,
     retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
     loadOlderHistory: async () => {
