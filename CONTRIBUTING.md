@@ -16,6 +16,7 @@ Thank you for your interest in contributing to Modex.
 
 - **Go toolchain:** Go `1.23+` (for `cmd/modex`, `cmd/modex-host`, `cmd/modex-cloud`, and `internal/*`)
 - **Android toolchain:** JDK `17` or `21`, Android SDK `compileSdk 36` / `build-tools 36.0.0` (under `android/`)
+- **Desktop / Web UI toolchain:** Node.js `22+`, `pnpm` `12+`, and Rust `stable` + Tauri v2 system dependencies (under `desktop/` and `desktop/src-tauri/`)
 - **Python 3:** Required for repository verification helpers under `scripts/`
 
 ## Workflow & Pull Requests
@@ -43,6 +44,12 @@ MODEX_HOST_BINARY=/tmp/modex-host python3 -m unittest discover -s scripts -p 'te
 # Android unit tests & lint
 cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+
+# Desktop & Web UI checks
+pnpm --dir desktop typecheck
+pnpm --dir desktop test
+pnpm --dir desktop build
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 Release signing notes are documented in [docs/releasing.md](docs/releasing.md). Never commit keystores, `google-services.json`, `.env` secrets, or live access tokens.
