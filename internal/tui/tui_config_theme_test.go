@@ -1282,8 +1282,8 @@ func TestTUIReviewFixesLastSessionOrderingResumeCancelCtrlLCaptureAndWorktree(t 
 	for _, msg := range runTeaBatchAndCollect(submitComposerLine(mo2, "/resume")) {
 		mo2.Update(msg)
 	}
-	if len(openThreads) == 0 || openThreads[0] != "cx:child-wt" || openWorkspaces[0] != runWS {
-		t.Fatalf("expected resumed worktree child thread cx:child-wt with workspace %q, got threads=%v workspaces=%v", runWS, openThreads, openWorkspaces)
+	if len(openThreads) == 0 || openThreads[0] != "cx:child-wt" || openWorkspaces[0] != cleanWorkspaceKey(runWS) {
+		t.Fatalf("expected resumed worktree child thread cx:child-wt with workspace %q, got threads=%v workspaces=%v", cleanWorkspaceKey(runWS), openThreads, openWorkspaces)
 	}
 }
 
