@@ -26,6 +26,7 @@ import (
 
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
@@ -70,10 +71,11 @@ type Config struct {
 	ClientKind     string
 	ExitOnStdinEOF bool
 	Stdin          io.Reader
-	Dialer         Dialer
-	HostStore      *remotehub.Store
-	RemoteDialer   RemoteDialer
-	RemoteTester   RemoteTester
+	Dialer           Dialer
+	HostStore        *remotehub.Store
+	RemoteDialer     RemoteDialer
+	RemoteTester     RemoteTester
+	NotifyDispatcher *notify.Dispatcher
 }
 
 // StartupInfo captures resolved URLs and bearer token for headless/UI callers.
@@ -110,6 +112,7 @@ type Server struct {
 
 	hostStore    *remotehub.Store
 	cfgStore     *clientconfig.Store
+	notifyDisp   *notify.Dispatcher
 	remoteDialer RemoteDialer
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
@@ -249,6 +252,10 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		configDir = clientconfig.DefaultDir()
 	}
 	cfgStore := clientconfig.NewStore(configDir)
+	notifyDisp := cfg.NotifyDispatcher
+	if notifyDisp == nil {
+		notifyDisp = notify.NewDispatcher()
+	}
 	remoteDialer := cfg.RemoteDialer
 	if remoteDialer == nil {
 		remoteDialer = func(ctx context.Context, p remotehub.HostProfile, instance string, opts supervisor.HubDialOptions) (HubConn, error) {
@@ -292,6 +299,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		cancel:          cancel,
 		hostStore:       hostStore,
 		cfgStore:        cfgStore,
+		notifyDisp:      notifyDisp,
 		remoteDialer:    remoteDialer,
 		remoteTester:    remoteTester,
 		hostWakeCh:      make(chan struct{}, 1),
@@ -307,6 +315,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
 	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
 	mux.HandleFunc("POST /api/config/reset", s.requireAuth(s.handleResetConfig))
+	mux.HandleFunc("POST /api/notify", s.requireAuth(s.handleNotify))
 	mux.HandleFunc("GET /api/hosts", s.requireAuth(s.handleListHosts))
 	mux.HandleFunc("POST /api/hosts", s.requireAuth(s.handleSaveHost))
 	mux.HandleFunc("POST /api/hosts/parse-pair", s.requireAuth(s.handleParsePairURI))
@@ -386,6 +395,9 @@ func (s *Server) Serve() error {
 // Close shuts down the HTTP server, active WebSocket clients, and Hub connection.
 func (s *Server) Close() {
 	s.cancel()
+	if s.notifyDisp != nil {
+		s.notifyDisp.Close()
+	}
 	s.closeActivePreview()
 	_ = s.shutdownHTTP()
 	_ = s.listener.Close()
