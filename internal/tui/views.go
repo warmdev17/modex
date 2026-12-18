@@ -74,6 +74,9 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlayHostForm {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderHostFormModalWithPalette(m, w, h, accent, pal))
 		}
+		if m.overlay == OverlaySnippetForm {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderSnippetFormModalWithPalette(m, w, h, accent, pal))
+		}
 		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
 			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "")
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
@@ -684,6 +687,10 @@ func (m *Model) overlayTitle() string {
 		return "Remote Host Profile"
 	case OverlayWorkspacePicker:
 		return "Remote Workspaces · /workspace <path>"
+	case OverlaySnippetPicker:
+		return "Snippets · Enter insert · Ctrl+A add · Ctrl+E edit · Ctrl+X del"
+	case OverlaySnippetForm:
+		return "Prompt Snippet"
 	case OverlaySettings:
 		if strings.TrimSpace(m.opts.ConfigPath) != "" {
 			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)

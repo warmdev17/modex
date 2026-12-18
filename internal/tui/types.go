@@ -61,6 +61,8 @@ const (
 	OverlayHostPicker
 	OverlayHostForm
 	OverlayWorkspacePicker
+	OverlaySnippetPicker
+	OverlaySnippetForm
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -838,7 +840,7 @@ type HostUpdateApplyInfo struct {
 
 // PendingConfirmAction holds an explicit user confirmation request for OverlayConfirmAction.
 type PendingConfirmAction struct {
-	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup" | "orch_cancel"
+	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup" | "orch_cancel" | "snippet_delete"
 	Title     string
 	Subtitle  string
 	Agent     string

@@ -40,6 +40,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
 		{Name: "sessions", Description: "Switch, rename (Ctrl+R) or delete (Ctrl+X) conversations", Kind: "builtin", Builtin: true},
 		{Name: "hosts", Description: "Switch between Local & saved SSH / Cloud Relay hosts (/hosts)", Kind: "builtin", Builtin: true},
+		{Name: "snip", Description: "Insert, search, or manage synced prompt snippets (/snip [add|save|edit|rm|name])", Kind: "builtin", Builtin: true},
 		{Name: "workspace", Description: "Switch active workspace or remote project (/workspace [path])", Kind: "builtin", Builtin: true},
 		{Name: "resume", Description: "Resume the most recent exited conversation", Kind: "builtin", Builtin: true},
 		{Name: "rename", Description: "Rename the active conversation (/rename <title>)", Kind: "builtin", Builtin: true},
