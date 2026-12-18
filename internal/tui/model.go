@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -179,6 +180,16 @@ type Model struct {
 	themeRev         uint64
 	themePreviewPrev *clientconfig.SharedConfig
 	keyCaptureAction string
+
+	windowFocused      bool
+	attachSynced       bool
+	notifDedup         *notify.Deduplicator
+	notifDisp          *notify.Dispatcher
+	knownDecThreads    map[string]string
+	lastAlertThreadID  string
+	lastAlertOrchRunID string
+	lastAlertAgent     string
+	lastAlertWorkspace string
 }
 
 func detectSystemDark() bool {
@@ -246,40 +257,48 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	if opts.ClipboardOut == nil {
 		opts.ClipboardOut = os.Stdout
 	}
+	notifDisp := opts.NotifyDispatcher
+	if notifDisp == nil {
+		notifDisp = notify.NewDispatcher()
+	}
 	clientID := hubclient.NewClientID()
 	if opts.Dialer == nil {
 		opts.Dialer = defaultDialer(clientID)
 	}
 	m := &Model{
-		ctx:           cctx,
-		cancel:        cancel,
-		opts:          opts,
-		clientID:      clientID,
-		backoff:       250 * time.Millisecond,
-		openGen:       1,
-		workspace:     filepath.Clean(ws),
-		repoWorkspace: filepath.Clean(ws),
-		agentID:       strings.TrimSpace(opts.AgentID),
-		threadID:      strings.TrimSpace(opts.ThreadID),
-		detail:        opts.Detail,
-		cfg:           tuiCfg,
-		cfgStore:      cfgStore,
-		sharedCfg:     sharedCfg,
-		systemDark:    sysDark,
-		pal:           pal,
-		themeRev:      1,
-		sidebarOpen:   sidebarOpen,
-		width:         120,
-		height:        36,
-		streamed:      make(map[string]*strings.Builder),
-		historyUsers:  make(map[string]bool),
-		historyAsst:   make(map[string]string),
-		historyTools:  make(map[string]bool),
-		overlap:       make(map[string]int),
-		knownDecs:     make(map[string]bool),
-		modelsCache:   make(map[string][]ModelInfo),
-		slashCache:    make(map[string][]SlashItem),
-		usageCache:    make(map[string]*SessionUsage),
+		ctx:               cctx,
+		cancel:            cancel,
+		opts:              opts,
+		clientID:          clientID,
+		backoff:           250 * time.Millisecond,
+		openGen:           1,
+		workspace:         filepath.Clean(ws),
+		repoWorkspace:     filepath.Clean(ws),
+		agentID:           strings.TrimSpace(opts.AgentID),
+		threadID:          strings.TrimSpace(opts.ThreadID),
+		detail:            opts.Detail,
+		cfg:               tuiCfg,
+		cfgStore:          cfgStore,
+		sharedCfg:         sharedCfg,
+		systemDark:        sysDark,
+		pal:               pal,
+		themeRev:          1,
+		windowFocused:     true,
+		notifDedup:        notify.NewDeduplicator(256),
+		notifDisp:         notifDisp,
+		knownDecThreads:   make(map[string]string),
+		sidebarOpen:       sidebarOpen,
+		width:             120,
+		height:            36,
+		streamed:          make(map[string]*strings.Builder),
+		historyUsers:      make(map[string]bool),
+		historyAsst:       make(map[string]string),
+		historyTools:      make(map[string]bool),
+		overlap:           make(map[string]int),
+		knownDecs:         make(map[string]bool),
+		modelsCache:       make(map[string][]ModelInfo),
+		slashCache:        make(map[string][]SlashItem),
+		usageCache:        make(map[string]*SessionUsage),
 		expandedSteps:     make(map[string]bool),
 		stepHitRows:       make(map[int]string),
 		orchExpandedSteps: make(map[string]bool),
@@ -310,7 +329,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 func Run(ctx context.Context, opts Options) error {
 	m := NewModel(ctx, opts)
 	defer m.closeHub()
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(m.ctx))
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithContext(m.ctx))
 	m.sendMsg = p.Send
 	_, err := p.Run()
 	return err
@@ -318,6 +337,9 @@ func Run(ctx context.Context, opts Options) error {
 
 func (m *Model) closeHub() {
 	m.cancelToastTimer()
+	if m.notifDisp != nil {
+		m.notifDisp.Close()
+	}
 	if m.hub != nil {
 		_ = m.hub.Close()
 		m.hub = nil
@@ -437,6 +459,17 @@ func (m *Model) setErrorToast(text string) {
 	}
 }
 
+func (m *Model) setToastWithTone(text string, tone toastTone) {
+	m.toast = text
+	if text != "" {
+		m.toastToneOverride = tone
+		m.hasToastTone = true
+		m.toastDirty = true
+	} else {
+		m.hasToastTone = false
+	}
+}
+
 func (m *Model) clearToast() {
 	m.toast = ""
 	m.toastDirty = false
@@ -493,6 +526,20 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		return m, nil
+
+	case tea.FocusMsg:
+		m.windowFocused = true
+		return m, nil
+
+	case tea.BlurMsg:
+		m.windowFocused = false
+		return m, nil
+
+	case notifyOSFallbackMsg:
+		if m.cfg.OSCNotifications {
+			m.emitNotificationOSC(msg.title, msg.body)
+		}
 		return m, nil
 
 	case spinnerTickMsg:
@@ -578,6 +625,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if instanceChanged {
 			m.flushStreamPacer()
 			m.cursor = ready.Cursor
+			m.historySeq = 0
 			m.sessionsRefreshGen++
 			m.sessionsRefreshSeq++
 			m.activeTurn = ""
@@ -595,6 +643,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.decisions = nil
 			m.allDecisions = nil
 			clear(m.knownDecs)
+			clear(m.knownDecThreads)
+			m.attachSynced = false
 			m.qIdx = 0
 			m.qInput = ""
 			m.qAnswers = nil
@@ -682,6 +732,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setErrorToast("Host load warning: " + msg.err.Error())
 			return m, nil
 		}
+		m.attachSynced = true
 		m.agents = msg.agents
 		m.agentsFromCache = false
 		m.sessions = msg.sessions
@@ -3485,6 +3536,30 @@ func (m *Model) isOrchChildThread(tid string) bool {
 		return false
 	}
 	return allOrchChildThreadIDs(m.orchRuns)[tid]
+}
+
+func (m *Model) orchRunForStepThread(tid string) (string, string, string, bool) {
+	if tid == "" || len(m.orchRuns) == 0 {
+		return "", "", "", false
+	}
+	if !allOrchChildThreadIDs(m.orchRuns)[tid] {
+		return "", "", "", false
+	}
+	for i := range m.orchRuns {
+		r := &m.orchRuns[i]
+		title := firstNonEmpty(r.Title, r.Goal)
+		for _, s := range r.Steps {
+			if strings.TrimSpace(s.ThreadID) == tid {
+				return r.ID, title, s.Agent, true
+			}
+		}
+		for _, rt := range r.RoleThreads {
+			if strings.TrimSpace(rt.ThreadID) == tid {
+				return r.ID, title, rt.Agent, true
+			}
+		}
+	}
+	return "", "", "", false
 }
 
 func (m *Model) visibleSessions() []SessionItem {
