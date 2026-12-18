@@ -65,7 +65,14 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlayUsage {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderUsageModalWithPalette(m, w, h, accent, pal))
 		}
-		loading := m.overlay == OverlaySessionPicker && m.isSessionsLoading()
+		if m.overlay == OverlayCheckpointPreview {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderCheckpointPreviewModalWithPalette(m, w, h, accent, pal))
+		}
+		if m.overlay == OverlayRenameSession {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderRenameSessionModalWithPalette(m, w, h, accent, pal))
+		}
+		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
+			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "")
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 	}
@@ -162,6 +169,8 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	var bottomParts []string
 	if len(m.decisions) > 0 {
 		bottomParts = append(bottomParts, indentBlock(renderDecisionBannerWithPalette(&m.decisions[0], m.qIdx, m.qInput, cardW, accent, pal)))
+	} else if m.searchActive {
+		bottomParts = append(bottomParts, indentBlock(renderSearchBarWithPalette(m.searchQuery, m.searchMatchIdx, len(m.searchMatches), cardW, accent, pal)))
 	} else if q, _, _, ok := m.comp.activeAtQuery(); ok && len(m.atFiles) > 0 && q == m.atQuery {
 		var opts []PickerOption
 		for _, f := range m.atFiles {
@@ -275,6 +284,7 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	clear(m.stepHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
+	m.lastBodyH = bodyH
 	headerH := lipgloss.Height(header)
 	for visIdx, k := range m.txCache.visStepKeys {
 		if k != "" {
@@ -595,7 +605,15 @@ func (m *Model) overlayTitle() string {
 	case OverlayAgentPicker:
 		return "New Chat — Choose Agent Runtime"
 	case OverlaySessionPicker:
-		return "Switch Conversation · " + shortenHome(m.workspace)
+		return "Switch Conversation · Ctrl+R rename · Ctrl+X delete"
+	case OverlayRenameSession:
+		return "Rename Conversation"
+	case OverlayCheckpoints:
+		return "Checkpoints · Preview & Restore"
+	case OverlayCheckpointPreview:
+		return firstNonEmpty(m.checkpointPreviewTitle, "Checkpoint Preview")
+	case OverlayPromptJump:
+		return "Jump to Prompt · Loaded & Anchored"
 	case OverlayModelPicker:
 		return "Select Model"
 	case OverlayModePicker:

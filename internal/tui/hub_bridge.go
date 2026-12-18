@@ -38,8 +38,13 @@ func builtinSlashCommands() []SlashItem {
 	return []SlashItem{
 		{Name: "new", Description: "Start a new chat with any ready runtime", Kind: "builtin", Builtin: true},
 		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
-		{Name: "sessions", Description: "Switch to another conversation", Kind: "builtin", Builtin: true},
+		{Name: "sessions", Description: "Switch, rename (Ctrl+R) or delete (Ctrl+X) conversations", Kind: "builtin", Builtin: true},
 		{Name: "resume", Description: "Resume the most recent exited conversation", Kind: "builtin", Builtin: true},
+		{Name: "rename", Description: "Rename the active conversation (/rename <title>)", Kind: "builtin", Builtin: true},
+		{Name: "delete", Description: "Delete the active conversation (confirms first)", Kind: "builtin", Builtin: true},
+		{Name: "checkpoints", Description: "Inspect, preview, restore or undo workspace checkpoints", Kind: "builtin", Builtin: true},
+		{Name: "find", Description: "Search transcript messages (Ctrl+F)", Kind: "builtin", Builtin: true},
+		{Name: "prompts", Description: "Jump to an earlier user prompt (Ctrl+G)", Kind: "builtin", Builtin: true},
 		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
 		{Name: "effort", Description: "Select reasoning or thinking effort level", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
@@ -660,7 +665,7 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	} else if hist.Thread.Model != "" {
 		msg.model = hist.Thread.Model
 	}
-	msg.messages, msg.historyCursor = backfillHistoryPages(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor)
+	msg.messages, msg.historyCursor, msg.promptAnchor = backfillHistoryPages(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor, hist.PromptAnchor)
 
 	var optModels []ModelInfo
 	if optsErr == nil && len(optsRaw) > 0 {
@@ -708,7 +713,20 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	return msg
 }
 
-func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, priorCursors ...string) ([]ChatMessage, string) {
+func containsMessageID(msgs []ChatMessage, id string) bool {
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return false
+	}
+	for i := range msgs {
+		if strings.TrimSpace(msgs[i].ID) == clean {
+			return true
+		}
+	}
+	return false
+}
+
+func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, initialAnchor *PromptAnchor, priorCursors ...string) ([]ChatMessage, string, *PromptAnchor) {
 	seen := make(map[string]bool, len(priorCursors)+maxHistoryAutoBackfillPages+1)
 	for _, c := range priorCursors {
 		if clean := strings.TrimSpace(c); clean != "" {
@@ -719,10 +737,17 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 	if seen[cursor] {
 		cursor = ""
 	}
+	var anchor *PromptAnchor
+	if initialAnchor != nil && strings.TrimSpace(initialAnchor.Cursor) != "" {
+		anchor = initialAnchor
+	}
 	combined := slices.Clone(initialRaw)
 	decoded := decodeHistoryMessages(combined)
 	if hub == nil {
-		return decoded, cursor
+		if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
+			anchor = nil
+		}
+		return decoded, cursor, anchor
 	}
 	for pages := 0; pages < maxHistoryAutoBackfillPages && !hasConversationText(decoded) && cursor != "" && ctx.Err() == nil; pages++ {
 		seen[cursor] = true
@@ -741,8 +766,12 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 			break
 		}
 		next := strings.TrimSpace(older.NextCursor)
+		if older.PromptAnchor != nil && strings.TrimSpace(older.PromptAnchor.Cursor) != "" {
+			anchor = older.PromptAnchor
+		}
 		if len(older.Messages) == 0 && (next == "" || seen[next]) {
 			cursor = ""
+			anchor = nil
 			break
 		}
 		if len(older.Messages) > 0 {
@@ -751,11 +780,15 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 		}
 		if seen[next] {
 			cursor = ""
+			anchor = nil
 			break
 		}
 		cursor = next
 	}
-	return decoded, cursor
+	if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
+		anchor = nil
+	}
+	return decoded, cursor, anchor
 }
 
 func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, needStatus, needModels, needCommands bool) threadMetaHydratedMsg {

@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/warmdev/modex/internal/clientconfig"
+	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/theme"
 )
 
@@ -37,6 +38,71 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, m.openSessionPicker()
 		case "resume":
 			return m, m.resumeLastSession()
+		case "rename":
+			if strings.TrimSpace(m.threadID) == "" {
+				m.setToast("Open a conversation first or press Ctrl+R inside /sessions")
+				return m, nil
+			}
+			clean := strings.Join(strings.Fields(hubclient.SanitizeTerminalText(arg)), " ")
+			if clean == "" {
+				m.renameTargetID = m.threadID
+				m.renameTargetWS = m.workspace
+				m.renameInput = m.sessionTitleByID(m.threadID)
+				m.renameReturnToSessions = false
+				m.overlay = OverlayRenameSession
+				m.ovFilter = ""
+				m.ovSelected = 0
+				return m, nil
+			}
+			clean = truncateUTF8Bytes(clean, 200)
+			return m, m.renameSessionCmd(m.threadID, m.workspace, clean)
+		case "delete":
+			if strings.TrimSpace(m.threadID) == "" {
+				m.setToast("Open a conversation first or press Ctrl+X inside /sessions")
+				return m, nil
+			}
+			m.confirmAction = &PendingConfirmAction{
+				Kind:      "session_delete",
+				Title:     "Delete conversation?",
+				Subtitle:  firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID) + " · Workspace files stay untouched",
+				ThreadID:  m.threadID,
+				Workspace: m.workspace,
+			}
+			m.overlay = OverlayConfirmAction
+			m.ovFilter = ""
+			m.ovSelected = 0
+			return m, nil
+		case "checkpoints", "cp":
+			if strings.EqualFold(strings.TrimSpace(arg), "undo") {
+				tid, ws := m.checkpointTarget()
+				if tid == "" {
+					m.setToast("Open a conversation or Orchestrator run first to inspect checkpoints")
+					return m, nil
+				}
+				if m.checkpointRestoring {
+					m.setToast("Checkpoint restore already in progress…")
+					return m, nil
+				}
+				if strings.TrimSpace(m.lastUndoCheckpointID) == "" {
+					m.setToast("No recent restore backup to undo")
+					return m, m.openCheckpointsOverlay()
+				}
+				m.overlay = OverlayCheckpointPreview
+				m.ovFilter = ""
+				m.ovSelected = 0
+				m.checkpointsLoading = false
+				m.checkpointPreview = nil
+				m.checkpointPreviewLoading = true
+				m.checkpointPreviewTitle = "Undo last restore (pre_restore safety backup)"
+				m.checkpointGen++
+				return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, m.lastUndoCheckpointID, m.checkpointPreviewTitle)
+			}
+			return m, m.openCheckpointsOverlay()
+		case "find", "search":
+			m.openSearch(arg)
+			return m, nil
+		case "prompts":
+			return m, m.openPromptJumpOverlay()
 		case "model":
 			if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
@@ -302,6 +368,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 	m.comp.Clear()
 	m.slashMatches = nil
 	m.atFiles = nil
+	if m.jumpedActive {
+		m.exitPromptJump()
+	}
 	atts := slices.Clone(m.attachments)
 	m.attachments = nil
 	m.scrollOffset = 0

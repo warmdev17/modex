@@ -346,6 +346,10 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 			Badge:    "auto",
 		})
 		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayCheckpoints:
+		return m.checkpointPickerOptions()
+	case OverlayPromptJump:
+		return m.promptJumpOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -847,6 +851,56 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			role := strings.TrimPrefix(chosen.ID, "orch-role-info:")
 			return m, m.showNotice("Run /orch role "+role+" <codex|claude|opencode|antigravity|auto> [model]", false)
 		}
+	case OverlayCheckpoints:
+		switch {
+		case chosen.ID == "cp-refresh":
+			return m, m.openCheckpointsOverlay()
+		case strings.HasPrefix(chosen.ID, "cp:"):
+			cpID := strings.TrimPrefix(chosen.ID, "cp:")
+			tid, ws := m.checkpointTarget()
+			m.overlay = OverlayCheckpointPreview
+			m.ovFilter = prevFilter
+			m.ovSelected = prevSelected
+			m.checkpointPreview = nil
+			m.checkpointPreviewLoading = true
+			m.checkpointPreviewTitle = chosen.Title
+			m.checkpointGen++
+			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
+		case strings.HasPrefix(chosen.ID, "cp-undo:"):
+			cpID := strings.TrimPrefix(chosen.ID, "cp-undo:")
+			tid, ws := m.checkpointTarget()
+			m.overlay = OverlayCheckpointPreview
+			m.ovFilter = prevFilter
+			m.ovSelected = prevSelected
+			m.checkpointPreview = nil
+			m.checkpointPreviewLoading = true
+			m.checkpointPreviewTitle = chosen.Title
+			m.checkpointGen++
+			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
+		}
+	case OverlayPromptJump:
+		switch {
+		case chosen.ID == "jump-live":
+			m.exitPromptJump()
+			m.setToast("Returned to live transcript")
+			return m, nil
+		case strings.HasPrefix(chosen.ID, "prompt:"):
+			var idx int
+			if _, err := fmt.Sscanf(strings.TrimPrefix(chosen.ID, "prompt:"), "%d", &idx); err == nil {
+				if m.jumpToPromptMessage(idx) {
+					m.setToast("Jumped to prompt (" + chosen.Badge + ")")
+				}
+			}
+			return m, nil
+		case strings.HasPrefix(chosen.ID, "anchor:"):
+			if m.jumpingPrompt {
+				m.setToast("Already jumping to earlier prompt…")
+				return m, nil
+			}
+			cursor := strings.TrimPrefix(chosen.ID, "anchor:")
+			m.jumpingPrompt = true
+			return m, m.jumpPromptAnchorCmd(m.openGen, m.threadID, m.workspace, cursor, chosen.PayloadText)
+		}
 	case OverlayConfirmAction:
 		act := m.confirmAction
 		m.confirmAction = nil
@@ -872,6 +926,12 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.orchRunActionCmd("orchestrator/run/cleanup", act.Target, "")
 		case "orch_cancel":
 			return m, m.orchRunActionCmd("orchestrator/run/cancel", act.Target, "")
+		case "checkpoint_restore":
+			m.checkpointRestoring = true
+			m.checkpointRestoreGen++
+			return m, m.restoreCheckpointCmd(m.openGen, m.checkpointRestoreGen, act.ThreadID, act.Workspace, act.Target)
+		case "session_delete":
+			return m, m.deleteSessionCmd(act.ThreadID, act.Workspace)
 		}
 	case OverlayTheme:
 		m.themePreviewPrev = nil
@@ -1051,6 +1111,42 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.openSessionPicker()
 	case "resume_last":
 		return m, m.resumeLastSession()
+	case "rename_session":
+		if strings.TrimSpace(m.threadID) == "" {
+			m.setToast("Open a conversation first or press Ctrl+R inside /sessions")
+			return m, nil
+		}
+		m.renameTargetID = m.threadID
+		m.renameTargetWS = m.workspace
+		m.renameInput = m.sessionTitleByID(m.threadID)
+		m.renameReturnToSessions = false
+		m.overlay = OverlayRenameSession
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	case "delete_session":
+		if strings.TrimSpace(m.threadID) == "" {
+			m.setToast("Open a conversation first or press Ctrl+X inside /sessions")
+			return m, nil
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:      "session_delete",
+			Title:     "Delete conversation?",
+			Subtitle:  firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID) + " · Workspace files stay untouched",
+			ThreadID:  m.threadID,
+			Workspace: m.workspace,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	case "checkpoints":
+		return m, m.openCheckpointsOverlay()
+	case "find_in_chat":
+		m.openSearch("")
+		return m, nil
+	case "jump_prompt":
+		return m, m.openPromptJumpOverlay()
 	case "switch_model":
 		if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
 			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)

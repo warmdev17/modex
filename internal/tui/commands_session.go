@@ -597,12 +597,13 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 		if json.Unmarshal(raw, &hist) != nil {
 			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: errors.New("invalid threads/read response")}
 		}
-		msgs, finalCursor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, cursor)
+		msgs, finalCursor, anchor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, hist.PromptAnchor, cursor)
 		return olderHistoryLoadedMsg{
-			gen:        gen,
-			threadID:   tid,
-			messages:   msgs,
-			nextCursor: finalCursor,
+			gen:          gen,
+			threadID:     tid,
+			messages:     msgs,
+			nextCursor:   finalCursor,
+			promptAnchor: anchor,
 		}
 	}
 }
@@ -715,6 +716,69 @@ func (m *Model) updateSessionTitle(tid, title string) bool {
 		}
 	}
 	return false
+}
+
+func (m *Model) renameSessionCmd(threadID, ws, newName string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	tid := strings.TrimSpace(threadID)
+	cleanName := strings.TrimSpace(newName)
+	if tid == "" || cleanName == "" {
+		return nil
+	}
+	if strings.TrimSpace(ws) == "" {
+		ws = firstNonEmpty(m.workspaceForThread(tid), m.workspace)
+	}
+	if hub == nil {
+		return func() tea.Msg {
+			return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName, err: errHubReconnecting}
+		}
+	}
+	return func() tea.Msg {
+		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		params := map[string]any{"thread_id": tid, "name": cleanName}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if _, err := hub.Call(rctx, "threads/rename", params); err != nil {
+			return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName, err: err}
+		}
+		return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName}
+	}
+}
+
+func (m *Model) deleteSessionCmd(threadID, ws string) tea.Cmd {
+	hub := m.hub
+	ctx := m.ctx
+	tid := strings.TrimSpace(threadID)
+	if tid == "" {
+		return nil
+	}
+	if strings.TrimSpace(ws) == "" {
+		ws = firstNonEmpty(m.workspaceForThread(tid), m.workspace)
+	}
+	if hub == nil {
+		return func() tea.Msg {
+			return sessionActionMsg{action: "delete", threadID: tid, err: errHubReconnecting}
+		}
+	}
+	if m.localDeletingThreads == nil {
+		m.localDeletingThreads = make(map[string]bool)
+	}
+	m.localDeletingThreads[tid] = true
+	return func() tea.Msg {
+		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		params := map[string]any{"thread_id": tid, "confirm": true}
+		if ws != "" {
+			params["workspace"] = ws
+		}
+		if _, err := hub.Call(dctx, "threads/delete", params); err != nil {
+			return sessionActionMsg{action: "delete", threadID: tid, err: err}
+		}
+		return sessionActionMsg{action: "delete", threadID: tid}
+	}
 }
 
 func (m *Model) pruneLocalSessions(ids []string) {

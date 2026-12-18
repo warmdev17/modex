@@ -134,48 +134,75 @@ type Model struct {
 	qInput       string
 	qAnswers     map[string]any
 
-	spinnerIdx           int
-	beamTick             int
-	spinnerOn            bool
-	spinnerGen           uint64
-	turnStartedAt        time.Time
-	toast                string
-	toastSeq             uint64
-	toastDirty           bool
-	hasToastTone         bool
-	toastToneOverride    toastTone
-	sendMsg              func(tea.Msg)
-	toastTimerMu         sync.Mutex
-	toastTimer           *time.Timer
-	toastTTL             time.Duration
-	agentsFromCache      bool
-	homeAgentAutoPicked  bool
-	noticeText           string
-	noticeIsErr          bool
-	noticeSeq            uint64
-	prevTotalLines       int
-	expandedSteps        map[string]bool
-	stepHitRows          map[int]string
-	lastSideW            int
-	lastMainW            int
-	quitting             bool
-	accounts             []AccountSummary
-	activeLogin          *AccountLoginInfo
-	orchConfig           *OrchConfig
-	orchRuns             []OrchRunSummary
-	activeOrchRunID      string
-	orchOpenGen          uint64
-	orchLoadingRunID     string
-	orchReplanMode       bool
-	orchExpandedSteps    map[string]bool
-	stashes              []GitStashItem
-	hostUpdate           *HostUpdateInfo
-	confirmAction        *PendingConfirmAction
-	lastBlockedThreadID  string
-	lastBlockedAgent     string
-	lastBlockedWorkspace string
-	lastExitedSession    *tuiLastSessionEntry
-	pendingResume        bool
+	spinnerIdx               int
+	beamTick                 int
+	spinnerOn                bool
+	spinnerGen               uint64
+	turnStartedAt            time.Time
+	toast                    string
+	toastSeq                 uint64
+	toastDirty               bool
+	hasToastTone             bool
+	toastToneOverride        toastTone
+	sendMsg                  func(tea.Msg)
+	toastTimerMu             sync.Mutex
+	toastTimer               *time.Timer
+	toastTTL                 time.Duration
+	agentsFromCache          bool
+	homeAgentAutoPicked      bool
+	noticeText               string
+	noticeIsErr              bool
+	noticeSeq                uint64
+	prevTotalLines           int
+	expandedSteps            map[string]bool
+	stepHitRows              map[int]string
+	lastSideW                int
+	lastMainW                int
+	lastBodyH                int
+	quitting                 bool
+	accounts                 []AccountSummary
+	activeLogin              *AccountLoginInfo
+	orchConfig               *OrchConfig
+	orchRuns                 []OrchRunSummary
+	activeOrchRunID          string
+	orchOpenGen              uint64
+	orchLoadingRunID         string
+	orchReplanMode           bool
+	orchExpandedSteps        map[string]bool
+	stashes                  []GitStashItem
+	checkpoints              []CheckpointItem
+	currentCheckpointID      string
+	checkpointsUnsupported   string
+	checkpointsLoading       bool
+	checkpointPreview        *CheckpointPreview
+	checkpointPreviewTitle   string
+	checkpointPreviewLoading bool
+	checkpointRestoring      bool
+	lastUndoCheckpointID     string
+	checkpointGen            uint64
+	checkpointRestoreGen     uint64
+	searchActive             bool
+	searchQuery              string
+	searchMatches            []int
+	searchMatchIdx           int
+	promptAnchor             *PromptAnchor
+	jumpingPrompt            bool
+	jumpedActive             bool
+	jumpedMessages           []ChatMessage
+	jumpedAnchor             *PromptAnchor
+	jumpedNextCursor         string
+	renameTargetID           string
+	renameTargetWS           string
+	renameInput              string
+	renameReturnToSessions   bool
+	localDeletingThreads     map[string]bool
+	hostUpdate               *HostUpdateInfo
+	confirmAction            *PendingConfirmAction
+	lastBlockedThreadID      string
+	lastBlockedAgent         string
+	lastBlockedWorkspace     string
+	lastExitedSession        *tuiLastSessionEntry
+	pendingResume            bool
 
 	cfgStore         *clientconfig.Store
 	sharedCfg        clientconfig.SharedConfig
@@ -274,48 +301,49 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		opts.Dialer = defaultDialer(clientID)
 	}
 	m := &Model{
-		ctx:                cctx,
-		cancel:             cancel,
-		opts:               opts,
-		clientID:           clientID,
-		backoff:            250 * time.Millisecond,
-		openGen:            1,
-		bootstrapGen:       1,
-		modeReqGen:         1,
-		optionReqGen:       1,
-		sessionsRefreshGen: 1,
-		spinnerGen:         1,
-		workspace:          filepath.Clean(ws),
-		repoWorkspace:      filepath.Clean(ws),
-		agentID:            strings.TrimSpace(opts.AgentID),
-		threadID:           strings.TrimSpace(opts.ThreadID),
-		detail:             opts.Detail,
-		cfg:                tuiCfg,
-		cfgStore:           cfgStore,
-		sharedCfg:          sharedCfg,
-		systemDark:         sysDark,
-		pal:                pal,
-		themeRev:           1,
-		windowFocused:      true,
-		notifDedup:         notify.NewDeduplicator(256),
-		notifDisp:          notifDisp,
-		knownDecThreads:    make(map[string]string),
-		sidebarOpen:        sidebarOpen,
-		width:              120,
-		height:             36,
-		streamed:           make(map[string]*strings.Builder),
-		historyUsers:       make(map[string]bool),
-		historyAsst:        make(map[string]string),
-		historyTools:       make(map[string]bool),
-		overlap:            make(map[string]int),
-		knownDecs:          make(map[string]bool),
-		modelsCache:        make(map[string][]ModelInfo),
-		slashCache:         make(map[string][]SlashItem),
-		usageCache:         make(map[string]*SessionUsage),
-		expandedSteps:      make(map[string]bool),
-		stepHitRows:        make(map[int]string),
-		orchExpandedSteps:  make(map[string]bool),
-		lastExitedSession:  loadLastSession(opts.StateDir, filepath.Clean(ws)),
+		ctx:                  cctx,
+		cancel:               cancel,
+		opts:                 opts,
+		clientID:             clientID,
+		backoff:              250 * time.Millisecond,
+		openGen:              1,
+		bootstrapGen:         1,
+		modeReqGen:           1,
+		optionReqGen:         1,
+		sessionsRefreshGen:   1,
+		spinnerGen:           1,
+		workspace:            filepath.Clean(ws),
+		repoWorkspace:        filepath.Clean(ws),
+		agentID:              strings.TrimSpace(opts.AgentID),
+		threadID:             strings.TrimSpace(opts.ThreadID),
+		detail:               opts.Detail,
+		cfg:                  tuiCfg,
+		cfgStore:             cfgStore,
+		sharedCfg:            sharedCfg,
+		systemDark:           sysDark,
+		pal:                  pal,
+		themeRev:             1,
+		windowFocused:        true,
+		notifDedup:           notify.NewDeduplicator(256),
+		notifDisp:            notifDisp,
+		knownDecThreads:      make(map[string]string),
+		sidebarOpen:          sidebarOpen,
+		width:                120,
+		height:               36,
+		streamed:             make(map[string]*strings.Builder),
+		historyUsers:         make(map[string]bool),
+		historyAsst:          make(map[string]string),
+		historyTools:         make(map[string]bool),
+		overlap:              make(map[string]int),
+		knownDecs:            make(map[string]bool),
+		modelsCache:          make(map[string][]ModelInfo),
+		slashCache:           make(map[string][]SlashItem),
+		usageCache:           make(map[string]*SessionUsage),
+		expandedSteps:        make(map[string]bool),
+		stepHitRows:          make(map[int]string),
+		orchExpandedSteps:    make(map[string]bool),
+		localDeletingThreads: make(map[string]bool),
+		lastExitedSession:    loadLastSession(opts.StateDir, filepath.Clean(ws)),
 	}
 	if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
 		m.agents = cachedAgents
@@ -904,8 +932,48 @@ func (m *Model) resetToHomeDiscardSession() tea.Cmd {
 	return m.resetToHomeInternal(false)
 }
 
+func (m *Model) exitPromptJump() {
+	if m == nil || !m.jumpedActive {
+		return
+	}
+	m.jumpedActive = false
+	m.jumpedMessages = nil
+	m.jumpedAnchor = nil
+	m.jumpedNextCursor = ""
+	m.scrollOffset = 0
+	m.txCache.reset()
+	if m.searchActive {
+		m.recomputeSearchMatches(false)
+	}
+}
+
+func (m *Model) resetTransientChatState() {
+	m.checkpointGen++
+	m.checkpointRestoreGen++
+	m.checkpoints = nil
+	m.currentCheckpointID = ""
+	m.checkpointsUnsupported = ""
+	m.checkpointsLoading = false
+	m.checkpointPreview = nil
+	m.checkpointPreviewTitle = ""
+	m.checkpointPreviewLoading = false
+	m.checkpointRestoring = false
+	m.lastUndoCheckpointID = ""
+	m.searchActive = false
+	m.searchQuery = ""
+	m.searchMatches = nil
+	m.searchMatchIdx = 0
+	m.promptAnchor = nil
+	m.jumpingPrompt = false
+	m.jumpedActive = false
+	m.jumpedMessages = nil
+	m.jumpedAnchor = nil
+	m.jumpedNextCursor = ""
+}
+
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	m.pendingResume = false
+	m.resetTransientChatState()
 	var saveCmd tea.Cmd
 	if remember {
 		saveCmd = m.rememberExitedSession(m.currentSessionEntry(), false)
@@ -1349,6 +1417,7 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	m.clearNotice()
 	m.openGen++
 	m.orchOpenGen++
+	m.resetTransientChatState()
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false

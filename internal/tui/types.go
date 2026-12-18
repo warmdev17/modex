@@ -48,6 +48,10 @@ const (
 	OverlayAccountsPicker
 	OverlayStashPicker
 	OverlayOrchOverview
+	OverlayCheckpoints
+	OverlayCheckpointPreview
+	OverlayPromptJump
+	OverlayRenameSession
 	OverlayConfirmAction
 	OverlaySettings
 	OverlayTheme
@@ -359,6 +363,7 @@ type threadOpenedMsg struct {
 	approvalsReviewer   string
 	messages            []ChatMessage
 	historyCursor       string
+	promptAnchor        *PromptAnchor
 	activeTurn          string
 	activeTurnStartedAt time.Time
 	historySeq          uint64
@@ -389,11 +394,12 @@ type threadMetaHydratedMsg struct {
 }
 
 type olderHistoryLoadedMsg struct {
-	gen        uint64
-	threadID   string
-	messages   []ChatMessage
-	nextCursor string
-	err        error
+	gen          uint64
+	threadID     string
+	messages     []ChatMessage
+	nextCursor   string
+	promptAnchor *PromptAnchor
+	err          error
 }
 
 type permissionsLoadedMsg struct {
@@ -532,6 +538,94 @@ type GitStashItem struct {
 	Ref       string `json:"ref"`
 	Message   string `json:"message"`
 	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// CheckpointItem represents a safety snapshot returned by checkpoints/list.
+type CheckpointItem struct {
+	ID                string    `json:"id"`
+	ConversationID    string    `json:"conversation_id,omitempty"`
+	ThreadID          string    `json:"thread_id,omitempty"`
+	TurnID            string    `json:"turn_id,omitempty"`
+	Runtime           string    `json:"runtime,omitempty"`
+	Workspace         string    `json:"workspace,omitempty"`
+	Kind              string    `json:"kind,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	Summary           string    `json:"summary,omitempty"`
+	SkippedLargeFiles int       `json:"skipped_large_files,omitempty"`
+}
+
+// CheckpointDiffEntry describes one file diff in checkpoints/preview.
+type CheckpointDiffEntry struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+// CheckpointPreview mirrors checkpoints/preview.
+type CheckpointPreview struct {
+	CheckpointID  string                `json:"checkpoint_id"`
+	FilesAdded    int                   `json:"files_added"`
+	FilesModified int                   `json:"files_modified"`
+	FilesDeleted  int                   `json:"files_deleted"`
+	Paths         []CheckpointDiffEntry `json:"paths"`
+	Truncated     bool                  `json:"truncated,omitempty"`
+	ConflictPath  string                `json:"conflict_path,omitempty"`
+	Busy          bool                  `json:"busy,omitempty"`
+	BusyReason    string                `json:"busy_reason,omitempty"`
+}
+
+// PromptAnchor points directly to an earlier user prompt cursor on the host.
+type PromptAnchor struct {
+	ID      string `json:"id"`
+	Preview string `json:"preview"`
+	Cursor  string `json:"cursor"`
+}
+
+type checkpointsLoadedMsg struct {
+	gen         uint64
+	cpGen       uint64
+	threadID    string
+	items       []CheckpointItem
+	currentID   string
+	unsupported string
+	err         error
+}
+
+type checkpointPreviewLoadedMsg struct {
+	gen         uint64
+	cpGen       uint64
+	threadID    string
+	preview     *CheckpointPreview
+	targetTitle string
+	err         error
+}
+
+type checkpointRestoredMsg struct {
+	gen        uint64
+	cpGen      uint64
+	threadID   string
+	restoredID string
+	undoID     string
+	added      int
+	modified   int
+	deleted    int
+	err        error
+}
+
+type promptAnchorJumpedMsg struct {
+	gen            uint64
+	threadID       string
+	targetAnchorID string
+	messages       []ChatMessage
+	nextCursor     string
+	promptAnchor   *PromptAnchor
+	err            error
+}
+
+type sessionActionMsg struct {
+	action   string
+	threadID string
+	newTitle string
+	err      error
 }
 
 // OrchResolvedRole describes one resolved role assignment in orchestrator/config/get.

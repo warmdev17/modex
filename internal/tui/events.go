@@ -63,6 +63,22 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		case "deleted", "archived":
 			if tid != "" {
 				m.pruneLocalSessions([]string{tid})
+				isLocalDelete := p.Action == "deleted" && m.localDeletingThreads[tid]
+				if isLocalDelete {
+					delete(m.localDeletingThreads, tid)
+				}
+				if m.overlay == OverlayRenameSession && m.renameTargetID == tid {
+					m.overlay = OverlayNone
+					m.ovFilter = ""
+					m.ovSelected = 0
+					m.renameReturnToSessions = false
+				}
+				if m.overlay == OverlayConfirmAction && m.confirmAction != nil && m.confirmAction.Kind == "session_delete" && m.confirmAction.ThreadID == tid {
+					m.overlay = OverlayNone
+					m.ovFilter = ""
+					m.ovSelected = 0
+					m.confirmAction = nil
+				}
 				if (m.threadID != "" && m.threadID == tid) || (m.loadingThread != "" && m.loadingThread == tid) {
 					label := "deleted"
 					if p.Action == "archived" {
@@ -70,13 +86,18 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					}
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
-						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
+						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
+						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
 						m.confirmAction = nil
 					}
 					resetCmd := m.resetToHomeDiscardSession()
+					if isLocalDelete {
+						m.setToast("Deleted conversation")
+						return tea.Batch(resetCmd, m.scheduleSessionsRefreshCmd())
+					}
 					noticeCmd := m.showNotice("Active session was "+label+" from another client", true)
 					return tea.Batch(resetCmd, noticeCmd, m.scheduleSessionsRefreshCmd())
 				}
@@ -85,11 +106,24 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		case "project_deleted":
 			if len(p.DeletedThreads) > 0 {
 				m.pruneLocalSessions(p.DeletedThreads)
+				if m.overlay == OverlayRenameSession && slices.Contains(p.DeletedThreads, m.renameTargetID) {
+					m.overlay = OverlayNone
+					m.ovFilter = ""
+					m.ovSelected = 0
+					m.renameReturnToSessions = false
+				}
+				if m.overlay == OverlayConfirmAction && m.confirmAction != nil && m.confirmAction.Kind == "session_delete" && slices.Contains(p.DeletedThreads, m.confirmAction.ThreadID) {
+					m.overlay = OverlayNone
+					m.ovFilter = ""
+					m.ovSelected = 0
+					m.confirmAction = nil
+				}
 				if (m.threadID != "" && slices.Contains(p.DeletedThreads, m.threadID)) ||
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
-						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
+						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
+						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
