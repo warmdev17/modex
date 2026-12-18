@@ -1,0 +1,338 @@
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dict } from '../i18n/strings';
+import { focusTauriMainWindow } from '../lib/bridgeConfig';
+import {
+  NotificationDeduplicator,
+  canonicalDedupKey,
+  evaluateHubNotificationEvent,
+  type InAppNotificationItem,
+  type NotificationClickPayload,
+} from '../lib/notifications';
+import type { OrchestratorRun, SessionItem } from '../lib/types';
+import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
+import type { PersistedPrefs } from './prefs';
+
+export interface UseNotificationsControllerDeps {
+  t: Dict;
+  clientRef: React.MutableRefObject<ModexWSClient | null>;
+  prefsRef: React.MutableRefObject<PersistedPrefs>;
+  activeHostRef: React.MutableRefObject<string>;
+  activeHostNameRef: React.MutableRefObject<string>;
+  activeThreadRef: React.MutableRefObject<string>;
+  activeOrchRunRef: React.MutableRefObject<string>;
+  activeAgentRef: React.MutableRefObject<string>;
+  homeAgentRef: React.MutableRefObject<string>;
+  orchestratorRunsRef: React.MutableRefObject<OrchestratorRun[]>;
+  sessionsRef: React.MutableRefObject<SessionItem[]>;
+  bootstrapSyncedRef: React.MutableRefObject<boolean>;
+  pendingCrossHostNavRef: React.MutableRefObject<NotificationClickPayload | null>;
+  connectHostRef: React.MutableRefObject<(id: string) => Promise<void>>;
+  openOrchRunRef: React.MutableRefObject<((runId: string) => Promise<void>) | null>;
+  openThreadRef: React.MutableRefObject<(threadId: string, opts?: { agent?: string; workspace?: string }) => Promise<void>>;
+}
+
+export function useNotificationsController({
+  t,
+  clientRef,
+  prefsRef,
+  activeHostRef,
+  activeHostNameRef,
+  activeThreadRef,
+  activeOrchRunRef,
+  activeAgentRef,
+  homeAgentRef,
+  orchestratorRunsRef,
+  sessionsRef,
+  bootstrapSyncedRef,
+  pendingCrossHostNavRef,
+  connectHostRef,
+  openOrchRunRef,
+  openThreadRef,
+}: UseNotificationsControllerDeps) {
+  const [inAppNotifications, setInAppNotifications] = useState<InAppNotificationItem[]>([]);
+  const notifSeqRef = useRef(1);
+  const notifDedupRef = useRef<NotificationDeduplicator>(new NotificationDeduplicator(256));
+  const knownDecisionThreadsRef = useRef<Map<string, string>>(new Map());
+  const windowFocusedRef = useRef<boolean>(
+    typeof document !== 'undefined'
+      ? (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden
+      : true,
+  );
+  const handleNotificationClickRef = useRef<(payload: NotificationClickPayload) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    const syncFocus = () => {
+      if (typeof document === 'undefined') return;
+      const focused = (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden;
+      windowFocusedRef.current = focused;
+    };
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', syncFocus);
+    document.addEventListener('visibilitychange', syncFocus);
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', syncFocus);
+      document.removeEventListener('visibilitychange', syncFocus);
+    };
+  }, []);
+
+  const dismissInAppNotification = useCallback((id: number) => {
+    setInAppNotifications((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const dismissNotificationsForTarget = useCallback((threadId?: string, orchRunId?: string, decisionId?: string) => {
+    const cleanTid = threadId?.trim() ?? '';
+    const cleanRun = orchRunId?.trim() ?? '';
+    const cleanDec = decisionId?.trim() ?? '';
+    if (!cleanTid && !cleanRun && !cleanDec) return;
+    setInAppNotifications((prev) =>
+      prev.filter((item) => {
+        if (item.isTest) return true;
+        if (cleanDec && item.decisionId === cleanDec) return false;
+        if (cleanRun && item.navOrchRunId === cleanRun) return false;
+        if (cleanTid && (item.threadId === cleanTid || item.navThreadId === cleanTid)) return false;
+        return true;
+      }),
+    );
+  }, []);
+
+  const enqueueInAppBanner = useCallback((nextItem: InAppNotificationItem) => {
+    setInAppNotifications((prev) => {
+      const filtered = nextItem.isTest
+        ? prev
+        : prev.filter(
+            (existing) =>
+              existing.isTest ||
+              existing.hostId !== nextItem.hostId ||
+              existing.threadId !== nextItem.threadId ||
+              existing.navOrchRunId !== nextItem.navOrchRunId ||
+              existing.kind !== nextItem.kind ||
+              existing.decisionId !== nextItem.decisionId,
+          );
+      return [nextItem, ...filtered].slice(0, 8);
+    });
+  }, []);
+
+  const dispatchOSAlert = useCallback(
+    (
+      heading: string,
+      body: string,
+      tag: string,
+      urgency: 'normal' | 'critical',
+      sound: boolean,
+      nav: NotificationClickPayload,
+    ) => {
+      const c = clientRef.current;
+      const fireBrowserFallback = () => {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        try {
+          const n = new Notification(heading, { body: body.replace(/\n+/g, ' · '), tag });
+          n.onclick = () => {
+            window.focus();
+            void handleNotificationClickRef.current(nav);
+            n.close();
+          };
+        } catch {
+          // Ignore browser Notification runtime restrictions
+        }
+      };
+
+      if (!c) {
+        fireBrowserFallback();
+        return;
+      }
+      void c
+        .sendNotification({
+          title: heading,
+          body,
+          tag,
+          urgency,
+          sound,
+          thread_id: nav.thread_id,
+          orch_run_id: nav.orch_run_id,
+          host_id: nav.host_id,
+          decision_id: nav.decision_id,
+        })
+        .then((res) => {
+          if (!res.native_os) {
+            fireBrowserFallback();
+          }
+        })
+        .catch(() => {
+          fireBrowserFallback();
+        });
+    },
+    [clientRef],
+  );
+
+  const evaluateAndEmitHubNotification = useCallback(
+    (ev: HubEventMsg) => {
+      if (ev.snapshot || !bootstrapSyncedRef.current) return;
+      const decision = evaluateHubNotificationEvent(
+        ev.event,
+        ev.params,
+        {
+          hostId: activeHostRef.current,
+          hostName: activeHostNameRef.current,
+          activeThreadId: activeThreadRef.current,
+          activeOrchRunId: activeOrchRunRef.current,
+          focused: windowFocusedRef.current,
+          lang: prefsRef.current.lang,
+          threadTitle: (tid) => sessionsRef.current.find((s) => s.id === tid)?.title ?? '',
+          threadAgent: (tid) => sessionsRef.current.find((s) => s.id === tid)?.agent ?? '',
+          orchRunForStep: (tid) => {
+            for (const run of orchestratorRunsRef.current) {
+              const src = (run.sourceThreadId || run.brief?.sourceThreadId || '').trim();
+              if (src && src === tid) continue;
+              const matchStep = run.steps?.find((s) => s.threadId === tid);
+              if (matchStep) {
+                return { runId: run.id, title: run.title || run.goal, agent: matchStep.agent };
+              }
+              const rt = run.roleThreads ? Object.values(run.roleThreads).find((v) => v?.threadId === tid) : undefined;
+              if (rt) {
+                return { runId: run.id, title: run.title || run.goal, agent: rt.agent };
+              }
+            }
+            return null;
+          },
+          isOrchStep: (tid) =>
+            orchestratorRunsRef.current.some(
+              (run) =>
+                (run.sourceThreadId || run.brief?.sourceThreadId || '').trim() !== tid &&
+                (run.steps?.some((s) => s.threadId === tid) ||
+                  (run.roleThreads ? Object.values(run.roleThreads).some((v) => v?.threadId === tid) : false)),
+            ),
+        },
+        prefsRef.current.notifications,
+        notifDedupRef.current,
+      );
+      if (!decision) return;
+
+      const hostId = activeHostRef.current;
+      if (decision.showInApp) {
+        enqueueInAppBanner({
+          id: notifSeqRef.current++,
+          hostId,
+          hostName: activeHostNameRef.current,
+          threadId: decision.threadId,
+          navThreadId: decision.navThreadId,
+          navOrchRunId: decision.navOrchRunId,
+          decisionId: decision.decisionId,
+          decisionKind: decision.decisionKind,
+          turnId: decision.turnId,
+          agent: decision.agent,
+          kind: decision.bannerKind,
+          heading: decision.heading,
+          body: decision.body,
+          createdAtMs: Date.now(),
+        });
+      }
+      if (decision.sendOS) {
+        dispatchOSAlert(
+          decision.heading,
+          decision.body,
+          decision.tag,
+          decision.urgency,
+          prefsRef.current.notifications.sound,
+          {
+            thread_id: decision.navThreadId,
+            orch_run_id: decision.navOrchRunId,
+            host_id: hostId,
+            decision_id: decision.decisionId,
+          },
+        );
+      }
+    },
+    [
+      activeHostNameRef,
+      activeHostRef,
+      activeOrchRunRef,
+      activeThreadRef,
+      bootstrapSyncedRef,
+      dispatchOSAlert,
+      enqueueInAppBanner,
+      orchestratorRunsRef,
+      prefsRef,
+      sessionsRef,
+    ],
+  );
+
+  handleNotificationClickRef.current = async (payload: NotificationClickPayload) => {
+    void focusTauriMainWindow();
+    if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+      window.focus();
+    }
+    if (payload.host_id && payload.host_id !== activeHostRef.current) {
+      pendingCrossHostNavRef.current = payload;
+      await connectHostRef.current(payload.host_id);
+      return;
+    }
+    if (payload.orch_run_id && openOrchRunRef.current) {
+      await openOrchRunRef.current(payload.orch_run_id);
+      return;
+    }
+    if (payload.thread_id) {
+      const sess = sessionsRef.current.find((s) => s.id === payload.thread_id);
+      await openThreadRef.current(payload.thread_id, {
+        agent: sess?.agent,
+        workspace: sess?.workspace,
+      });
+    }
+  };
+
+  const openInAppNotification = async (item: InAppNotificationItem) => {
+    dismissInAppNotification(item.id);
+    await handleNotificationClickRef.current({
+      host_id: item.hostId,
+      thread_id: item.navThreadId,
+      orch_run_id: item.navOrchRunId,
+      decision_id: item.decisionId,
+    });
+  };
+
+  const sendTestNotification = async () => {
+    const testHeading = t.notifTestHeading;
+    const testBody = t.notifTestBody;
+    enqueueInAppBanner({
+      id: notifSeqRef.current++,
+      hostId: activeHostRef.current,
+      hostName: activeHostNameRef.current,
+      threadId: '',
+      navThreadId: '',
+      navOrchRunId: '',
+      decisionId: '',
+      decisionKind: '',
+      turnId: '',
+      agent: activeAgentRef.current || homeAgentRef.current || 'claude',
+      kind: 'turn_completed',
+      heading: testHeading,
+      body: testBody,
+      isTest: true,
+      createdAtMs: Date.now(),
+    });
+    dispatchOSAlert(
+      testHeading,
+      testBody,
+      'modex:test',
+      'normal',
+      prefsRef.current.notifications.sound,
+      { host_id: activeHostRef.current },
+    );
+  };
+
+  return {
+    inAppNotifications,
+    setInAppNotifications,
+    notifDedupRef,
+    knownDecisionThreadsRef,
+    dismissInAppNotification,
+    dismissNotificationsForTarget,
+    evaluateAndEmitHubNotification,
+    handleNotificationClickRef,
+    openInAppNotification,
+    sendTestNotification,
+    markResolvedKey: (hostId: string, tid: string, decId: string) =>
+      notifDedupRef.current.markResolved(canonicalDedupKey(hostId, 'decision_required', tid, decId)),
+  };
+}

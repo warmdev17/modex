@@ -1,0 +1,230 @@
+import { ChatGlyph } from '../icons/ChatGlyph';
+import type { Dict, Lang } from '../../i18n/strings';
+import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../../theme/catalog';
+
+interface AppearanceTabProps {
+  t: Dict;
+  themeMode: ThemeMode;
+  darkThemeId: string;
+  lightThemeId: string;
+  accentId: string;
+  lang: Lang;
+  configDir?: string;
+  hasResetDesktopConfig: boolean;
+  onChangeThemeMode: (mode: ThemeMode) => void;
+  onSelectTheme: (id: string, isDark: boolean) => void;
+  onSelectAccent: (id: string) => void;
+  onChangeLang: (lang: Lang) => void;
+  onRequestResetDesktop: () => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+export function AppearanceTab({
+  t,
+  themeMode,
+  darkThemeId,
+  lightThemeId,
+  accentId,
+  lang,
+  configDir,
+  hasResetDesktopConfig,
+  onChangeThemeMode,
+  onSelectTheme,
+  onSelectAccent,
+  onChangeLang,
+  onRequestResetDesktop,
+  onToast,
+}: AppearanceTabProps) {
+  const darkThemes = MODEX_THEMES.filter((x) => x.palette.isDark);
+  const lightThemes = MODEX_THEMES.filter((x) => !x.palette.isDark);
+
+  const renderThemeGrid = (list: typeof MODEX_THEMES, activeId: string, isDark: boolean) => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: 8 }}>
+      {list.map((spec) => {
+        const selected = spec.id === activeId;
+        return (
+          <button
+            key={spec.id}
+            type="button"
+            className={`mx-agent-card ${selected ? 'selected' : ''}`}
+            style={{ padding: '9px 10px', flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
+            onClick={() => onSelectTheme(spec.id, isDark)}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {lang === 'vi' ? spec.nameVi : spec.nameEn}
+              </span>
+              {selected && <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-accent)' }} />}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {lang === 'vi' ? spec.subtitleVi : spec.subtitleEn}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
+              {[spec.palette.base, spec.palette.mantle, spec.palette.accent, spec.palette.planAccent].map((hex, i) => (
+                <span
+                  key={i}
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 4,
+                    background: hex,
+                    border: '1px solid var(--mx-hairline)',
+                  }}
+                />
+              ))}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.themeMode}</span>
+          <div className="mx-seg">
+            {(
+              [
+                ['system', t.modeSystem],
+                ['dark', t.modeDark],
+                ['light', t.modeLight],
+              ] as Array<[ThemeMode, string]>
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                className={`mx-seg-item ${themeMode === m ? 'active' : ''}`}
+                onClick={() => onChangeThemeMode(m)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.language}</span>
+          <div className="mx-seg">
+            <button
+              type="button"
+              className={`mx-seg-item ${lang === 'en' ? 'active' : ''}`}
+              onClick={() => onChangeLang('en')}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              className={`mx-seg-item ${lang === 'vi' ? 'active' : ''}`}
+              onClick={() => onChangeLang('vi')}
+            >
+              Tiếng Việt
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.accentColor}</span>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {ACCENT_PRESETS.map((preset) => {
+            const active = preset.id === accentId;
+            const swatch =
+              preset.id === 'theme'
+                ? active
+                  ? 'var(--mx-on-accent)'
+                  : 'var(--mx-accent)'
+                : themeMode === 'light'
+                  ? preset.lightColor
+                  : preset.darkColor;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={`mx-btn mx-btn-sm ${active ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                onClick={() => onSelectAccent(preset.id)}
+              >
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: '50%',
+                    background: swatch,
+                    border: active ? '1.5px solid var(--mx-on-accent)' : '1px solid var(--mx-hairline)',
+                  }}
+                />
+                <span>{lang === 'vi' ? preset.nameVi : preset.nameEn}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+          {t.modeDark} ({darkThemes.length})
+        </span>
+        {renderThemeGrid(darkThemes, darkThemeId, true)}
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+          {t.modeLight} ({lightThemes.length})
+        </span>
+        {renderThemeGrid(lightThemes, lightThemeId, false)}
+      </div>
+
+      {(configDir || hasResetDesktopConfig) ? (
+        <div className="mx-sheet-section" style={{ marginTop: 4 }}>
+          <div className="mx-sheet-group-header">{t.configFolderLabel}</div>
+          <div className="mx-sheet-group">
+            {configDir && (
+              <div className="mx-sheet-row">
+                <div className="mx-sheet-row-text">
+                  <span className="mono" style={{ fontSize: 12, color: 'var(--mx-text)', wordBreak: 'break-all' }}>
+                    {configDir}
+                  </span>
+                  <span className="mx-sheet-row-desc">{t.configFolderHint}</span>
+                </div>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  onClick={() => {
+                    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(configDir).then(
+                        () => onToast(t.copied),
+                        () => onToast(configDir),
+                      );
+                    } else {
+                      onToast(configDir);
+                    }
+                  }}
+                >
+                  <ChatGlyph name="copy" size={12} />
+                  <span>{t.copyPath}</span>
+                </button>
+              </div>
+            )}
+            {hasResetDesktopConfig && (
+              <div className="mx-sheet-row">
+                <div className="mx-sheet-row-text">
+                  <span className="mx-sheet-row-title">{t.resetDesktopDefaults}</span>
+                  <span className="mx-sheet-row-desc">{t.resetDesktopConfirmMsg}</span>
+                </div>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-danger"
+                  onClick={onRequestResetDesktop}
+                >
+                  <ChatGlyph name="undo" size={12} />
+                  <span>{t.resetShortcut}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

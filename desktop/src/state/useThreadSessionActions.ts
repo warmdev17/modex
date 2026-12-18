@@ -1,0 +1,955 @@
+import type React from 'react';
+import { useCallback } from 'react';
+import type { Dict } from '../i18n/strings';
+import {
+  decodeHistoryMessages,
+  parseSessionOptions,
+  parseSessionPermissions,
+  parseThreadStatus,
+  settleHistoricalRunningTools,
+} from '../lib/parsers';
+import type {
+  AgentInfo,
+  AttachmentItem,
+  ChatMessage,
+  InputPart,
+  ModeOption,
+  ModelInfo,
+  SessionPermissionState,
+  SessionUsage,
+  TakeoverPrompt,
+} from '../lib/types';
+import type { ModexWSClient } from '../lib/wsClient';
+import { agentSupportsTakeover, isTakeoverError } from './storeHelpers';
+
+export interface UseThreadSessionActionsDeps {
+  t: Dict;
+  clientRef: React.MutableRefObject<ModexWSClient | null>;
+  openGenRef: React.MutableRefObject<number>;
+  activeThreadRef: React.MutableRefObject<string>;
+  pendingInterruptRef: React.MutableRefObject<boolean>;
+
+  agents: AgentInfo[];
+  models: ModelInfo[];
+  defaultWorkspace: string;
+  homeAgent: string;
+  homeWorkspace: string;
+  homeProjectId: string;
+  homeModel: string;
+  homeEffort: string;
+  homeMode: string;
+  homePermissionMode: string;
+
+  activeThreadId: string;
+  activeAgent: string;
+  activeWorkspace: string;
+  activeModel: string;
+  activeEffort: string;
+  activeMode: string;
+  activeTurnId: string;
+  historyCursor: string | null;
+  pendingTurn: boolean;
+  stoppingTurn: boolean;
+  draftText: string;
+  attachments: AttachmentItem[];
+
+  setHomeModel: React.Dispatch<React.SetStateAction<string>>;
+  setHomeEffort: React.Dispatch<React.SetStateAction<string>>;
+  setHomeMode: React.Dispatch<React.SetStateAction<string>>;
+  setActiveThreadId: React.Dispatch<React.SetStateAction<string>>;
+  setActiveAgent: React.Dispatch<React.SetStateAction<string>>;
+  setActiveWorkspace: React.Dispatch<React.SetStateAction<string>>;
+  setActiveModel: React.Dispatch<React.SetStateAction<string>>;
+  setActiveEffort: React.Dispatch<React.SetStateAction<string>>;
+  setActiveMode: React.Dispatch<React.SetStateAction<string>>;
+  setModeOptions: React.Dispatch<React.SetStateAction<ModeOption[]>>;
+  setPermissionState: React.Dispatch<React.SetStateAction<SessionPermissionState | null>>;
+  setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  setAttachments: React.Dispatch<React.SetStateAction<AttachmentItem[]>>;
+  setPendingTurn: React.Dispatch<React.SetStateAction<boolean>>;
+  setStoppingTurn: React.Dispatch<React.SetStateAction<boolean>>;
+  setTurnStartedAt: React.Dispatch<React.SetStateAction<number>>;
+  setActiveTurnId: React.Dispatch<React.SetStateAction<string>>;
+  setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  setHistoryCursor: React.Dispatch<React.SetStateAction<string | null>>;
+  setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
+  setLoadingUsage: React.Dispatch<React.SetStateAction<boolean>>;
+  setTakeoverPrompt: React.Dispatch<React.SetStateAction<TakeoverPrompt | null>>;
+
+  selectHomeModel: (nextModel: string) => void;
+  applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
+  scheduleSessionsRefresh: (wsClient: ModexWSClient) => void;
+  pushToast: (text: string, isError?: boolean) => void;
+}
+
+export function useThreadSessionActions({
+  t,
+  clientRef,
+  openGenRef,
+  activeThreadRef,
+  pendingInterruptRef,
+  agents,
+  models,
+  defaultWorkspace,
+  homeAgent,
+  homeWorkspace,
+  homeProjectId,
+  homeModel,
+  homeEffort,
+  homeMode,
+  homePermissionMode,
+  activeThreadId,
+  activeAgent,
+  activeWorkspace,
+  activeModel,
+  activeEffort,
+  activeMode,
+  activeTurnId,
+  historyCursor,
+  pendingTurn,
+  stoppingTurn,
+  draftText,
+  attachments,
+  setHomeModel,
+  setHomeEffort,
+  setHomeMode,
+  setActiveThreadId,
+  setActiveAgent,
+  setActiveWorkspace,
+  setActiveModel,
+  setActiveEffort,
+  setActiveMode,
+  setModeOptions,
+  setPermissionState,
+  setDrafts,
+  setAttachments,
+  setPendingTurn,
+  setStoppingTurn,
+  setTurnStartedAt,
+  setActiveTurnId,
+  setMessages,
+  setHistoryCursor,
+  setUsage,
+  setLoadingUsage,
+  setTakeoverPrompt,
+  selectHomeModel,
+  applyParsedOptions,
+  scheduleSessionsRefresh,
+  pushToast,
+}: UseThreadSessionActionsDeps) {
+  const sendTurnPayload = useCallback(
+    async (opts: {
+      text?: string;
+      parts?: InputPart[];
+      displayText: string;
+      attachments?: AttachmentItem[];
+      clearComposer?: boolean;
+    }): Promise<boolean> => {
+      const c = clientRef.current;
+      const text = (opts.text ?? '').trim();
+      const parts = opts.parts ?? [];
+      const hasParts = parts.length > 0;
+      const attList = [...(opts.attachments ?? [])];
+      const clearComposer = Boolean(opts.clearComposer);
+      if (!c || (!text && !hasParts && attList.length === 0) || stoppingTurn || pendingTurn) {
+        return false;
+      }
+
+      const currentAg = agents.find((a) => a.id === (activeThreadId ? activeAgent : homeAgent));
+      if (activeTurnId && !currentAg?.capabilities.includes('steer')) {
+        pushToast(`${currentAg?.label || activeAgent || 'Agent'} turn is unavailable for steering`, true);
+        return false;
+      }
+      if (activeTurnId && (hasParts || attList.length > 0) && !currentAg?.capabilities.includes('steer_attachments')) {
+        pushToast(`${currentAg?.label || activeAgent || 'Agent'} does not support visual/file attachments while steering`, true);
+        return false;
+      }
+
+      let targetThread = activeThreadId;
+      let targetAgent = activeAgent;
+      let targetWs = activeWorkspace;
+      let startedModel = '';
+      let startedEffort = '';
+
+      if (!targetThread) {
+        targetAgent = homeAgent;
+        targetWs = homeWorkspace || defaultWorkspace;
+        if (!targetAgent) {
+          pushToast('No ready agent available', true);
+          return false;
+        }
+        const ag = agents.find((a) => a.id === targetAgent);
+        let startModel = homeModel;
+        if (!startModel && ag?.capabilities.includes('requires_start_model') && models.length > 0) {
+          startModel = models.find((m) => m.isDefault)?.id || models[0].id;
+        }
+        const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
+        if (startModel) startParams.model = startModel;
+        if (homeProjectId) startParams.project_id = homeProjectId;
+        const supportsStartOptions =
+          Boolean(ag?.capabilities.includes('start_options')) && Boolean(ag?.capabilities.includes('session_options'));
+        if (supportsStartOptions) {
+          if (homeEffort) startParams.effort = homeEffort;
+          if (homeMode) startParams.mode = homeMode;
+        } else {
+          if (homePermissionMode && homePermissionMode !== 'host-default' && ag?.capabilities.includes('permission_profiles')) {
+            startParams.permission_mode = homePermissionMode;
+          }
+        }
+
+        try {
+          const res = await c.call<Record<string, unknown>>('threads/start', startParams);
+          const th = (res.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
+          const newId = String(th.id ?? '').trim();
+          if (!newId) throw new Error('Agent returned empty session ID');
+          const effModel =
+            (typeof res.model === 'string' && res.model) ||
+            (typeof th.model === 'string' && th.model) ||
+            startModel;
+          startedModel = effModel;
+          startedEffort = (typeof res.effort === 'string' && res.effort) || homeEffort;
+          let effMode =
+            (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
+            (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
+            (typeof th.mode === 'string' && th.mode) ||
+            (supportsStartOptions ? homeMode || 'default' : 'default');
+          if (homeMode === 'plan' && !ag?.capabilities.includes('session_options')) {
+            const modeModel = effModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+            const abortBeforeTurn = (errText: string) => {
+              pushToast(errText, true);
+              setActiveThreadId(newId);
+              setActiveAgent(targetAgent);
+              setActiveWorkspace(targetWs);
+              setActiveModel(effModel);
+              setActiveEffort(startedEffort);
+              setActiveMode('default');
+              if (clearComposer) {
+                setDrafts((prev) => ({ ...prev, __home__: '', [newId]: text }));
+              }
+              scheduleSessionsRefresh(c);
+            };
+            if (!modeModel) {
+              abortBeforeTurn('Model unavailable for switching to Plan mode');
+              return false;
+            }
+            try {
+              await c.call('threads/mode', {
+                thread_id: newId,
+                workspace: targetWs,
+                mode: 'plan',
+                model: modeModel,
+                ...(startedEffort ? { effort: startedEffort } : {}),
+              });
+              effMode = 'plan';
+            } catch (modeErr) {
+              abortBeforeTurn(modeErr instanceof Error ? modeErr.message : 'Failed enabling Plan mode');
+              return false;
+            }
+          } else if (homeMode === 'plan' && ag?.capabilities.includes('session_options')) {
+            effMode = (typeof res.collaboration_mode === 'string' && res.collaboration_mode) || 'plan';
+          }
+          targetThread = newId;
+          setActiveThreadId(newId);
+          setActiveAgent(targetAgent);
+          setActiveWorkspace(targetWs);
+          setActiveModel(effModel);
+          setActiveEffort(startedEffort);
+          setActiveMode(effMode);
+          if (
+            typeof res.permission_profile === 'string' ||
+            typeof res.sandbox === 'string' ||
+            typeof res.approval_policy === 'string' ||
+            typeof res.approvals_reviewer === 'string'
+          ) {
+            setPermissionState({
+              profile: typeof res.permission_profile === 'string' ? res.permission_profile : undefined,
+              sandbox: typeof res.sandbox === 'string' ? res.sandbox : undefined,
+              approvalPolicy: typeof res.approval_policy === 'string' ? res.approval_policy : undefined,
+              approvalsReviewer: typeof res.approvals_reviewer === 'string' ? res.approvals_reviewer : undefined,
+              profiles: [],
+            });
+          }
+          if (ag?.capabilities.includes('session_options')) {
+            void c
+              .call<Record<string, unknown>>('threads/options', { thread_id: newId, workspace: targetWs })
+              .then((optsRes) => {
+                if (activeThreadRef.current === newId) applyParsedOptions(parseSessionOptions(optsRes));
+              })
+              .catch(() => undefined);
+          }
+          if (ag?.capabilities.includes('permission_profiles')) {
+            void c
+              .call<Record<string, unknown>>('threads/permissions', { thread_id: newId, workspace: targetWs })
+              .then((permRes) => {
+                if (activeThreadRef.current !== newId) return;
+                const parsedPerm = parseSessionPermissions(permRes);
+                setPermissionState((prev) => ({
+                  profile: parsedPerm.profile || prev?.profile,
+                  sandbox: parsedPerm.sandbox || prev?.sandbox,
+                  approvalPolicy: parsedPerm.approvalPolicy || prev?.approvalPolicy,
+                  approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
+                  profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
+                }));
+              })
+              .catch(() => undefined);
+          }
+          if (clearComposer) {
+            setDrafts((prev) => ({ ...prev, __home__: '', [newId]: '' }));
+          }
+          scheduleSessionsRefresh(c);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : 'Failed to start session', true);
+          return false;
+        }
+      }
+
+      const params: Record<string, unknown> = {
+        thread_id: targetThread,
+        workspace: targetWs,
+      };
+      if (hasParts) {
+        params.parts = parts;
+      } else {
+        params.text = text;
+        if (attList.length > 0) {
+          params.attachments = attList.map((a) => ({ path: a.path, kind: a.kind }));
+        }
+      }
+
+      const agInfo = agents.find((a) => a.id === targetAgent);
+      const isSteering = Boolean(activeTurnId);
+      if (isSteering) {
+        if (!agInfo?.capabilities.includes('steer')) {
+          pushToast(`${agInfo?.label || targetAgent} turn is unavailable for steering`, true);
+          return false;
+        }
+        params.turn_id = activeTurnId;
+        try {
+          await c.call('turn/steer', params);
+          if (clearComposer) {
+            setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
+            setAttachments([]);
+          }
+          return true;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Steer failed';
+          if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+            setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+          }
+          pushToast(errMsg, true);
+          return false;
+        }
+      }
+
+      const sendModel = activeThreadId ? activeModel : (startedModel || homeModel);
+      const sendEffort = activeThreadId ? activeEffort : (startedEffort || homeEffort);
+      if (sendModel && targetAgent !== 'antigravity') {
+        params.model = sendModel;
+      }
+      if (sendEffort && targetAgent !== 'antigravity') {
+        params.effort = sendEffort;
+      }
+
+      const optMsgId = `user-${Date.now()}`;
+      pendingInterruptRef.current = false;
+      setPendingTurn(true);
+      setTurnStartedAt((prev) => prev || Date.now());
+      if (clearComposer) {
+        setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
+        setAttachments([]);
+      }
+      setMessages((prev) => [
+        ...prev,
+        { id: optMsgId, role: 'user', text: opts.displayText, attachments: attList, tools: [], createdAt: Date.now() },
+      ]);
+
+      try {
+        const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+        const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
+        if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
+          setActiveTurnId(tObj.id);
+          if (pendingInterruptRef.current) {
+            pendingInterruptRef.current = false;
+            setStoppingTurn(true);
+            void c
+              .call('turn/interrupt', {
+                thread_id: targetThread,
+                workspace: targetWs,
+                turn_id: tObj.id,
+              })
+              .catch(() => setStoppingTurn(false));
+          }
+        }
+        return true;
+      } catch (err) {
+        pendingInterruptRef.current = false;
+        setPendingTurn(false);
+        setStoppingTurn(false);
+        setTurnStartedAt(0);
+        setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
+        if (clearComposer) {
+          setDrafts((prev) => ({ ...prev, [targetThread]: text }));
+          setAttachments(attList);
+        }
+        const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
+        if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+          setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+        }
+        pushToast(errMsg, true);
+        return false;
+      }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeModel,
+      activeThreadId,
+      activeThreadRef,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      clientRef,
+      defaultWorkspace,
+      homeAgent,
+      homeEffort,
+      homeMode,
+      homeModel,
+      homePermissionMode,
+      homeProjectId,
+      homeWorkspace,
+      models,
+      pendingInterruptRef,
+      pendingTurn,
+      pushToast,
+      scheduleSessionsRefresh,
+      setActiveAgent,
+      setActiveEffort,
+      setActiveMode,
+      setActiveModel,
+      setActiveThreadId,
+      setActiveTurnId,
+      setActiveWorkspace,
+      setAttachments,
+      setDrafts,
+      setMessages,
+      setPendingTurn,
+      setPermissionState,
+      setStoppingTurn,
+      setTakeoverPrompt,
+      setTurnStartedAt,
+      stoppingTurn,
+    ],
+  );
+
+  const sendPrompt = useCallback(async () => {
+    const trimmed = draftText.trim();
+    if (!trimmed && attachments.length === 0) return;
+    await sendTurnPayload({
+      text: trimmed,
+      displayText: trimmed,
+      attachments,
+      clearComposer: true,
+    });
+  }, [attachments, draftText, sendTurnPayload]);
+
+  const sendStructuredParts = useCallback(
+    async (opts: { parts: InputPart[]; displayText: string; attachments?: AttachmentItem[] }) => {
+      return sendTurnPayload({
+        parts: opts.parts,
+        displayText: opts.displayText,
+        attachments: opts.attachments ?? [],
+        clearComposer: false,
+      });
+    },
+    [sendTurnPayload],
+  );
+
+  const sendQuickPrompt = useCallback(
+    async (promptText: string) => {
+      const clean = promptText.trim();
+      if (!clean) return false;
+      return sendTurnPayload({
+        text: clean,
+        displayText: clean,
+        attachments: [],
+        clearComposer: false,
+      });
+    },
+    [sendTurnPayload],
+  );
+
+  const interruptTurn = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId || (!activeTurnId && !pendingTurn) || stoppingTurn) return;
+    setStoppingTurn(true);
+    if (!activeTurnId && pendingTurn) {
+      pendingInterruptRef.current = true;
+      return;
+    }
+    try {
+      await c.call('turn/interrupt', {
+        thread_id: activeThreadId,
+        workspace: activeWorkspace,
+        turn_id: activeTurnId,
+      });
+    } catch (err) {
+      setStoppingTurn(false);
+      const msg = err instanceof Error ? err.message : 'Failed stopping turn';
+      if (msg.toLowerCase().includes('no longer active') || msg.toLowerCase().includes('unavailable')) {
+        setActiveTurnId('');
+        setPendingTurn(false);
+        setTurnStartedAt(0);
+      } else {
+        pushToast(msg, true);
+      }
+    }
+  }, [
+    activeThreadId,
+    activeTurnId,
+    activeWorkspace,
+    clientRef,
+    pendingInterruptRef,
+    pendingTurn,
+    pushToast,
+    setActiveTurnId,
+    setPendingTurn,
+    setStoppingTurn,
+    setTurnStartedAt,
+    stoppingTurn,
+  ]);
+
+  const changeMode = useCallback(
+    async (nextMode: string) => {
+      if (activeThreadId && (activeTurnId || pendingTurn)) {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      if (!activeThreadId) {
+        setHomeMode(nextMode);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const ag = agents.find((a) => a.id === activeAgent);
+      const modeModel = activeModel || models.find((m) => m.isDefault)?.id || models[0]?.id || '';
+      if (!ag?.capabilities.includes('session_options') && !modeModel) {
+        pushToast('Model must be loaded before switching mode', true);
+        return;
+      }
+      const prevMode = activeMode;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      setActiveMode(nextMode);
+      try {
+        if (ag?.capabilities.includes('session_options')) {
+          const res = await c.call<Record<string, unknown>>('threads/options/set', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            id: 'mode',
+            value: nextMode,
+          });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+          applyParsedOptions(parseSessionOptions(res));
+        } else {
+          await c.call('threads/mode', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            mode: nextMode,
+            model: modeModel,
+            ...(activeEffort ? { effort: activeEffort } : {}),
+          });
+        }
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        setActiveMode(prevMode);
+        pushToast(err instanceof Error ? err.message : 'Failed changing mode', true);
+      }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeMode,
+      activeModel,
+      activeThreadId,
+      activeThreadRef,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      clientRef,
+      models,
+      openGenRef,
+      pendingTurn,
+      pushToast,
+      setActiveMode,
+      setHomeMode,
+      t.midTurnModeGuard,
+    ],
+  );
+
+  const changeModel = useCallback(
+    async (nextModel: string) => {
+      if (!activeThreadId) {
+        selectHomeModel(nextModel);
+        return;
+      }
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      if (!supportsSessionOpts && (activeTurnId || pendingTurn) && !ag?.capabilities.includes('turn_model_override')) {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const prevModel = activeModel;
+      setActiveModel(nextModel);
+      if (!supportsSessionOpts) {
+        const modelObj = models.find((m) => m.id === nextModel);
+        const supp = modelObj?.supportedEfforts ?? [];
+        setActiveEffort((cur) => {
+          if (supp.length === 0) return '';
+          if (cur && supp.some((e) => e.value === cur)) return cur;
+          return modelObj?.defaultEffort || supp[0]?.value || '';
+        });
+        return;
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'model',
+          value: nextModel,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        setActiveModel(prevModel);
+        pushToast(err instanceof Error ? err.message : 'Failed changing model', true);
+      }
+    },
+    [
+      activeAgent,
+      activeModel,
+      activeThreadId,
+      activeThreadRef,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      clientRef,
+      models,
+      openGenRef,
+      pendingTurn,
+      pushToast,
+      selectHomeModel,
+      setActiveEffort,
+      setActiveModel,
+      t.midTurnModeGuard,
+    ],
+  );
+
+  const changeEffort = useCallback(
+    async (nextEffort: string) => {
+      if (!activeThreadId) {
+        setHomeEffort(nextEffort);
+        return;
+      }
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      const prevEffort = activeEffort;
+      setActiveEffort(nextEffort);
+      if (!supportsSessionOpts) {
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'thought_level',
+          value: nextEffort,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        setActiveEffort(prevEffort);
+        pushToast(err instanceof Error ? err.message : 'Failed changing thinking effort', true);
+      }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeThreadId,
+      activeThreadRef,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      clientRef,
+      openGenRef,
+      pushToast,
+      setActiveEffort,
+      setHomeEffort,
+    ],
+  );
+
+  const changeModelAndEffort = useCallback(
+    async (nextModel: string, nextEffort: string) => {
+      if (!activeThreadId) {
+        setHomeModel(nextModel);
+        setHomeEffort(nextEffort);
+        return;
+      }
+      const ag = agents.find((a) => a.id === activeAgent);
+      const supportsSessionOpts = ag?.capabilities.includes('session_options') ?? false;
+      if (!supportsSessionOpts) {
+        if ((activeTurnId || pendingTurn) && !ag?.capabilities.includes('turn_model_override')) {
+          pushToast(t.midTurnModeGuard, true);
+          return;
+        }
+        setActiveModel(nextModel);
+        setActiveEffort(nextEffort);
+        return;
+      }
+      if (nextModel === activeModel) {
+        await changeEffort(nextEffort);
+        return;
+      }
+      const c = clientRef.current;
+      if (!c) return;
+      const prevModel = activeModel;
+      const prevEffort = activeEffort;
+      setActiveModel(nextModel);
+      if (nextEffort) {
+        setActiveEffort(nextEffort);
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      let modelApplied = false;
+      let postModelEffort = prevEffort;
+      try {
+        const modelRes = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: 'model',
+          value: nextModel,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        const parsedAfterModel = parseSessionOptions(modelRes);
+        applyParsedOptions(parsedAfterModel);
+        modelApplied = true;
+        postModelEffort = parsedAfterModel.sessionOptions.length > 0 ? parsedAfterModel.thoughtLevel : prevEffort;
+
+        if (
+          nextEffort &&
+          parsedAfterModel.thoughtOptions.some((o) => o.value === nextEffort) &&
+          parsedAfterModel.thoughtLevel !== nextEffort
+        ) {
+          const effRes = await c.call<Record<string, unknown>>('threads/options/set', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            id: 'thought_level',
+            value: nextEffort,
+          });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+          applyParsedOptions(parseSessionOptions(effRes));
+        }
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        if (!modelApplied) {
+          setActiveModel(prevModel);
+          setActiveEffort(prevEffort);
+        } else {
+          setActiveEffort(postModelEffort);
+        }
+        pushToast(err instanceof Error ? err.message : 'Failed updating model & effort', true);
+      }
+    },
+    [
+      activeAgent,
+      activeEffort,
+      activeModel,
+      activeThreadId,
+      activeThreadRef,
+      activeTurnId,
+      activeWorkspace,
+      agents,
+      applyParsedOptions,
+      changeEffort,
+      clientRef,
+      openGenRef,
+      pendingTurn,
+      pushToast,
+      setActiveEffort,
+      setActiveModel,
+      setHomeEffort,
+      setHomeModel,
+      t.midTurnModeGuard,
+    ],
+  );
+
+  const changeOption = useCallback(
+    async (optionId: string, value: string) => {
+      const c = clientRef.current;
+      if (!c || !activeThreadId) return;
+      if ((activeTurnId || pendingTurn) && optionId !== 'model' && optionId !== 'thought_level') {
+        pushToast(t.midTurnModeGuard, true);
+        return;
+      }
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/options/set', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          id: optionId,
+          value,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        applyParsedOptions(parseSessionOptions(res));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        pushToast(err instanceof Error ? err.message : `Failed setting ${optionId}`, true);
+      }
+    },
+    [
+      activeThreadId,
+      activeThreadRef,
+      activeTurnId,
+      activeWorkspace,
+      applyParsedOptions,
+      clientRef,
+      openGenRef,
+      pendingTurn,
+      pushToast,
+      t.midTurnModeGuard,
+    ],
+  );
+
+  const loadPermissionProfiles = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId) return;
+    const gen = openGenRef.current;
+    const reqThread = activeThreadId;
+    try {
+      const res = await c.call<Record<string, unknown>>('threads/permissions', {
+        thread_id: reqThread,
+        workspace: activeWorkspace,
+      });
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      const parsed = parseSessionPermissions(res);
+      setPermissionState((prev) => ({
+        profile: parsed.profile || prev?.profile,
+        sandbox: parsed.sandbox || prev?.sandbox,
+        approvalPolicy: parsed.approvalPolicy || prev?.approvalPolicy,
+        approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
+        profiles: parsed.profiles.length > 0 ? parsed.profiles : (prev?.profiles ?? []),
+      }));
+    } catch (err) {
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      pushToast(err instanceof Error ? err.message : 'Failed loading permissions', true);
+    }
+  }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, openGenRef, pushToast, setPermissionState]);
+
+  const changePermissionProfile = useCallback(
+    async (profileId: string) => {
+      const c = clientRef.current;
+      if (!c || !activeThreadId) return;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/permissions', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          profile: profileId,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        const parsed = parseSessionPermissions(res);
+        setPermissionState((prev) => ({
+          profile: parsed.profile || profileId,
+          sandbox: parsed.sandbox || prev?.sandbox,
+          approvalPolicy: parsed.approvalPolicy || prev?.approvalPolicy,
+          approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
+          profiles: parsed.profiles.length > 0 ? parsed.profiles : (prev?.profiles ?? []),
+        }));
+      } catch (err) {
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        pushToast(err instanceof Error ? err.message : 'Failed applying permission profile', true);
+      }
+    },
+    [activeThreadId, activeThreadRef, activeWorkspace, clientRef, openGenRef, pushToast, setPermissionState],
+  );
+
+  const refreshUsage = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId) return;
+    const gen = openGenRef.current;
+    const reqThread = activeThreadId;
+    setLoadingUsage(true);
+    try {
+      const st = await c.call<Record<string, unknown>>('threads/status', {
+        thread_id: reqThread,
+        workspace: activeWorkspace,
+      });
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      const parsed = parseThreadStatus(st);
+      if (parsed.usage) setUsage(parsed.usage);
+      if (parsed.effort) setActiveEffort(parsed.effort);
+      if (parsed.modeOptions.length > 0) setModeOptions(parsed.modeOptions);
+    } catch {
+      // Non-fatal
+    } finally {
+      if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
+        setLoadingUsage(false);
+      }
+    }
+  }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, openGenRef, setActiveEffort, setLoadingUsage, setModeOptions, setUsage]);
+
+  const loadOlderHistory = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c || !activeThreadId || !historyCursor) return;
+    const gen = openGenRef.current;
+    const reqThread = activeThreadId;
+    try {
+      const res = await c.call<Record<string, unknown>>('threads/read', {
+        thread_id: reqThread,
+        workspace: activeWorkspace,
+        include_turns: true,
+        cursor: historyCursor,
+        limit: 25,
+      });
+      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+      const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
+      if (older.length > 0) {
+        setMessages((prev) => [...older, ...prev]);
+      }
+      setHistoryCursor(typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
+    }
+  }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, historyCursor, openGenRef, pushToast, setHistoryCursor, setMessages]);
+
+  return {
+    sendTurnPayload,
+    sendPrompt,
+    sendStructuredParts,
+    sendQuickPrompt,
+    interruptTurn,
+    changeMode,
+    changeModel,
+    changeEffort,
+    changeModelAndEffort,
+    changeOption,
+    loadPermissionProfiles,
+    changePermissionProfile,
+    refreshUsage,
+    loadOlderHistory,
+  };
+}
