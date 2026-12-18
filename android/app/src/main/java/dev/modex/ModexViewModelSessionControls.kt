@@ -531,10 +531,20 @@ internal fun ModexViewModel.requestAntigravityOptionsImpl(id: String = "", value
     }
 }
 
-internal fun ModexViewModel.applyAntigravityOptionsImpl(id: Long, target: String, result: JSONObject?) {
+internal fun ModexViewModel.applyAntigravityOptionsImpl(
+    id: Long,
+    target: String,
+    result: JSONObject?,
+    sendFailure: Boolean = false,
+) {
     val request = agyOptionRequest ?: return
     if (id != request.id || !ownsAntigravityOptionsImpl(target)) return
     agyOptionRequest = null
+    if (!shouldMarkSessionSettingUncertain(sendFailure)) {
+        if (request.option.isNotEmpty()) agyOptionsUncertain = false
+        agyOptionsError = "Delivery uncertain. Reconnect and observe before retrying."
+        return
+    }
     val newerEvent = request.revision != agyOptionsRevision
     val snapshot = result?.takeIf { it.opt("thread_id") == target }?.let(::readAntigravityOptionsSnapshot)
     if (snapshot == null || request.option.isNotEmpty() &&

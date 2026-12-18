@@ -270,6 +270,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 existingPriv?.fill(0)
                 if (gen == sessionGeneration) {
                     if (e.status == 401) {
+                        syncing = false
                         sessionGeneration++
                         clearLocalSession()
                         app.pushManager.sync()
@@ -344,6 +345,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         session = null
         hosts = emptyList()
         error = ""
+        loading = false
+        syncing = false
         devicePrivateKey?.fill(0)
         devicePrivateKey = null
         devicePublicKeyLine = ""

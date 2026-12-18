@@ -93,6 +93,16 @@ class AndroidConcurrencyHardeningTest {
 
         queue.close()
         assertFalse(queue.enqueue(5L, "status", "", JSONObject().put("id", 5L)))
+
+        // Enqueue failure cleanup dispatched via non-immediate loop runs strictly after caller registers metadata.
+        val events = mutableListOf<String>()
+        val scopeDispatcher = coroutineContext[kotlin.coroutines.ContinuationInterceptor]!!
+        if (!queue.enqueue(6L, "threads/options/set", "thr-1", JSONObject().put("id", 6L))) {
+            launch(scopeDispatcher) { events.add("rollback-after-register") }
+        }
+        events.add("registered-request-metadata")
+        kotlinx.coroutines.yield()
+        assertEquals(listOf("registered-request-metadata", "rollback-after-register"), events)
     }
 
     @Test

@@ -484,7 +484,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
     val current = SshTransport(); transport = current
     rpcQueue?.close()
     rpcQueue = TransportRpcQueue(current::send, viewModelScope) { failed ->
-        viewModelScope.launch(Dispatchers.Main.immediate) {
+        viewModelScope.launch(Dispatchers.Main) {
             if (transport === current) dispatchRpcSendFailure(failed)
         }
     }
@@ -746,12 +746,13 @@ internal fun ModexViewModel.sendRpcRequest(method: String, params: JSONObject, t
     val command = JSONObject().put("id", id).put("method", method).put("params", params)
     val destination = transport ?: return id
     val queue = rpcQueue ?: TransportRpcQueue(destination::send, viewModelScope) { failed ->
-        viewModelScope.launch(Dispatchers.Main.immediate) {
+        viewModelScope.launch(Dispatchers.Main) {
             if (transport === destination) dispatchRpcSendFailure(failed)
         }
     }.also { rpcQueue = it }
     if (!queue.enqueue(id, method, tag, command)) {
-        viewModelScope.launch(Dispatchers.Main.immediate) {
+        if (rpcQueue === queue) rpcQueue = null
+        viewModelScope.launch(Dispatchers.Main) {
             if (transport === destination) {
                 dispatchRpcSendFailure(OutboundRpc(id, method, tag, command))
             }

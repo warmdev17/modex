@@ -41,7 +41,7 @@ internal fun ModexViewModel.applyResponseFrame(
     }
     val operationAgent = threadAgents[operation.second] ?: if (operation.second == selected) sessionAgent else threadAgent(JSONObject().put("id", operation.second))
     if (operation.first == "threads/options" || operation.first == "threads/options/set") {
-        applyAntigravityOptionsImpl(id, operation.second, response.result.takeUnless { response.hasError })
+        applyAntigravityOptionsImpl(id, operation.second, response.result.takeUnless { response.hasError }, sendFailure)
         return
     }
     if (operation.first in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
