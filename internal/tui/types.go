@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -76,10 +77,11 @@ type Options struct {
 	AgentID        string
 	Detail         DetailLevel
 	DetailExplicit bool
-	Dialer         HubDialer
-	ClipboardOut   io.Writer
-	ClipboardPaste func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
-	InTmux         bool
+	Dialer           HubDialer
+	ClipboardOut     io.Writer
+	ClipboardPaste   func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
+	NotifyDispatcher *notify.Dispatcher
+	InTmux           bool
 }
 
 // AttachmentItem describes an image or file attachment queued or sent in a turn.
@@ -312,6 +314,11 @@ type noticeExpireMsg struct {
 
 type toastExpireMsg struct {
 	seq uint64
+}
+
+type notifyOSFallbackMsg struct {
+	title string
+	body  string
 }
 
 type bootstrapDataMsg struct {

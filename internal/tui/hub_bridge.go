@@ -60,6 +60,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "accent", Description: "Choose global accent color preset (/accent [id])", Kind: "builtin", Builtin: true},
 		{Name: "keys", Description: "Inspect or customize TUI keybindings (/keys [action combo|reset])", Kind: "builtin", Builtin: true},
 		{Name: "settings", Description: "Configure TUI & appearance settings (~/.config/modex/)", Kind: "builtin", Builtin: true},
+		{Name: "jump", Description: "Open thread or run from the latest notification", Kind: "builtin", Builtin: true},
 		{Name: "stop", Description: "Interrupt active turn", Kind: "builtin", Builtin: true},
 		{Name: "copy", Description: "Copy last assistant reply via OSC 52", Kind: "builtin", Builtin: true},
 		{Name: "help", Description: "Show keyboard shortcuts and commands", Kind: "builtin", Builtin: true},

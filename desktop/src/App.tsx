@@ -15,6 +15,7 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox } from './components/ImageLightbox';
 import { ProjectModal } from './components/ProjectModal';
+import { InAppNotificationBanner } from './components/InAppNotificationBanner';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
@@ -843,6 +844,7 @@ export function App() {
         accentId={store.prefs.accentId}
         lang={store.prefs.lang}
         configDir={store.configDir}
+        notifications={store.prefs.notifications}
         onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
         onSelectTheme={(id, isDark) =>
           store.setPrefs((p) =>
@@ -851,9 +853,18 @@ export function App() {
         }
         onSelectAccent={(accentId) => store.setPrefs((p) => ({ ...p, accentId }))}
         onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
+        onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
+        onSendTestNotification={() => void store.sendTestNotification()}
         onAccountsChanged={() => void store.refreshAll()}
         onClose={() => setSettingsOpen(false)}
         onToast={store.pushToast}
+      />
+
+      <InAppNotificationBanner
+        t={store.t}
+        items={store.inAppNotifications}
+        onOpen={(item) => void store.openInAppNotification(item)}
+        onDismiss={store.dismissInAppNotification}
       />
 
       <ConfirmDialog

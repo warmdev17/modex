@@ -74,7 +74,7 @@ function makeBundle(overrides: Partial<ClientConfigBundle> = {}): ClientConfigBu
 }
 
 describe('Desktop Disk Config Sync', () => {
-  it('maps bundle <-> prefs without emitting non-Wave-1 desktop or shared fields in patches', () => {
+  it('maps bundle <-> prefs including shared.notifications without emitting non-Wave-2 desktop fields in patches', () => {
     const bundle = makeBundle({
       shared_exists: true,
       desktop_exists: true,
@@ -85,6 +85,15 @@ describe('Desktop Disk Config Sync', () => {
         accent: 'cyan',
         lang: 'vi',
         detail_mode: 'tech',
+        notifications: {
+          in_app: false,
+          os: true,
+          on_turn_completed: false,
+          on_turn_failed: true,
+          on_decision_required: true,
+          sound: true,
+          when_unfocused_only: false,
+        },
       },
       desktop: {
         ...makeBundle().desktop,
@@ -110,6 +119,15 @@ describe('Desktop Disk Config Sync', () => {
       inspectorTab: 'orch',
       terminalOpen: true,
       expandedProjects: ['p1', 'p2'],
+      notifications: {
+        in_app: false,
+        os: true,
+        on_turn_completed: false,
+        on_turn_failed: true,
+        on_decision_required: true,
+        sound: true,
+        when_unfocused_only: false,
+      },
     });
 
     const patch = prefsToConfigPatch(prefs);
@@ -120,8 +138,16 @@ describe('Desktop Disk Config Sync', () => {
       accent: 'cyan',
       lang: 'vi',
       detail_mode: 'tech',
+      notifications: {
+        in_app: false,
+        os: true,
+        on_turn_completed: false,
+        on_turn_failed: true,
+        on_decision_required: true,
+        sound: true,
+        when_unfocused_only: false,
+      },
     });
-    expect(Object.keys(patch.shared!)).not.toContain('notifications');
     expect(patch.desktop).toEqual({
       sidebar_open: false,
       inspector_open: true,

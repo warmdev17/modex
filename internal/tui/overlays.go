@@ -43,6 +43,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "switch_accent", Title: "Switch accent color", Description: "Pick from 9 curated accent presets", Shortcut: "/accent"},
 		{ID: "show_keybindings", Title: "Customize keybindings", Description: "View or rebind Modex TUI keyboard shortcuts", Shortcut: "/keys"},
 		{ID: "tui_settings", Title: "TUI Settings", Description: "Configure layout, transparency, chrome & ~/.config/modex/", Shortcut: "/settings"},
+		{ID: "jump_last_alert", Title: "Jump to last alert", Description: "Open thread or orchestrator run from latest notification", Shortcut: "/jump"},
 		{ID: "copy_last", Title: "Copy last assistant reply", Description: "Write last assistant reply via SSH-safe OSC 52", Shortcut: keyDisplayLabel(kb.CopyLast)},
 		{ID: "stop_turn", Title: "Stop active turn", Description: "Interrupt in-flight generation", Shortcut: "Esc"},
 		{ID: "quit", Title: "Quit Modex TUI", Description: "Detach Hub cleanly without stopping host agents", Shortcut: "Ctrl+C"},

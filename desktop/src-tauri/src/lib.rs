@@ -260,11 +260,26 @@ fn restart_bridge(state: State<'_, BridgeManager>) -> Result<BridgeConfig, Strin
     state.restart()
 }
 
+#[tauri::command]
+fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window unavailable".to_string())?;
+    let _ = win.unminimize();
+    let _ = win.show();
+    win.set_focus()
+        .map_err(|e| format!("failed focusing main window: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(BridgeManager::default())
-        .invoke_handler(tauri::generate_handler![get_bridge_config, restart_bridge])
+        .invoke_handler(tauri::generate_handler![
+            get_bridge_config,
+            restart_bridge,
+            focus_main_window
+        ])
         .build(tauri::generate_context!())
         .expect("error building Modex Desktop application");
 

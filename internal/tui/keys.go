@@ -1021,6 +1021,60 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 				Badge:    onOff(m.cfg.CompactMessages),
 			},
 			{
+				ID:       "toggle_notif_in_app",
+				Title:    "Notifications: In-app banner",
+				Subtitle: "Show top-right glass toast for background turns & gates (config.json)",
+				Badge:    onOff(m.sharedCfg.Notifications.InApp),
+			},
+			{
+				ID:       "toggle_notif_os",
+				Title:    "Notifications: OS desktop alerts",
+				Subtitle: "Send native desktop alerts when background turns or gates need attention",
+				Badge:    onOff(m.sharedCfg.Notifications.OS),
+			},
+			{
+				ID:       "toggle_notif_completed",
+				Title:    "Notifications: Turn completed",
+				Subtitle: "Alert when a background conversation finishes a turn",
+				Badge:    onOff(m.sharedCfg.Notifications.OnTurnCompleted),
+			},
+			{
+				ID:       "toggle_notif_failed",
+				Title:    "Notifications: Turn failed / error",
+				Subtitle: "Alert when a background turn or command fails with an error",
+				Badge:    onOff(m.sharedCfg.Notifications.OnTurnFailed),
+			},
+			{
+				ID:       "toggle_notif_decision",
+				Title:    "Notifications: Approvals & questions",
+				Subtitle: "Alert immediately when a permission gate or user question waits",
+				Badge:    onOff(m.sharedCfg.Notifications.OnDecisionRequired),
+			},
+			{
+				ID:       "toggle_notif_sound",
+				Title:    "Notifications: Alert sound",
+				Subtitle: "Request a system chime when OS notifications fire",
+				Badge:    onOff(m.sharedCfg.Notifications.Sound),
+			},
+			{
+				ID:       "toggle_notif_unfocused",
+				Title:    "Notifications: OS only when unfocused",
+				Subtitle: "Suppress native OS popups while this cockpit window is focused",
+				Badge:    onOff(m.sharedCfg.Notifications.WhenUnfocusedOnly),
+			},
+			{
+				ID:       "toggle_notif_osc",
+				Title:    "Notifications: Terminal OSC alerts",
+				Subtitle: "Send SSH-safe OSC 777 / OSC 9 escapes when native OS alerts are unavailable",
+				Badge:    onOff(m.cfg.OSCNotifications),
+			},
+			{
+				ID:       "send_test_notification",
+				Title:    "Notifications: Send test alert",
+				Subtitle: "Fire a sample in-app toast and OS/OSC notification now",
+				Badge:    "test",
+			},
+			{
 				ID:       "open_keybindings",
 				Title:    "Customize keybindings",
 				Subtitle: "Inspect or rebind keyboard shortcuts (/keys)",
@@ -1402,6 +1456,32 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		case "toggle_compact_messages":
 			m.cfg.CompactMessages = !m.cfg.CompactMessages
 			cmd = m.saveTUIConfigAndToast("Compact spacing updated")
+		case "toggle_notif_in_app":
+			m.sharedCfg.Notifications.InApp = !m.sharedCfg.Notifications.InApp
+			cmd = m.saveSharedAndToast("In-app alerts " + onOffWord(m.sharedCfg.Notifications.InApp))
+		case "toggle_notif_os":
+			m.sharedCfg.Notifications.OS = !m.sharedCfg.Notifications.OS
+			cmd = m.saveSharedAndToast("OS notifications " + onOffWord(m.sharedCfg.Notifications.OS))
+		case "toggle_notif_completed":
+			m.sharedCfg.Notifications.OnTurnCompleted = !m.sharedCfg.Notifications.OnTurnCompleted
+			cmd = m.saveSharedAndToast("Turn-completed alerts " + onOffWord(m.sharedCfg.Notifications.OnTurnCompleted))
+		case "toggle_notif_failed":
+			m.sharedCfg.Notifications.OnTurnFailed = !m.sharedCfg.Notifications.OnTurnFailed
+			cmd = m.saveSharedAndToast("Turn-failed alerts " + onOffWord(m.sharedCfg.Notifications.OnTurnFailed))
+		case "toggle_notif_decision":
+			m.sharedCfg.Notifications.OnDecisionRequired = !m.sharedCfg.Notifications.OnDecisionRequired
+			cmd = m.saveSharedAndToast("Approval & question alerts " + onOffWord(m.sharedCfg.Notifications.OnDecisionRequired))
+		case "toggle_notif_sound":
+			m.sharedCfg.Notifications.Sound = !m.sharedCfg.Notifications.Sound
+			cmd = m.saveSharedAndToast("Notification sound " + onOffWord(m.sharedCfg.Notifications.Sound))
+		case "toggle_notif_unfocused":
+			m.sharedCfg.Notifications.WhenUnfocusedOnly = !m.sharedCfg.Notifications.WhenUnfocusedOnly
+			cmd = m.saveSharedAndToast("OS unfocused-only " + onOffWord(m.sharedCfg.Notifications.WhenUnfocusedOnly))
+		case "toggle_notif_osc":
+			m.cfg.OSCNotifications = !m.cfg.OSCNotifications
+			cmd = m.saveTUIConfigAndToast("Terminal OSC alerts " + onOffWord(m.cfg.OSCNotifications))
+		case "send_test_notification":
+			m.sendTestNotification()
 		case "open_keybindings":
 			m.overlay = OverlayKeys
 			m.ovFilter = ""
@@ -1516,6 +1596,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.ovFilter = ""
 		m.ovSelected = 0
 		m.settingsStatus = ""
+	case "jump_last_alert":
+		return m, m.jumpToLastAlert()
 	case "copy_last":
 		m.copyLastAssistantReply()
 	case "stop_turn":
@@ -1713,6 +1795,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleKeysSlash(arg)
 		case "settings":
 			return m.handleSettingsSlash(arg)
+		case "jump":
+			return m, m.jumpToLastAlert()
 		case "stop":
 			if m.activeOrchRunID != "" {
 				return m, m.requestStopOrchRun()
@@ -2450,6 +2534,13 @@ func firstNonZero(v, fallback int) int {
 		return fallback
 	}
 	return v
+}
+
+func onOffWord(v bool) string {
+	if v {
+		return "ON"
+	}
+	return "OFF"
 }
 
 func (m *Model) openThemePicker() tea.Model {
