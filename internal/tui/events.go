@@ -70,7 +70,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					}
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
-						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
+						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
+						(m.overlay == OverlayRenameSession && m.renameTargetID == tid) ||
+						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore" || m.confirmAction.Kind == "session_delete")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0
@@ -89,7 +91,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					(m.loadingThread != "" && slices.Contains(p.DeletedThreads, m.loadingThread)) {
 					if m.overlay == OverlayModelPicker || m.overlay == OverlayModePicker || m.overlay == OverlayUsage ||
 						m.overlay == OverlayEffortPicker || m.overlay == OverlayPlannerPicker || m.overlay == OverlayExecutorPicker || m.overlay == OverlayPermissionsPicker ||
-						m.overlay == OverlayStashPicker || (m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover")) {
+						m.overlay == OverlayStashPicker || m.overlay == OverlayCheckpoints || m.overlay == OverlayCheckpointPreview || m.overlay == OverlayPromptJump ||
+						(m.overlay == OverlayRenameSession && slices.Contains(p.DeletedThreads, m.renameTargetID)) ||
+						(m.overlay == OverlayConfirmAction && m.confirmAction != nil && (m.confirmAction.Kind == "stash_drop" || m.confirmAction.Kind == "takeover" || m.confirmAction.Kind == "checkpoint_restore" || m.confirmAction.Kind == "session_delete")) {
 						m.overlay = OverlayNone
 						m.ovFilter = ""
 						m.ovSelected = 0

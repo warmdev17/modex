@@ -102,6 +102,7 @@ type transcriptCache struct {
 	transparent     bool
 	entries         []cachedMsgRender
 	allLines        []string
+	allLineMsgIdx   []int
 	allLineStepKeys []string
 	visStepKeys     []string
 	renderCount     int
@@ -112,6 +113,7 @@ func (c *transcriptCache) reset() {
 	clear(c.entries)
 	c.entries = c.entries[:0]
 	c.allLines = c.allLines[:0]
+	c.allLineMsgIdx = c.allLineMsgIdx[:0]
 	c.allLineStepKeys = c.allLineStepKeys[:0]
 	c.visStepKeys = nil
 }
@@ -247,6 +249,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	if dirty {
 		c.allLines = c.allLines[:0]
+		c.allLineMsgIdx = c.allLineMsgIdx[:0]
 		c.allLineStepKeys = c.allLineStepKeys[:0]
 		for i, entry := range c.entries {
 			if len(entry.lines) == 0 {
@@ -254,6 +257,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			}
 			if len(c.allLines) > 0 && c.allLines[len(c.allLines)-1] != "" {
 				c.allLines = append(c.allLines, "")
+				c.allLineMsgIdx = append(c.allLineMsgIdx, -1)
 				c.allLineStepKeys = append(c.allLineStepKeys, "")
 			}
 			stepKey := ""
@@ -262,6 +266,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			}
 			for lineIdx, ln := range entry.lines {
 				c.allLines = append(c.allLines, ln)
+				c.allLineMsgIdx = append(c.allLineMsgIdx, i)
 				if stepKey != "" && lineIdx == entry.stepHeaderIdx {
 					c.allLineStepKeys = append(c.allLineStepKeys, stepKey)
 				} else {
@@ -271,6 +276,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		}
 		if len(c.allLines) > 0 {
 			c.allLines = append(c.allLines, "")
+			c.allLineMsgIdx = append(c.allLineMsgIdx, -1)
 			c.allLineStepKeys = append(c.allLineStepKeys, "")
 		}
 	}
@@ -324,9 +330,37 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		displayStepKeys = paddedKeys
 	}
 	c.visStepKeys, _ = clampLines(displayStepKeys, clamped, height)
+	var matchSet map[int]bool
+	activeAllIdx := -1
+	startDispIdx := 0
+	bannerRows := m.transcriptBannerHeight()
+	if m.searchActive && strings.TrimSpace(m.searchQuery) != "" && len(m.searchMatches) > 0 {
+		if len(displayLines) > height {
+			end := len(displayLines) - clamped
+			startDispIdx = max(0, end-height)
+		}
+		matchSet = make(map[int]bool, len(m.searchMatches))
+		for idx, allLineIdx := range m.searchMatches {
+			matchSet[allLineIdx] = true
+			if idx == m.searchMatchIdx {
+				activeAllIdx = allLineIdx
+			}
+		}
+	}
 	padded := make([]string, 0, height)
-	for _, l := range visible {
-		padded = append(padded, ansi.Truncate(l, width, ""))
+	for visIdx, l := range visible {
+		lineOut := ansi.Truncate(l, width, "")
+		if matchSet != nil {
+			allIdx := startDispIdx + visIdx - bannerRows
+			if allIdx == activeAllIdx {
+				marker := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▎")
+				lineOut = marker + ansi.Truncate(l, max(1, width-1), "")
+			} else if matchSet[allIdx] {
+				marker := lipgloss.NewStyle().Foreground(pal.Overlay0).Render("│")
+				lineOut = marker + ansi.Truncate(l, max(1, width-1), "")
+			}
+		}
+		padded = append(padded, lineOut)
 	}
 	for len(padded) < height {
 		padded = append(padded, "")

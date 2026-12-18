@@ -134,48 +134,68 @@ type Model struct {
 	qInput       string
 	qAnswers     map[string]any
 
-	spinnerIdx           int
-	beamTick             int
-	spinnerOn            bool
-	spinnerGen           uint64
-	turnStartedAt        time.Time
-	toast                string
-	toastSeq             uint64
-	toastDirty           bool
-	hasToastTone         bool
-	toastToneOverride    toastTone
-	sendMsg              func(tea.Msg)
-	toastTimerMu         sync.Mutex
-	toastTimer           *time.Timer
-	toastTTL             time.Duration
-	agentsFromCache      bool
-	homeAgentAutoPicked  bool
-	noticeText           string
-	noticeIsErr          bool
-	noticeSeq            uint64
-	prevTotalLines       int
-	expandedSteps        map[string]bool
-	stepHitRows          map[int]string
-	lastSideW            int
-	lastMainW            int
-	quitting             bool
-	accounts             []AccountSummary
-	activeLogin          *AccountLoginInfo
-	orchConfig           *OrchConfig
-	orchRuns             []OrchRunSummary
-	activeOrchRunID      string
-	orchOpenGen          uint64
-	orchLoadingRunID     string
-	orchReplanMode       bool
-	orchExpandedSteps    map[string]bool
-	stashes              []GitStashItem
-	hostUpdate           *HostUpdateInfo
-	confirmAction        *PendingConfirmAction
-	lastBlockedThreadID  string
-	lastBlockedAgent     string
-	lastBlockedWorkspace string
-	lastExitedSession    *tuiLastSessionEntry
-	pendingResume        bool
+	spinnerIdx               int
+	beamTick                 int
+	spinnerOn                bool
+	spinnerGen               uint64
+	turnStartedAt            time.Time
+	toast                    string
+	toastSeq                 uint64
+	toastDirty               bool
+	hasToastTone             bool
+	toastToneOverride        toastTone
+	sendMsg                  func(tea.Msg)
+	toastTimerMu             sync.Mutex
+	toastTimer               *time.Timer
+	toastTTL                 time.Duration
+	agentsFromCache          bool
+	homeAgentAutoPicked      bool
+	noticeText               string
+	noticeIsErr              bool
+	noticeSeq                uint64
+	prevTotalLines           int
+	expandedSteps            map[string]bool
+	stepHitRows              map[int]string
+	lastSideW                int
+	lastMainW                int
+	quitting                 bool
+	accounts                 []AccountSummary
+	activeLogin              *AccountLoginInfo
+	orchConfig               *OrchConfig
+	orchRuns                 []OrchRunSummary
+	activeOrchRunID          string
+	orchOpenGen              uint64
+	orchLoadingRunID         string
+	orchReplanMode           bool
+	orchExpandedSteps        map[string]bool
+	stashes                  []GitStashItem
+	checkpoints              []CheckpointItem
+	currentCheckpointID      string
+	checkpointsUnsupported   string
+	checkpointsLoading       bool
+	checkpointPreview        *CheckpointPreview
+	checkpointPreviewTitle   string
+	checkpointPreviewLoading bool
+	checkpointRestoring      bool
+	lastUndoCheckpointID     string
+	checkpointGen            uint64
+	searchActive             bool
+	searchQuery              string
+	searchMatches            []int
+	searchMatchIdx           int
+	promptAnchor             *PromptAnchor
+	jumpingPrompt            bool
+	renameTargetID           string
+	renameTargetWS           string
+	renameInput              string
+	renameReturnToSessions   bool
+	hostUpdate               *HostUpdateInfo
+	confirmAction            *PendingConfirmAction
+	lastBlockedThreadID      string
+	lastBlockedAgent         string
+	lastBlockedWorkspace     string
+	lastExitedSession        *tuiLastSessionEntry
+	pendingResume            bool
 
 	cfgStore         *clientconfig.Store
 	sharedCfg        clientconfig.SharedConfig
@@ -904,8 +924,28 @@ func (m *Model) resetToHomeDiscardSession() tea.Cmd {
 	return m.resetToHomeInternal(false)
 }
 
+func (m *Model) resetTransientChatState() {
+	m.checkpointGen++
+	m.checkpoints = nil
+	m.currentCheckpointID = ""
+	m.checkpointsUnsupported = ""
+	m.checkpointsLoading = false
+	m.checkpointPreview = nil
+	m.checkpointPreviewTitle = ""
+	m.checkpointPreviewLoading = false
+	m.checkpointRestoring = false
+	m.lastUndoCheckpointID = ""
+	m.searchActive = false
+	m.searchQuery = ""
+	m.searchMatches = nil
+	m.searchMatchIdx = 0
+	m.promptAnchor = nil
+	m.jumpingPrompt = false
+}
+
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	m.pendingResume = false
+	m.resetTransientChatState()
 	var saveCmd tea.Cmd
 	if remember {
 		saveCmd = m.rememberExitedSession(m.currentSessionEntry(), false)
@@ -1349,6 +1389,7 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	m.clearNotice()
 	m.openGen++
 	m.orchOpenGen++
+	m.resetTransientChatState()
 	m.threadID = ""
 	m.activeTurn = ""
 	m.pendingTurn = false

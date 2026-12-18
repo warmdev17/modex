@@ -144,6 +144,16 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if len(m.decisions) > 0 {
 		return m.handleDecisionKey(msg)
 	}
+	if m.searchActive {
+		return m.handleSearchKey(msg)
+	}
+	if msg.Type == tea.KeyCtrlF && !m.isKeyBoundElsewhere("ctrl+f", "") {
+		m.openSearch("")
+		return m, nil
+	}
+	if msg.Type == tea.KeyCtrlG && !m.isKeyBoundElsewhere("ctrl+g", "") {
+		return m, m.openPromptJumpOverlay()
+	}
 
 	// Autocomplete navigation for @file and /slash popups.
 	if q, start, end, ok := m.comp.activeAtQuery(); ok && len(m.atFiles) > 0 && q == m.atQuery {
@@ -393,6 +403,12 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == OverlayKeys && m.keyCaptureAction != "" {
 		return m.handleKeyCaptureInput(msg)
 	}
+	if m.overlay == OverlayCheckpointPreview {
+		return m.handleCheckpointPreviewKey(msg)
+	}
+	if m.overlay == OverlayRenameSession {
+		return m.handleRenameSessionKey(msg)
+	}
 	if msg.Type == tea.KeyEsc || isPaletteToggle {
 		wasSettings := m.overlay == OverlaySettings
 		m.revertThemePreview()
@@ -411,6 +427,41 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	items := m.activeOverlayOptions()
+	if m.overlay == OverlaySessionPicker && (msg.Type == tea.KeyCtrlR || msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete) {
+		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+			return m, nil
+		}
+		chosen := items[m.ovSelected]
+		if chosen.Disabled || strings.HasPrefix(chosen.ID, "__orch__:") {
+			m.setToast("Only chat conversations support rename or delete")
+			return m, nil
+		}
+		ws := m.orchWorkspace()
+		if parts := strings.SplitN(chosen.PayloadText, "\x00", 2); len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			ws = parts[1]
+		}
+		if msg.Type == tea.KeyCtrlR {
+			m.renameTargetID = chosen.ID
+			m.renameTargetWS = ws
+			m.renameInput = chosen.Title
+			m.renameReturnToSessions = true
+			m.overlay = OverlayRenameSession
+			m.ovFilter = ""
+			return m, nil
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:      "session_delete",
+			Title:     "Delete conversation?",
+			Subtitle:  chosen.Title + " · Workspace files stay untouched",
+			ThreadID:  chosen.ID,
+			Workspace: ws,
+			Target:    chosen.Title,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	}
 	switch msg.Type {
 	case tea.KeyUp:
 		if m.ovSelected > 0 {

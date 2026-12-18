@@ -189,6 +189,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stopSpinner()
 		m.usageLoading = false
 		m.sessionsLoading = false
+		m.checkpointsLoading = false
+		m.checkpointPreviewLoading = false
+		m.checkpointRestoring = false
+		m.jumpingPrompt = false
+		m.checkpointGen++
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
 		m.connErr = "Reconnecting to modex-host…"
@@ -616,9 +621,145 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Older history failed: "+msg.err.Error(), true)
 		}
 		m.historyCursor = msg.nextCursor
+		if msg.promptAnchor != nil || m.historyCursor == "" {
+			m.promptAnchor = msg.promptAnchor
+		}
 		added := m.prependOlderMessages(msg.messages)
+		if m.searchActive {
+			m.recomputeSearchMatches(false)
+		}
 		if added == 0 && m.historyCursor == "" {
 			m.setToast("Reached start of conversation")
+		}
+		return m, nil
+
+	case promptAnchorJumpedMsg:
+		if msg.gen != m.openGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.jumpingPrompt = false
+		if msg.err != nil {
+			return m, m.showNotice("Prompt jump failed: "+msg.err.Error(), true)
+		}
+		targetUserID := ""
+		for _, cm := range msg.messages {
+			if cm.Role == "user" && strings.TrimSpace(cm.ID) != "" {
+				targetUserID = cm.ID
+				break
+			}
+		}
+		m.historyCursor = msg.nextCursor
+		m.promptAnchor = msg.promptAnchor
+		m.prependOlderMessages(msg.messages)
+		if m.searchActive {
+			m.recomputeSearchMatches(false)
+		}
+		jumped := false
+		if targetUserID != "" {
+			for i := range m.messages {
+				if m.messages[i].ID == targetUserID {
+					jumped = m.jumpToPromptMessage(i)
+					break
+				}
+			}
+		}
+		if !jumped {
+			for i := range m.messages {
+				if m.messages[i].Role == "user" {
+					jumped = m.jumpToPromptMessage(i)
+					break
+				}
+			}
+		}
+		m.setToast("Jumped to earlier prompt (End returns to bottom)")
+		return m, nil
+
+	case checkpointsLoadedMsg:
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.checkpointsLoading = false
+		if msg.err != nil {
+			if m.overlay == OverlayCheckpoints {
+				m.overlay = OverlayNone
+			}
+			return m, m.showNotice("Checkpoints failed: "+msg.err.Error(), true)
+		}
+		m.checkpoints = msg.items
+		m.currentCheckpointID = msg.currentID
+		m.checkpointsUnsupported = msg.unsupported
+		if m.overlay == OverlayCheckpoints {
+			opts := m.checkpointPickerOptions()
+			if len(opts) == 0 {
+				m.ovSelected = 0
+			} else if m.ovSelected >= len(opts) {
+				m.ovSelected = len(opts) - 1
+			}
+		}
+		return m, nil
+
+	case checkpointPreviewLoadedMsg:
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.checkpointPreviewLoading = false
+		if msg.err != nil {
+			if m.overlay == OverlayCheckpointPreview {
+				m.overlay = OverlayCheckpoints
+			}
+			return m, m.showNotice("Checkpoint preview failed: "+msg.err.Error(), true)
+		}
+		m.checkpointPreview = msg.preview
+		if strings.TrimSpace(msg.targetTitle) != "" {
+			m.checkpointPreviewTitle = msg.targetTitle
+		}
+		return m, nil
+
+	case checkpointRestoredMsg:
+		if msg.gen != m.openGen || msg.cpGen != m.checkpointGen || msg.threadID != m.threadID {
+			return m, nil
+		}
+		m.checkpointRestoring = false
+		if msg.err != nil {
+			return m, m.showNotice("Checkpoint restore failed: "+msg.err.Error(), true)
+		}
+		m.checkpointPreview = nil
+		if msg.undoID != "" {
+			m.lastUndoCheckpointID = msg.undoID
+			m.setToast(fmt.Sprintf("Restored checkpoint (+%d ~%d -%d) · /checkpoints undo to revert", msg.added, msg.modified, msg.deleted))
+		} else {
+			m.setToast(fmt.Sprintf("Restored checkpoint (+%d ~%d -%d)", msg.added, msg.modified, msg.deleted))
+		}
+		m.checkpointGen++
+		m.checkpointsLoading = true
+		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, m.threadID, m.workspace)
+
+	case sessionActionMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Session "+msg.action+" failed: "+msg.err.Error(), true)
+		}
+		switch msg.action {
+		case "rename":
+			m.updateSessionTitle(msg.threadID, msg.newTitle)
+			if m.lastExitedSession != nil && strings.TrimSpace(m.lastExitedSession.ThreadID) == msg.threadID {
+				m.lastExitedSession.Title = msg.newTitle
+			}
+			m.setToast("Renamed conversation")
+			return m, m.scheduleSessionsRefreshCmd()
+		case "delete":
+			wasActive := (m.threadID != "" && m.threadID == msg.threadID) || (m.loadingThread != "" && m.loadingThread == msg.threadID)
+			m.pruneLocalSessions([]string{msg.threadID})
+			if wasActive {
+				m.overlay = OverlayNone
+				m.ovFilter = ""
+				m.ovSelected = 0
+				m.confirmAction = nil
+				resetCmd := m.resetToHomeDiscardSession()
+				m.setToast("Deleted conversation")
+				return m, tea.Batch(resetCmd, m.scheduleSessionsRefreshCmd())
+			}
+			m.setToast("Deleted conversation")
+			return m, m.scheduleSessionsRefreshCmd()
 		}
 		return m, nil
 
@@ -955,6 +1096,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	prevEntry := m.currentSessionEntry()
 	m.pendingResume = false
+	m.resetTransientChatState()
 	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
@@ -1002,6 +1144,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.approvalsReviewer = msg.approvalsReviewer
 	m.permissionProfiles = nil
 	m.historyCursor = msg.historyCursor
+	m.promptAnchor = msg.promptAnchor
 	m.loadingOlder = false
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")
