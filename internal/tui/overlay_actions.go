@@ -1043,6 +1043,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	switch actionID {
 	case "new_chat":
+		m.pendingResume = false
 		m.overlay = OverlayAgentPicker
 	case "go_home":
 		return m, m.resetToHome()
@@ -1084,6 +1085,7 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.ovSelected = 0
 		return m, m.loadAccountsCmd(false)
 	case "orch":
+		m.pendingResume = false
 		m.overlay = OverlayOrchOverview
 		m.ovFilter = ""
 		m.ovSelected = 0
@@ -1158,6 +1160,7 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) openSessionPicker() tea.Cmd {
+	m.pendingResume = false
 	m.overlay = OverlaySessionPicker
 	m.ovFilter = ""
 	m.ovSelected = 0

@@ -597,11 +597,7 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 		if json.Unmarshal(raw, &hist) != nil {
 			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: errors.New("invalid threads/read response")}
 		}
-		next := strings.TrimSpace(hist.NextCursor)
-		if next == cursor {
-			next = ""
-		}
-		msgs, finalCursor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, next)
+		msgs, finalCursor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, cursor)
 		return olderHistoryLoadedMsg{
 			gen:        gen,
 			threadID:   tid,

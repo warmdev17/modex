@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -1103,5 +1104,263 @@ func TestTUIHistoryBackfillSkipsToolOnlyPagesAndMergesCrossPageTools(t *testing.
 	}
 	if m.messages[2].Tools[0].ID != "older-tail-cmd" || m.messages[2].Tools[4].ID != "cur-cmd-1" {
 		t.Fatalf("unexpected chronological tool order: %+v", m.messages[2].Tools)
+	}
+}
+
+func TestTUIReviewFixesLastSessionOrderingResumeCancelCtrlLCaptureAndWorktree(t *testing.T) {
+	// 1. Ordered save vs delete tombstones + concurrent burst under -race.
+	stateDir := t.TempDir()
+	ws := "/repo/modex"
+	entryA := tuiLastSessionEntry{Kind: "thread", ThreadID: "cx:a", Agent: "codex", Workspace: ws, Title: "A"}
+	entryB := tuiLastSessionEntry{Kind: "thread", ThreadID: "cx:b", Agent: "codex", Workspace: ws, Title: "B"}
+
+	cmdA := saveLastSessionCmd(stateDir, entryA)
+	if err := clearLastSessionForIDs(stateDir, []string{"cx:a"}); err != nil {
+		t.Fatalf("clearLastSessionForIDs(a) error: %v", err)
+	}
+	cmdA()
+	if got := loadLastSession(stateDir, ws); got != nil {
+		t.Fatalf("expected deleted thread cx:a NOT to be resurrected by stale saveLastSessionCmd, got %+v", got)
+	}
+
+	// Out-of-order saves: B commits before A -> A must not overwrite B.
+	cmdA2 := saveLastSessionCmd(stateDir, entryA)
+	cmdB := saveLastSessionCmd(stateDir, entryB)
+	cmdB()
+	cmdA2()
+	if got := loadLastSession(stateDir, ws); got == nil || got.ThreadID != "cx:b" {
+		t.Fatalf("expected cx:b preserved when earlier cx:a command ran later, got %+v", got)
+	}
+
+	// Unrelated deletion of cx:b must NOT drop pending save of cx:a.
+	cmdA3 := saveLastSessionCmd(stateDir, entryA)
+	if err := clearLastSessionForIDs(stateDir, []string{"cx:b"}); err != nil {
+		t.Fatalf("clearLastSessionForIDs(b) error: %v", err)
+	}
+	cmdA3()
+	if got := loadLastSession(stateDir, ws); got == nil || got.ThreadID != "cx:a" {
+		t.Fatalf("expected unrelated clear of cx:b not to drop cx:a save, got %+v", got)
+	}
+
+	// Concurrent burst under -race.
+	raceDir := t.TempDir()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		idx := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := fmt.Sprintf("cx:r-%d", idx%4)
+			if cmd := saveLastSessionCmd(raceDir, tuiLastSessionEntry{
+				Kind:      "thread",
+				ThreadID:  id,
+				Agent:     "codex",
+				Workspace: ws,
+				Title:     id,
+			}); cmd != nil {
+				cmd()
+			}
+			_ = clearLastSessionForIDs(raceDir, []string{"cx:r-0"})
+			_ = loadLastSession(raceDir, ws)
+		}()
+	}
+	wg.Wait()
+
+	// 2. pendingResume cancels on /home, /sessions, /new, /orch, Esc, and bootstrapDataMsg error.
+	var openWorkspaces []string
+	var openThreads []string
+	fake := newFakeHubTransport("inst-fix")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/open":
+			tid, _ := params["thread_id"].(string)
+			pws, _ := params["workspace"].(string)
+			openThreads = append(openThreads, tid)
+			openWorkspaces = append(openWorkspaces, pws)
+			return json.RawMessage(`{"thread":{"id":"` + tid + `","agent":"codex","workspace":"` + pws + `","mode":"default"}}`), nil
+		case "threads/read":
+			tid, _ := params["thread_id"].(string)
+			pws, _ := params["workspace"].(string)
+			openThreads = append(openThreads, tid)
+			openWorkspaces = append(openWorkspaces, pws)
+			return json.RawMessage(`{"active_turn":false,"mode":"default","messages":[{"id":"u1","role":"user","text":"Hi"}]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	checkCancel := func(name string, trigger func(m *Model)) {
+		t.Run("pendingResume_cancel_"+name, func(t *testing.T) {
+			m := NewModel(context.Background(), Options{Workspace: ws, StateDir: t.TempDir()})
+			defer m.closeHub()
+			m.hub = fake
+			m.connected = true
+			submitComposerLine(m, "/resume")
+			if !m.pendingResume {
+				t.Fatalf("%s: expected pendingResume=true before bootstrap", name)
+			}
+			trigger(m)
+			if m.pendingResume {
+				t.Fatalf("%s: expected pendingResume=false after action", name)
+			}
+			beforeCount := len(openThreads)
+			_, bootCmd := m.Update(bootstrapDataMsg{
+				agents:   []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}},
+				sessions: []SessionItem{{ID: "cx:should-not-open", Agent: "codex", Workspace: ws, UpdatedAt: 999}},
+			})
+			for _, msg := range runTeaBatchAndCollect(bootCmd) {
+				m.Update(msg)
+			}
+			if len(openThreads) != beforeCount || m.threadID != "" {
+				t.Fatalf("%s: delayed bootstrap unexpectedly opened thread: open=%v tid=%q", name, openThreads, m.threadID)
+			}
+		})
+	}
+	checkCancel("home", func(m *Model) { submitComposerLine(m, "/home") })
+	checkCancel("sessions", func(m *Model) { submitComposerLine(m, "/sessions") })
+	checkCancel("new", func(m *Model) { submitComposerLine(m, "/new") })
+	checkCancel("orch", func(m *Model) { submitComposerLine(m, "/orch") })
+	checkCancel("esc", func(m *Model) { m.Update(tea.KeyMsg{Type: tea.KeyEsc}) })
+	checkCancel("bootstrap_err", func(m *Model) { m.Update(bootstrapDataMsg{err: errors.New("boom")}) })
+
+	// 3. Ctrl+L inside OverlayKeys interactive key capture assigns toggle_sidebar without triggering resync.
+	mk := NewModel(context.Background(), Options{Workspace: ws, StateDir: t.TempDir()})
+	defer mk.closeHub()
+	mk.overlay = OverlayKeys
+	mk.keyCaptureAction = "toggle_sidebar"
+	_, capCmd := mk.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if mk.focusResyncPending || mk.keyCaptureAction != "" || mk.cfg.Keybindings.ToggleSidebar != "ctrl+l" {
+		t.Fatalf("expected interactive Ctrl+L capture onto toggle_sidebar without resync, pending=%v capture=%q bind=%q",
+			mk.focusResyncPending, mk.keyCaptureAction, mk.cfg.Keybindings.ToggleSidebar)
+	}
+	for _, rmsg := range runTeaBatchAndCollect(capCmd) {
+		if strings.Contains(fmt.Sprintf("%T", rmsg), "clearScreenMsg") {
+			t.Fatalf("did not expect ClearScreen during OverlayKeys capture")
+		}
+	}
+
+	// 4. Orchestrator isolated worktree child step thread persists ExecWorkspace across /resume.
+	orchDir := t.TempDir()
+	runWS := "/repo/.worktrees/step-1"
+	mo := NewModel(context.Background(), Options{Workspace: ws, StateDir: orchDir})
+	defer mo.closeHub()
+	mo.hub = fake
+	mo.connected = true
+	mo.bootstrapLoaded = true
+	mo.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}}
+	mo.orchRuns = []OrchRunSummary{{
+		ID:           "run-wt",
+		Title:        "Worktree Run",
+		Workspace:    ws,
+		WorktreePath: runWS,
+		Steps:        []OrchRunStep{{ID: "step-1", ThreadID: "cx:child-wt"}},
+	}}
+	// Simulate opening child step in worktree while repoWorkspace stays canonical /repo/modex.
+	mo.repoWorkspace = ws
+	mo.Update(threadOpenedMsg{
+		threadID:  "cx:child-wt",
+		agent:     "codex",
+		workspace: runWS,
+		mode:      "default",
+		readOK:    true,
+	})
+	if mo.workspace != runWS {
+		t.Fatalf("expected active workspace %q, got %q", runWS, mo.workspace)
+	}
+	mo.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+
+	// Restart in canonical repo root /repo/modex -> /resume must open cx:child-wt with WorktreePath, NOT repo root.
+	mo2 := NewModel(context.Background(), Options{Workspace: ws, StateDir: orchDir})
+	defer mo2.closeHub()
+	mo2.hub = fake
+	mo2.connected = true
+	mo2.bootstrapLoaded = true
+	mo2.agents = []AgentInfo{{ID: "codex", Label: "Codex", Ready: true}}
+	openWorkspaces = nil
+	openThreads = nil
+	for _, msg := range runTeaBatchAndCollect(submitComposerLine(mo2, "/resume")) {
+		mo2.Update(msg)
+	}
+	if len(openThreads) == 0 || openThreads[0] != "cx:child-wt" || openWorkspaces[0] != runWS {
+		t.Fatalf("expected resumed worktree child thread cx:child-wt with workspace %q, got threads=%v workspaces=%v", runWS, openThreads, openWorkspaces)
+	}
+}
+
+func TestTUIHistoryEdgeCasesCursorCycleDuplicateToolsAndAttachments(t *testing.T) {
+	// 1. hasConversationText recognizes attachments, error/system messages, and ignores tool-only blocks.
+	if hasConversationText([]ChatMessage{{Role: "assistant", Tools: []ToolEvent{{ID: "t1", Kind: "command", Title: "$ ls"}}}}) {
+		t.Fatal("expected hasConversationText=false for tool-only assistant message")
+	}
+	if !hasConversationText([]ChatMessage{{Role: "user", Attachments: []AttachmentItem{{Path: "/tmp/shot.png", Kind: "image"}}}}) {
+		t.Fatal("expected hasConversationText=true for image-only user attachment message")
+	}
+	if !hasConversationText([]ChatMessage{{Role: "error", Text: "runtime error"}}) {
+		t.Fatal("expected hasConversationText=true for error message")
+	}
+	if !hasConversationText([]ChatMessage{{Role: "system", Text: "notice"}}) {
+		t.Fatal("expected hasConversationText=true for system message")
+	}
+
+	// 2. Oscillating cursor cycle pA -> pB -> pA terminates promptly with empty final cursor.
+	fake := newFakeHubTransport("inst-cycle")
+	defer fake.Close()
+	calls := 0
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "threads/read" {
+			calls++
+			cur, _ := params["cursor"].(string)
+			next := "pB"
+			if cur == "pB" {
+				next = "pA"
+			}
+			return json.Marshal(map[string]any{
+				"active_turn": false,
+				"next_cursor": next,
+				"messages": []map[string]any{
+					{"id": fmt.Sprintf("cmd-%d", calls), "role": "command", "command": "echo loop", "status": "completed"},
+				},
+			})
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.threadID = "agy:cyc"
+	m.agentID = "antigravity"
+	m.workspace = "/repo/modex"
+	m.historyCursor = "pA"
+	olderMsg := m.loadOlderHistoryCmd()().(olderHistoryLoadedMsg)
+	if olderMsg.nextCursor != "" || calls != 2 {
+		t.Fatalf("expected pA->pB->pA cycle to stop in 2 reads with empty cursor, calls=%d cursor=%q", calls, olderMsg.nextCursor)
+	}
+
+	// 3. prependOlderMessages deduplicates overlapping ToolEvent IDs and returns 0 when all overlap.
+	mp := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer mp.closeHub()
+	mp.messages = []ChatMessage{{
+		ID:    "a1",
+		Role:  "assistant",
+		Text:  "Reply",
+		Tools: []ToolEvent{{ID: "t-shared", Kind: "command", Title: "$ shared", Status: "completed"}},
+	}}
+	// All tools duplicate m.messages[0] -> 0 added and no duplicate assistant block created.
+	if added := mp.prependOlderMessages([]ChatMessage{{
+		Role:  "assistant",
+		Tools: []ToolEvent{{ID: "t-shared", Kind: "command", Title: "$ shared", Status: "completed"}},
+	}}); added != 0 || len(mp.messages) != 1 || len(mp.messages[0].Tools) != 1 {
+		t.Fatalf("expected 0 added on all-duplicate tool slice, got added=%d msgs=%d tools=%d", added, len(mp.messages), len(mp.messages[0].Tools))
+	}
+	// Mixed new + duplicate tools -> only t-new prepended before t-shared.
+	if added := mp.prependOlderMessages([]ChatMessage{{
+		Role: "assistant",
+		Tools: []ToolEvent{
+			{ID: "t-new", Kind: "command", Title: "$ new", Status: "completed"},
+			{ID: "t-shared", Kind: "command", Title: "$ shared", Status: "completed"},
+		},
+	}}); added != 1 || len(mp.messages) != 1 || len(mp.messages[0].Tools) != 2 || mp.messages[0].Tools[0].ID != "t-new" {
+		t.Fatalf("expected only t-new merged before t-shared, got added=%d msgs=%d tools=%+v", added, len(mp.messages), mp.messages[0].Tools)
 	}
 }

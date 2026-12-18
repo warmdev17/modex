@@ -708,14 +708,24 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	return msg
 }
 
-func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string) ([]ChatMessage, string) {
+func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, priorCursors ...string) ([]ChatMessage, string) {
+	seen := make(map[string]bool, len(priorCursors)+maxHistoryAutoBackfillPages+1)
+	for _, c := range priorCursors {
+		if clean := strings.TrimSpace(c); clean != "" {
+			seen[clean] = true
+		}
+	}
 	cursor := strings.TrimSpace(initialCursor)
+	if seen[cursor] {
+		cursor = ""
+	}
 	combined := slices.Clone(initialRaw)
 	decoded := decodeHistoryMessages(combined)
 	if hub == nil {
 		return decoded, cursor
 	}
 	for pages := 0; pages < maxHistoryAutoBackfillPages && !hasConversationText(decoded) && cursor != "" && ctx.Err() == nil; pages++ {
+		seen[cursor] = true
 		raw, err := hub.Call(ctx, "threads/read", map[string]any{
 			"thread_id":     threadID,
 			"workspace":     workspace,
@@ -731,7 +741,7 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 			break
 		}
 		next := strings.TrimSpace(older.NextCursor)
-		if len(older.Messages) == 0 && (next == "" || next == cursor) {
+		if len(older.Messages) == 0 && (next == "" || seen[next]) {
 			cursor = ""
 			break
 		}
@@ -739,7 +749,7 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 			combined = slices.Concat(older.Messages, combined)
 			decoded = decodeHistoryMessages(combined)
 		}
-		if next == cursor {
+		if seen[next] {
 			cursor = ""
 			break
 		}

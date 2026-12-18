@@ -765,12 +765,13 @@ func (m *Model) currentSessionEntry() *tuiLastSessionEntry {
 	}
 	if strings.TrimSpace(m.threadID) != "" {
 		return &tuiLastSessionEntry{
-			Kind:      "thread",
-			ThreadID:  m.threadID,
-			Agent:     firstNonEmpty(m.agentID, m.sessionAgentByID(m.threadID)),
-			Workspace: ws,
-			Title:     firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID),
-			UpdatedAt: time.Now().UTC(),
+			Kind:          "thread",
+			ThreadID:      m.threadID,
+			Agent:         firstNonEmpty(m.agentID, m.sessionAgentByID(m.threadID)),
+			Workspace:     ws,
+			ExecWorkspace: cleanWorkspaceKey(firstNonEmpty(m.workspace, ws)),
+			Title:         firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID),
+			UpdatedAt:     time.Now().UTC(),
 		}
 	}
 	return nil
@@ -882,7 +883,10 @@ func (m *Model) resumeLastSession() tea.Cmd {
 		return m.openOrchRun(target.OrchRunID)
 	}
 	agID := firstNonEmpty(target.Agent, m.sessionAgentByID(target.ThreadID))
-	ws := firstNonEmpty(target.Workspace, m.workspaceForThread(target.ThreadID), m.orchWorkspace())
+	ws := firstNonEmpty(target.ExecWorkspace, target.Workspace, m.workspaceForThread(target.ThreadID), m.orchWorkspace())
+	if m.isOrchChildThread(target.ThreadID) {
+		ws = firstNonEmpty(target.ExecWorkspace, m.workspaceForThread(target.ThreadID), target.Workspace, m.orchWorkspace())
+	}
 	title := firstNonEmpty(m.sessionTitleByID(target.ThreadID), target.Title, target.ThreadID)
 	ag := m.findAgent(agID)
 	if ag.ID == "" {
@@ -901,6 +905,7 @@ func (m *Model) resetToHomeDiscardSession() tea.Cmd {
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
+	m.pendingResume = false
 	var saveCmd tea.Cmd
 	if remember {
 		saveCmd = m.rememberExitedSession(m.currentSessionEntry(), false)

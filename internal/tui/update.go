@@ -247,6 +247,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bootstrapLoaded = true
 		m.sessionsLoading = false
 		if msg.err != nil {
+			m.pendingResume = false
 			m.setErrorToast("Host load warning: " + msg.err.Error())
 			return m, nil
 		}
@@ -264,8 +265,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.worktrees = msg.worktrees
 		if m.pendingResume {
 			m.pendingResume = false
-			m.pendingBootstrapOpen = false
-			return m, batchNonNil(saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()), m.resumeLastSession())
+			if m.overlay == OverlayNone && m.threadID == "" && m.activeOrchRunID == "" && m.loadingThread == "" {
+				m.pendingBootstrapOpen = false
+				return m, batchNonNil(saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()), m.resumeLastSession())
+			}
 		}
 		if m.pendingBootstrapOpen {
 			m.pendingBootstrapOpen = false

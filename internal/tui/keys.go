@@ -15,7 +15,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.closeHub()
 		return m, tea.Quit
 	}
-	if msg.Type == tea.KeyCtrlL && !m.isKeyBoundElsewhere("ctrl+l", "") {
+	if msg.Type == tea.KeyCtrlL && !(m.overlay == OverlayKeys && m.keyCaptureAction != "") && !m.isKeyBoundElsewhere("ctrl+l", "") {
 		m.focusResyncPending = true
 		return m, tea.Batch(tea.ClearScreen, tea.WindowSize())
 	}

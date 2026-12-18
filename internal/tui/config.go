@@ -212,16 +212,26 @@ const (
 	tuiLastSessionMaxWorkspaces = 64
 )
 
-var lastSessionWriteMu sync.Mutex
+type lastSessionFence struct {
+	issuedSeq    uint64
+	committedSeq uint64
+	deletedSeq   map[string]uint64
+}
+
+var (
+	lastSessionWriteMu sync.Mutex
+	lastSessionFences  = make(map[string]*lastSessionFence)
+)
 
 type tuiLastSessionEntry struct {
-	Kind      string    `json:"kind"` // "thread" or "orch"
-	ThreadID  string    `json:"thread_id,omitempty"`
-	OrchRunID string    `json:"orch_run_id,omitempty"`
-	Agent     string    `json:"agent,omitempty"`
-	Workspace string    `json:"workspace,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Kind          string    `json:"kind"` // "thread" or "orch"
+	ThreadID      string    `json:"thread_id,omitempty"`
+	OrchRunID     string    `json:"orch_run_id,omitempty"`
+	Agent         string    `json:"agent,omitempty"`
+	Workspace     string    `json:"workspace,omitempty"`
+	ExecWorkspace string    `json:"exec_workspace,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type tuiLastSessionStore struct {
@@ -287,7 +297,9 @@ func loadLastSession(stateDir, workspace string) *tuiLastSessionEntry {
 	if path == "" {
 		return nil
 	}
+	lastSessionWriteMu.Lock()
 	store, ok := readLastSessionStore(path)
+	lastSessionWriteMu.Unlock()
 	if !ok {
 		return nil
 	}
@@ -307,7 +319,36 @@ func loadLastSession(stateDir, workspace string) *tuiLastSessionEntry {
 	return nil
 }
 
+func (e tuiLastSessionEntry) targetID() string {
+	if e.normalizedKind() == "orch" {
+		return strings.TrimSpace(e.OrchRunID)
+	}
+	return strings.TrimSpace(e.ThreadID)
+}
+
+func lastSessionFenceLocked(path string) *lastSessionFence {
+	clean := filepath.Clean(path)
+	f, ok := lastSessionFences[clean]
+	if !ok {
+		f = &lastSessionFence{deletedSeq: make(map[string]uint64)}
+		lastSessionFences[clean] = f
+	}
+	return f
+}
+
+func nextLastSessionWriteTicket(path string) uint64 {
+	lastSessionWriteMu.Lock()
+	defer lastSessionWriteMu.Unlock()
+	f := lastSessionFenceLocked(path)
+	f.issuedSeq++
+	return f.issuedSeq
+}
+
 func saveLastSession(stateDir string, entry tuiLastSessionEntry) error {
+	return saveLastSessionWithTicket(stateDir, entry, 0)
+}
+
+func saveLastSessionWithTicket(stateDir string, entry tuiLastSessionEntry, ticket uint64) error {
 	path := lastSessionCachePath(stateDir)
 	if path == "" || !entry.valid() {
 		return nil
@@ -317,6 +358,7 @@ func saveLastSession(stateDir string, entry tuiLastSessionEntry) error {
 	entry.OrchRunID = strings.TrimSpace(entry.OrchRunID)
 	entry.Agent = strings.TrimSpace(entry.Agent)
 	entry.Workspace = cleanWorkspaceKey(entry.Workspace)
+	entry.ExecWorkspace = cleanWorkspaceKey(entry.ExecWorkspace)
 	entry.Title = strings.TrimSpace(entry.Title)
 	if entry.UpdatedAt.IsZero() {
 		entry.UpdatedAt = time.Now().UTC()
@@ -324,6 +366,19 @@ func saveLastSession(stateDir string, entry tuiLastSessionEntry) error {
 
 	lastSessionWriteMu.Lock()
 	defer lastSessionWriteMu.Unlock()
+
+	f := lastSessionFenceLocked(path)
+	if ticket == 0 {
+		f.issuedSeq++
+		ticket = f.issuedSeq
+	} else {
+		if ticket <= f.committedSeq {
+			return nil
+		}
+		if id := entry.targetID(); id != "" && ticket <= f.deletedSeq[id] {
+			return nil
+		}
+	}
 
 	store, ok := readLastSessionStore(path)
 	if !ok {
@@ -354,7 +409,13 @@ func saveLastSession(stateDir string, entry tuiLastSessionEntry) error {
 			delete(store.ByWorkspace, oldestKey)
 		}
 	}
-	return writePrivateJSONFile(filepath.Dir(path), "tui-last-session.json.tmp-*", path, store)
+	if err := writePrivateJSONFile(filepath.Dir(path), "tui-last-session.json.tmp-*", path, store); err != nil {
+		return err
+	}
+	if ticket > f.committedSeq {
+		f.committedSeq = ticket
+	}
+	return nil
 }
 
 func clearLastSessionForIDs(stateDir string, ids []string) error {
@@ -374,6 +435,15 @@ func clearLastSessionForIDs(stateDir string, ids []string) error {
 
 	lastSessionWriteMu.Lock()
 	defer lastSessionWriteMu.Unlock()
+
+	f := lastSessionFenceLocked(path)
+	f.issuedSeq++
+	seq := f.issuedSeq
+	for id := range drop {
+		if seq > f.deletedSeq[id] {
+			f.deletedSeq[id] = seq
+		}
+	}
 
 	store, ok := readLastSessionStore(path)
 	if !ok {
@@ -397,11 +467,13 @@ func clearLastSessionForIDs(stateDir string, ids []string) error {
 }
 
 func saveLastSessionCmd(stateDir string, entry tuiLastSessionEntry) tea.Cmd {
-	if strings.TrimSpace(stateDir) == "" || !entry.valid() {
+	path := lastSessionCachePath(stateDir)
+	if path == "" || !entry.valid() {
 		return nil
 	}
+	ticket := nextLastSessionWriteTicket(path)
 	return func() tea.Msg {
-		_ = saveLastSession(stateDir, entry)
+		_ = saveLastSessionWithTicket(stateDir, entry, ticket)
 		return nil
 	}
 }

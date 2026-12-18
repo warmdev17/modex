@@ -28,6 +28,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		arg := strings.TrimSpace(strings.TrimPrefix(text, fields[0]))
 		switch cmdName {
 		case "new":
+			m.pendingResume = false
 			m.overlay = OverlayAgentPicker
 			return m, nil
 		case "home":
@@ -123,6 +124,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "accounts":
 			return m.handleAccountsSlash(arg)
 		case "orch":
+			m.pendingResume = false
 			return m.handleOrchSlash(arg)
 		case "stash":
 			return m.handleStashSlash(arg)
