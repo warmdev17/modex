@@ -683,6 +683,13 @@ func (s *Server) runHubLoop() {
 		if s.dialCancel != nil {
 			s.dialCancel = nil
 		}
+		if s.ctx.Err() != nil {
+			s.hubMu.Unlock()
+			if hc != nil {
+				_ = hc.Close()
+			}
+			return
+		}
 		switchedWhileDialing := s.hostGen != gen
 		if switchedWhileDialing {
 			s.hubMu.Unlock()

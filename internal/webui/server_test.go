@@ -672,12 +672,27 @@ func TestWebUIServerCloseLockFreeRunHubLoopBackoffAndOpenBrowserReap(t *testing.
 		t.Fatalf("NewServer: %v", err)
 	}
 
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if connected, _ := srv.infoSnapshot()["hub_connected"].(bool); connected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for initial hub connection")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
 	closeDone := make(chan struct{})
 	go func() {
 		srv.Close()
 		close(closeDone)
 	}()
-	<-blockHub.closingStarted
+	select {
+	case <-blockHub.closingStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Server.Close() to enter blockHub.Close()")
+	}
 
 	infoDone := make(chan struct{})
 	go func() {
