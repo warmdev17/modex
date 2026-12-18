@@ -97,6 +97,7 @@ class SiteIntegrityTests(unittest.TestCase):
         self.assertNotIn("v0.1.0-dev.90", html)
         self.assertNotIn("v0.1.0-dev.90", i18n_src)
         self.assertNotIn("v0.1.0-dev.91", html)
+        self.assertNotIn("v0.1.0-dev.93", html)
         self.assertIn("https://modex.io.vn/install.sh", html)
         self.assertIn("https://modex.io.vn/install.ps1", (SITE_DIR / "app.js").read_text(encoding="utf-8"))
         # w1.desc must advertise native Windows without requiring WSL2.
@@ -123,8 +124,8 @@ class SiteIntegrityTests(unittest.TestCase):
         inspector = _SiteHTMLInspector()
         inspector.feed(html)
         self.assertGreaterEqual(len(inspector.release_vers), 3)
-        self.assertEqual(set(inspector.release_vers), {"v0.1.0-dev.93"})
-        expected_url = "https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.93"
+        self.assertEqual(set(inspector.release_vers), {"v0.1.0-dev.101"})
+        expected_url = "https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.101"
         self.assertGreaterEqual(len(inspector.release_links), 2)
         self.assertEqual(set(inspector.release_links), {expected_url})
 

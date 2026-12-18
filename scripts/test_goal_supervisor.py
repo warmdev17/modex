@@ -2,11 +2,14 @@
 import os
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 
 
 HOST = os.environ.get("MODEX_HOST_BINARY")
@@ -21,7 +24,7 @@ class GoalSupervisorTests(unittest.TestCase):
             client.events.append(client.receive(deadline))
 
     def test_paused_goal_survives_reconnect_without_starting_turn(self):
-        with tempfile.TemporaryDirectory(prefix="modex-goal-supervisor-") as directory:
+        with temp_supervisor_dir(prefix="modex-goal-supervisor-") as directory:
             root = Path(directory)
             workspace, home, state = root / "workspace", root / "codex", root / "state"
             workspace.mkdir()
@@ -54,5 +57,7 @@ class GoalSupervisorTests(unittest.TestCase):
             finally:
                 if client:
                     client.close()
-                stopped = subprocess.run(control + ["--stop"], capture_output=True, timeout=10)
+                stopped = stop_supervisor(control, state, timeout=10)
                 self.assertEqual(stopped.returncode, 0, "isolated supervisor did not stop")
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())

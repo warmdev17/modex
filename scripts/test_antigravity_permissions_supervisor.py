@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 HOST = os.environ.get("MODEX_HOST_BINARY")
@@ -30,7 +32,7 @@ ASK = '''                if text.startswith("PERMISSION_"):
 @unittest.skipUnless(HOST and os.name == "posix", "requires a built Unix host")
 class AntigravityPermissionsSupervisorTests(unittest.TestCase):
     def test_context_replays_native_once_response_and_stop(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-permissions-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-permissions-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -99,7 +101,9 @@ class AntigravityPermissionsSupervisorTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):client.call("decision/respond",{"decision_id":decision["decision_id"],"result":{"decision":"accept"}})
             finally:
                 if client:client.close()
-                subprocess.run(control+["--stop"],capture_output=True,timeout=10)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
 
 if __name__ == "__main__":

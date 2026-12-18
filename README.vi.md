@@ -7,7 +7,7 @@
 <p align="center">Hệ thống Zero-Trust điều khiển Codex, Claude Code, OpenCode và Antigravity chạy ngay trên máy bạn qua Android native, Bubble Tea TUI &amp; CLI xuất JSON, hoặc Modex Desktop (Tauri v2) / Web UI — đồng bộ trực tiếp qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.98"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.98-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.101"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.101-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -29,16 +29,14 @@
 Thay vì căng mắt gõ lệnh qua terminal tí hon hay đứt mạch khi chuyển từ điện thoại sang máy tính, Modex gom tất cả vào chung một giao diện chuẩn Catppuccin Mocha ([DESIGN.md](DESIGN.md)) xuyên Android Jetpack Compose, Bubble Tea TUI &amp; CLI script hóa (`modex`), và Desktop Tauri v2 / Web UI (`modex-desktop` / `modex ui`), nối cùng một daemon `modex-host` trên Linux, macOS hoặc Windows 10/11 native (WSL2 là tùy chọn):
 
 - **Zero-Trust BYO Host:** Phiên đăng nhập OAuth của provider, CLI agent, API key và mã nguồn nằm tuyệt đối trên máy bạn. Ngay cả khi đi qua [Modex Cloud Relay](docs/vi/modex-cloud-relay.md), kết nối SSH vẫn mã hóa đầu-cuối từ Android tới `modex-host` — relay chỉ chuyển tiếp byte mù và Modex không bao giờ lưu tài khoản provider hay chạy VM đám mây hộ người dùng.
-- **TUI, CLI Script Hóa &amp; Desktop Cockpit đồng bộ live (`main`):** Điều khiển cùng phiên chat từ Android, terminal (`modex` TUI không viền + CLI `--json` cho `sessions`, `worktrees`, `workers`, `term`, `events`), hoặc trình duyệt/app desktop (`modex ui` / `modex-desktop`) với đồng bộ `threads/updated` hai chiều, parity thao tác đa tài khoản/Orchestrator/Git/Checkpoint, menu chọn model/effort dạng thác có logo SVG chuẩn, bước chạy `Vibe`/`Tech` gập gọn, skeleton tải mượt và terminal `@xterm/xterm` ngay trong app.
-- **Vibe Code Studio:** Tự dò cổng dev server thuộc dự án, đẩy thẻ `Open` 1 chạm, mở trực tiếp địa chỉ `localhost` vào WebView qua đường hầm SSH `direct-tcpip` (chế độ `Mobile` và `Desktop 1280px` thực), soi file nguồn &amp; số dòng bằng **Tap-to-Inspect** không JS bridge, gom lỗi Network `4xx`/`5xx` + Console đã che secret, và **khoanh vùng + nói giọng nói** gửi thẳng vào agent.
-- **Multi-Agent Orchestrator:** Điều phối quy trình 4 vai trò (`Planner`, `Implementer`, `Reviewer`, `Deployer`) chéo giữa Codex, Claude Code, OpenCode và Antigravity ngay trên máy bạn, với Git worktree cô lập, tái sử dụng luồng ấm (warm-thread) tiết kiệm token, diff theo cây thay đổi, ngưỡng token, checkpoint theo mục tiêu và chat nối lượt (`Direct` / `Re-plan`).
-- **Kết nối bền bỉ &amp; UX hoàn thiện:** SSH trực tiếp (`LAN`/`Tailscale`), Cloud Relay Multi-POP tự host (`Auto` dò LAN 800ms), bàn giao cùng thiết bị `&lt;50ms` qua `MODEX_CLIENT_ID` khi đổi 5G/Wi-Fi, thông báo đẩy FCM HTTP v1 chỉ gửi metadata kèm **Trả lời trực tiếp trên thông báo OS**, **19 theme Sáng/Tối &amp; 9 màu Accent**, màn hình chào mừng phân luồng **Vibe Code vs. Kỹ thuật**, **Ngăn kéo phiên bên phải** rộng 100% đối xứng bằng thao tác vuốt `120Hz`, **Checkpoint &amp; Undo** bằng shadow Git độc lập, nén ảnh/video thông minh trên điện thoại và tô màu syntax `O(N)` cho 18+ ngôn ngữ.
+- **Horizon TUI, CLI Script Hóa &amp; Desktop Cockpit đồng bộ live:** Điều khiển cùng phiên chat từ Android, terminal (`modex` TUI Horizon Surface với thanh agent cache 0ms, thông báo kính trong suốt góc phải trên, vạch tiến trình Horizon Light Beam, chế độ `Vibe`/`Tech`, `/settings` bền vững + CLI `--json` cho `sessions`, `worktrees`, `workers`, `term`, `events`), hoặc trình duyệt/app desktop (`modex ui` nhúng sẵn `-tags embed_webui` / bộ cài `modex-desktop` đa hệ điều hành) kèm đồng bộ `threads/updated`, chuyển đa host Direct SSH/Cloud Relay, Desktop Live Preview Studio, menu chọn model/effort dạng thác có logo SVG, streaming mượt adaptive trên cả 3 client và terminal `@xterm/xterm`.
+- **Vibe Code Studio (Android &amp; Desktop):** Tự dò cổng dev server thuộc dự án, đẩy thẻ `Open` 1 chạm, mở trực tiếp địa chỉ `localhost` qua đường hầm SSH `direct-tcpip` (chế độ `Mobile` và `Desktop 1280px` thực), soi file nguồn &amp; số dòng bằng **Tap-to-Inspect** không JS bridge, gom lỗi Network `4xx`/`5xx` + Console đã che secret, và **khoanh vùng + nói giọng nói** gửi thẳng vào agent.
+- **Multi-Agent Orchestrator hạng nhất:** Điều phối quy trình 4 vai trò (`Planner`, `Implementer`, `Reviewer`, `Deployer`) chéo giữa Codex, Claude Code, OpenCode và Antigravity ngay trên máy bạn dưới dạng hội thoại và màn hình riêng xuyên Android, Desktop/Web UI và CLI/TUI, với cổng duyệt plan/deploy/budget, Git worktree cô lập, tái sử dụng luồng ấm, diff theo cây thay đổi và chat nối lượt (`Direct` / `Re-plan`).
+- **Tách Engine/Gateway Wave 3 &amp; UX hoàn thiện:** Tiến trình `--engine` bền bỉ tách khỏi Gateway tráo nóng (`modex service reload --gateway` giữ nguyên lượt chạy và TUI đang bám), SSH trực tiếp (`LAN`/`Tailscale`), Cloud Relay Multi-POP tự host (`Auto` dò LAN 800ms), bàn giao `&lt;50ms` qua `MODEX_CLIENT_ID`, thông báo đẩy FCM HTTP v1 kèm **Trả lời trực tiếp trên thông báo OS**, **19 theme Sáng/Tối &amp; 9 màu Accent**, streaming adaptive mượt mà, **Checkpoint &amp; Undo** shadow Git, nén ảnh/video thông minh và tô màu syntax `O(N)` cho 18+ ngôn ngữ.
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`) và binary host dựng sẵn (`modex`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.98](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.98), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
-
-> **Ghi chú giữa bản pre-release và `main`:** Bản phát hành `v0.1.0-dev.98` đóng gói sẵn APK Android và bộ binary host CLI/service. Bộ Bubble Tea TUI mới, CLI điều phối `--json` (`sessions`, `worktrees`, `workers`, `term`, `events`), Web cockpit `modex ui` và app desktop Tauri v2 `modex-desktop` hiện đã có trên nhánh `main` (tự build từ mã nguồn trước đợt phát hành kế tiếp; xem [Hướng dẫn cài đặt](docs/vi/install.md)).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), và binary host dựng sẵn (`modex` đã nhúng `modex ui`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.101](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.101), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 
@@ -60,12 +58,12 @@ modex service install --workspace C:\duong\dan\project
 modex service start
 ```
 
-Muốn tự biên dịch bản mới nhất trên `main` từ mã nguồn (Go `1.23+`, thêm Node/`pnpm` và Rust cho Web UI &amp; `modex-desktop`), chạy `./scripts/build.sh` (POSIX) hoặc `scripts\build.ps1` (Windows), xem [Hướng dẫn cài đặt](docs/vi/install.md) để build Web UI / Tauri và dùng `modex service reload` để nâng cấp không rớt lượt đang chạy.
+Muốn tự biên dịch từ mã nguồn (Go `1.23+`, thêm Node/`pnpm` và Rust cho Web UI &amp; `modex-desktop`), chạy `./scripts/build.sh` (POSIX) hoặc `scripts\build.ps1` (Windows), xem [Hướng dẫn cài đặt](docs/vi/install.md) để build Web UI / Tauri và dùng `modex service reload` (hoặc `--gateway` để tráo Gateway ngay giữa lượt chạy) nhằm nâng cấp không gián đoạn.
 
-Mở các giao diện đa thiết bị ngay trên máy host (`main`):
+Mở các giao diện đa thiết bị ngay trên máy host:
 
 ```sh
-modex                          # Bubble Tea TUI không viền (terminal tương tác)
+modex                          # Bubble Tea TUI Horizon Surface (terminal tương tác)
 modex ui                       # Web Cockpit chạy trình duyệt cục bộ (hoặc mở modex-desktop)
 modex sessions list --json     # CLI xuất JSON cho script (thêm: worktrees, workers, term, events)
 ```
@@ -88,8 +86,8 @@ Xem [hướng dẫn cài đặt](docs/vi/install.md), [ghi chú kết nối Andr
 
 ```mermaid
 flowchart LR
-  A1["Ứng dụng Android (CHAT · ORCHESTRATOR · STUDIO)"] -->|"SSH trực tiếp hoặc Cloud Relay E2E (WSS + direct-tcpip)"| B["modex-host (Multi-Client Event Hub · PTY Broker · Worktrees/Workers · Orchestrator · Checkpoints · Preview Tunnel)"]
-  A2["Modex Desktop & Web UI (modex-desktop · modex ui)"] -->|"Bridge HTTP/WS loopback -> Multi-Client Hub"| B
+  A1["Ứng dụng Android (CHAT · ORCHESTRATOR · STUDIO)"] -->|"SSH trực tiếp hoặc Cloud Relay E2E (WSS + direct-tcpip)"| B["modex-host (Gateway + Engine bền bỉ · Multi-Client Hub · PTY Broker · Orchestrator · Checkpoints · Preview Tunnel)"]
+  A2["Modex Desktop & Web UI (modex-desktop · modex ui)"] -->|"Bridge HTTP/WS loopback & Remote Hub -> Multi-Client Hub"| B
   A3["Modex TUI & JSON CLI (modex)"] -->|"Socket Unix/Pipe cục bộ -> Multi-Client Hub"| B
   B --> C["Adapter Runtime cắm rút (Codex · Claude Code · OpenCode · Antigravity)"]
   C --> D["Tài khoản CLI, Workspace & Dev Server loopback trên máy bạn"]

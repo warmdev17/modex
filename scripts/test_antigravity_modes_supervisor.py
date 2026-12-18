@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 
@@ -69,7 +71,7 @@ for line in sys.stdin:
 @unittest.skipUnless(HOST and os.name == "posix", "requires a built Unix modex-host")
 class AntigravityModeSupervisorTests(unittest.TestCase):
     def test_restore_failure_can_refresh_and_recover_without_replay(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-modes-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-modes-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -88,11 +90,9 @@ class AntigravityModeSupervisorTests(unittest.TestCase):
                 return AttachedRPC(control[0], state, workspace)
 
             def stop():
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
-                deadline = time.monotonic() + 8
-                while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                    time.sleep(.05)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
                 self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
             def calls(method):
                 return [json.loads(line) for line in (workspace / "mode-requests.jsonl").read_text().splitlines()
@@ -162,7 +162,7 @@ class AntigravityModeSupervisorTests(unittest.TestCase):
 @unittest.skipUnless(HOST and AGY and os.name == "posix", "requires candidate and authenticated native AGY")
 class NativeAntigravityModeTests(unittest.TestCase):
     def test_native_catalog_and_ack_without_inference(self):
-        with tempfile.TemporaryDirectory(prefix="modex-native-agy-modes-") as directory:
+        with temp_supervisor_dir(prefix="modex-native-agy-modes-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -195,4 +195,6 @@ class NativeAntigravityModeTests(unittest.TestCase):
             finally:
                 if client:
                     client.close()
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())

@@ -1,14 +1,18 @@
 """Opt-in same-thread ownership tests with independent fake app-server processes."""
+import contextlib
 import json
 import os
 from pathlib import Path
 import sys
 import subprocess
-import tempfile
 import time
 import unittest
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from live_provider_smoke import RPC
+from live_supervisor_smoke import stop_supervisor, temp_supervisor_dir
 
 BINARY = os.environ.get('MODEX_HOST_BINARY')
 FAKE = r'''import fcntl,json,os,sys,threading,time,uuid
@@ -71,8 +75,9 @@ for line in sys.stdin:
 @unittest.skipUnless(BINARY and os.name == 'posix', 'requires built host and Unix file locks')
 class SessionHandoffTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = tempfile.TemporaryDirectory(prefix='modex-handoff-test-')
-        self.root = Path(self.fixture.name)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(temp_supervisor_dir(prefix='modex-handoff-test-')))
         self.fake = self.root / 'fake-codex'
         self.fake.write_text('#!' + sys.executable + '\n' + FAKE)
         self.fake.chmod(0o700)
@@ -84,7 +89,6 @@ class SessionHandoffTests(unittest.TestCase):
     def tearDown(self):
         self.host.close()
         self.peer.close()
-        self.fixture.cleanup()
 
     def create(self):
         return self.host.call('threads/start')['thread']['id']
@@ -141,11 +145,10 @@ class SessionHandoffTests(unittest.TestCase):
         finally:
             if client is not None:
                 client.close()
-            subprocess.run(control + ['--stop'], check=True, capture_output=True, timeout=10)
-            deadline = time.monotonic() + 5
-            while (state / 'endpoint.json').exists() and time.monotonic() < deadline:
-                time.sleep(.02)
+            res = stop_supervisor(control, state, timeout=10)
+            self.assertEqual(res.returncode, 0, res.stderr)
             self.assertFalse((state / 'endpoint.json').exists())
+            self.assertFalse((state / 'engine' / 'engine.json').exists())
             self.assertEqual((state / 'owner.lock').read_text(), "modex-flock-v1\n")
         self.acquire(thread)
 

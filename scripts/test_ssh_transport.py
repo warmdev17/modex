@@ -7,9 +7,14 @@ import select
 import shutil
 import socket
 import subprocess
-import tempfile
+import sys
 import time
 import unittest
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import stop_supervisor, temp_supervisor_dir
 
 CLIENT = os.environ.get("MODEX_CLIENT_BINARY")
 AGY = os.environ.get("MODEX_TEST_AGY")
@@ -18,7 +23,7 @@ AGY = os.environ.get("MODEX_TEST_AGY")
 @unittest.skipUnless(CLIENT and shutil.which("sshd") and os.name == "posix", "requires built client and Unix OpenSSH server")
 class SSHTransportTests(unittest.TestCase):
     def test_real_ssh_quotes_paths_and_rejects_untrusted_host(self):
-        with tempfile.TemporaryDirectory(prefix="modex-ssh-test-") as directory:
+        with temp_supervisor_dir(prefix="modex-ssh-test-") as directory:
             root = Path(directory)
             for key in ("host", "client", "wrong-host"):
                 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(root / key)], check=True, capture_output=True)
@@ -222,12 +227,10 @@ for line in sys.stdin:
                     process.stderr.close()
                 time.sleep(.1)
         finally:
-            stopped = subprocess.run(base + ["--stop"], capture_output=True, timeout=10)
+            stopped = stop_supervisor(base, state, timeout=10)
             self.assertEqual(stopped.returncode, 0)
-            deadline = time.monotonic() + 5
-            while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                time.sleep(.02)
             self.assertFalse((state / "endpoint.json").exists())
+            self.assertFalse((state / "engine" / "engine.json").exists())
             self.assertEqual((state / "owner.lock").read_text(), "modex-flock-v1\n")
 
     def check_native_shared_cli(self, base, workspace, thread_id, receive, call):
