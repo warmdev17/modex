@@ -734,3 +734,18 @@ export interface ClientConfigPatch {
   shared?: Partial<SharedClientConfig>;
   desktop?: Partial<DesktopClientConfig>;
 }
+
+export interface PromptSnippet {
+  name: string;
+  title?: string;
+  description?: string;
+  body: string;
+  tags?: string[];
+  updated_at?: string;
+}
+
+export interface SnippetsResponse {
+  version: number;
+  snippets: PromptSnippet[];
+  config_dir?: string;
+}

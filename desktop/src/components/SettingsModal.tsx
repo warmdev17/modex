@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
 import { HostsSection } from './HostsSection';
@@ -19,17 +19,27 @@ import type {
   HostTestResult,
   NotificationClientConfig,
   ParsedPairURI,
+  PromptSnippet,
   RelayDiscoveredHost,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 import { AppearanceTab } from './settings/AppearanceTab';
 import { LayoutTab } from './settings/LayoutTab';
 import { ShortcutsTab } from './settings/ShortcutsTab';
+import { SnippetsTab } from './settings/SnippetsTab';
 import { NotificationsTab } from './settings/NotificationsTab';
 import { HostDiagnosticsTab } from './settings/HostDiagnosticsTab';
 import { useHostDiagnostics } from './settings/useHostDiagnostics';
 
-export type SettingsTab = 'appearance' | 'layout' | 'shortcuts' | 'notifications' | 'accounts' | 'hosts' | 'host';
+export type SettingsTab =
+  | 'appearance'
+  | 'layout'
+  | 'shortcuts'
+  | 'snippets'
+  | 'notifications'
+  | 'accounts'
+  | 'hosts'
+  | 'host';
 
 interface SettingsModalProps {
   t: Dict;
@@ -69,6 +79,12 @@ interface SettingsModalProps {
   onChangeNotifications?: (next: NotificationClientConfig) => void;
   onSendTestNotification?: () => void;
   onAccountsChanged?: () => void;
+  snippets?: PromptSnippet[];
+  loadingSnippets?: boolean;
+  onRefreshSnippets?: (opts?: { silent?: boolean }) => Promise<void> | void;
+  onSaveSnippet?: (input: { name: string; title?: string; description?: string; body: string; tags?: string[] }) => Promise<PromptSnippet>;
+  onDeleteSnippet?: (name: string) => Promise<boolean>;
+  onInsertSnippet?: (body: string, snippetName: string) => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -106,6 +122,12 @@ export function SettingsModal({
   onChangeNotifications,
   onSendTestNotification,
   onAccountsChanged,
+  snippets = [],
+  loadingSnippets = false,
+  onRefreshSnippets,
+  onSaveSnippet,
+  onDeleteSnippet,
+  onInsertSnippet,
   onClose,
   onToast,
 }: SettingsModalProps) {
@@ -179,6 +201,15 @@ export function SettingsModal({
       setCapturingAction(null);
     }
   }, [tab]);
+
+  const onRefreshSnippetsRef = useRef(onRefreshSnippets);
+  onRefreshSnippetsRef.current = onRefreshSnippets;
+
+  useEffect(() => {
+    if (open && tab === 'snippets') {
+      void Promise.resolve(onRefreshSnippetsRef.current?.({ silent: true })).catch(() => undefined);
+    }
+  }, [open, tab]);
 
   useEffect(() => {
     if (!open || !capturingAction) {
@@ -258,6 +289,7 @@ export function SettingsModal({
                   ['appearance', t.themeMode],
                   ['layout', t.layoutTab],
                   ['shortcuts', t.shortcutsTab],
+                  ['snippets', t.snippetsTab],
                   ['notifications', t.notificationsTab],
                   ['accounts', t.accountsTab],
                   ['hosts', t.hostsTab],
@@ -324,6 +356,26 @@ export function SettingsModal({
                   keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
                 }));
               }}
+            />
+          ) : tab === 'snippets' ? (
+            <SnippetsTab
+              t={t}
+              open={open}
+              snippets={snippets}
+              loading={loadingSnippets}
+              onRefresh={onRefreshSnippets}
+              onSaveSnippet={onSaveSnippet ?? (async () => { throw new Error('Bridge unavailable'); })}
+              onDeleteSnippet={onDeleteSnippet ?? (async () => false)}
+              onInsertSnippet={
+                onInsertSnippet
+                  ? (body, snipName) => {
+                      onInsertSnippet(body, snipName);
+                      onClose();
+                    }
+                  : undefined
+              }
+              onSubDialogOpenChange={setAccountsSubDialogOpen}
+              onToast={onToast}
             />
           ) : tab === 'notifications' ? (
             <NotificationsTab

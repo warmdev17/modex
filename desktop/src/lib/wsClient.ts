@@ -9,7 +9,9 @@ import type {
   HostTestResult,
   ParsedPairURI,
   PreviewTunnelSession,
+  PromptSnippet,
   RelayDiscoveredHost,
+  SnippetsResponse,
 } from './types';
 import type { NotificationClickPayload } from './notifications';
 
@@ -445,6 +447,29 @@ export class ModexWSClient {
     return this.apiJson<ClientConfigBundle>('/api/config/reset', {
       method: 'POST',
       body: JSON.stringify({ scope }),
+    });
+  }
+
+  getSnippets(): Promise<SnippetsResponse> {
+    return this.apiJson<SnippetsResponse>('/api/snippets');
+  }
+
+  saveSnippet(input: {
+    name: string;
+    title?: string;
+    description?: string;
+    body: string;
+    tags?: string[];
+  }): Promise<{ snippet: PromptSnippet; snippets: PromptSnippet[] }> {
+    return this.apiJson<{ snippet: PromptSnippet; snippets: PromptSnippet[] }>('/api/snippets', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteSnippet(name: string): Promise<{ ok: boolean; snippets: PromptSnippet[] }> {
+    return this.apiJson<{ ok: boolean; snippets: PromptSnippet[] }>(`/api/snippets/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
     });
   }
 
