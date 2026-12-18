@@ -36,6 +36,10 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, m.resetToHome()
 		case "sessions":
 			return m, m.openSessionPicker()
+		case "hosts", "host":
+			return m.handleHostsSlash(arg)
+		case "workspace", "ws":
+			return m.handleWorkspaceSlash(arg)
 		case "resume":
 			return m, m.resumeLastSession()
 		case "rename":
@@ -231,10 +235,18 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 				m.appendSystemMsg("Usage: /attach <path-to-image-or-file>", true)
 				return m, nil
 			}
-			att, err := inspectAttachmentPath(arg, m.workspace, false)
+			localWS := m.workspace
+			if m.isRemoteHost() {
+				localWS = m.localWorkspace
+			}
+			att, err := inspectAttachmentPath(arg, localWS, false)
 			if err != nil {
 				m.appendSystemMsg("Attach failed: "+err.Error(), true)
 				return m, nil
+			}
+			if m.isRemoteHost() {
+				m.setToast("Uploading attachment to " + m.activeHostName + "…")
+				return m, m.uploadRemoteAttachmentsCmd(m.hostGen, []AttachmentItem{att})
 			}
 			m.addAttachments([]AttachmentItem{att})
 			return m, nil

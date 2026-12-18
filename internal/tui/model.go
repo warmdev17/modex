@@ -15,6 +15,7 @@ import (
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/notify"
+	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -223,6 +224,24 @@ type Model struct {
 	lastAlertOrchRunID string
 	lastAlertAgent     string
 	lastAlertWorkspace string
+
+	hostStore           *remotehub.Store
+	remoteDialer        RemoteHubDialer
+	remoteTester        RemoteHubTester
+	hostGen             uint64
+	dialGen             uint64
+	dialCancel          context.CancelFunc
+	activeHostID        string
+	activeHostName      string
+	activeHostTransport string
+	activeHostProfile   *remotehub.HostProfile
+	localWorkspace      string
+	remoteProjects      []RemoteProjectItem
+	savedHosts          []remotehub.PublicProfile
+	hostTestResults     map[string]remotehub.TestResult
+	hostTestingID       string
+	hostForm            *hostFormState
+	lastExitedByHost    map[string]*tuiLastSessionEntry
 }
 
 func detectSystemDark() bool {
@@ -266,10 +285,15 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	ws := strings.TrimSpace(opts.Workspace)
-	if ws == "" {
-		if wd, err := os.Getwd(); err == nil {
-			ws = wd
-		}
+	cwdWS := ""
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		cwdWS = filepath.Clean(wd)
+	}
+	localWS := ws
+	if localWS == "" {
+		localWS = cwdWS
+	} else {
+		localWS = filepath.Clean(localWS)
 	}
 	cfgStore := clientconfig.NewStore(configDirFromPath(opts.ConfigPath))
 	sharedCfg := cfgStore.LoadShared()
@@ -300,20 +324,60 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	if opts.Dialer == nil {
 		opts.Dialer = defaultDialer(clientID)
 	}
+	hostStore := opts.HostStore
+	if hostStore == nil && strings.TrimSpace(opts.StateDir) != "" {
+		hostStore = remotehub.NewStore(opts.StateDir)
+	}
+	remoteDialer := opts.RemoteDialer
+	if remoteDialer == nil {
+		remoteDialer = func(ctx context.Context, prof remotehub.HostProfile, instance string, dOpts supervisor.HubDialOptions) (HubTransport, error) {
+			if hostStore == nil {
+				return nil, errors.New("host profile store unavailable")
+			}
+			keyBytes, err := hostStore.LoadKeyBytes(prof)
+			if err != nil {
+				return nil, err
+			}
+			return remotehub.DialProfile(ctx, prof, keyBytes, instance, dOpts)
+		}
+	}
+	remoteTester := opts.RemoteTester
+	if remoteTester == nil {
+		remoteTester = func(ctx context.Context, prof remotehub.HostProfile) remotehub.TestResult {
+			if hostStore == nil {
+				return remotehub.TestResult{OK: false, Error: "host profile store unavailable"}
+			}
+			keyBytes, err := hostStore.LoadKeyBytes(prof)
+			if err != nil {
+				return remotehub.TestResult{OK: false, Error: err.Error()}
+			}
+			return remotehub.TestProfile(ctx, prof, keyBytes)
+		}
+	}
 	m := &Model{
 		ctx:                  cctx,
 		cancel:               cancel,
 		opts:                 opts,
 		clientID:             clientID,
 		backoff:              250 * time.Millisecond,
+		hostGen:              1,
 		openGen:              1,
 		bootstrapGen:         1,
 		modeReqGen:           1,
 		optionReqGen:         1,
 		sessionsRefreshGen:   1,
 		spinnerGen:           1,
-		workspace:            filepath.Clean(ws),
-		repoWorkspace:        filepath.Clean(ws),
+		hostStore:            hostStore,
+		remoteDialer:         remoteDialer,
+		remoteTester:         remoteTester,
+		activeHostID:         remotehub.LocalProfileID,
+		activeHostName:       "This computer",
+		activeHostTransport:  "local",
+		localWorkspace:       localWS,
+		workspace:            localWS,
+		repoWorkspace:        localWS,
+		hostTestResults:      make(map[string]remotehub.TestResult),
+		lastExitedByHost:     make(map[string]*tuiLastSessionEntry),
 		agentID:              strings.TrimSpace(opts.AgentID),
 		threadID:             strings.TrimSpace(opts.ThreadID),
 		detail:               opts.Detail,
@@ -343,24 +407,49 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		stepHitRows:          make(map[int]string),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
-		lastExitedSession:    loadLastSession(opts.StateDir, filepath.Clean(ws)),
 	}
-	if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
-		m.agents = cachedAgents
-		m.agentsFromCache = true
-		if m.threadID == "" && m.agentID == "" {
-			if cachedLastAgent != "" {
-				if ag := m.findAgent(cachedLastAgent); ag.Ready {
-					m.agentID = ag.ID
-				}
+	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
+		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
+		if rerr != nil {
+			m.setErrorToast(rerr.Error())
+		} else if isRemote {
+			cp := prof
+			m.activeHostID = prof.ID
+			m.activeHostName = prof.Name
+			m.activeHostTransport = prof.Mode
+			m.activeHostProfile = &cp
+			m.connErr = "Connecting to " + prof.Name + "…"
+			// Keep localWorkspace anchored to local cwd so remote --workspace never pollutes local switches/attachments.
+			m.localWorkspace = cwdWS
+			if opts.WorkspaceExplicit {
+				cleanWS := cleanHostPath(opts.Workspace, true)
+				m.workspace = cleanWS
+				m.repoWorkspace = cleanWS
+			} else {
+				m.workspace = ""
+				m.repoWorkspace = ""
 			}
-			if m.agentID == "" {
-				if ag := m.pickInitialHomeAgent(); ag.ID != "" {
-					m.agentID = ag.ID
+		}
+	}
+	if !m.isRemoteHost() {
+		m.lastExitedSession = loadLastSession(opts.StateDir, localWS)
+		if cachedAgents, cachedLastAgent := loadAgentsCache(opts.StateDir); len(cachedAgents) > 0 {
+			m.agents = cachedAgents
+			m.agentsFromCache = true
+			if m.threadID == "" && m.agentID == "" {
+				if cachedLastAgent != "" {
+					if ag := m.findAgent(cachedLastAgent); ag.Ready {
+						m.agentID = ag.ID
+					}
 				}
-			}
-			if m.agentID != "" {
-				m.homeAgentAutoPicked = true
+				if m.agentID == "" {
+					if ag := m.pickInitialHomeAgent(); ag.ID != "" {
+						m.agentID = ag.ID
+					}
+				}
+				if m.agentID != "" {
+					m.homeAgentAutoPicked = true
+				}
 			}
 		}
 	}
@@ -390,6 +479,10 @@ func runProgram(ctx context.Context, opts Options, programOpts ...tea.ProgramOpt
 
 func (m *Model) closeHub() {
 	m.cancelToastTimer()
+	if m.dialCancel != nil {
+		m.dialCancel()
+		m.dialCancel = nil
+	}
 	if m.notifDisp != nil {
 		m.notifDisp.Close()
 	}
@@ -457,30 +550,79 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func (m *Model) dialHubCmd() tea.Cmd {
+	if m.dialCancel != nil {
+		m.dialCancel()
+		m.dialCancel = nil
+	}
+	m.dialGen++
+	hostGen := m.hostGen
+	dialGen := m.dialGen
+	hostID := firstNonEmpty(m.activeHostID, remotehub.LocalProfileID)
+	var prof remotehub.HostProfile
+	isRemote := false
+	if hostID != remotehub.LocalProfileID && m.activeHostProfile != nil {
+		prof = *m.activeHostProfile
+		isRemote = true
+	}
+	timeout := 8 * time.Second
+	if isRemote {
+		timeout = 18 * time.Second
+	}
+	dialCtx, dialCancel := context.WithTimeout(m.ctx, timeout)
+	m.dialCancel = dialCancel
+
 	dial := m.opts.Dialer
+	remoteDial := m.remoteDialer
 	stateDir := m.opts.StateDir
 	clientID := m.clientID
 	cursor := m.cursor
+	prevInst := m.instance
 	ctx := m.ctx
 	return func() tea.Msg {
-		dctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		hc, ep, err := dial(dctx, stateDir, supervisor.HubDialOptions{
+		defer dialCancel()
+		opts := supervisor.HubDialOptions{
 			Cursor:     cursor,
 			ClientID:   clientID,
 			ClientKind: "tui",
 			CLI:        true,
 			Heartbeat:  true,
-		})
-		if err == nil && hc != nil && ctx.Err() != nil {
-			_ = hc.Close()
-			return hubConnectedMsg{err: ctx.Err()}
 		}
-		return hubConnectedMsg{client: hc, ep: ep, err: err}
+		if isRemote {
+			if remoteDial == nil {
+				return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: prof.Mode, err: errors.New("remote host dialer unavailable")}
+			}
+			hc, err := remoteDial(dialCtx, prof, prevInst, opts)
+			if err != nil && cursor > 0 && isCursorOrInstanceError(err) && dialCtx.Err() == nil {
+				opts.Cursor = 0
+				hc, err = remoteDial(dialCtx, prof, "", opts)
+			}
+			if err == nil && hc != nil && (dialCtx.Err() != nil || ctx.Err() != nil) {
+				_ = hc.Close()
+				return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: prof.Mode, err: context.Canceled}
+			}
+			tr := prof.Mode
+			if err == nil && hc != nil {
+				if rc, ok := hc.(RemoteHubTransport); ok && strings.TrimSpace(rc.Transport()) != "" {
+					tr = rc.Transport()
+				}
+			}
+			return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: tr, client: hc, err: err}
+		}
+
+		hc, ep, err := dial(dialCtx, stateDir, opts)
+		if err != nil && cursor > 0 && isCursorOrInstanceError(err) && dialCtx.Err() == nil {
+			opts.Cursor = 0
+			hc, ep, err = dial(dialCtx, stateDir, opts)
+		}
+		if err == nil && hc != nil && (dialCtx.Err() != nil || ctx.Err() != nil) {
+			_ = hc.Close()
+			return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: remotehub.LocalProfileID, transport: "local", err: context.Canceled}
+		}
+		return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: remotehub.LocalProfileID, transport: "local", client: hc, ep: ep, err: err}
 	}
 }
 
-func listenHubCmd(hc HubTransport) tea.Cmd {
+func listenHubCmd(hc HubTransport, hostGen uint64) tea.Cmd {
 	if hc == nil {
 		return nil
 	}
@@ -488,11 +630,11 @@ func listenHubCmd(hc HubTransport) tea.Cmd {
 		select {
 		case ev, ok := <-hc.Events():
 			if !ok {
-				return hubDisconnectedMsg{err: errors.New("hub event channel closed")}
+				return hubDisconnectedMsg{hostGen: hostGen, err: errors.New("hub event channel closed")}
 			}
-			return hubEventMsg{ev: ev}
+			return hubEventMsg{hostGen: hostGen, ev: ev}
 		case <-hc.Done():
-			return hubDisconnectedMsg{err: errors.New("supervisor disconnected")}
+			return hubDisconnectedMsg{hostGen: hostGen, err: errors.New("supervisor disconnected")}
 		}
 	}
 }
@@ -659,7 +801,7 @@ func (m *Model) clearThreadLoading() {
 }
 
 func slashCacheKey(agentID, ws string) string {
-	return agentID + "\x00" + filepath.Clean(ws)
+	return agentID + "\x00" + normalizeWorkspaceCacheKey(ws)
 }
 
 func (m *Model) stopSpinner() {
@@ -758,7 +900,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	m.usageErr = ""
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[next.ID])
 	var cacheCmd tea.Cmd
-	if !m.agentsFromCache {
+	if !m.agentsFromCache && !m.isRemoteHost() {
 		cacheCmd = saveAgentsCacheCmd(m.opts.StateDir, m.agents, next.ID)
 	}
 	if cached := m.modelsCache[next.ID]; len(cached) > 0 {
@@ -776,12 +918,13 @@ func (m *Model) currentSessionEntry() *tuiLastSessionEntry {
 	if m == nil {
 		return nil
 	}
-	ws := cleanWorkspaceKey(firstNonEmpty(m.repoWorkspace, m.workspace))
+	isRemote := m.isRemoteHost()
+	ws := cleanHostPath(firstNonEmpty(m.repoWorkspace, m.workspace), isRemote)
 	if strings.TrimSpace(m.activeOrchRunID) != "" {
 		title := m.activeOrchRunID
 		if r := m.activeOrchRun(); r != nil {
 			title = firstNonEmpty(r.Title, r.Goal, r.ID)
-			ws = firstNonEmpty(cleanWorkspaceKey(r.Workspace), ws)
+			ws = firstNonEmpty(cleanHostPath(r.Workspace, isRemote), ws)
 		}
 		return &tuiLastSessionEntry{
 			Kind:      "orch",
@@ -797,7 +940,7 @@ func (m *Model) currentSessionEntry() *tuiLastSessionEntry {
 			ThreadID:      m.threadID,
 			Agent:         firstNonEmpty(m.agentID, m.sessionAgentByID(m.threadID)),
 			Workspace:     ws,
-			ExecWorkspace: cleanWorkspaceKey(firstNonEmpty(m.workspace, ws)),
+			ExecWorkspace: cleanHostPath(firstNonEmpty(m.workspace, ws), isRemote),
 			Title:         firstNonEmpty(m.sessionTitleByID(m.threadID), m.threadID),
 			UpdatedAt:     time.Now().UTC(),
 		}
@@ -811,6 +954,14 @@ func (m *Model) rememberExitedSession(entry *tuiLastSessionEntry, syncDisk bool)
 	}
 	cp := *entry
 	m.lastExitedSession = &cp
+	if m.lastExitedByHost == nil {
+		m.lastExitedByHost = make(map[string]*tuiLastSessionEntry)
+	}
+	hostCopy := cp
+	m.lastExitedByHost[firstNonEmpty(m.activeHostID, remotehub.LocalProfileID)] = &hostCopy
+	if m.isRemoteHost() {
+		return nil
+	}
 	if syncDisk {
 		_ = saveLastSession(m.opts.StateDir, cp)
 		return nil
@@ -819,7 +970,7 @@ func (m *Model) rememberExitedSession(entry *tuiLastSessionEntry, syncDisk bool)
 }
 
 func (m *Model) flushLastSessionOnExit() {
-	if m == nil {
+	if m == nil || m.isRemoteHost() {
 		return
 	}
 	if entry := m.currentSessionEntry(); entry != nil {
@@ -842,6 +993,7 @@ func (m *Model) resumeLastSession() tea.Cmd {
 		cp := *m.lastExitedSession
 		target = &cp
 	} else {
+		isRemote := m.isRemoteHost()
 		bestUpdated := int64(-1)
 		for _, s := range m.visibleSessions() {
 			if strings.TrimSpace(s.ID) == "" {
@@ -851,7 +1003,7 @@ func (m *Model) resumeLastSession() tea.Cmd {
 				Kind:      "thread",
 				ThreadID:  s.ID,
 				Agent:     s.Agent,
-				Workspace: cleanWorkspaceKey(firstNonEmpty(s.Workspace, m.orchWorkspace())),
+				Workspace: cleanHostPath(firstNonEmpty(s.Workspace, m.orchWorkspace()), isRemote),
 				Title:     firstNonEmpty(s.Title, s.ID),
 			}
 			if curr != nil && cand.sameTarget(*curr) {
@@ -870,7 +1022,7 @@ func (m *Model) resumeLastSession() tea.Cmd {
 			cand := tuiLastSessionEntry{
 				Kind:      "orch",
 				OrchRunID: r.ID,
-				Workspace: cleanWorkspaceKey(firstNonEmpty(r.Workspace, m.orchWorkspace())),
+				Workspace: cleanHostPath(firstNonEmpty(r.Workspace, m.orchWorkspace()), isRemote),
 				Title:     firstNonEmpty(r.Title, r.Goal, r.ID),
 			}
 			if curr != nil && cand.sameTarget(*curr) {
@@ -977,8 +1129,15 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	var saveCmd tea.Cmd
 	if remember {
 		saveCmd = m.rememberExitedSession(m.currentSessionEntry(), false)
-	} else if exited := m.currentSessionEntry(); exited != nil && m.lastExitedSession != nil && m.lastExitedSession.sameTarget(*exited) {
-		m.lastExitedSession = nil
+	} else if exited := m.currentSessionEntry(); exited != nil {
+		if m.lastExitedSession != nil && m.lastExitedSession.sameTarget(*exited) {
+			m.lastExitedSession = nil
+		}
+		if m.lastExitedByHost != nil {
+			if prev, ok := m.lastExitedByHost[m.notifHostKey()]; ok && prev != nil && prev.sameTarget(*exited) {
+				delete(m.lastExitedByHost, m.notifHostKey())
+			}
+		}
 	}
 	m.clearStreamPacer()
 	m.openGen++
@@ -1002,6 +1161,9 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	clear(m.orchExpandedSteps)
 	if m.repoWorkspace != "" {
 		m.workspace = m.repoWorkspace
+	} else if !m.isRemoteHost() && m.localWorkspace != "" {
+		m.workspace = m.localWorkspace
+		m.repoWorkspace = m.localWorkspace
 	}
 	m.threadID = ""
 	m.activeTurn = ""
@@ -1083,10 +1245,12 @@ func (m *Model) defaultNonPlanMode() string {
 }
 
 func (m *Model) activeBranch() string {
-	cleanWS := filepath.Clean(m.workspace)
-	for _, wt := range m.worktrees {
-		if filepath.Clean(wt.Path) == cleanWS && strings.TrimSpace(wt.Branch) != "" {
-			return wt.Branch
+	isRemote := m.isRemoteHost()
+	if strings.TrimSpace(m.workspace) != "" {
+		for _, wt := range m.worktrees {
+			if sameHostWorkspace(wt.Path, m.workspace, isRemote) && strings.TrimSpace(wt.Branch) != "" {
+				return wt.Branch
+			}
 		}
 	}
 	for _, wt := range m.worktrees {
@@ -1103,7 +1267,7 @@ func (m *Model) activeSessionTitle() string {
 			return s.Title
 		}
 	}
-	return filepath.Base(m.workspace)
+	return hostBaseName(m.workspace, m.isRemoteHost())
 }
 
 func isOrchestratorModel(modelID, displayName string) bool {
@@ -1447,8 +1611,11 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 		if prevEntry != nil && !prevEntry.sameTarget(*curr) {
 			cp := *prevEntry
 			m.lastExitedSession = &cp
+			if m.lastExitedByHost != nil {
+				m.lastExitedByHost[m.notifHostKey()] = &cp
+			}
 		}
-		if scmd := saveLastSessionCmd(m.opts.StateDir, *curr); scmd != nil {
+		if scmd := m.persistLastSessionCmd(curr); scmd != nil {
 			cmds = append(cmds, scmd)
 		}
 	}

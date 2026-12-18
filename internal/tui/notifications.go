@@ -58,7 +58,7 @@ func (m *Model) cancelNotifDecisionsForThread(tid string) {
 		if mappedTID == tid {
 			delete(m.knownDecThreads, decID)
 			if m.notifDedup != nil {
-				m.notifDedup.MarkResolved(notify.CanonicalDedupKey("local", notify.KindDecisionRequired, tid, decID, "", nowMs))
+				m.notifDedup.MarkResolved(notify.CanonicalDedupKey(m.notifHostKey(), notify.KindDecisionRequired, tid, decID, "", nowMs))
 			}
 		}
 	}
@@ -68,10 +68,9 @@ func (m *Model) maybeNotifyHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	if !m.attachSynced || ev.Snapshot {
 		return nil
 	}
-	hostName, _ := os.Hostname()
 	lookup := notify.LookupContext{
-		HostKey:         "local",
-		HostName:        hostName,
+		HostKey:         m.notifHostKey(),
+		HostName:        m.effectiveHostDisplayName(),
 		ActiveThreadID:  m.threadID,
 		ActiveOrchRunID: m.activeOrchRunID,
 		Focused:         m.windowFocused,

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +17,8 @@ import (
 func (m *Model) bootstrapCmd() tea.Cmd {
 	hub := m.hub
 	ws := m.orchWorkspace()
+	isRemote := m.isRemoteHost()
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -28,7 +29,8 @@ func (m *Model) bootstrapCmd() tea.Cmd {
 	return func() tea.Msg {
 		bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		msg := fetchBootstrap(bctx, hub, ws)
+		msg := fetchBootstrapForHost(bctx, hub, ws, isRemote)
+		msg.hostGen = hostGen
 		msg.gen = gen
 		msg.sessionsGen = sessionsGen
 		return msg
@@ -38,6 +40,8 @@ func (m *Model) bootstrapCmd() tea.Cmd {
 func (m *Model) loadAgentsFastCmd() tea.Cmd {
 	hub := m.hub
 	ws := m.orchWorkspace()
+	isRemote := m.isRemoteHost()
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -45,17 +49,23 @@ func (m *Model) loadAgentsFastCmd() tea.Cmd {
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		raw, err := hub.Call(actx, "agents/list", map[string]any{"workspace": ws})
-		if err != nil {
-			return agentsLoadedMsg{err: err}
+		params := map[string]any{}
+		if !isRemote || ws != "" {
+			params["workspace"] = ws
 		}
-		return agentsLoadedMsg{agents: parseAgentsList(raw)}
+		raw, err := hub.Call(actx, "agents/list", params)
+		if err != nil {
+			return agentsLoadedMsg{hostGen: hostGen, err: err}
+		}
+		return agentsLoadedMsg{hostGen: hostGen, agents: parseAgentsList(raw)}
 	}
 }
 
 func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 	hub := m.hub
 	ws := m.workspace
+	isRemote := m.isRemoteHost()
+	hostGen := m.hostGen
 	ctx := m.ctx
 	gen := m.openGen
 	if hub == nil || strings.TrimSpace(agentID) == "" {
@@ -64,11 +74,15 @@ func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 	return func() tea.Msg {
 		mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		raw, err := hub.Call(mctx, "models/list", map[string]any{"agent": agentID, "workspace": ws})
-		if err != nil {
-			return modelsLoadedMsg{gen: gen, agent: agentID, err: err}
+		params := map[string]any{"agent": agentID}
+		if !isRemote || ws != "" {
+			params["workspace"] = ws
 		}
-		return modelsLoadedMsg{gen: gen, agent: agentID, models: parseModelsList(raw)}
+		raw, err := hub.Call(mctx, "models/list", params)
+		if err != nil {
+			return modelsLoadedMsg{hostGen: hostGen, gen: gen, agent: agentID, err: err}
+		}
+		return modelsLoadedMsg{hostGen: hostGen, gen: gen, agent: agentID, models: parseModelsList(raw)}
 	}
 }
 
@@ -258,6 +272,7 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 
 func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws string, needStatus, needModels, needCommands bool) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	needPerms := threadID != "" && agent.HasCapability("permission_profiles")
 	if hub == nil || (!needStatus && !needModels && !needCommands && !needPerms) {
@@ -270,6 +285,7 @@ func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws s
 		hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		res := hydrateThreadMeta(hctx, hub, agent, threadID, ws, needStatus, needModels, needCommands)
+		res.hostGen = hostGen
 		res.gen = gen
 		return res
 	}
@@ -277,6 +293,7 @@ func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws s
 
 func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	gen := m.openGen
 	tid := m.threadID
 	agentID := m.agentID
@@ -286,7 +303,7 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 	if hub == nil {
 		if forceReload {
 			return func() tea.Msg {
-				return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: errHubReconnecting}
+				return usageLoadedMsg{hostGen: hostGen, gen: gen, threadID: tid, agent: agentID, err: errHubReconnecting}
 			}
 		}
 		return nil
@@ -308,7 +325,7 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 	if targetID == "" {
 		if forceReload {
 			return func() tea.Msg {
-				return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: errors.New("open or start a chat first to inspect live usage limits")}
+				return usageLoadedMsg{hostGen: hostGen, gen: gen, threadID: tid, agent: agentID, err: errors.New("open or start a chat first to inspect live usage limits")}
 			}
 		}
 		return nil
@@ -318,10 +335,10 @@ func (m *Model) refreshUsageCmd(forceReload bool) tea.Cmd {
 		defer cancel()
 		raw, err := fetchThreadStatus(uctx, hub, targetID, targetWS, forceReload, ownedOpenThread)
 		if err != nil {
-			return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, err: err}
+			return usageLoadedMsg{hostGen: hostGen, gen: gen, threadID: tid, agent: agentID, err: err}
 		}
 		_, _, _, usage := parseThreadStatus(raw)
-		return usageLoadedMsg{gen: gen, threadID: tid, agent: agentID, usage: usage}
+		return usageLoadedMsg{hostGen: hostGen, gen: gen, threadID: tid, agent: agentID, usage: usage}
 	}
 }
 
@@ -346,7 +363,7 @@ func parseCodexFileReferences(text string) []AttachmentItem {
 	}
 	out := make([]AttachmentItem, 0, len(files))
 	for _, f := range files {
-		if strings.TrimSpace(f.Name) == "" || !filepath.IsAbs(f.Path) || len(f.Path) > 32768 || strings.ContainsAny(f.Path, "\r\n\x00") {
+		if strings.TrimSpace(f.Name) == "" || !isHostAbsPath(f.Path) || len(f.Path) > 32768 || strings.ContainsAny(f.Path, "\r\n\x00") {
 			return nil
 		}
 		out = append(out, AttachmentItem{
@@ -410,14 +427,18 @@ func (m *Model) pasteClipboardCmd() tea.Cmd {
 	if fn == nil {
 		fn = readSystemClipboard
 	}
+	hostGen := m.hostGen
 	stateDir := m.opts.StateDir
 	ws := m.workspace
+	if m.isRemoteHost() {
+		ws = m.localWorkspace
+	}
 	ctx := m.ctx
 	return func() tea.Msg {
 		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		atts, text, err := fn(pctx, stateDir, ws)
-		return clipboardPasteMsg{attachments: atts, text: text, err: err}
+		return clipboardPasteMsg{hostGen: hostGen, attachments: atts, text: text, err: err}
 	}
 }
 
@@ -648,6 +669,7 @@ func (m *Model) loadPermissionsCmd(applyProfile string) tea.Cmd {
 
 func (m *Model) searchFilesCmd(query string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.workspace
 	ctx := m.ctx
 	if hub == nil {
@@ -658,9 +680,9 @@ func (m *Model) searchFilesCmd(query string) tea.Cmd {
 		defer cancel()
 		raw, err := hub.Call(fctx, "workspace/files", map[string]any{"workspace": ws, "query": query, "limit": 8})
 		if err != nil {
-			return workspaceFilesMsg{query: query, err: err}
+			return workspaceFilesMsg{hostGen: hostGen, query: query, err: err}
 		}
-		return workspaceFilesMsg{query: query, files: parseWorkspaceFiles(raw)}
+		return workspaceFilesMsg{hostGen: hostGen, query: query, files: parseWorkspaceFiles(raw)}
 	}
 }
 
@@ -677,7 +699,9 @@ func (m *Model) scheduleSessionsRefreshCmd() tea.Cmd {
 
 func (m *Model) refreshSessionsCmd() tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
+	isRemote := m.isRemoteHost()
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -691,7 +715,7 @@ func (m *Model) refreshSessionsCmd() tea.Cmd {
 	return func() tea.Msg {
 		sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		return sessionsRefreshedMsg{gen: gen, sessions: fetchSessions(sctx, hub, agents, ws)}
+		return sessionsRefreshedMsg{hostGen: hostGen, gen: gen, sessions: fetchSessionsForHost(sctx, hub, agents, ws, isRemote)}
 	}
 }
 
@@ -708,6 +732,14 @@ func (m *Model) clampSessionOverlaySelection() {
 }
 
 func (m *Model) updateSessionTitle(tid, title string) bool {
+	if m.lastExitedSession != nil && strings.TrimSpace(m.lastExitedSession.ThreadID) == tid {
+		m.lastExitedSession.Title = title
+	}
+	if m.lastExitedByHost != nil {
+		if prev := m.lastExitedByHost[m.notifHostKey()]; prev != nil && strings.TrimSpace(prev.ThreadID) == tid {
+			prev.Title = title
+		}
+	}
 	for i := range m.sessions {
 		if m.sessions[i].ID == tid {
 			m.sessions[i].Title = title
@@ -720,6 +752,7 @@ func (m *Model) updateSessionTitle(tid, title string) bool {
 
 func (m *Model) renameSessionCmd(threadID, ws, newName string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	tid := strings.TrimSpace(threadID)
 	cleanName := strings.TrimSpace(newName)
@@ -731,7 +764,7 @@ func (m *Model) renameSessionCmd(threadID, ws, newName string) tea.Cmd {
 	}
 	if hub == nil {
 		return func() tea.Msg {
-			return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName, err: errHubReconnecting}
+			return sessionActionMsg{hostGen: hostGen, action: "rename", threadID: tid, newTitle: cleanName, err: errHubReconnecting}
 		}
 	}
 	return func() tea.Msg {
@@ -742,14 +775,15 @@ func (m *Model) renameSessionCmd(threadID, ws, newName string) tea.Cmd {
 			params["workspace"] = ws
 		}
 		if _, err := hub.Call(rctx, "threads/rename", params); err != nil {
-			return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName, err: err}
+			return sessionActionMsg{hostGen: hostGen, action: "rename", threadID: tid, newTitle: cleanName, err: err}
 		}
-		return sessionActionMsg{action: "rename", threadID: tid, newTitle: cleanName}
+		return sessionActionMsg{hostGen: hostGen, action: "rename", threadID: tid, newTitle: cleanName}
 	}
 }
 
 func (m *Model) deleteSessionCmd(threadID, ws string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	tid := strings.TrimSpace(threadID)
 	if tid == "" {
@@ -760,7 +794,7 @@ func (m *Model) deleteSessionCmd(threadID, ws string) tea.Cmd {
 	}
 	if hub == nil {
 		return func() tea.Msg {
-			return sessionActionMsg{action: "delete", threadID: tid, err: errHubReconnecting}
+			return sessionActionMsg{hostGen: hostGen, action: "delete", threadID: tid, err: errHubReconnecting}
 		}
 	}
 	if m.localDeletingThreads == nil {
@@ -775,9 +809,9 @@ func (m *Model) deleteSessionCmd(threadID, ws string) tea.Cmd {
 			params["workspace"] = ws
 		}
 		if _, err := hub.Call(dctx, "threads/delete", params); err != nil {
-			return sessionActionMsg{action: "delete", threadID: tid, err: err}
+			return sessionActionMsg{hostGen: hostGen, action: "delete", threadID: tid, err: err}
 		}
-		return sessionActionMsg{action: "delete", threadID: tid}
+		return sessionActionMsg{hostGen: hostGen, action: "delete", threadID: tid}
 	}
 }
 
@@ -808,7 +842,13 @@ func (m *Model) pruneLocalSessions(ids []string) {
 	if m.lastExitedSession != nil && drop[strings.TrimSpace(m.lastExitedSession.ThreadID)] {
 		m.lastExitedSession = nil
 	}
-	if m.opts.StateDir != "" {
+	if m.lastExitedByHost != nil {
+		hostKey := m.notifHostKey()
+		if prev := m.lastExitedByHost[hostKey]; prev != nil && drop[strings.TrimSpace(prev.ThreadID)] {
+			delete(m.lastExitedByHost, hostKey)
+		}
+	}
+	if !m.isRemoteHost() && m.opts.StateDir != "" {
 		_ = clearLastSessionForIDs(m.opts.StateDir, ids)
 	}
 }
@@ -850,7 +890,9 @@ func isSubagentOrInternalThread(tid string, raw json.RawMessage) bool {
 
 func (m *Model) refreshWorktreesCmd() tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
+	isRemote := m.isRemoteHost()
 	ctx := m.ctx
 	if hub == nil {
 		return nil
@@ -861,7 +903,8 @@ func (m *Model) refreshWorktreesCmd() tea.Cmd {
 	return func() tea.Msg {
 		bctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		msg := fetchBootstrap(bctx, hub, ws)
+		msg := fetchBootstrapForHost(bctx, hub, ws, isRemote)
+		msg.hostGen = hostGen
 		msg.gen = gen
 		msg.sessionsGen = sessionsGen
 		return msg
@@ -870,14 +913,15 @@ func (m *Model) refreshWorktreesCmd() tea.Cmd {
 
 func (m *Model) respondDecisionCmd(decisionID string, result map[string]any) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return decisionAckMsg{decisionID: decisionID, err: errHubReconnecting} }
+		return func() tea.Msg { return decisionAckMsg{hostGen: hostGen, decisionID: decisionID, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		_, err := hub.Call(dctx, "decision/respond", map[string]any{"decision_id": decisionID, "result": result})
-		return decisionAckMsg{decisionID: decisionID, err: err}
+		return decisionAckMsg{hostGen: hostGen, decisionID: decisionID, err: err}
 	}
 }

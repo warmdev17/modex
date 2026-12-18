@@ -13,10 +13,11 @@ import (
 
 func (m *Model) loadAccountsCmd(refresh bool) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.workspace
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountsLoadedMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountsLoadedMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -30,17 +31,18 @@ func (m *Model) loadAccountsCmd(refresh bool) tea.Cmd {
 		}
 		raw, err := hub.Call(actx, "accounts/list", params)
 		if err != nil {
-			return accountsLoadedMsg{err: err}
+			return accountsLoadedMsg{hostGen: hostGen, err: err}
 		}
-		return accountsLoadedMsg{summaries: parseAccountSummaries(raw)}
+		return accountsLoadedMsg{hostGen: hostGen, summaries: parseAccountSummaries(raw)}
 	}
 }
 
 func (m *Model) switchAccountCmd(agentID, accountID, integration string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -50,9 +52,10 @@ func (m *Model) switchAccountCmd(agentID, accountID, integration string) tea.Cmd
 			params["integration"] = integration
 		}
 		if _, err := hub.Call(actx, "accounts/switch", params); err != nil {
-			return accountActionMsg{err: err}
+			return accountActionMsg{hostGen: hostGen, err: err}
 		}
 		return accountActionMsg{
+			hostGen:       hostGen,
 			toast:         fmt.Sprintf("Switched %s account to %s", agentID, accountID),
 			refreshAgents: true,
 		}
@@ -61,17 +64,19 @@ func (m *Model) switchAccountCmd(agentID, accountID, integration string) tea.Cmd
 
 func (m *Model) createAccountCmd(agentID, label string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		if _, err := hub.Call(actx, "accounts/create", map[string]any{"agent": agentID, "label": label}); err != nil {
-			return accountActionMsg{err: err}
+			return accountActionMsg{hostGen: hostGen, err: err}
 		}
 		return accountActionMsg{
+			hostGen:       hostGen,
 			toast:         fmt.Sprintf("Created %s profile %q", agentID, label),
 			refreshAgents: true,
 		}
@@ -80,17 +85,19 @@ func (m *Model) createAccountCmd(agentID, label string) tea.Cmd {
 
 func (m *Model) deleteAccountCmd(agentID, accountID string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if _, err := hub.Call(actx, "accounts/delete", map[string]any{"agent": agentID, "account_id": accountID}); err != nil {
-			return accountActionMsg{err: err}
+			return accountActionMsg{hostGen: hostGen, err: err}
 		}
 		return accountActionMsg{
+			hostGen:       hostGen,
 			toast:         fmt.Sprintf("Deleted %s account %s", agentID, accountID),
 			refreshAgents: true,
 		}
@@ -99,16 +106,17 @@ func (m *Model) deleteAccountCmd(agentID, accountID string) tea.Cmd {
 
 func (m *Model) startAccountLoginCmd(agentID, accountID string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		raw, err := hub.Call(lctx, "accounts/login/start", map[string]any{"agent": agentID, "account_id": accountID})
 		if err != nil {
-			return accountActionMsg{err: err}
+			return accountActionMsg{hostGen: hostGen, err: err}
 		}
 		info := parseAccountLoginInfo(raw)
 		toast := "Login initiated"
@@ -129,32 +137,34 @@ func (m *Model) startAccountLoginCmd(agentID, accountID string) tea.Cmd {
 				toast = fmt.Sprintf("Run on host: %s", info.Command)
 			}
 		}
-		return accountActionMsg{toast: toast, refreshAgents: refresh, login: info, clearLogin: clearLogin}
+		return accountActionMsg{hostGen: hostGen, toast: toast, refreshAgents: refresh, login: info, clearLogin: clearLogin}
 	}
 }
 
 func (m *Model) cancelAccountLoginCmd(loginID string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return accountActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return accountActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if _, err := hub.Call(lctx, "accounts/login/cancel", map[string]any{"login_id": loginID}); err != nil {
-			return accountActionMsg{err: err}
+			return accountActionMsg{hostGen: hostGen, err: err}
 		}
-		return accountActionMsg{toast: "Cancelled account sign-in", clearLogin: true}
+		return accountActionMsg{hostGen: hostGen, toast: "Cancelled account sign-in", clearLogin: true}
 	}
 }
 
 func (m *Model) loadOrchOverviewCmd() tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return orchLoadedMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return orchLoadedMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -165,21 +175,23 @@ func (m *Model) loadOrchOverviewCmd() tea.Cmd {
 		}
 		cfgRaw, cfgErr := hub.Call(octx, "orchestrator/config/get", params)
 		if cfgErr != nil {
-			return orchLoadedMsg{err: cfgErr}
+			return orchLoadedMsg{hostGen: hostGen, err: cfgErr}
 		}
 		runsRaw, runsErr := hub.Call(octx, "orchestrator/run/list", params)
 		if runsErr != nil {
-			return orchLoadedMsg{cfg: parseOrchConfig(cfgRaw), err: runsErr}
+			return orchLoadedMsg{hostGen: hostGen, cfg: parseOrchConfig(cfgRaw), err: runsErr}
 		}
 		return orchLoadedMsg{
-			cfg:  parseOrchConfig(cfgRaw),
-			runs: parseOrchRuns(runsRaw),
+			hostGen: hostGen,
+			cfg:     parseOrchConfig(cfgRaw),
+			runs:    parseOrchRuns(runsRaw),
 		}
 	}
 }
 
 func (m *Model) setOrchAutoCmd() tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
 	ctx := m.ctx
 	curCfg := m.orchConfig
@@ -197,7 +209,7 @@ func (m *Model) setOrchAutoCmd() tea.Cmd {
 		budget = curCfg.SoftTokenBudget
 	}
 	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -216,14 +228,15 @@ func (m *Model) setOrchAutoCmd() tea.Cmd {
 			params["workspace"] = ws
 		}
 		if _, err := hub.Call(octx, "orchestrator/config/set", params); err != nil {
-			return orchActionMsg{err: err}
+			return orchActionMsg{hostGen: hostGen, err: err}
 		}
-		return orchActionMsg{toast: "Orchestrator roles reset to Auto defaults", reload: true}
+		return orchActionMsg{hostGen: hostGen, toast: "Orchestrator roles reset to Auto defaults", reload: true}
 	}
 }
 
 func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
 	ctx := m.ctx
 	curCfg := m.orchConfig
@@ -232,11 +245,11 @@ func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 	case "planner", "implementer", "reviewer", "deployer":
 	default:
 		return func() tea.Msg {
-			return orchActionMsg{err: errors.New("role must be planner, implementer, reviewer, or deployer")}
+			return orchActionMsg{hostGen: hostGen, err: errors.New("role must be planner, implementer, reviewer, or deployer")}
 		}
 	}
 	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	hasCur := curCfg != nil
 	worktreeIso := true
@@ -279,11 +292,11 @@ func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 			}
 			raw, gerr := hub.Call(octx, "orchestrator/config/get", getParams)
 			if gerr != nil {
-				return orchActionMsg{err: fmt.Errorf("failed reading current orchestrator config: %w", gerr)}
+				return orchActionMsg{hostGen: hostGen, err: fmt.Errorf("failed reading current orchestrator config: %w", gerr)}
 			}
 			parsed := parseOrchConfig(raw)
 			if parsed == nil {
-				return orchActionMsg{err: errors.New("invalid current orchestrator config response")}
+				return orchActionMsg{hostGen: hostGen, err: errors.New("invalid current orchestrator config response")}
 			}
 			worktreeIso = parsed.WorktreeIsolation
 			planApp = parsed.RequirePlanApproval
@@ -327,13 +340,13 @@ func (m *Model) setOrchRoleCmd(role, agent, model string) tea.Cmd {
 			params["workspace"] = ws
 		}
 		if _, err := hub.Call(octx, "orchestrator/config/set", params); err != nil {
-			return orchActionMsg{err: err}
+			return orchActionMsg{hostGen: hostGen, err: err}
 		}
 		label := cleanAgent
 		if label == "" {
 			label = "auto"
 		}
-		return orchActionMsg{toast: fmt.Sprintf("Set %s role to %s", roleKey, label), reload: true}
+		return orchActionMsg{hostGen: hostGen, toast: fmt.Sprintf("Set %s role to %s", roleKey, label), reload: true}
 	}
 }
 
@@ -366,14 +379,15 @@ func (m *Model) loadOrchRunCmd(runID string, gen uint64) tea.Cmd {
 
 func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ws := m.orchWorkspace()
 	tid := m.threadID
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	if ws == "" {
-		return func() tea.Msg { return orchActionMsg{err: errors.New("workspace required to launch orchestrator")} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errors.New("workspace required to launch orchestrator")} }
 	}
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -384,14 +398,14 @@ func (m *Model) startOrchRunCmd(goal string) tea.Cmd {
 		}
 		raw, err := hub.Call(octx, "orchestrator/run/start", params)
 		if err != nil {
-			return orchActionMsg{err: err}
+			return orchActionMsg{hostGen: hostGen, err: err}
 		}
 		run := parseOrchRunSingle(raw)
 		openID := ""
 		if run != nil {
 			openID = run.ID
 		}
-		return orchActionMsg{toast: "Orchestrator run started", reload: true, openRunID: openID, run: run}
+		return orchActionMsg{hostGen: hostGen, toast: "Orchestrator run started", reload: true, openRunID: openID, run: run}
 	}
 }
 
@@ -414,6 +428,7 @@ func (m *Model) orchRunActionCmd(method, runID, approveAction string) tea.Cmd {
 
 func (m *Model) orchRunActionWithFeedbackCmd(method, runID, approveAction, feedback string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	cleanRunID := strings.TrimSpace(runID)
 	cleanAction := strings.TrimSpace(approveAction)
@@ -426,20 +441,23 @@ func (m *Model) orchRunActionWithFeedbackCmd(method, runID, approveAction, feedb
 				params["feedback"] = cleanFeedback
 			}
 		}
-		return callOrchRunMutation(ctx, hub, method, params, "Orchestrator updated: "+method)
+		res := callOrchRunMutation(ctx, hub, method, params, "Orchestrator updated: "+method)
+		res.hostGen = hostGen
+		return res
 	}
 }
 
 func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	cleanRunID := strings.TrimSpace(runID)
 	cleanMsg := strings.TrimSpace(message)
 	if hub == nil {
-		return func() tea.Msg { return orchActionMsg{restoreDraft: cleanMsg, err: errHubReconnecting} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, restoreDraft: cleanMsg, err: errHubReconnecting} }
 	}
 	if cleanRunID == "" || cleanMsg == "" {
-		return func() tea.Msg { return orchActionMsg{err: errors.New("run_id and follow-up message are required")} }
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errors.New("run_id and follow-up message are required")} }
 	}
 	return func() tea.Msg {
 		res := callOrchRunMutation(ctx, hub, "orchestrator/run/followup", map[string]any{
@@ -447,6 +465,7 @@ func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
 			"message": cleanMsg,
 			"replan":  replan,
 		}, "Follow-up sent to "+cleanRunID)
+		res.hostGen = hostGen
 		if res.err != nil {
 			res.restoreDraft = cleanMsg
 			return res
@@ -561,27 +580,29 @@ func (m *Model) takeoverThreadCmd(agent AgentInfo, threadID, ws string) tea.Cmd 
 
 func (m *Model) checkHostUpdateCmd() tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return hostUpdateCheckMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return hostUpdateCheckMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		uctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		raw, err := hub.Call(uctx, "host/update/check", map[string]any{})
 		if err != nil {
-			return hostUpdateCheckMsg{err: err}
+			return hostUpdateCheckMsg{hostGen: hostGen, err: err}
 		}
 		info, perr := parseHostUpdateInfo(raw)
-		return hostUpdateCheckMsg{info: info, err: perr}
+		return hostUpdateCheckMsg{hostGen: hostGen, info: info, err: perr}
 	}
 }
 
 func (m *Model) applyHostUpdateCmd(targetVersion string) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	if hub == nil {
-		return func() tea.Msg { return hostUpdateApplyMsg{err: errHubReconnecting} }
+		return func() tea.Msg { return hostUpdateApplyMsg{hostGen: hostGen, err: errHubReconnecting} }
 	}
 	return func() tea.Msg {
 		uctx, cancel := context.WithTimeout(ctx, 130*time.Second)
@@ -592,9 +613,9 @@ func (m *Model) applyHostUpdateCmd(targetVersion string) tea.Cmd {
 		}
 		raw, err := hub.Call(uctx, "host/update/apply", params)
 		if err != nil {
-			return hostUpdateApplyMsg{err: err}
+			return hostUpdateApplyMsg{hostGen: hostGen, err: err}
 		}
 		res, perr := parseHostUpdateApplyInfo(raw)
-		return hostUpdateApplyMsg{res: res, err: perr}
+		return hostUpdateApplyMsg{hostGen: hostGen, res: res, err: perr}
 	}
 }

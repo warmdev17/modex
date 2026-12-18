@@ -13,16 +13,18 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/warmdev/modex/internal/cli"
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/tui"
 )
 
 type wrapperDeps struct {
-	cliDeps    cli.Deps
-	isTTY      func() bool
-	runTUI     func(ctx context.Context, opts tui.Options) error
-	launchCLI  func(args []string) error
-	stdout     io.Writer
-	stateDirFn func(flagStateDir string) (string, error)
+	cliDeps     cli.Deps
+	isTTY       func() bool
+	runTUI      func(ctx context.Context, opts tui.Options) error
+	launchCLI   func(args []string) error
+	stdout      io.Writer
+	stateDirFn  func(flagStateDir string) (string, error)
+	resolveHost func(stateDir, query string) (string, error)
 }
 
 func defaultWrapperDeps() wrapperDeps {
@@ -31,11 +33,23 @@ func defaultWrapperDeps() wrapperDeps {
 		isTTY: func() bool {
 			return os.Getenv("TERM") != "dumb" && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
 		},
-		runTUI:     tui.Run,
-		launchCLI:  launchCLI,
-		stdout:     os.Stdout,
-		stateDirFn: hubclient.ResolveStateDir,
+		runTUI:      tui.Run,
+		launchCLI:   launchCLI,
+		stdout:      os.Stdout,
+		stateDirFn:  hubclient.ResolveStateDir,
+		resolveHost: defaultResolveTUIHost,
 	}
+}
+
+func defaultResolveTUIHost(stateDir, query string) (string, error) {
+	prof, isRemote, err := tui.ResolveHostProfile(remotehub.NewStore(stateDir), query)
+	if err != nil {
+		return "", err
+	}
+	if !isRemote {
+		return remotehub.LocalProfileID, nil
+	}
+	return prof.ID, nil
 }
 
 func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
@@ -44,6 +58,7 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	cwd, _ := os.Getwd()
 	ws := fs.String("workspace", cwd, "Workspace directory")
 	stateDir := fs.String("state-dir", "", "Supervisor state directory")
+	hostID := fs.String("host", "", "Connect to a saved host ID or name (default: local)")
 	threadID := fs.String("thread", "", "Open existing conversation ID directly")
 	agentID := fs.String("agent", "", "Start or filter by runtime ID")
 	detail := fs.String("detail", string(tui.DetailVibe), "Detail level: vibe or tech")
@@ -52,7 +67,7 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	codexHome := fs.String("codex-home", "", "Override CODEX_HOME when --native is set")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprintln(deps.stdout, "Usage: modex tui [--workspace dir] [--state-dir dir] [--thread id] [--agent id] [--detail vibe|tech] [--native]")
+			_, _ = fmt.Fprintln(deps.stdout, "Usage: modex tui [--host id|name] [--workspace dir] [--state-dir dir] [--thread id] [--agent id] [--detail vibe|tech] [--native]")
 			return nil
 		}
 		return err
@@ -62,6 +77,9 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	}
 
 	if *nativeCLI {
+		if strings.TrimSpace(*hostID) != "" {
+			return errors.New("--host cannot be combined with --native; omit --native to open the multi-host Modex TUI")
+		}
 		forward := []string{"--workspace", *ws, "--codex", *codexBin, "--native"}
 		if strings.TrimSpace(*stateDir) != "" {
 			forward = append(forward, "--state-dir", strings.TrimSpace(*stateDir))
@@ -80,9 +98,13 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	}
 
 	detailExplicit := false
+	workspaceExplicit := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "detail" {
+		switch f.Name {
+		case "detail":
 			detailExplicit = true
+		case "workspace":
+			workspaceExplicit = true
 		}
 	})
 	var lvl tui.DetailLevel
@@ -100,17 +122,31 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 		return err
 	}
 
+	resolvedHost := ""
+	if rawHost := strings.TrimSpace(*hostID); rawHost != "" {
+		resolveFn := deps.resolveHost
+		if resolveFn == nil {
+			resolveFn = defaultResolveTUIHost
+		}
+		resolvedHost, err = resolveFn(resolvedState, rawHost)
+		if err != nil {
+			return err
+		}
+	}
+
 	tuiCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 
 	return deps.runTUI(tuiCtx, tui.Options{
-		Workspace:  *ws,
-		StateDir:   resolvedState,
-		ConfigPath: tui.DefaultConfigPath(),
-		ThreadID:   strings.TrimSpace(*threadID),
-		AgentID:        strings.TrimSpace(*agentID),
-		Detail:         lvl,
-		DetailExplicit: detailExplicit,
-		InTmux:         strings.TrimSpace(os.Getenv("TMUX")) != "",
+		Workspace:         *ws,
+		WorkspaceExplicit: workspaceExplicit,
+		StateDir:          resolvedState,
+		ConfigPath:        tui.DefaultConfigPath(),
+		HostID:            resolvedHost,
+		ThreadID:          strings.TrimSpace(*threadID),
+		AgentID:           strings.TrimSpace(*agentID),
+		Detail:            lvl,
+		DetailExplicit:    detailExplicit,
+		InTmux:            strings.TrimSpace(os.Getenv("TMUX")) != "",
 	})
 }

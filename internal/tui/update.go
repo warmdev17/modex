@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/remotehub"
 )
 
 func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -95,27 +96,46 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hubConnectedMsg:
+		if (msg.hostGen != 0 && msg.hostGen != m.hostGen) || (msg.dialGen != 0 && msg.dialGen != m.dialGen) {
+			if msg.client != nil {
+				_ = msg.client.Close()
+			}
+			return m, nil
+		}
 		if m.quitting {
 			if msg.client != nil {
 				_ = msg.client.Close()
 			}
 			return m, nil
 		}
+		m.dialCancel = nil
 		if msg.err != nil {
 			m.connected = false
-			m.connErr = msg.err.Error()
+			if m.isRemoteHost() {
+				m.connErr = m.activeHostName + ": " + msg.err.Error()
+			} else {
+				m.connErr = msg.err.Error()
+			}
 			// Retry automatically after service reload swap without crashing the TUI.
 			wait := m.backoff
-			if m.backoff < 2*time.Second {
-				m.backoff *= 2
+			maxWait := 2 * time.Second
+			if m.isRemoteHost() {
+				maxWait = 3 * time.Second
 			}
-			if strings.Contains(m.connErr, "instance changed") ||
-				strings.Contains(m.connErr, "replay gap") ||
-				strings.Contains(m.connErr, "cursor ahead") {
+			if m.backoff < maxWait {
+				m.backoff *= 2
+				if m.backoff > maxWait {
+					m.backoff = maxWait
+				}
+			}
+			if isCursorOrInstanceError(msg.err) {
 				m.cursor = 0
 			}
-			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
+			hostGen := m.hostGen
+			dialGen := m.dialGen
+			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })
 		}
+		wasConnected := m.connected
 		if m.hub != nil {
 			_ = m.hub.Close()
 		}
@@ -123,6 +143,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.connected = true
 		m.connErr = ""
 		m.backoff = 250 * time.Millisecond
+		if strings.TrimSpace(msg.transport) != "" {
+			m.activeHostTransport = strings.TrimSpace(msg.transport)
+		}
 		ready := msg.client.Ready()
 		instanceChanged := m.instance != "" && ready.Instance != "" && m.instance != ready.Instance
 		m.instance = ready.Instance
@@ -159,19 +182,27 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.qInput = ""
 			m.qAnswers = nil
 			m.setToast("Reconnected to reloaded modex-host (" + m.instance + ")")
+		} else if m.isRemoteHost() && !wasConnected && m.activeHostName != "" {
+			m.setToast("Connected to " + m.activeHostName + " (" + firstNonEmpty(m.activeHostTransport, "ssh") + ")")
 		}
 		if m.threadID != "" || m.activeOrchRunID != "" || len(m.agents) == 0 || m.agentsFromCache || instanceChanged {
 			m.pendingBootstrapOpen = true
 		}
-		return m, tea.Batch(listenHubCmd(m.hub), m.loadAgentsFastCmd(), m.bootstrapCmd())
+		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), m.loadAgentsFastCmd(), m.bootstrapCmd())
 
 	case reconnectTickMsg:
+		if (msg.hostGen != 0 && msg.hostGen != m.hostGen) || (msg.dialGen != 0 && msg.dialGen != m.dialGen) {
+			return m, nil
+		}
 		if m.connected || m.quitting {
 			return m, nil
 		}
 		return m, m.dialHubCmd()
 
 	case hubDisconnectedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if m.quitting {
 			return m, nil
 		}
@@ -198,18 +229,35 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		clear(m.localDeletingThreads)
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
-		m.connErr = "Reconnecting to modex-host…"
+		if m.isRemoteHost() {
+			m.connErr = "Reconnecting to " + m.activeHostName + "…"
+		} else {
+			m.connErr = "Reconnecting to modex-host…"
+		}
 		if m.hub != nil {
 			_ = m.hub.Close()
 			m.hub = nil
 		}
 		wait := m.backoff
-		if m.backoff < 2*time.Second {
-			m.backoff *= 2
+		maxWait := 2 * time.Second
+		if m.isRemoteHost() {
+			maxWait = 3 * time.Second
 		}
-		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{} })
+		if m.backoff < maxWait {
+			m.backoff *= 2
+			if m.backoff > maxWait {
+				m.backoff = maxWait
+			}
+		}
+		hostGen := m.hostGen
+		m.dialGen++
+		dialGen := m.dialGen
+		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })
 
 	case agentsLoadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err == nil && len(msg.agents) > 0 {
 			m.agents = msg.agents
 			m.agentsFromCache = false
@@ -242,12 +290,17 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			cmds = append(cmds, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+			if !m.isRemoteHost() {
+				cmds = append(cmds, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+			}
 			return m, batchNonNil(cmds...)
 		}
 		return m, nil
 
 	case bootstrapDataMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.gen != 0 && msg.gen != m.bootstrapGen {
 			return m, nil
 		}
@@ -261,6 +314,30 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.attachSynced = true
 		m.agents = msg.agents
 		m.agentsFromCache = false
+		if len(msg.projects) > 0 || m.remoteProjects != nil {
+			m.remoteProjects = msg.projects
+		}
+		if m.isRemoteHost() && strings.TrimSpace(m.workspace) == "" {
+			picked := ""
+			for _, pr := range msg.projects {
+				if strings.TrimSpace(pr.Root) != "" {
+					picked = cleanHostPath(pr.Root, true)
+					break
+				}
+			}
+			if picked == "" {
+				for _, s := range msg.sessions {
+					if strings.TrimSpace(s.Workspace) != "" {
+						picked = cleanHostPath(s.Workspace, true)
+						break
+					}
+				}
+			}
+			if picked != "" {
+				m.workspace = picked
+				m.repoWorkspace = picked
+			}
+		}
 		if msg.sessionsGen == 0 || msg.sessionsGen == m.sessionsRefreshGen {
 			m.sessions = msg.sessions
 			m.clampSessionOverlaySelection()
@@ -270,11 +347,17 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
+		cacheAgents := func() tea.Cmd {
+			if m.isRemoteHost() {
+				return nil
+			}
+			return saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID())
+		}
 		if m.pendingResume {
 			m.pendingResume = false
 			if m.overlay == OverlayNone && m.threadID == "" && m.activeOrchRunID == "" && m.loadingThread == "" {
 				m.pendingBootstrapOpen = false
-				return m, batchNonNil(saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()), m.resumeLastSession())
+				return m, batchNonNil(cacheAgents(), m.resumeLastSession())
 			}
 		}
 		if m.pendingBootstrapOpen {
@@ -339,10 +422,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 						modelCmd = m.loadModelsCmd(ag.ID)
 					}
 				}
-				return m, batchNonNil(modelCmd, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()))
+				return m, batchNonNil(modelCmd, cacheAgents())
 			}
 		}
-		return m, saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID())
+		return m, cacheAgents()
 
 	case homePromptStartedMsg:
 		if msg.opened.gen != 0 && msg.opened.gen != m.openGen {
@@ -399,6 +482,15 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applyOpenedThread(msg)
 
 	case threadMetaHydratedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
 		if len(msg.models) > 0 && msg.agent != "" {
 			m.modelsCache[msg.agent] = slices.Clone(msg.models)
 		}
@@ -407,12 +499,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.usage != nil && msg.agent != "" {
 			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
-		}
-		if msg.gen != 0 && msg.gen != m.openGen {
-			return m, nil
-		}
-		if msg.threadID != "" && msg.threadID != m.threadID {
-			return m, nil
 		}
 		if len(msg.models) > 0 && len(m.models) == 0 {
 			m.models = slices.Clone(msg.models)
@@ -467,6 +553,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case usageLoadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.usage != nil && msg.agent != "" {
 			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
 		}
@@ -503,6 +592,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refreshSessionsCmd()
 
 	case sessionsRefreshedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.gen != m.sessionsRefreshGen {
 			return m, nil
 		}
@@ -515,6 +607,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelsLoadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err == nil && msg.agent != "" {
 			m.modelsCache[msg.agent] = slices.Clone(msg.models)
 		}
@@ -741,6 +836,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, curTID, curWS)
 
 	case sessionActionMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.action == "delete" && msg.threadID != "" {
 			delete(m.localDeletingThreads, msg.threadID)
 		}
@@ -800,6 +898,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case workspaceFilesMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err == nil && msg.query == m.atQuery {
 			m.atFiles = msg.files
 			m.atSelected = 0
@@ -877,6 +978,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case accountsLoadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			return m, m.showNotice("Accounts failed: "+msg.err.Error(), true)
 		}
@@ -884,6 +988,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case accountActionMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			return m, m.showNotice("Account action failed: "+msg.err.Error(), true)
 		}
@@ -914,6 +1021,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case orchLoadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.cfg != nil {
 			m.orchConfig = msg.cfg
 		}
@@ -944,6 +1054,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureSpinnerCmd()
 
 	case orchActionMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			if msg.restoreDraft != "" && strings.TrimSpace(m.comp.Text()) == "" {
 				m.comp.SetText(msg.restoreDraft)
@@ -1006,6 +1119,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hostUpdateCheckMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			return m, m.showNotice("Update check failed: "+msg.err.Error(), true)
 		}
@@ -1022,6 +1138,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hostUpdateApplyMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			return m, m.showNotice("Host update failed: "+msg.err.Error(), true)
 		}
@@ -1032,12 +1151,60 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.toast = noteText
 		return m, m.showNotice(noteText, false)
 
+	case hostTestedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
+		if m.hostTestingID == msg.hostID {
+			m.hostTestingID = ""
+		}
+		if m.hostTestResults == nil {
+			m.hostTestResults = make(map[string]remotehub.TestResult)
+		}
+		m.hostTestResults[msg.hostID] = msg.res
+		if msg.res.OK {
+			label := msg.hostID
+			for _, h := range m.savedHosts {
+				if h.ID == msg.hostID && strings.TrimSpace(h.Name) != "" {
+					label = h.Name
+					break
+				}
+			}
+			ver := strings.TrimSpace(msg.res.RemoteVersion)
+			if ver != "" {
+				m.setToast(fmt.Sprintf("%s reachable (%dms · %s)", label, msg.res.LatencyMS, ver))
+			} else {
+				m.setToast(fmt.Sprintf("%s reachable (%dms)", label, msg.res.LatencyMS))
+			}
+		} else {
+			m.setErrorToast(firstNonEmpty(msg.res.Error, "Host test failed"))
+		}
+		return m, nil
+
+	case remoteAttachmentsUploadedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.setErrorToast(msg.err.Error())
+			return m, nil
+		}
+		m.addAttachments(msg.items)
+		return m, nil
+
 	case clipboardPasteMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.setErrorToast(msg.err.Error())
 			return m, nil
 		}
 		if len(msg.attachments) > 0 {
+			if m.isRemoteHost() {
+				m.setToast("Uploading attachment to " + m.activeHostName + "…")
+				return m, m.uploadRemoteAttachmentsCmd(m.hostGen, msg.attachments)
+			}
 			m.addAttachments(msg.attachments)
 			return m, nil
 		}
@@ -1050,6 +1217,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case decisionAckMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			errMsg := "Decision response failed: " + msg.err.Error()
 			if m.activeOrchRunID != "" {
@@ -1062,11 +1232,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hubEventMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.ev.Seq > m.cursor {
 			m.cursor = msg.ev.Seq
 		}
 		cmd := m.handleHubEvent(msg.ev)
-		return m, tea.Batch(listenHubCmd(m.hub), cmd)
+		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), cmd)
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
@@ -1238,8 +1411,11 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 		if prevEntry != nil && !prevEntry.sameTarget(*curr) {
 			cp := *prevEntry
 			m.lastExitedSession = &cp
+			if m.lastExitedByHost != nil {
+				m.lastExitedByHost[m.notifHostKey()] = &cp
+			}
 		}
-		if scmd := saveLastSessionCmd(m.opts.StateDir, *curr); scmd != nil {
+		if scmd := m.persistLastSessionCmd(curr); scmd != nil {
 			cmds = append(cmds, scmd)
 		}
 	}

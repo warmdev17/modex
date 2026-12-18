@@ -280,6 +280,9 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 		rightHead = lipgloss.NewStyle().Foreground(statusCol).Bold(true).Render(strings.Join(metaParts, " · ")+"  ") +
 			lipgloss.NewStyle().Foreground(pal.Mauve).Render("ORCH  ")
 	}
+	if m.isRemoteHost() {
+		rightHead += lipgloss.NewStyle().Foreground(runAccent).Bold(true).Render("@"+hubclient.SanitizeTerminalText(m.activeHostName)+"  ")
+	}
 	rightHead += lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
 	availTitle := mainW - lipgloss.Width(rightHead) - 9
 	if availTitle < 8 {
@@ -410,14 +413,20 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 	// Telemetry footer inside mainW.
 	wsFooter := ""
 	if m.cfg.ShowWorkspacePath {
-		wsFooter = shortenHome(m.workspace)
+		wsFooter = m.displayWorkspace()
 		if run != nil && strings.TrimSpace(run.Workspace) != "" {
-			wsFooter = shortenHome(run.Workspace)
+			if m.isRemoteHost() {
+				wsFooter = strings.TrimSpace(run.Workspace)
+			} else {
+				wsFooter = shortenHome(run.Workspace)
+			}
 		}
-		if run != nil && strings.TrimSpace(run.WorktreeBranch) != "" {
-			wsFooter += ":" + singleLineTruncate(hubclient.SanitizeTerminalText(run.WorktreeBranch), 0)
-		} else if br := m.activeBranch(); br != "" {
-			wsFooter += ":" + br
+		if wsFooter != "" {
+			if run != nil && strings.TrimSpace(run.WorktreeBranch) != "" {
+				wsFooter += ":" + singleLineTruncate(hubclient.SanitizeTerminalText(run.WorktreeBranch), 0)
+			} else if br := m.activeBranch(); br != "" {
+				wsFooter += ":" + br
+			}
 		}
 	}
 	var modeTag string

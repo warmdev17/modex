@@ -23,6 +23,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "new_chat", Title: "New chat session", Description: "Pick a ready runtime and start a fresh thread", Shortcut: "/new"},
 		{ID: "go_home", Title: "Launch / Home screen", Description: "Return to welcome screen and agent switcher", Shortcut: "/home"},
 		{ID: "switch_session", Title: "Switch conversation", Description: "Open, rename (Ctrl+R) or delete (Ctrl+X) threads", Shortcut: "/sessions"},
+		{ID: "switch_host", Title: "Switch host (Local / SSH / Relay)", Description: "Connect, test, pair or manage remote modex-host targets", Shortcut: "/hosts"},
 		{ID: "resume_last", Title: "Resume last session", Description: "Reopen the most recent exited conversation or run", Shortcut: "/resume"},
 		{ID: "rename_session", Title: "Rename conversation", Description: "Rename the active thread on host & synced clients", Shortcut: "/rename"},
 		{ID: "delete_session", Title: "Delete conversation", Description: "Delete the active thread (confirms first)", Shortcut: "/delete"},
@@ -792,7 +793,16 @@ func renderSidebar(m *Model, width, height int) string {
 
 	accent := pal.activeAccent(m.planMode)
 	topRule := lipgloss.NewStyle().Foreground(pal.Surface0).Render(strings.Repeat("─", innerW))
-	wsLine := lipgloss.NewStyle().Foreground(pal.Subtext).Bold(true).Render(ansi.Truncate(singleLineTruncate(shortenHome(m.workspace), 0), innerW, "…"))
+	wsLabel := m.displayWorkspace()
+	if m.isRemoteHost() {
+		hostTag := "@" + hubclient.SanitizeTerminalText(m.activeHostName)
+		if wsLabel != "" {
+			wsLabel = hostTag + " · " + wsLabel
+		} else {
+			wsLabel = hostTag
+		}
+	}
+	wsLine := lipgloss.NewStyle().Foreground(pal.Subtext).Bold(true).Render(ansi.Truncate(singleLineTruncate(wsLabel, 0), innerW, "…"))
 
 	now := time.Now()
 	lines := []string{wrapRow(wsLine), wrapRow(topRule)}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/notify"
+	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
 	"github.com/warmdev/modex/internal/worktree"
@@ -57,6 +58,9 @@ const (
 	OverlayTheme
 	OverlayAccent
 	OverlayKeys
+	OverlayHostPicker
+	OverlayHostForm
+	OverlayWorkspacePicker
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -69,23 +73,47 @@ type HubTransport interface {
 	Close() error
 }
 
+// RemoteHubTransport exposes optional SSH/Relay attachment upload and transport metadata.
+type RemoteHubTransport interface {
+	Transport() string
+	UploadAttachment(ctx context.Context, safeName string, head []byte, rest io.Reader, maxBytes int64) (string, int64, error)
+}
+
 // HubDialer dials or reconnects a Hub session for the TUI.
 type HubDialer func(ctx context.Context, stateDir string, opts supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error)
 
+// RemoteHubDialer dials a saved remote Modex host profile.
+type RemoteHubDialer func(ctx context.Context, profile remotehub.HostProfile, instance string, opts supervisor.HubDialOptions) (HubTransport, error)
+
+// RemoteHubTester probes SSH/Relay connectivity and remote modex-host readiness.
+type RemoteHubTester func(ctx context.Context, profile remotehub.HostProfile) remotehub.TestResult
+
 // Options configures a Bubble Tea Modex TUI run.
 type Options struct {
-	Workspace        string
-	StateDir         string
-	ConfigPath       string
-	ThreadID         string
-	AgentID          string
-	Detail           DetailLevel
-	DetailExplicit   bool
-	Dialer           HubDialer
-	ClipboardOut     io.Writer
-	ClipboardPaste   func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
-	NotifyDispatcher *notify.Dispatcher
-	InTmux           bool
+	Workspace         string
+	WorkspaceExplicit bool
+	StateDir          string
+	ConfigPath        string
+	ThreadID          string
+	AgentID           string
+	HostID            string
+	Detail            DetailLevel
+	DetailExplicit    bool
+	Dialer            HubDialer
+	HostStore         *remotehub.Store
+	RemoteDialer      RemoteHubDialer
+	RemoteTester      RemoteHubTester
+	ClipboardOut      io.Writer
+	ClipboardPaste    func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
+	NotifyDispatcher  *notify.Dispatcher
+	InTmux            bool
+}
+
+// RemoteProjectItem describes a workspace project discovered on the active host.
+type RemoteProjectItem struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Root string `json:"root"`
 }
 
 // AttachmentItem describes an image or file attachment queued or sent in a turn.
@@ -295,20 +323,29 @@ type PaletteAction struct {
 
 // Internal Bubble Tea messages.
 type hubConnectedMsg struct {
-	client HubTransport
-	ep     supervisor.Endpoint
-	err    error
+	hostGen   uint64
+	dialGen   uint64
+	hostID    string
+	transport string
+	client    HubTransport
+	ep        supervisor.Endpoint
+	err       error
 }
 
 type hubEventMsg struct {
-	ev supervisor.HubEvent
+	hostGen uint64
+	ev      supervisor.HubEvent
 }
 
 type hubDisconnectedMsg struct {
-	err error
+	hostGen uint64
+	err     error
 }
 
-type reconnectTickMsg struct{}
+type reconnectTickMsg struct {
+	hostGen uint64
+	dialGen uint64
+}
 
 type spinnerTickMsg struct {
 	gen uint64
@@ -328,6 +365,7 @@ type notifyOSFallbackMsg struct {
 }
 
 type bootstrapDataMsg struct {
+	hostGen     uint64
 	gen         uint64
 	sessionsGen uint64
 	agents      []AgentInfo
@@ -335,12 +373,14 @@ type bootstrapDataMsg struct {
 	orchRuns    []OrchRunSummary
 	workers     []worker.Record
 	worktrees   []worktree.WorktreeInfo
+	projects    []RemoteProjectItem
 	err         error
 }
 
 type agentsLoadedMsg struct {
-	agents []AgentInfo
-	err    error
+	hostGen uint64
+	agents  []AgentInfo
+	err     error
 }
 
 type threadOpenedMsg struct {
@@ -374,6 +414,7 @@ type threadOpenedMsg struct {
 }
 
 type threadMetaHydratedMsg struct {
+	hostGen           uint64
 	gen               uint64
 	threadID          string
 	agent             string
@@ -414,6 +455,7 @@ type permissionsLoadedMsg struct {
 }
 
 type usageLoadedMsg struct {
+	hostGen  uint64
 	gen      uint64
 	threadID string
 	agent    string
@@ -422,10 +464,11 @@ type usageLoadedMsg struct {
 }
 
 type modelsLoadedMsg struct {
-	gen    uint64
-	agent  string
-	models []ModelInfo
-	err    error
+	hostGen uint64
+	gen     uint64
+	agent   string
+	models  []ModelInfo
+	err     error
 }
 
 type homePromptStartedMsg struct {
@@ -448,9 +491,10 @@ type optionUpdatedMsg struct {
 }
 
 type workspaceFilesMsg struct {
-	query string
-	files []FileEntry
-	err   error
+	hostGen uint64
+	query   string
+	files   []FileEntry
+	err     error
 }
 
 type rpcNoticeMsg struct {
@@ -466,6 +510,7 @@ type rpcNoticeMsg struct {
 }
 
 type clipboardPasteMsg struct {
+	hostGen     uint64
 	attachments []AttachmentItem
 	text        string
 	err         error
@@ -481,6 +526,7 @@ type modeUpdatedMsg struct {
 }
 
 type decisionAckMsg struct {
+	hostGen    uint64
 	decisionID string
 	err        error
 }
@@ -490,9 +536,22 @@ type sessionsRefreshTickMsg struct {
 }
 
 type sessionsRefreshedMsg struct {
+	hostGen  uint64
 	gen      uint64
 	sessions []SessionItem
 	err      error
+}
+
+type hostTestedMsg struct {
+	hostGen uint64
+	hostID  string
+	res     remotehub.TestResult
+}
+
+type remoteAttachmentsUploadedMsg struct {
+	hostGen uint64
+	items   []AttachmentItem
+	err     error
 }
 
 // AccountEntry represents one host-side runtime account/profile option.
@@ -622,6 +681,7 @@ type promptAnchorJumpedMsg struct {
 }
 
 type sessionActionMsg struct {
+	hostGen  uint64
 	action   string
 	threadID string
 	newTitle string
@@ -788,11 +848,13 @@ type PendingConfirmAction struct {
 }
 
 type accountsLoadedMsg struct {
+	hostGen   uint64
 	summaries []AccountSummary
 	err       error
 }
 
 type accountActionMsg struct {
+	hostGen       uint64
 	toast         string
 	refreshAgents bool
 	login         *AccountLoginInfo
@@ -801,12 +863,14 @@ type accountActionMsg struct {
 }
 
 type orchLoadedMsg struct {
-	cfg  *OrchConfig
-	runs []OrchRunSummary
-	err  error
+	hostGen uint64
+	cfg     *OrchConfig
+	runs    []OrchRunSummary
+	err     error
 }
 
 type orchActionMsg struct {
+	hostGen      uint64
 	toast        string
 	reload       bool
 	openRunID    string
@@ -837,11 +901,13 @@ type stashActionMsg struct {
 }
 
 type hostUpdateCheckMsg struct {
-	info HostUpdateInfo
-	err  error
+	hostGen uint64
+	info    HostUpdateInfo
+	err     error
 }
 
 type hostUpdateApplyMsg struct {
-	res HostUpdateApplyInfo
-	err error
+	hostGen uint64
+	res     HostUpdateApplyInfo
+	err     error
 }

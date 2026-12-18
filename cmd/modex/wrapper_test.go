@@ -3,16 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/warmdev/modex/internal/cli"
+	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/tui"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
@@ -149,5 +156,105 @@ func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
 	}
 	if err := runArgs(ctx, []string{"ui", "--listen", "0.0.0.0:9999"}, deps); err == nil {
 		t.Fatal("expected non-loopback --listen rejected")
+	}
+}
+
+func TestWrapperTUIHostResolutionAndWorkspaceExplicit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatalf("EnsurePrivateDir: %v", err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "wrap-host-test")
+	if err != nil {
+		t.Fatalf("MarshalPrivateKey: %v", err)
+	}
+	pemBytes := pem.EncodeToMemory(block)
+	signer, err := ssh.ParsePrivateKey(pemBytes)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey: %v", err)
+	}
+	hostFP := ssh.FingerprintSHA256(signer.PublicKey())
+
+	store := remotehub.NewStore(stateDir)
+	saved, err := store.Upsert(remotehub.SaveHostInput{
+		Name:            "Prod VPS",
+		Mode:            remotehub.ModeDirect,
+		Platform:        remotehub.PlatformPOSIX,
+		Host:            "vps.example.internal",
+		Port:            2222,
+		User:            "deploy",
+		HostFingerprint: hostFP,
+		PrivateKeyPEM:   string(pemBytes),
+	})
+	if err != nil {
+		t.Fatalf("store.Upsert: %v", err)
+	}
+
+	var out bytes.Buffer
+	var ranOpts *tui.Options
+	runCalls := 0
+	deps := wrapperDeps{
+		isTTY:      func() bool { return true },
+		stdout:     &out,
+		stateDirFn: func(string) (string, error) { return stateDir, nil },
+		runTUI: func(_ context.Context, opts tui.Options) error {
+			runCalls++
+			cp := opts
+			ranOpts = &cp
+			return nil
+		},
+		launchCLI: func([]string) error { return nil },
+	}
+
+	// 1. modex tui --help documents --host flag.
+	if err := runArgs(ctx, []string{"tui", "--help"}, deps); err != nil {
+		t.Fatalf("modex tui --help: %v", err)
+	}
+	if !strings.Contains(out.String(), "--host") {
+		t.Fatalf("expected --host in modex tui usage output, got %q", out.String())
+	}
+
+	// 2. --host + --native fails explicitly without invoking TUI/native CLI.
+	if err := runArgs(ctx, []string{"tui", "--native", "--host", saved.ID}, deps); err == nil || !strings.Contains(err.Error(), "--host cannot be combined with --native") {
+		t.Fatalf("expected --host + --native error, got %v", err)
+	}
+
+	// 3. Unknown --host fails before entering runTUI.
+	if err := runArgs(ctx, []string{"tui", "--host", "does-not-exist"}, deps); err == nil {
+		t.Fatal("expected unknown --host error")
+	}
+	if runCalls != 0 {
+		t.Fatalf("expected runTUI not called on invalid host, got %d calls", runCalls)
+	}
+
+	// 4. --host <id> resolves HostID and keeps WorkspaceExplicit=false when --workspace omitted.
+	if err := runArgs(ctx, []string{"tui", "--host", saved.ID}, deps); err != nil {
+		t.Fatalf("modex tui --host <id>: %v", err)
+	}
+	if ranOpts == nil || ranOpts.HostID != saved.ID || ranOpts.WorkspaceExplicit {
+		t.Fatalf("unexpected opts for --host <id>: %+v", ranOpts)
+	}
+
+	// 5. Case-insensitive --host name match + explicit Windows remote workspace.
+	if err := runArgs(ctx, []string{"tui", "--host", "prod vps", "--workspace", `C:\repo\app`}, deps); err != nil {
+		t.Fatalf("modex tui --host name --workspace: %v", err)
+	}
+	if ranOpts.HostID != saved.ID || !ranOpts.WorkspaceExplicit || ranOpts.Workspace != `C:\repo\app` {
+		t.Fatalf("unexpected opts for --host name + --workspace: %+v", ranOpts)
+	}
+
+	// 6. --host local explicitly selects built-in local target.
+	if err := runArgs(ctx, []string{"tui", "--host", "local"}, deps); err != nil {
+		t.Fatalf("modex tui --host local: %v", err)
+	}
+	if ranOpts.HostID != remotehub.LocalProfileID || ranOpts.WorkspaceExplicit {
+		t.Fatalf("unexpected opts for --host local: %+v", ranOpts)
 	}
 }
