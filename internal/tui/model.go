@@ -242,6 +242,8 @@ type Model struct {
 	hostTestingID       string
 	hostForm            *hostFormState
 	lastExitedByHost    map[string]*tuiLastSessionEntry
+	snippets            []clientconfig.Snippet
+	snippetForm         *snippetFormState
 }
 
 func detectSystemDark() bool {
@@ -384,6 +386,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		cfg:                  tuiCfg,
 		cfgStore:             cfgStore,
 		sharedCfg:            sharedCfg,
+		snippets:             cfgStore.LoadSnippets().Snippets,
 		systemDark:           sysDark,
 		pal:                  pal,
 		themeRev:             1,

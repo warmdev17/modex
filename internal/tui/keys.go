@@ -431,6 +431,9 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == OverlayHostForm {
 		return m.handleHostFormKey(msg)
 	}
+	if m.overlay == OverlaySnippetForm {
+		return m.handleSnippetFormKey(msg)
+	}
 	if msg.Type == tea.KeyEsc || isPaletteToggle {
 		wasSettings := m.overlay == OverlaySettings
 		m.revertThemePreview()
@@ -508,6 +511,27 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tea.KeyCtrlX, tea.KeyDelete:
 			return m, m.confirmDeleteHost(chosen.ID, chosen.Title)
+		}
+	}
+	if m.overlay == OverlaySnippetPicker && (msg.Type == tea.KeyCtrlA || msg.Type == tea.KeyCtrlE || msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete) {
+		if msg.Type == tea.KeyCtrlA {
+			m.openSnippetFormNew("")
+			return m, nil
+		}
+		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+			return m, nil
+		}
+		chosen := items[m.ovSelected]
+		if chosen.ID == snippetAddChoiceID {
+			return m, nil
+		}
+		slug := strings.TrimPrefix(chosen.ID, "snip:")
+		switch msg.Type {
+		case tea.KeyCtrlE:
+			m.openSnippetFormEdit(slug)
+			return m, nil
+		case tea.KeyCtrlX, tea.KeyDelete:
+			return m.confirmDeleteSnippet(slug)
 		}
 	}
 	switch msg.Type {

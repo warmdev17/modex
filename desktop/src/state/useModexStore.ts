@@ -58,6 +58,7 @@ import { dispatchHubEvent } from './hubEventReducer';
 import { useHostsController } from './useHostsController';
 import { useNotificationsController } from './useNotificationsController';
 import { useOrchestratorController } from './useOrchestratorController';
+import { useSnippetsController } from './useSnippetsController';
 import { useThreadSessionActions } from './useThreadSessionActions';
 
 export type { PersistedPrefs };
@@ -270,6 +271,11 @@ export function useModexStore() {
     clientRef,
     pushToast,
     resetForHostSwitchRef,
+  });
+
+  const snippetsCtrl = useSnippetsController({
+    client,
+    clientRef,
   });
 
   const orchCtrl = useOrchestratorController({
@@ -852,6 +858,7 @@ export function useModexStore() {
 
         c.connect();
         void hostsCtrl.refreshHostsRef.current(c);
+        void snippetsCtrl.refreshSnippetsRef.current({ silent: true, explicitClient: c });
         void syncInitialConfig(c, initialPrefsRef.current, Boolean(hadLegacyPrefsRef.current))
           .then(({ bundle, migrated }) => {
             if (!mounted) return;
@@ -1261,6 +1268,11 @@ export function useModexStore() {
     adjustZoom,
     resetZoom,
     resetDesktopConfig,
+    snippets: snippetsCtrl.snippets,
+    loadingSnippets: snippetsCtrl.loadingSnippets,
+    refreshSnippets: snippetsCtrl.refreshSnippets,
+    saveSnippet: snippetsCtrl.saveSnippet,
+    deleteSnippet: snippetsCtrl.deleteSnippet,
     retryHostConnection: hostsCtrl.retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
     loadOlderHistory: threadActions.loadOlderHistory,

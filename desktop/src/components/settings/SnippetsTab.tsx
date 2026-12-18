@@ -1,0 +1,345 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ConfirmDialog } from '../ConfirmDialog';
+import { SkeletonLines } from '../Skeleton';
+import { ChatGlyph } from '../icons/ChatGlyph';
+import type { Dict } from '../../i18n/strings';
+import { MAX_SNIPPET_BODY_BYTES, expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../../lib/snippets';
+import type { PromptSnippet } from '../../lib/types';
+
+export interface SnippetsTabProps {
+  t: Dict;
+  open: boolean;
+  snippets: PromptSnippet[];
+  loading: boolean;
+  onRefresh?: (opts?: { silent?: boolean }) => Promise<void> | void;
+  onSaveSnippet: (input: {
+    name: string;
+    title?: string;
+    description?: string;
+    body: string;
+    tags?: string[];
+  }) => Promise<PromptSnippet>;
+  onDeleteSnippet: (name: string) => Promise<boolean>;
+  onInsertSnippet?: (body: string, snippetName: string) => void;
+  onSubDialogOpenChange: (open: boolean) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+export function SnippetsTab({
+  t,
+  open,
+  snippets,
+  loading,
+  onRefresh,
+  onSaveSnippet,
+  onDeleteSnippet,
+  onInsertSnippet,
+  onSubDialogOpenChange,
+  onToast,
+}: SnippetsTabProps) {
+  const [query, setQuery] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [tagsText, setTagsText] = useState('');
+  const [body, setBody] = useState('');
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<PromptSnippet | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setPendingDelete(null);
+      setFormOpen(false);
+      setEditingName(null);
+      setFormError('');
+    }
+  }, [open]);
+
+  useEffect(() => {
+    onSubDialogOpenChange(Boolean(pendingDelete));
+    return () => onSubDialogOpenChange(false);
+  }, [onSubDialogOpenChange, pendingDelete]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return snippets;
+    return snippets.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.title ?? '').toLowerCase().includes(q) ||
+        (s.description ?? '').toLowerCase().includes(q) ||
+        (s.tags ?? []).some((tg) => tg.toLowerCase().includes(q)) ||
+        s.body.toLowerCase().includes(q),
+    );
+  }, [query, snippets]);
+
+  const openNewForm = () => {
+    setEditingName(null);
+    setName('');
+    setTitle('');
+    setDescription('');
+    setTagsText('');
+    setBody('');
+    setFormError('');
+    setFormOpen(true);
+  };
+
+  const openEditForm = (s: PromptSnippet) => {
+    setEditingName(s.name);
+    setName(s.name);
+    setTitle(s.title ?? '');
+    setDescription(s.description ?? '');
+    setTagsText((s.tags ?? []).join(', '));
+    setBody(s.body);
+    setFormError('');
+    setFormOpen(true);
+  };
+
+  const submitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetName = editingName ?? normalizeSnippetName(name);
+    if (!targetName) {
+      setFormError('Slug must start with alphanumeric and match [a-z0-9._-]');
+      return;
+    }
+    if (!body.trim()) {
+      setFormError('Snippet body must not be empty');
+      return;
+    }
+    if (new TextEncoder().encode(body).length > MAX_SNIPPET_BODY_BYTES) {
+      setFormError(`Snippet body exceeds ${MAX_SNIPPET_BODY_BYTES} bytes limit`);
+      return;
+    }
+    setSaving(true);
+    setFormError('');
+    try {
+      const saved = await onSaveSnippet({
+        name: targetName,
+        title: title.trim() || undefined,
+        description: description.trim() || undefined,
+        tags: parseSnippetTagsCsv(tagsText),
+        body,
+      });
+      setFormOpen(false);
+      setEditingName(null);
+      onToast(`${t.snippetSavedToast}: /${saved.name}`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed saving snippet');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.snippetsSubtitle}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {onRefresh && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 28, height: 28 }}
+              aria-label="Refresh snippets"
+              disabled={loading}
+              onClick={() =>
+                void Promise.resolve(onRefresh({ silent: false })).catch((err) =>
+                  onToast(err instanceof Error ? err.message : 'Failed refreshing snippets', true),
+                )
+              }
+            >
+              <ChatGlyph name="refresh" size={12} className={loading ? 'mx-spin' : ''} />
+            </button>
+          )}
+          <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" onClick={openNewForm}>
+            <ChatGlyph name="new" size={12} />
+            <span>{t.newSnippet}</span>
+          </button>
+        </div>
+      </div>
+
+      {formOpen && (
+        <form className="mx-card" onSubmit={(e) => void submitForm(e)} style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>{editingName ? `${t.editSnippet}: /${editingName}` : t.newSnippet}</strong>
+            <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} aria-label={t.close} onClick={() => setFormOpen(false)}>
+              <ChatGlyph name="close" size={13} />
+            </button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetNameLabel}</span>
+              <input
+                type="text"
+                className="mx-input mono"
+                value={name}
+                disabled={Boolean(editingName)}
+                placeholder={t.snippetNamePlaceholder}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetTitleLabel}</span>
+              <input
+                type="text"
+                className="mx-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetDescriptionLabel}</span>
+              <input
+                type="text"
+                className="mx-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetTagsLabel}</span>
+              <input
+                type="text"
+                className="mx-input"
+                value={tagsText}
+                placeholder="code, git"
+                onChange={(e) => setTagsText(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetBodyLabel}</span>
+            <textarea
+              rows={4}
+              className="mx-input mono"
+              style={{ minHeight: 88, resize: 'vertical', paddingTop: 8, paddingBottom: 8 }}
+              value={body}
+              placeholder={t.snippetBodyPlaceholder}
+              onChange={(e) => setBody(e.target.value)}
+            />
+          </label>
+
+          {formError && <div style={{ fontSize: 12, color: 'var(--mx-danger)' }}>{formError}</div>}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="mx-btn mx-btn-sm" onClick={() => setFormOpen(false)}>
+              {t.cancel}
+            </button>
+            <button type="submit" className="mx-btn mx-btn-sm mx-btn-primary" disabled={saving}>
+              {saving ? '…' : t.snippetSave}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <input
+        type="text"
+        className="mx-input"
+        placeholder={t.snippetsSearchPlaceholder}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+
+      {loading && snippets.length === 0 ? (
+        <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading snippets">
+          <SkeletonLines widths={['52%', '86%', '64%']} height={11} gap={7} />
+        </div>
+      ) : filtered.length === 0 ? (
+        <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+          {t.snippetEmpty}
+        </div>
+      ) : (
+        <div className="mx-sheet-group">
+          {filtered.map((s) => (
+            <div key={s.name} className="mx-sheet-row" style={{ alignItems: 'flex-start', gap: 10 }}>
+              <div className="mx-sheet-row-text" style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
+                    /{s.name}
+                  </span>
+                  {s.title && <span className="mx-sheet-row-title">{s.title}</span>}
+                  {s.tags?.map((tg) => (
+                    <span key={tg} className="mx-pill" style={{ height: 18, fontSize: 10.5 }}>
+                      {tg}
+                    </span>
+                  ))}
+                </div>
+                {s.description && <span className="mx-sheet-row-desc">{s.description}</span>}
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--mx-subtext)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    marginTop: 2,
+                  }}
+                >
+                  {s.body}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {onInsertSnippet && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    onClick={() => onInsertSnippet(expandSnippet(s.body, ''), s.name)}
+                  >
+                    {t.snippetInsert}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  onClick={() => openEditForm(s)}
+                >
+                  {t.editSnippet}
+                </button>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 28, height: 28, color: 'var(--mx-danger)' }}
+                  aria-label={`${t.deleteAction} /${s.name}`}
+                  onClick={() => setPendingDelete(s)}
+                >
+                  <ChatGlyph name="delete" size={13} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={t.snippetDeleteConfirmTitle}
+        message={`${t.snippetDeleteConfirmMsg}${pendingDelete ? ` (/${pendingDelete.name})` : ''}`}
+        confirmLabel={t.deleteAction}
+        cancelLabel={t.cancel}
+        danger
+        busy={deleting}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const target = pendingDelete;
+          setDeleting(true);
+          void onDeleteSnippet(target.name)
+            .then(() => {
+              setPendingDelete(null);
+              onToast(`${t.snippetDeletedToast}: /${target.name}`);
+            })
+            .catch((err) => {
+              onToast(err instanceof Error ? err.message : 'Delete failed', true);
+            })
+            .finally(() => setDeleting(false));
+        }}
+        onCancel={() => !deleting && setPendingDelete(null)}
+      />
+    </div>
+  );
+}

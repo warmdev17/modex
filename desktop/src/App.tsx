@@ -23,6 +23,7 @@ import { ToastBanner } from './components/ToastBanner';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
+import { expandSnippet } from './lib/snippets';
 import { useModexStore } from './state/useModexStore';
 import { resolveMonoFontStack } from './theme/applyTheme';
 
@@ -475,6 +476,7 @@ export function App() {
                 draftText={store.draftText}
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
+                snippets={store.snippets}
                 transparentComposer={store.prefs.transparentComposer}
                 sendOnEnter={store.prefs.sendOnEnter}
                 showComposerHints={store.prefs.showComposerHints}
@@ -494,6 +496,7 @@ export function App() {
                 onToggleTerminal={toggleTerminal}
                 onToggleInspector={toggleInspector}
                 onOpenSettings={() => openSettingsModal('appearance')}
+                onOpenSnippets={() => openSettingsModal('snippets')}
                 onPreviewImage={handlePreviewImage}
                 onToast={store.pushToast}
               />
@@ -634,6 +637,7 @@ export function App() {
         agents={store.agents}
         sessions={store.sessions}
         orchestratorRuns={store.orchestratorRuns}
+        snippets={store.snippets}
         keybindings={store.prefs.keybindings}
         onClose={() => setPaletteOpen(false)}
         onNewChat={(agentId) => {
@@ -644,6 +648,10 @@ export function App() {
         onNewOrchestratorRun={store.orchestratorSupported ? () => setOrchModalOpen(true) : undefined}
         onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
         onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
+        onInsertSnippet={(s) => {
+          store.setDraftText(expandSnippet(s.body, ''));
+          store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
+        }}
         onTogglePreview={store.previewSupported ? () => previewCtrl.setPreviewOpen((v) => !v) : undefined}
         onToggleTerminal={toggleTerminal}
         onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
@@ -713,6 +721,15 @@ export function App() {
         onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
         onSendTestNotification={() => void store.sendTestNotification()}
         onAccountsChanged={() => void store.refreshAll()}
+        snippets={store.snippets}
+        loadingSnippets={store.loadingSnippets}
+        onRefreshSnippets={store.refreshSnippets}
+        onSaveSnippet={store.saveSnippet}
+        onDeleteSnippet={store.deleteSnippet}
+        onInsertSnippet={(body, snipName) => {
+          store.setDraftText(body);
+          store.pushToast(`${store.t.snippetInsertedToast}: /${snipName}`);
+        }}
         onClose={() => setSettingsOpen(false)}
         onToast={store.pushToast}
       />

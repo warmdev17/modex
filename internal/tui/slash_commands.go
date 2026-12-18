@@ -38,6 +38,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, m.openSessionPicker()
 		case "hosts", "host":
 			return m.handleHostsSlash(arg)
+		case "snip", "snippets", "snippet":
+			return m.handleSnipSlash(arg)
 		case "workspace", "ws":
 			return m.handleWorkspaceSlash(arg)
 		case "resume":
@@ -297,7 +299,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "help":
 			kb := m.activeKeybinds()
 			helpMsg := fmt.Sprintf(
-				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /theme · /accent · /keys · /settings · /usage",
+				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /snip · /theme · /accent · /keys · /settings · /usage",
 				keyDisplayLabel(kb.Palette), keyDisplayLabel(kb.SwitchMode), keyDisplayLabel(kb.PasteClipboard),
 				keyDisplayLabel(kb.ToggleDetail), keyDisplayLabel(kb.ToggleSidebar), keyDisplayLabel(kb.CopyLast),
 			)

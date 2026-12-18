@@ -7,6 +7,7 @@ import { ModelEffortPopover } from './ModelEffortPopover';
 import type { Dict } from '../i18n/strings';
 import { formatKeySpecLabel } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
+import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
 import type {
   AgentInfo,
   AttachmentItem,
@@ -14,6 +15,7 @@ import type {
   EffortOption,
   ModeOption,
   ModelInfo,
+  PromptSnippet,
   SessionOption,
   SessionPermissionState,
   SlashCommand,
@@ -46,6 +48,7 @@ interface ComposerProps {
   draftText: string;
   attachments: AttachmentItem[];
   slashCommands: SlashCommand[];
+  snippets?: PromptSnippet[];
   transparentComposer?: boolean;
   sendOnEnter?: boolean;
   showComposerHints?: boolean;
@@ -65,6 +68,7 @@ interface ComposerProps {
   onToggleTerminal: () => void;
   onToggleInspector: () => void;
   onOpenSettings: () => void;
+  onOpenSnippets?: () => void;
   onPreviewImage: (src: string, alt: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -75,6 +79,9 @@ interface AutocompleteOption {
   desc: string;
   insertText: string;
   runImmediately?: boolean;
+  replaceSpanLength?: number;
+  isSnippet?: boolean;
+  snippetName?: string;
 }
 
 function ComposerImageTile({
@@ -173,6 +180,7 @@ export function Composer({
   draftText,
   attachments,
   slashCommands,
+  snippets = [],
   transparentComposer = false,
   sendOnEnter = true,
   showComposerHints = true,
@@ -192,6 +200,7 @@ export function Composer({
   onToggleTerminal,
   onToggleInspector,
   onOpenSettings,
+  onOpenSnippets,
   onPreviewImage,
   onToast,
 }: ComposerProps) {
@@ -282,9 +291,13 @@ export function Composer({
     el.style.height = `${Math.min(200, Math.max(44, el.scrollHeight))}px`;
   }, [draftText]);
 
-  // Detect active /command or @file query at end of prompt
-  const slashMatch = !isBusy ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(draftText) : null;
-  const atMatch = !slashMatch ? /(?:^|\s)@([^\s@]*)$/.exec(draftText) : null;
+  // Detect active /snip <slug-query>, /command, or @file query at end of prompt.
+  // Stop matching /snip autocomplete once whitespace separates <slug> from <args>,
+  // so Enter delegates `/snip <slug> <args>` to applyLocalSlashCommand locally.
+  const snipMatch = !isBusy ? /(?:^|\s)(\/snip(?:s|pets?)?\s+([^\s\n]*))$/.exec(draftText) : null;
+  const inSnipCommandWithArgs = /^\s*\/snip(?:s|pets?)?\s+\S/i.test(draftText);
+  const slashMatch = !isBusy && !snipMatch && !inSnipCommandWithArgs ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(draftText) : null;
+  const atMatch = !slashMatch && !snipMatch ? /(?:^|\s)@([^\s@]*)$/.exec(draftText) : null;
 
   useEffect(() => {
     if (!atMatch || !client || !workspace) {
@@ -315,11 +328,44 @@ export function Composer({
     { id: 'builtin-tech', label: '/tech', desc: 'Tech detail mode (expanded steps)', insertText: '/tech', runImmediately: true },
     { id: 'builtin-term', label: '/terminal', desc: 'Toggle PTY Terminal drawer', insertText: '/terminal', runImmediately: true },
     { id: 'builtin-insp', label: '/inspector', desc: 'Toggle Git & Session Inspector', insertText: '/inspector', runImmediately: true },
+    { id: 'builtin-snip', label: '/snip', desc: 'Manage or insert prompt snippets', insertText: '/snip', runImmediately: true },
     { id: 'builtin-set', label: '/settings', desc: 'Open Desktop & Host Settings', insertText: '/settings', runImmediately: true },
   ];
 
-  const popupOptions: AutocompleteOption[] = slashMatch
-    ? [
+  const popupOptions: AutocompleteOption[] = (() => {
+    if (snipMatch) {
+      const q = snipMatch[2].trim().toLowerCase();
+      const score = (s: PromptSnippet): number => {
+        if (!q) return 0;
+        const name = s.name.toLowerCase();
+        if (name === q) return 0;
+        if (name.startsWith(q)) return 1;
+        if (name.includes(q)) return 2;
+        return 3;
+      };
+      return snippets
+        .filter((s) => {
+          if (!q) return true;
+          return (
+            s.name.toLowerCase().includes(q) ||
+            (s.title ?? '').toLowerCase().includes(q) ||
+            (s.description ?? '').toLowerCase().includes(q) ||
+            (s.tags ?? []).some((tg) => tg.toLowerCase().includes(q))
+          );
+        })
+        .sort((a, b) => score(a) - score(b))
+        .map((s) => ({
+          id: `snip-${s.name}`,
+          label: `/snip ${s.name}`,
+          desc: s.title || s.description || s.body.replace(/\s+/g, ' ').slice(0, 72),
+          insertText: expandSnippet(s.body, ''),
+          replaceSpanLength: snipMatch[1].length,
+          isSnippet: true,
+          snippetName: s.name,
+        }));
+    }
+    if (slashMatch) {
+      return [
         ...builtinCommands,
         ...slashCommands.map((c) => ({
           id: `cmd-${c.name}`,
@@ -327,57 +373,104 @@ export function Composer({
           desc: c.description,
           insertText: `/${c.name} `,
         })),
-      ].filter((o) => o.label.slice(1).toLowerCase().includes(slashMatch[1].toLowerCase()))
-    : atMatch
-      ? atFiles.map((f) => ({
-          id: `file-${f.relativePath}`,
-          label: `@${f.relativePath}`,
-          desc: f.name,
-          insertText: `@${f.relativePath} `,
-        }))
-      : [];
+      ].filter((o) => o.label.slice(1).toLowerCase().includes(slashMatch[1].toLowerCase()));
+    }
+    if (atMatch) {
+      return atFiles.map((f) => ({
+        id: `file-${f.relativePath}`,
+        label: `@${f.relativePath}`,
+        desc: f.name,
+        insertText: `@${f.relativePath} `,
+      }));
+    }
+    return [];
+  })();
 
   useEffect(() => {
     setSelIndex(0);
-  }, [slashMatch?.[1], atMatch?.[1], popupOptions.length]);
+  }, [slashMatch?.[1], snipMatch?.[2], atMatch?.[1], popupOptions.length]);
 
-  const applyLocalSlashCommand = (cmd: string): boolean => {
-    const clean = cmd.trim().toLowerCase();
+  const applyLocalSlashCommand = (cmd: string): 'consumed_clear' | 'consumed_keep' | 'not_handled' => {
+    const trimmed = cmd.trim();
+    const clean = trimmed.toLowerCase();
     if (clean === '/plan') {
       onChangeMode('plan');
-      return true;
+      return 'consumed_clear';
     }
     if (clean === '/default' || clean === '/build') {
       onChangeMode(defaultBuildMode);
-      return true;
+      return 'consumed_clear';
     }
     if (clean === '/vibe') {
       onChangeDetail('vibe');
-      return true;
+      return 'consumed_clear';
     }
     if (clean === '/tech') {
       onChangeDetail('tech');
-      return true;
+      return 'consumed_clear';
     }
     if (clean === '/terminal') {
       onToggleTerminal();
-      return true;
+      return 'consumed_clear';
     }
     if (clean === '/inspector') {
       onToggleInspector();
-      return true;
+      return 'consumed_clear';
+    }
+    if (clean === '/snip' || clean === '/snippets' || clean === '/snippet') {
+      if (onOpenSnippets) {
+        onOpenSnippets();
+      } else {
+        onOpenSettings();
+      }
+      return 'consumed_clear';
+    }
+    const snipCmd = /^\/snip(?:s|pets?)?\s+([\s\S]+)$/i.exec(trimmed);
+    if (snipCmd) {
+      const rest = snipCmd[1].trim();
+      const firstMatch = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rest);
+      if (firstMatch) {
+        let rawSlug = firstMatch[1];
+        let expandArg = (firstMatch[2] ?? '').trim();
+        if (rawSlug.toLowerCase() === 'use' && expandArg) {
+          const inner = /^(\S+)(?:\s+([\s\S]*))?$/.exec(expandArg);
+          if (inner) {
+            rawSlug = inner[1];
+            expandArg = (inner[2] ?? '').trim();
+          }
+        }
+        const slug = normalizeSnippetName(rawSlug);
+        const found = slug ? snippets.find((s) => s.name === slug) : undefined;
+        if (found) {
+          onChangeDraft(expandSnippet(found.body, expandArg));
+          onToast(`${t.snippetInsertedToast}: /${found.name}`);
+          window.requestAnimationFrame(() => textareaRef.current?.focus());
+          return 'consumed_keep';
+        }
+        onToast(`${t.snippetNotFoundToast}: ${rawSlug}`, true);
+        return 'consumed_keep';
+      }
     }
     if (clean === '/settings') {
       onOpenSettings();
-      return true;
+      return 'consumed_clear';
     }
-    return false;
+    return 'not_handled';
   };
 
   const applyOption = (opt: AutocompleteOption) => {
+    if (opt.isSnippet && opt.replaceSpanLength !== undefined) {
+      const start = Math.max(0, draftText.length - opt.replaceSpanLength);
+      onChangeDraft(`${draftText.slice(0, start)}${opt.insertText}`);
+      onToast(`${t.snippetInsertedToast}: /${opt.snippetName ?? ''}`);
+      textareaRef.current?.focus();
+      return;
+    }
     if (opt.runImmediately && draftText.trim().startsWith('/')) {
-      applyLocalSlashCommand(opt.insertText);
-      onChangeDraft('');
+      const status = applyLocalSlashCommand(opt.insertText);
+      if (status === 'consumed_clear') {
+        onChangeDraft('');
+      }
       return;
     }
     if (slashMatch) {
@@ -410,9 +503,15 @@ export function Composer({
 
   const submitOrLocal = () => {
     if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
-    if (draftText.trim().startsWith('/') && applyLocalSlashCommand(draftText)) {
-      onChangeDraft('');
-      return;
+    if (draftText.trim().startsWith('/')) {
+      const res = applyLocalSlashCommand(draftText);
+      if (res === 'consumed_clear') {
+        onChangeDraft('');
+        return;
+      }
+      if (res === 'consumed_keep') {
+        return;
+      }
     }
     onSend();
   };

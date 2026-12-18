@@ -354,6 +354,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return filterPickerOptions(m.hostPickerOptions(), m.ovFilter)
 	case OverlayWorkspacePicker:
 		return m.workspacePickerOptions()
+	case OverlaySnippetPicker:
+		return m.snippetPickerOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -938,6 +940,17 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.deleteSessionCmd(act.ThreadID, act.Workspace)
 		case "host_delete":
 			return m, m.deleteHost(act.Target)
+		case "snippet_delete":
+			deleted, err := m.removeSnippetByName(act.Target)
+			if err != nil {
+				return m, m.showNotice(err.Error(), true)
+			}
+			if !deleted {
+				m.setToast("Snippet /" + act.Target + " was already removed")
+			} else {
+				m.setToast("Deleted snippet /" + act.Target)
+			}
+			return m, nil
 		}
 	case OverlayHostPicker:
 		if chosen.ID == "__host_add__" {
@@ -947,6 +960,18 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		return m, m.switchHost(chosen.ID)
 	case OverlayWorkspacePicker:
 		return m, m.applyWorkspaceChange(chosen.ID)
+	case OverlaySnippetPicker:
+		if chosen.ID == snippetAddChoiceID {
+			m.openSnippetFormNew("")
+			return m, nil
+		}
+		slug := strings.TrimPrefix(chosen.ID, "snip:")
+		m.reloadSnippets()
+		if snip, ok := m.findSnippetByName(slug); ok {
+			m.insertSnippetIntoComposer(snip, "")
+			return m, nil
+		}
+		return m, m.showNotice("Snippet not found: "+slug, true)
 	case OverlayTheme:
 		m.themePreviewPrev = nil
 		if chosen.ID == "mode:system" {
@@ -1253,6 +1278,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.ovFilter = ""
 		m.ovSelected = 0
 		m.settingsStatus = ""
+	case "snippets":
+		m.openSnippetPickerOverlay("")
+		return m, nil
 	case "jump_last_alert":
 		return m, m.jumpToLastAlert()
 	case "copy_last":

@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, ShieldCheck, SunMoon, Users, Workflow } from 'lucide-react';
+import { ArrowLeftRight, FileText, ShieldCheck, SunMoon, Users, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { SettingsTab } from './SettingsModal';
 import type { Dict } from '../i18n/strings';
 import { DEFAULT_DESKTOP_KEYBINDINGS, formatKeySpecLabel } from '../lib/keybindings';
 import { formatOrchStatusLabel } from '../lib/parsers';
-import type { AgentInfo, DesktopKeybindings, OrchestratorRun, SessionItem } from '../lib/types';
+import type { AgentInfo, DesktopKeybindings, OrchestratorRun, PromptSnippet, SessionItem } from '../lib/types';
 
 interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch';
+  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch' | 'snippets';
   agent?: string;
   run: () => void;
 }
@@ -23,6 +23,7 @@ interface CommandPaletteProps {
   agents: AgentInfo[];
   sessions: SessionItem[];
   orchestratorRuns?: OrchestratorRun[];
+  snippets?: PromptSnippet[];
   keybindings?: DesktopKeybindings;
   onClose: () => void;
   onNewChat: (agentId?: string) => void;
@@ -30,6 +31,7 @@ interface CommandPaletteProps {
   onNewOrchestratorRun?: () => void;
   onSelectSession: (s: SessionItem) => void;
   onSelectOrchestratorRun?: (runId: string) => void;
+  onInsertSnippet?: (s: PromptSnippet) => void;
   onTogglePreview?: () => void;
   onToggleTerminal: () => void;
   onCycleMode?: () => void;
@@ -43,6 +45,7 @@ export function CommandPalette({
   agents,
   sessions,
   orchestratorRuns = [],
+  snippets = [],
   keybindings = DEFAULT_DESKTOP_KEYBINDINGS,
   onClose,
   onNewChat,
@@ -50,6 +53,7 @@ export function CommandPalette({
   onNewOrchestratorRun,
   onSelectSession,
   onSelectOrchestratorRun,
+  onInsertSnippet,
   onTogglePreview,
   onToggleTerminal,
   onCycleMode,
@@ -77,6 +81,7 @@ export function CommandPalette({
       { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
       { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
       { id: 'act-hosts', label: t.hostsTab, subtitle: t.hostsSubtitle, icon: 'host', run: () => onOpenSettings('hosts') },
+      { id: 'act-snippets', label: t.snippetsTab, subtitle: t.snippetsSubtitle, icon: 'snippets', run: () => onOpenSettings('snippets') },
       { id: 'act-host', label: `${t.hostDiagnostics} & Updates`, subtitle: 'Doctor, storage, host updates', icon: 'host', run: () => onOpenSettings('host') },
       { id: 'act-settings', label: t.settings, subtitle: 'Themes, layout, shortcuts, host diagnostics', icon: 'settings', run: () => onOpenSettings('appearance') },
     ];
@@ -112,10 +117,20 @@ export function CommandPalette({
         run: () => onSelectSession(s),
       });
     }
+    for (const sn of snippets.slice(0, 20)) {
+      if (!onInsertSnippet) break;
+      base.push({
+        id: `snip-${sn.name}`,
+        label: `/${sn.name}${sn.title ? ` · ${sn.title}` : ''}`,
+        subtitle: sn.description || sn.body.replace(/\s+/g, ' ').slice(0, 64),
+        icon: 'snippets',
+        run: () => onInsertSnippet(sn),
+      });
+    }
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, t]);
+  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onInsertSnippet, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, snippets, t]);
 
   useEffect(() => {
     setSelected(0);
@@ -192,6 +207,8 @@ export function CommandPalette({
                   <ShieldCheck size={15} />
                 ) : act.icon === 'orch' ? (
                   <Workflow size={15} style={{ color: 'var(--mx-accent)' }} />
+                ) : act.icon === 'snippets' ? (
+                  <FileText size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : (
                   <ChatGlyph name="settings" size={15} />
                 )}
