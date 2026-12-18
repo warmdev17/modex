@@ -39,7 +39,7 @@ internal fun ModexViewModel.choiceForImpl(id: String = selected) =
 
 internal fun ModexViewModel.chooseModelImpl(model: String, effort: String) {
     if (!sessionCapabilities.turnModelOverride || selected.isBlank() || model.isBlank() || !validModelId(model) || !validEffort(effort)) return
-    modelChoices = modelChoices + (selected to resolveModelChoice(ModelChoice(model.trim(), effort), null, runtimeDefaultModelImpl(sessionAgent), models))
+    modelChoices = putBoundedMap(modelChoices, selected, resolveModelChoice(ModelChoice(model.trim(), effort), null, runtimeDefaultModelImpl(sessionAgent), models))
     modelRevision++
     schedulePersistImpl(urgent = true)
 }
@@ -50,14 +50,14 @@ internal fun ModexViewModel.syncReportedRuntimeModelImpl(id: String, agent: Stri
     val safeEffort = effort.trim().takeIf { it.isNotEmpty() && validEffort(it) }.orEmpty()
     val next = resolveModelChoice(ModelChoice(trimmed, safeEffort), null, runtimeDefaultModelImpl(agent), models)
     if (modelChoices[id] != next) {
-        modelChoices = modelChoices + (id to next)
+        modelChoices = putBoundedMap(modelChoices, id, next)
         schedulePersistImpl(urgent = true)
     }
 }
 
 internal fun ModexViewModel.rememberChoiceImpl(id: String, reported: ModelChoice? = null) {
     val choice = resolveModelChoice(modelChoices[id], reported, runtimeDefaultModelImpl(threadAgents[id] ?: sessionAgent), models)
-    if (choice.model.isNotBlank()) modelChoices = modelChoices + (id to choice)
+    if (choice.model.isNotBlank()) modelChoices = putBoundedMap(modelChoices, id, choice)
 }
 
 internal fun ModexViewModel.refreshNativeCommandsImpl() {
@@ -396,7 +396,7 @@ internal fun ModexViewModel.bindOrchestratorScopeImpl(runId: String) {
     if (previewState.orchestratorRunId != cleanId) {
         val hadPreviousScope = previewState.orchestratorRunId.isNotBlank() || selected.isNotBlank()
         previewState.orchestratorRunId = cleanId
-        previewState.resetTransientState(closeTunnel = hadPreviousScope && previewState.activeTunnel != null)
+        previewState.resetTransientState(closeTunnel = hadPreviousScope && (previewState.activeTunnel != null || previewState.tunnelConnecting))
         if (connected && backendCapabilities.previewTunnel) {
             previewState.refreshTargets(silent = true)
         }
@@ -429,7 +429,7 @@ internal fun ModexViewModel.clearOrchestratorScopesImpl() {
     }
     if (previewState.orchestratorRunId.isNotBlank()) {
         previewState.orchestratorRunId = ""
-        previewState.resetTransientState(closeTunnel = previewState.activeTunnel != null)
+        previewState.resetTransientState(closeTunnel = previewState.activeTunnel != null || previewState.tunnelConnecting)
         if (connected && selected.isNotBlank() && sessionCapabilities.previewTunnel) {
             previewState.refreshTargets(silent = true)
         }
@@ -642,6 +642,6 @@ internal fun ModexViewModel.clearAcknowledgedDraftImpl(steering: SteeringDraft?)
     val (thread, submitted) = steering ?: return
     if (submitted != null && promptDrafts[thread] == submitted) {
         promptDrafts.update(thread, PromptDraft())
-        promptDrafts.flush()
+        promptDrafts.flushAsync()
     }
 }

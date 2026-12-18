@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
+internal const val MAX_TRACKED_ACTIVE_ALERTS = 256
 internal const val LEGACY_TURN_UPDATES_CHANNEL_ID = "modex_turn_updates"
 internal const val TURN_UPDATES_CHANNEL_ID = "modex_turn_updates_v2"
 internal const val CONNECTION_NOTIFICATION_GROUP = "modex_connection_service"
@@ -478,9 +479,41 @@ internal class ModexNotifier(private val app: ModexApplication) {
         val decisionId: String,
     )
 
-    private val activeDecisionsByHostDec = HashMap<String, ActiveDecisionAlert>()
-    private val activeDecisionsByThread = HashMap<String, MutableList<ActiveDecisionAlert>>()
-    private val activeTurnAlertsByThread = HashMap<String, Pair<String, Int>>()
+    private val activeDecisionsByHostDec = LinkedHashMap<String, ActiveDecisionAlert>()
+    private val activeDecisionsByThread = LinkedHashMap<String, MutableList<ActiveDecisionAlert>>()
+    private val activeTurnAlertsByThread = LinkedHashMap<String, Pair<String, Int>>()
+
+    private fun trimAlertTrackingMapsLocked() {
+        while (activeDecisionsByHostDec.size > MAX_TRACKED_ACTIVE_ALERTS) {
+            val oldest = activeDecisionsByHostDec.entries.iterator()
+            if (!oldest.hasNext()) break
+            val entry = oldest.next()
+            oldest.remove()
+            val prefix = entry.key.substringBefore('|') + "|"
+            val removedId = entry.value.decisionId
+            activeDecisionsByThread.entries.removeIf { threadEntry ->
+                if (!threadEntry.key.startsWith(prefix)) false
+                else {
+                    threadEntry.value.removeIf { it.decisionId == removedId }
+                    threadEntry.value.isEmpty()
+                }
+            }
+        }
+        while (activeDecisionsByThread.size > MAX_TRACKED_ACTIVE_ALERTS) {
+            val oldest = activeDecisionsByThread.entries.iterator()
+            if (!oldest.hasNext()) break
+            val entry = oldest.next()
+            oldest.remove()
+            val hostKey = entry.key.substringBefore('|')
+            entry.value.forEach { activeDecisionsByHostDec.remove("$hostKey|${it.decisionId}") }
+        }
+        while (activeTurnAlertsByThread.size > MAX_TRACKED_ACTIVE_ALERTS) {
+            val oldest = activeTurnAlertsByThread.entries.iterator()
+            if (!oldest.hasNext()) break
+            oldest.next()
+            oldest.remove()
+        }
+    }
 
     var prefs by mutableStateOf(loadPrefs()); private set
     var activeInAppBanner by mutableStateOf<InAppNotification?>(null); private set
@@ -1142,12 +1175,22 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (isDecision) {
             val tracked = ActiveDecisionAlert(tag, notifyId, key, ev.turnId, ev.decisionId)
             synchronized(activeLock) {
-                activeDecisionsByHostDec["$hostKey|${ev.decisionId}"] = tracked
-                activeDecisionsByThread.getOrPut("$hostKey|${ev.threadId}") { mutableListOf() }.add(tracked)
+                val decKey = "$hostKey|${ev.decisionId}"
+                val threadKey = "$hostKey|${ev.threadId}"
+                activeDecisionsByHostDec.remove(decKey)
+                activeDecisionsByHostDec[decKey] = tracked
+                val list = activeDecisionsByThread.remove(threadKey) ?: mutableListOf()
+                list.removeAll { it.decisionId == ev.decisionId }
+                list.add(tracked)
+                activeDecisionsByThread[threadKey] = list
+                trimAlertTrackingMapsLocked()
             }
         } else {
             synchronized(activeLock) {
-                activeTurnAlertsByThread["$hostKey|${ev.threadId}"] = tag to notifyId
+                val threadKey = "$hostKey|${ev.threadId}"
+                activeTurnAlertsByThread.remove(threadKey)
+                activeTurnAlertsByThread[threadKey] = tag to notifyId
+                trimAlertTrackingMapsLocked()
             }
         }
 

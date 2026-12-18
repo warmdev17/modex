@@ -6,6 +6,8 @@ import android.util.Base64
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +29,101 @@ internal sealed class StreamSignal {
     data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
 }
 
+internal data class OutboundRpc(
+    val id: Long,
+    val method: String,
+    val tag: String,
+    val command: JSONObject,
+)
+
+internal class TransportRpcQueue(
+    private val sendFn: (JSONObject) -> Unit,
+    scope: CoroutineScope,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onSendFailed: (OutboundRpc) -> Unit,
+) {
+    private val channel = Channel<OutboundRpc>(Channel.UNLIMITED)
+
+    init {
+        scope.launch(ioDispatcher) {
+            for (item in channel) {
+                try {
+                    sendFn(item.command)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    onSendFailed(item)
+                }
+            }
+        }
+    }
+
+    fun enqueue(id: Long, method: String, tag: String, command: JSONObject): Boolean =
+        channel.trySend(OutboundRpc(id, method, tag, command)).isSuccess
+
+    fun close() {
+        channel.close()
+    }
+}
+
+private const val MAX_HANDLED_PLANS = 256
+private const val MAX_TRACKED_THREAD_METADATA = 512
+
+internal fun appendBoundedSet(current: Set<String>, value: String, maxSize: Int = MAX_HANDLED_PLANS): Set<String> {
+    val clean = value.trim()
+    if (clean.isEmpty()) return current
+    val next = LinkedHashSet<String>(current.size + 1)
+    for (entry in current) {
+        if (entry != clean) next.add(entry)
+    }
+    next.add(clean)
+    while (next.size > maxSize) {
+        val it = next.iterator()
+        if (!it.hasNext()) break
+        it.next()
+        it.remove()
+    }
+    return next
+}
+
+internal fun <V> putBoundedMap(
+    current: Map<String, V>,
+    key: String,
+    value: V,
+    maxSize: Int = MAX_TRACKED_THREAD_METADATA,
+): Map<String, V> {
+    if (key.isBlank()) return current
+    val next = LinkedHashMap<String, V>(current.size + 1)
+    for ((k, v) in current) {
+        if (k != key) next[k] = v
+    }
+    next[key] = value
+    while (next.size > maxSize) {
+        val it = next.entries.iterator()
+        if (!it.hasNext()) break
+        it.next()
+        it.remove()
+    }
+    return next
+}
+
+internal fun putBoundedMutableMap(
+    target: MutableMap<String, Long>,
+    key: String,
+    value: Long,
+    maxSize: Int = MAX_TRACKED_THREAD_METADATA,
+) {
+    if (key.isBlank()) return
+    target.remove(key)
+    target[key] = value
+    while (target.size > maxSize) {
+        val it = target.entries.iterator()
+        if (!it.hasNext()) break
+        it.next()
+        it.remove()
+    }
+}
+
 internal fun ModexViewModel.restoreSavedState() {
     try {
         saved.load()?.let { data ->
@@ -37,8 +134,18 @@ internal fun ModexViewModel.restoreSavedState() {
             key = Base64.decode(data.getString("key"), Base64.NO_WRAP); keyLoaded = true
             journal = JournalState(data.optString("instance").ifEmpty { null }, data.optLong("cursor"))
             clientId = data.optString("client_id").takeIf(::validClientId) ?: generateClientId()
-            handledPlans = data.optJSONArray("handled_plans")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
-            modelChoices = readModelChoices(data.optJSONObject("model_choices"))
+            var loadedPlans = emptySet<String>()
+            data.optJSONArray("handled_plans")?.let { a ->
+                for (i in 0 until a.length()) {
+                    loadedPlans = appendBoundedSet(loadedPlans, a.getString(i))
+                }
+            }
+            handledPlans = loadedPlans
+            var loadedChoices = emptyMap<String, ModelChoice>()
+            readModelChoices(data.optJSONObject("model_choices")).forEach { (k, v) ->
+                loadedChoices = putBoundedMap(loadedChoices, k, v)
+            }
+            modelChoices = loadedChoices
             hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
             lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
             lastProjectParent = data.optString("last_project_parent")
@@ -79,7 +186,7 @@ internal fun ModexViewModel.restoreSavedState() {
                     val draft = storedDraft?.let { PromptDraft(it.getString("text"), readReferenceDraft(it.optString("references"))) }
                     steeringDrafts[r.getLong("id")] = SteeringDraft(r.getString("tag"), draft, r.optString("expected_turn_id"))
                 }
-                if (r.getString("method") == "plans/respond") handledPlans += r.getString("tag")
+                if (r.getString("method") == "plans/respond") handledPlans = appendBoundedSet(handledPlans, r.getString("tag"))
                 if (r.getString("method") == "decision/respond") answeringDecisionIds += r.getString("tag")
                 if (r.getString("method") == "threads/mode") modeChanging = true
                 if (r.getString("method") in setOf("threads/goal/set", "threads/goal/clear")) goalUncertain = true
@@ -273,6 +380,7 @@ internal fun ModexViewModel.forgetImpl() {
     historyCache.clear(); lastThread = ""; ownedThread = ""
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
     attachSynced = false
+    projectsListGeneration++; projectListRequests.clear()
     threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
@@ -296,6 +404,9 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     hadUnexpectedDrop = false
     journal = replacement
     pending.clear()
+    projectsListGeneration++
+    projectListRequests.clear()
+    antigravityTitleEventRequests.clear()
     queuedAnswerRequests.clear()
     sentAttachmentPaths.clear(); steeringDrafts.clear()
     threadListLoading = false
@@ -371,6 +482,12 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
     }
     schedulePersistImpl(urgent = true)
     val current = SshTransport(); transport = current
+    rpcQueue?.close()
+    rpcQueue = TransportRpcQueue(current::send, viewModelScope) { failed ->
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (transport === current) dispatchRpcSendFailure(failed)
+        }
+    }
     val copy = key!!.copyOf()
     val originalJournal = journal
     val attachClientId = clientId
@@ -419,6 +536,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                     orchestratorState.orchestratorRunError = "Session reconnected. Refresh the Orchestrator run before repeating an action whose result was unclear."
                                 }
                             } else {
+                                journal = signal.journal
                                 orchestratorState.resetState(preserveActiveRun = false)
                             }
                             hostOps.resetHostReloadState()
@@ -490,7 +608,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
             )
             try {
                 try {
-                    attach(originalJournal, recovering = false)
+                    attach(JournalState(originalJournal.instance, originalJournal.cursor), recovering = false)
                 } catch (rejected: ConnectionFailure) {
                     if (!rejected.recoverJournal || originalJournal.instance == null) throw rejected
                     withContext(Dispatchers.Main) { check(transport === current && connecting) }
@@ -524,6 +642,9 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     attempt = autoReconnectAttempts,
                 )
                 val wasProjectCreating = projectCreating
+                rpcQueue?.close()
+                rpcQueue = null
+                attachments.cancelActiveOperations()
                 connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
                 projectCreateRequests.clear()
                 if (wasProjectCreating) {
@@ -587,7 +708,11 @@ internal fun ModexViewModel.disconnectImpl() {
     reconnectThread = ""
     connectFailure = ""
     knownSubagentIds.clear()
+    antigravityTitleEventRequests.clear()
     orchestratorState.clearKnownStepIds()
+    rpcQueue?.close()
+    rpcQueue = null
+    attachments.cancelActiveOperations()
     val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
     orchestratorState.resetState()
     hostOps.resetHostReloadState()
@@ -598,86 +723,37 @@ internal fun ModexViewModel.disconnectImpl() {
     getApplication<ModexApplication>().stopConnectionServiceIfIdle()
 }
 
+internal fun ModexViewModel.dispatchRpcSendFailure(item: OutboundRpc) {
+    val errFrame = JSONObject()
+        .put("id", item.id)
+        .put("error", JSONObject().put("message", "Request could not be sent."))
+    applyResponseFrame(
+        errFrame,
+        IncomingFrame.Response(
+            id = item.id,
+            result = null,
+            hasError = true,
+            errorMessage = "Request could not be sent.",
+        ),
+        sendFailure = true,
+    )
+}
+
 internal fun ModexViewModel.sendRpcRequest(method: String, params: JSONObject, tag: String = "", capabilities: BackendCapabilities? = null): Long? {
     if (!connected || (!backendCapabilities.supports(method) && !sessionCapabilities.supports(method) && capabilities?.supports(method) != true)) return null
     val id = sequence++; pending[id] = method to tag
     schedulePersistImpl(urgent = true)
     val command = JSONObject().put("id", id).put("method", method).put("params", params)
-    val destination = transport
-    viewModelScope.launch(Dispatchers.IO) {
-        try {
-            destination?.send(command) ?: error("Disconnected")
-        } catch (_: Exception) {
-            withContext(Dispatchers.Main) {
-                if (transport === destination) {
-                    if (method == "threads/read" && tag == "agent-history") {
-                        pending.remove(id)
-                        agentConversation.result(id, null)
-                    } else if (method == "threads/read" && observationRequests.remove(id) != null) {
-                        pending.remove(id)
-                    } else if (method == "threads/commands") {
-                        pending.remove(id)
-                        nativeCommands.fail(id, selected, selectedWorkspace)
-                    } else if (method == "workspace/files") {
-                        pending.remove(id)
-                        workspaceFiles.fail(id, tag)
-                    } else if (method == "threads/options" || method == "threads/options/set") {
-                        pending.remove(id)
-                        applyAntigravityOptionsImpl(id, tag, null)
-                    } else if (method in setOf("threads/goal/get", "threads/goal/set", "threads/goal/clear")) {
-                        pending.remove(id)
-                        applyGoalResponseImpl(method, goalRequests.remove(id), JSONObject())
-                    } else if (method in setOf("checkpoints/list", "checkpoints/preview", "checkpoints/restore")) {
-                        pending.remove(id)
-                        checkpointState.applyResponse(method, checkpointState.takeRequest(id), JSONObject())
-                    } else if (method in GIT_RPC_METHODS) {
-                        pending.remove(id)
-                        gitState.applyResponse(
-                            method,
-                            gitState.takeRequest(id),
-                            JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")),
-                        )
-                    } else if (method in setOf("storage/status", "storage/cleanup")) {
-                        pending.remove(id)
-                        hostOps.applyHostStorageResponse(id, method, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
-                    } else if (method in setOf("host/update/check", "host/update/apply")) {
-                        pending.remove(id)
-                        hostOps.applyHostUpdateResponse(id, method, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
-                    } else if (method == "host/doctor") {
-                        pending.remove(id)
-                        hostOps.applyHostDoctorResponse(id, JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")))
-                    } else if (method in setOf("preview/list", "preview/register", "preview/unregister")) {
-                        pending.remove(id)
-                        previewState.applyResponse(method, previewState.takeRequest(id), JSONObject())
-                    } else if (method in setOf("accounts/list", "accounts/create", "accounts/switch", "accounts/delete", "accounts/login/start", "accounts/login/cancel", "orchestrator/config/get", "orchestrator/config/set", "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get", "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup")) {
-                        pending.remove(id)
-                        orchestratorState.applyResponse(
-                            method,
-                            orchestratorState.takeRequest(id),
-                            JSONObject().put("error", JSONObject().put("message", "Request could not be sent.")),
-                        )
-                    } else if (method == "projects/create") {
-                        pending.remove(id)
-                        projectCreateRequests.remove(id)
-                        projectCreating = false
-                        val msg = "Could not send project creation request. Reconnect and tap Create project again to safely retry."
-                        projectCreateError = msg
-                        if (!backendCapabilities.projectInit) error = msg
-                    } else {
-                        pending.remove(id)
-                        queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
-                        if (method == "decision/respond" && tag.isNotBlank()) answeringDecisionIds -= tag
-                        if (method == "plans/respond") {
-                            planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
-                        }
-                        if (selectionRequests.remove(id) || historyRequests.remove(id) != null) {
-                            syncHistoryLoadingFlagsImpl()
-                        }
-                        if (!notificationRouter.callbacks.fail(id, "Delivery uncertain")) {
-                            error = "Delivery uncertain. Reconnect and observe before retrying."
-                        }
-                    }
-                }
+    val destination = transport ?: return id
+    val queue = rpcQueue ?: TransportRpcQueue(destination::send, viewModelScope) { failed ->
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (transport === destination) dispatchRpcSendFailure(failed)
+        }
+    }.also { rpcQueue = it }
+    if (!queue.enqueue(id, method, tag, command)) {
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (transport === destination) {
+                dispatchRpcSendFailure(OutboundRpc(id, method, tag, command))
             }
         }
     }

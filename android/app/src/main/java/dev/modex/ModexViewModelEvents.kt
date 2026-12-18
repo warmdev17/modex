@@ -88,7 +88,7 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
         extractEventThreadId(params).takeIf { it.isNotBlank() }?.let(::rememberSubagentIdImpl)
     }
     if (event == "plan/resolved") {
-        params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans += it }
+        params.optString("plan_key").takeIf { it.isNotBlank() }?.let { handledPlans = appendBoundedSet(handledPlans, it) }
     }
     if (event == "thread/options/updated") {
         if ((sessionCapabilities.sessionOptions || sessionCapabilities.sessionModes) && ownsAntigravityOptionsImpl(params.optString("thread_id"))) {

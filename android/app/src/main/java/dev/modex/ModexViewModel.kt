@@ -24,11 +24,14 @@ class ModexViewModel(application: Application, internal val storageName: String 
     private val draftCache = lazy { PromptDrafts(SavedHost(application, "$storageName-prompts"), viewModelScope) }
     internal val promptDrafts by draftCache
     internal fun flushDrafts() { if (draftCache.isInitialized()) promptDrafts.flush() }
+    internal fun flushDraftsAsync() { if (draftCache.isInitialized()) promptDrafts.flushAsync() }
 
     internal val historyRequests = mutableMapOf<Long, HistoryRequest>()
     internal var listGeneration = 0L
     internal var selectionGeneration = 0L
     internal val listRequests = mutableMapOf<Long, Long>()
+    internal var projectsListGeneration = 0L
+    internal val projectListRequests = mutableMapOf<Long, Long>()
     internal val sharedThreadPages = RuntimeThreadPages(LEGACY_ROUTED_AGENTS)
     internal var lastThreadsRefreshedAtMs = 0L
     internal var pendingProjects: MutableList<RemoteProject>? = null
@@ -96,7 +99,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     var threadListLoading by mutableStateOf(false); internal set
     var threadListStatus by mutableStateOf(""); internal set
     var titles by mutableStateOf(mapOf<String, String>()); internal set
-    internal val antigravityTitleEventRequests = mutableMapOf<String, Long>()
+    internal val antigravityTitleEventRequests = LinkedHashMap<String, Long>()
     var historyLoading by mutableStateOf(false); internal set
     var takeoverThread by mutableStateOf(""); internal set
     internal var saveJob: Job? = null
@@ -441,6 +444,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val probedTransport = AtomicReference<SshTransport?>(null)
     internal val probeNeedsRefresh = AtomicBoolean(false)
     @Volatile internal var transport: SshTransport? = null
+    internal var rpcQueue: TransportRpcQueue? = null
     internal val attachments = AttachmentState(viewModelScope, { transport }, { config }, { persist() })
     // Avoid matching responses retained from an earlier app process.
     internal var sequence = SecureRandom().nextLong().ushr(12) + 1
@@ -698,10 +702,16 @@ class ModexViewModel(application: Application, internal val storageName: String 
 
     override fun onCleared() {
         cancelExternalThreadsRefreshImpl()
+        rpcQueue?.close()
+        rpcQueue = null
+        attachments.cancelActiveOperations()
         hostOps.resetHostReloadState()
         previewState.clearJobs()
         failPendingNotificationCallbacksImpl("ViewModel cleared")
         transport?.close()
         key?.fill(0)
+        val app = getApplication<ModexApplication>()
+        app.sessions.remove(storageName, this)
+        if (app.session === this) app.session = null
     }
 }

@@ -39,7 +39,7 @@ internal fun ModexViewModel.rememberThreadTitleImpl(id: String, value: Any?, req
         val eventRequest = antigravityTitleEventRequests[id]
         if (requestId != null && eventRequest != null && requestId <= eventRequest) return
         titles = titles + (id to name)
-        if (requestId == null) antigravityTitleEventRequests[id] = sequence - 1
+        if (requestId == null) putBoundedMutableMap(antigravityTitleEventRequests, id, sequence - 1)
         return
     }
     if (requestId == null && !runtimeCapabilities(backendCapabilities, chatAgents, agent).sessionRename) return
@@ -189,7 +189,11 @@ internal fun ModexViewModel.leaveSessionImpl() {
     selectionGeneration++
     settingsRevision++
     modelRevision++
-    handledPlans += pending.values.filter { it.first == "plans/respond" }.map { it.second }
+    var nextHandledPlans = handledPlans
+    pending.values.forEach { (method, tag) ->
+        if (method == "plans/respond") nextHandledPlans = appendBoundedSet(nextHandledPlans, tag)
+    }
+    handledPlans = nextHandledPlans
     planSending = false
     references.clear()
     nativeCommands.clear()
@@ -263,7 +267,9 @@ internal fun ModexViewModel.refreshProjectsImpl() {
     if (!connected || !backendCapabilities.projects) return
     projectCursors.clear()
     pendingProjects = mutableListOf()
-    request("projects/list", JSONObject().put("limit", 100))
+    val projGen = ++projectsListGeneration
+    projectListRequests.clear()
+    request("projects/list", JSONObject().put("limit", 100))?.let { projectListRequests[it] = projGen }
 }
 
 internal fun ModexViewModel.createProjectImpl(
@@ -341,6 +347,7 @@ internal fun ModexViewModel.takeOverImpl() {
 internal fun ModexViewModel.invalidateSessionRequestsImpl() {
     cancelExternalThreadsRefreshImpl()
     listGeneration++; listRequests.clear(); lifecycleRequests.clear(); actionThreads = emptySet(); actionProjects = emptySet()
+    projectsListGeneration++; projectListRequests.clear()
     sharedThreadPages.cancelPending(); catalogueRequests.invalidate(); pendingProjects = null
     catalogueCursors.clear(); pendingCatalogueEntries.clear(); catalogueBackgroundRefresh.clear(); newChatModelsLoading = false
     observationRequests.clear(); observationAgain.clear(); threadListLoading = false
@@ -418,7 +425,9 @@ internal fun ModexViewModel.refreshThreadsImpl(clearExisting: Boolean = false) {
     }
     if (backendCapabilities.projects) {
         if (projects.isEmpty()) projectStatus = "Loading projects…"
-        request("projects/list", JSONObject().put("limit", 100))
+        val projGen = ++projectsListGeneration
+        projectListRequests.clear()
+        request("projects/list", JSONObject().put("limit", 100))?.let { projectListRequests[it] = projGen }
     }
     threadCursors.clear(); threadListStatus = ""; threadListLoading = true
     if (backendCapabilities.runtimeRouting) {

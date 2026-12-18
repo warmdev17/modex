@@ -290,6 +290,7 @@ class SshTransport {
                     check(!closed)
                     ssh.setProxy(proxy)
                 } else {
+                    relayProxy = null
                     stage = "ssh"
                 }
                 ssh.connect(15000)
@@ -353,8 +354,11 @@ class SshTransport {
                 synchronized(inboundSignal) { inboundSignal.notifyAll() }
                 runCatching { closePreviewTunnel() }
                 runCatching { relayProxy?.close() }
+                relayProxy = null
                 runCatching { channel?.disconnect() }
+                channel = null
                 runCatching { ssh.disconnect() }
+                if (session === ssh) session = null
                 jsch.removeAllIdentity()
             }
         } catch (error: ConnectionFailure) {

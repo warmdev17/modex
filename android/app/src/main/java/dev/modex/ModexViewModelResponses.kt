@@ -20,7 +20,11 @@ internal fun ModexViewModel.applyIncomingFrame(frame: JSONObject) {
     }
 }
 
-internal fun ModexViewModel.applyResponseFrame(frame: JSONObject, response: IncomingFrame.Response) {
+internal fun ModexViewModel.applyResponseFrame(
+    frame: JSONObject,
+    response: IncomingFrame.Response,
+    sendFailure: Boolean = false,
+) {
     val id = response.id
     queuedAnswerRequests.remove(id)?.let { answeringDecisionIds -= it }
     val sentAttachments = sentAttachmentPaths.remove(id)
@@ -77,6 +81,8 @@ internal fun ModexViewModel.applyResponseFrame(frame: JSONObject, response: Inco
         return
     }
     if (operation.first == "threads/list" && !backendCapabilities.runtimeRouting && (listRequests.remove(id) != listGeneration || !connected)) return
+    val projListGen = if (operation.first == "projects/list") projectListRequests.remove(id) else null
+    if (operation.first == "projects/list" && (projListGen != projectsListGeneration || !connected)) return
     val lifecycle = lifecycleRequests.remove(id)
     if (operation.first in listOf("threads/archive", "threads/unarchive", "threads/delete", "threads/fork", "threads/rename")) {
         if (lifecycle == null) return
@@ -163,8 +169,14 @@ internal fun ModexViewModel.applyResponseFrame(frame: JSONObject, response: Inco
         sessionStatusLoading = hasVisibleSessionStatusLoadingImpl()
         return
     }
-    if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) return
-    if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) return
+    if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) {
+        syncHistoryLoadingFlagsImpl()
+        return
+    }
+    if (operation.first == "threads/read" && (historyRequest == null || !connected || historyRequest.thread != selected || ownedThread != selected)) {
+        syncHistoryLoadingFlagsImpl()
+        return
+    }
     if (operation.first == "plans/respond") planSending = pending.values.any { it.first == "plans/respond" && it.second !in handledPlans }
     if (response.hasError) {
         applyResponseError(
@@ -176,6 +188,7 @@ internal fun ModexViewModel.applyResponseFrame(frame: JSONObject, response: Inco
             historyRequest = historyRequest,
             sessionRequest = sessionRequest,
             notifCb = notifCb,
+            sendFailure = sendFailure,
         )
         return
     }
@@ -204,6 +217,7 @@ internal fun ModexViewModel.applyResponseFrame(frame: JSONObject, response: Inco
         sentAttachments = sentAttachments,
         steeringDraft = steeringDraft,
         notifCb = notifCb,
+        projListGen = projListGen,
     )
     if (applied) notifCb?.invoke(true, "")
 }
@@ -217,8 +231,9 @@ private fun ModexViewModel.applyResponseError(
     historyRequest: HistoryRequest?,
     sessionRequest: SessionRequest?,
     notifCb: ((Boolean, String) -> Unit)?,
+    sendFailure: Boolean,
 ) {
-    notifCb?.invoke(false, response.errorMessage)
+    notifCb?.invoke(false, if (sendFailure) "Delivery uncertain" else response.errorMessage)
     if (operation.first == "status") attachSynced = true
     if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
         if (!sharedThreadPages.fail(id)) return
@@ -245,13 +260,19 @@ private fun ModexViewModel.applyResponseError(
         return
     }
     if (operation.first == "plans/respond") {
+        if (sendFailure) {
+            if (notifCb == null) {
+                error = "Delivery uncertain. Reconnect and observe before retrying."
+            }
+            return
+        }
         if (isHostDrainingError(response.errorMessage)) {
             if (notifCb == null) {
                 error = explainHostRejection("plans/respond", response.errorMessage, operationAgent)
             }
             return
         }
-        handledPlans += operation.second
+        handledPlans = appendBoundedSet(handledPlans, operation.second)
         if (notifCb == null) {
             error = "Plan action was not confirmed. Refresh the session and inspect it before continuing; do not resend an uncertain action. Update modex-host if needed."
         }
@@ -260,11 +281,16 @@ private fun ModexViewModel.applyResponseError(
     if (operation.first == "projects/list") {
         pendingProjects = null
         projectStatus = "Project list unavailable. Check the host connection; chats remain in Recents."
+        if (sendFailure && notifCb == null) error = "Delivery uncertain. Reconnect and observe before retrying."
         return
     }
     if (operation.first == "projects/create") {
         projectCreateRequests.remove(id)
-        val explained = explainHostRejection("projects/create", response.errorMessage, operationAgent)
+        val explained = if (sendFailure) {
+            "Could not send project creation request. Reconnect and tap Create project again to safely retry."
+        } else {
+            explainHostRejection("projects/create", response.errorMessage, operationAgent)
+        }
         projectCreateError = explained
         if (!backendCapabilities.projectInit) error = explained
         return
@@ -307,11 +333,15 @@ private fun ModexViewModel.applyResponseError(
         if (threadId != selected) return
     }
     if (operation.first == "turn/steer") {
-        if (operation.second == selected) {
-            val explained = explainHostRejection(operation.first, response.errorMessage, operationAgent)
-            error = if (explained.startsWith("Host rejected ")) {
-                "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
-            } else explained
+        if (operation.second == selected && notifCb == null) {
+            if (sendFailure) {
+                error = "Delivery uncertain. Reconnect and observe before retrying."
+            } else {
+                val explained = explainHostRejection(operation.first, response.errorMessage, operationAgent)
+                error = if (explained.startsWith("Host rejected ")) {
+                    "Follow-up was not confirmed. Check the conversation before sending it again. Update modex-host if needed."
+                } else explained
+            }
         }
         return
     }
@@ -347,7 +377,8 @@ private fun ModexViewModel.applyResponseError(
         refreshThreadsImpl(clearExisting = false)
     }
     if (notifCb == null) {
-        error = explainHostRejection(operation.first, detail, operationAgent)
+        error = if (sendFailure) "Delivery uncertain. Reconnect and observe before retrying."
+        else explainHostRejection(operation.first, detail, operationAgent)
     }
 }
 
@@ -363,6 +394,7 @@ private fun ModexViewModel.applyResponseSuccess(
     sentAttachments: Pair<String, Set<String>>?,
     steeringDraft: SteeringDraft?,
     notifCb: ((Boolean, String) -> Unit)?,
+    projListGen: Long?,
 ): Boolean {
     when (operation.first) {
         "threads/rename" -> {
@@ -372,7 +404,7 @@ private fun ModexViewModel.applyResponseSuccess(
             if (renamed != null) {
                 titles = titles + (target to renamed)
                 if ((threadAgents[target] ?: threadAgent(JSONObject().put("id", target))) == ANTIGRAVITY_AGENT) {
-                    antigravityTitleEventRequests[target] = sequence - 1
+                    putBoundedMutableMap(antigravityTitleEventRequests, target, sequence - 1)
                 }
             }
             error = ""
@@ -499,7 +531,9 @@ private fun ModexViewModel.applyResponseSuccess(
                 projects = (projects + incoming).distinctBy { it.id }
             }
             if (cursor.isNotEmpty() && projectCursors.add(cursor)) {
-                request("projects/list", JSONObject().put("limit", 100).put("cursor", cursor))
+                request("projects/list", JSONObject().put("limit", 100).put("cursor", cursor))?.let { nextReqId ->
+                    if (projListGen != null) projectListRequests[nextReqId] = projListGen
+                }
             } else {
                 if (buffer != null) {
                     projects = buffer.distinctBy { it.id }
@@ -610,7 +644,7 @@ private fun ModexViewModel.applyResponseSuccess(
             val reported = ModelChoice(result.optString("model"), result.optString("effort"))
             if (operation.first == "threads/start") {
                 val chosen = runCatching { readModelChoice(JSONObject(operation.second)) }.getOrNull()
-                if (chosen != null) modelChoices = modelChoices + (selected to chosen)
+                if (chosen != null) modelChoices = putBoundedMap(modelChoices, selected, chosen)
             }
             rememberChoiceImpl(selected, reported)
             selectedWorkspace = openedThread.optString("cwd")
@@ -717,12 +751,12 @@ private fun ModexViewModel.applyResponseSuccess(
             }
         }
         "plans/respond" -> {
-            handledPlans += operation.second
+            handledPlans = appendBoundedSet(handledPlans, operation.second)
             val target = result.optString("thread_id")
             val session = result.optJSONObject("session")
             if (session != null) {
                 val source = result.optString("source_thread_id")
-                modelChoices = modelChoices + (target to resolveModelChoice(readModelChoice(session) ?: choiceForImpl(source), null, hostChoice, models))
+                modelChoices = putBoundedMap(modelChoices, target, resolveModelChoice(readModelChoice(session) ?: choiceForImpl(source), null, hostChoice, models))
                 val workspace = session.optJSONObject("thread")?.optString("cwd").orEmpty()
                 if (workspace.isNotBlank()) threadWorkspaces = threadWorkspaces + (target to workspace)
                 if (target.isNotBlank() && target !in threads) {

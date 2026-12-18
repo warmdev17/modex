@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -91,8 +92,30 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     var progress by mutableStateOf(""); private set
     @Volatile var generation = 0; private set
     private var browseContext = ""
+    private var uploadJob: Job? = null
+    private var browseJob: Job? = null
+    private var activeUploadId = 0L
 
-    fun clear() { generation++; lastDirectories = emptyMap(); drafts = emptyMap(); directory = null; error = ""; attemptedPath = ""; progress = ""; working = false; browseContext = "" }
+    fun cancelActiveOperations() {
+        generation++
+        activeUploadId++
+        uploadJob?.cancel()
+        uploadJob = null
+        browseJob?.cancel()
+        browseJob = null
+        working = false
+        progress = ""
+    }
+
+    fun clear() {
+        cancelActiveOperations()
+        lastDirectories = emptyMap()
+        drafts = emptyMap()
+        directory = null
+        error = ""
+        attemptedPath = ""
+        browseContext = ""
+    }
     fun clearError() { if (error.isNotEmpty()) error = "" }
     fun remove(thread: String, path: String) {
         drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path != path })
@@ -130,13 +153,16 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val current = transport() ?: return
         val revision = generation
         working = true; error = ""; progress = "Loading files…"
-        scope.launch {
+        browseJob?.cancel()
+        browseJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { current.listRemoteDirectory(path) }
                 if (generation == revision && browseContext == context && transport() === current) {
                     directory = result
                     if (thread.isNotBlank()) { lastDirectories = lastDirectories + (thread to result.path); changed() }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 if (generation == revision && browseContext == context) error = "Could not open this folder. Check its path, read permission and SFTP availability."
             } finally { if (generation == revision) { working = false; progress = "" } }
@@ -148,13 +174,16 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val parent = directory?.path ?: return
         val revision = generation
         working = true; error = ""
-        scope.launch {
+        browseJob?.cancel()
+        browseJob = scope.launch {
             try {
                 withContext(Dispatchers.IO) { current.createRemoteDirectory(parent, name) }
                 if (generation == revision) {
                     working = false
                     if (transport() === current) browse(parent.trimEnd('/') + "/" + name)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 if (generation == revision) { working = false; error = "Could not create folder. Check its name and write permission; refresh before retrying." }
             }
@@ -177,7 +206,9 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val current = transport() ?: return
         val host = connection() ?: return
         working = true; error = ""; progress = trNow("Preparing upload…", "Đang chuẩn bị tải lên…")
-        scope.launch {
+        val uploadId = ++activeUploadId
+        uploadJob?.cancel()
+        uploadJob = scope.launch {
             val uploaded = java.util.Collections.synchronizedList(mutableListOf<Attachment>())
             var batchError = ""
             try {
@@ -185,7 +216,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                     val resolvedNames = mutableMapOf<Uri, String>()
                     runAttachmentUploadBatch(
                         items = uniqueUris,
-                        isStillValid = { generation == revision && transport() === current && !current.isClosed },
+                        isStillValid = { generation == revision && activeUploadId == uploadId && transport() === current && !current.isClosed },
                         isTransportError = { failure ->
                             failure !is java.io.FileNotFoundException &&
                                 (failure is com.jcraft.jsch.JSchException || current.isClosed)
@@ -287,7 +318,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
             } finally {
                 // Keep platform TransferableContent / InputContentInfo referenced until upload completes.
                 keepAlive?.hashCode()
-                if (generation == revision) {
+                if (generation == revision && activeUploadId == uploadId) {
                     val snapshot = synchronized(uploaded) { uploaded.toList() }
                     snapshot.forEach { append(thread, it, clearError = false) }
                     error = batchError

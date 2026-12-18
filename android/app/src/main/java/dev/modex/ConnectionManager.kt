@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import java.io.File
 import java.io.IOException
 import android.util.Base64
@@ -30,6 +31,7 @@ internal class ConnectionManager(private val app: ModexApplication) {
     var error by mutableStateOf(""); private set
     private var catalogLocked = false
     private val hostMeta = ConcurrentHashMap<String, ProfileHostMeta>()
+    private val stores = ConcurrentHashMap<String, ViewModelStore>()
     init {
         try {
             val data = store.load()
@@ -90,7 +92,8 @@ internal class ConnectionManager(private val app: ModexApplication) {
     }
     fun controller(id: String): ModexViewModel {
         require(profiles.any { it.id == id })
-        return ViewModelProvider(app, object : ViewModelProvider.Factory {
+        val store = stores.computeIfAbsent(id) { ViewModelStore() }
+        return ViewModelProvider(store, object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = ModexViewModel(app, id) as T
         })["remote:$id", ModexViewModel::class.java]
@@ -145,11 +148,18 @@ internal class ConnectionManager(private val app: ModexApplication) {
     fun remove(id: String) {
         // Persist the index first: a failed catalog write must not destroy credentials.
         if (save(profiles.filterNot { it.id == id })) {
-            controllerForRemoval(id).forget()
+            val existing = app.sessions.remove(id)
+            if (existing != null) {
+                existing.forget()
+                if (app.session === existing) app.session = null
+            } else {
+                runCatching { SavedHost(app, id).clear() }
+                runCatching { SavedHost(app, "$id-prompts").clear() }
+            }
+            stores.remove(id)?.clear()
             app.pushManager.sync()
         }
     }
-    private fun controllerForRemoval(id: String) = app.sessions[id] ?: ModexViewModel(app, id)
     fun reconnectOnOpen(value: Boolean) { save(profiles, value) }
     fun foreground() {
         profiles.forEach {
