@@ -773,9 +773,12 @@ func TestWebUIServerCloseLockFreeRunHubLoopBackoffAndOpenBrowserReap(t *testing.
 					time.Sleep(15 * time.Millisecond)
 					continue
 				}
-			} else if kerr := syscall.Kill(childPID, 0); errors.Is(kerr, syscall.ESRCH) {
-				reaped = true
-				break
+			} else if proc, ferr := os.FindProcess(childPID); ferr == nil {
+				kerr := proc.Signal(syscall.Signal(0))
+				if errors.Is(kerr, os.ErrProcessDone) || errors.Is(kerr, syscall.ESRCH) {
+					reaped = true
+					break
+				}
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
