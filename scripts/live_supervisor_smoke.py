@@ -22,31 +22,47 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from live_provider_smoke import RPC, wait_turn
 
 
-def _proc_stat_info(pid):
+def _has_proc():
+    return Path("/proc").is_dir()
+
+
+def _ps_stat_info(pid):
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
+        res = subprocess.run(
+            ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
+            env=dict(os.environ, LC_ALL="C"),
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return "?", None
+    if res.returncode != 0:
         return None
-    except OSError:
-        stat = None
-    if stat is not None:
+    line = res.stdout.strip()
+    if not line:
+        return None
+    parts = line.split(None, 1)
+    state = parts[0]
+    start = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
+    return state, start
+
+
+def _proc_stat_info(pid):
+    if _has_proc():
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        except OSError:
+            return "?", None
         rparen = stat.rfind(")")
         if rparen != -1:
             fields = stat[rparen + 1 :].split()
             if fields:
-                state = fields[0]
-                start = fields[19] if len(fields) > 19 else None
-                return state, start
+                return fields[0], (fields[19] if len(fields) > 19 else None)
         return "?", None
-    if Path("/proc").is_dir():
-        return None
-    try:
-        res = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
-    except (FileNotFoundError, subprocess.SubprocessError):
-        return "?", None
-    if res.returncode != 0 or not res.stdout.strip():
-        return None
-    return res.stdout.strip()[:1], None
+    return _ps_stat_info(pid)
 
 
 def _read_pid_identity(path):

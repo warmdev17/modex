@@ -266,6 +266,36 @@ class SupervisorTeardownHelperTests(unittest.TestCase):
                     proc.terminate()
                     proc.wait(timeout=5)
 
+    @unittest.skipUnless(os.name == "posix" and shutil.which("ps"), "requires POSIX ps")
+    def test_ps_stat_fallback_handles_live_zombie_and_start_mismatch(self):
+        orig_has_proc = live_supervisor_smoke._has_proc
+        live_supervisor_smoke._has_proc = lambda: False
+        try:
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+            try:
+                info = live_supervisor_smoke._proc_stat_info(proc.pid)
+                self.assertIsNotNone(info)
+                self.assertTrue(info[1])
+                self.assertTrue(live_supervisor_smoke._pid_alive(proc.pid, expected_start=info[1]))
+                self.assertFalse(live_supervisor_smoke._pid_alive(proc.pid, expected_start="0"))
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+            zproc = subprocess.Popen([sys.executable, "-c", "pass"])
+            try:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    zinfo = live_supervisor_smoke._ps_stat_info(zproc.pid)
+                    if zinfo is None or zinfo[0].startswith("Z"):
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(live_supervisor_smoke._pid_alive(zproc.pid))
+            finally:
+                zproc.wait(timeout=5)
+        finally:
+            live_supervisor_smoke._has_proc = orig_has_proc
+
     def test_temp_supervisor_dir_retries_transient_enotempty(self):
         real_rmtree = shutil.rmtree
         captured_path = None
