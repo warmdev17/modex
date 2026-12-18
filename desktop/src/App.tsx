@@ -561,9 +561,7 @@ export function App() {
             previewCtrl.setPreviewOpen(false);
             previewCtrl.setPreviewMaximized(false);
           }}
-          onTunnelChange={(info) => {
-            previewCtrl.setLivePreview(info);
-          }}
+          onTunnelChange={previewCtrl.handleTunnelChange}
           onSendAnnotation={(parts, displayText, att) => {
             if (store.activeOrchRunId) {
               if (!activeOrchRun || !isOrchestratorRunTerminal(activeOrchRun.status)) {

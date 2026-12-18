@@ -27,6 +27,7 @@ import { LayoutTab } from './settings/LayoutTab';
 import { ShortcutsTab } from './settings/ShortcutsTab';
 import { NotificationsTab } from './settings/NotificationsTab';
 import { HostDiagnosticsTab } from './settings/HostDiagnosticsTab';
+import { useHostDiagnostics } from './settings/useHostDiagnostics';
 
 export type SettingsTab = 'appearance' | 'layout' | 'shortcuts' | 'notifications' | 'accounts' | 'hosts' | 'host';
 
@@ -127,7 +128,13 @@ export function SettingsModal({
   const [capturingAction, setCapturingAction] = useState<DesktopKeybindingAction | null>(null);
   const [confirmResetDesktop, setConfirmResetDesktop] = useState(false);
   const [accountsSubDialogOpen, setAccountsSubDialogOpen] = useState(false);
-  const [hostSubDialogOpen, setHostSubDialogOpen] = useState(false);
+  const hostDiag = useHostDiagnostics({
+    open,
+    active: tab === 'host',
+    activeHostId,
+    client,
+    onToast,
+  });
 
   const shortcutLabel = useCallback(
     (action: DesktopKeybindingAction): string => {
@@ -164,7 +171,6 @@ export function SettingsModal({
       setCapturingAction(null);
       setConfirmResetDesktop(false);
       setAccountsSubDialogOpen(false);
-      setHostSubDialogOpen(false);
     }
   }, [initialTab, open]);
 
@@ -226,7 +232,7 @@ export function SettingsModal({
   ]);
 
   useEffect(() => {
-    if (!open || confirmResetDesktop || accountsSubDialogOpen || hostSubDialogOpen || capturingAction) return;
+    if (!open || confirmResetDesktop || accountsSubDialogOpen || hostDiag.confirmCleanup || hostDiag.confirmUpdateApply || capturingAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -236,7 +242,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [accountsSubDialogOpen, capturingAction, confirmResetDesktop, hostSubDialogOpen, onClose, open]);
+  }, [accountsSubDialogOpen, capturingAction, confirmResetDesktop, hostDiag.confirmCleanup, hostDiag.confirmUpdateApply, onClose, open]);
 
   if (!open) return null;
 
@@ -353,15 +359,7 @@ export function SettingsModal({
               onToast={onToast}
             />
           ) : (
-            <HostDiagnosticsTab
-              key={activeHostId}
-              t={t}
-              open={open}
-              active={tab === 'host'}
-              client={client}
-              onSubDialogOpenChange={setHostSubDialogOpen}
-              onToast={onToast}
-            />
+            <HostDiagnosticsTab t={t} client={client} diag={hostDiag} />
           )}
         </div>
       </div>

@@ -4,7 +4,6 @@ import type { Dict } from '../i18n/strings';
 import { focusTauriMainWindow } from '../lib/bridgeConfig';
 import {
   NotificationDeduplicator,
-  canonicalDedupKey,
   evaluateHubNotificationEvent,
   type InAppNotificationItem,
   type NotificationClickPayload,
@@ -332,7 +331,5 @@ export function useNotificationsController({
     handleNotificationClickRef,
     openInAppNotification,
     sendTestNotification,
-    markResolvedKey: (hostId: string, tid: string, decId: string) =>
-      notifDedupRef.current.markResolved(canonicalDedupKey(hostId, 'decision_required', tid, decId)),
   };
 }

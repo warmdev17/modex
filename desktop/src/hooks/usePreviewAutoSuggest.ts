@@ -145,6 +145,14 @@ export function usePreviewAutoSuggest({
     setAutoSuggestion(null);
   }, [autoSuggestion]);
 
+  const handleTunnelChange = useCallback(
+    (info: { target: PreviewTarget; session: PreviewTunnelSession } | null) => {
+      setLivePreview(info);
+      if (info) setAutoSuggestion(null);
+    },
+    [],
+  );
+
   return {
     previewOpen,
     setPreviewOpen,
@@ -153,7 +161,7 @@ export function usePreviewAutoSuggest({
     previewSplitPct,
     setPreviewSplitPct,
     livePreview,
-    setLivePreview,
+    handleTunnelChange,
     previewOpenReq,
     setPreviewOpenReq,
     previewCloseSig,
