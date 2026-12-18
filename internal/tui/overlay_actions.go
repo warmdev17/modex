@@ -350,6 +350,10 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return m.checkpointPickerOptions()
 	case OverlayPromptJump:
 		return m.promptJumpOptions()
+	case OverlayHostPicker:
+		return filterPickerOptions(m.hostPickerOptions(), m.ovFilter)
+	case OverlayWorkspacePicker:
+		return m.workspacePickerOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -932,7 +936,17 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.restoreCheckpointCmd(m.openGen, m.checkpointRestoreGen, act.ThreadID, act.Workspace, act.Target)
 		case "session_delete":
 			return m, m.deleteSessionCmd(act.ThreadID, act.Workspace)
+		case "host_delete":
+			return m, m.deleteHost(act.Target)
 		}
+	case OverlayHostPicker:
+		if chosen.ID == "__host_add__" {
+			m.openHostFormNew()
+			return m, nil
+		}
+		return m, m.switchHost(chosen.ID)
+	case OverlayWorkspacePicker:
+		return m, m.applyWorkspaceChange(chosen.ID)
 	case OverlayTheme:
 		m.themePreviewPrev = nil
 		if chosen.ID == "mode:system" {
@@ -1109,6 +1123,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.resetToHome()
 	case "switch_session":
 		return m, m.openSessionPicker()
+	case "switch_host":
+		return m, m.openHostsOverlay()
 	case "resume_last":
 		return m, m.resumeLastSession()
 	case "rename_session":

@@ -71,6 +71,9 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlayRenameSession {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderRenameSessionModalWithPalette(m, w, h, accent, pal))
 		}
+		if m.overlay == OverlayHostForm {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderHostFormModalWithPalette(m, w, h, accent, pal))
+		}
 		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
 			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "")
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
@@ -121,6 +124,9 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		rightHead = lipgloss.NewStyle().Foreground(pal.Overlay0).Render(agentBadge+"  ") +
 			planTag +
 			lipgloss.NewStyle().Foreground(pal.Mauve).Render(detailLabel+"  ")
+	}
+	if m.isRemoteHost() {
+		rightHead += lipgloss.NewStyle().Foreground(accent).Bold(true).Render("@"+hubclient.SanitizeTerminalText(m.activeHostName)+"  ")
 	}
 	rightHead += lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
 	availTitle := mainW - lipgloss.Width(rightHead) - 9
@@ -196,8 +202,8 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 
 	wsFooter := ""
 	if m.cfg.ShowWorkspacePath {
-		wsFooter = shortenHome(m.workspace)
-		if br := m.activeBranch(); br != "" {
+		wsFooter = m.displayWorkspace()
+		if br := m.activeBranch(); br != "" && wsFooter != "" {
 			wsFooter += ":" + br
 		}
 	}
@@ -404,8 +410,8 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	paletteKey := keyDisplayLabel(kb.Palette)
 	wsShort := ""
 	if m.cfg.ShowWorkspacePath {
-		wsShort = shortenHome(m.workspace)
-		if br := m.activeBranch(); br != "" {
+		wsShort = m.displayWorkspace()
+		if br := m.activeBranch(); br != "" && wsShort != "" {
 			wsShort += ":" + br
 		}
 	}
@@ -570,11 +576,23 @@ func (m *Model) renderHomeView(w, h int, accent lipgloss.Color) string {
 	}
 	centerBody := strings.Join(canvas, "\n")
 
-	connDot := lipgloss.NewStyle().Foreground(pal.Green).Render("◉ synced")
-	if !m.connected {
-		connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("◉ reconnecting")
-	} else if m.pendingTurn {
-		connDot = lipgloss.NewStyle().Foreground(accent).Render("● starting session…")
+	var connDot string
+	if m.isRemoteHost() {
+		hostLbl := hubclient.SanitizeTerminalText(m.activeHostName)
+		if !m.connected {
+			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("◉ " + hostLbl + " · reconnecting")
+		} else if m.pendingTurn {
+			connDot = lipgloss.NewStyle().Foreground(accent).Render("● " + hostLbl + " · starting session…")
+		} else {
+			connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("◉ " + hostLbl + " · " + firstNonEmpty(m.activeHostTransport, "ssh"))
+		}
+	} else {
+		connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("◉ synced")
+		if !m.connected {
+			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("◉ reconnecting")
+		} else if m.pendingTurn {
+			connDot = lipgloss.NewStyle().Foreground(accent).Render("● starting session…")
+		}
 	}
 	footRight := ""
 	if m.cfg.ShowFooterHints {
@@ -660,6 +678,12 @@ func (m *Model) overlayTitle() string {
 			}
 		}
 		return "TUI Keybindings · Enter rebind · Backspace reset"
+	case OverlayHostPicker:
+		return "Hosts · Enter connect · Ctrl+T test · Ctrl+A add · Ctrl+E edit · Ctrl+X del"
+	case OverlayHostForm:
+		return "Remote Host Profile"
+	case OverlayWorkspacePicker:
+		return "Remote Workspaces · /workspace <path>"
 	case OverlaySettings:
 		if strings.TrimSpace(m.opts.ConfigPath) != "" {
 			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)
@@ -698,14 +722,24 @@ func (m *Model) renderLoadingView(w, h int, accent lipgloss.Color) string {
 	bodyH := max(8, h-1)
 	centerBody := lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, stack)
 
-	connDot := lipgloss.NewStyle().Foreground(pal.Green).Render("● synced")
-	if !m.connected {
-		connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("● reconnecting")
+	var connDot string
+	if m.isRemoteHost() {
+		hostLbl := hubclient.SanitizeTerminalText(m.activeHostName)
+		if !m.connected {
+			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("● " + hostLbl + " · reconnecting")
+		} else {
+			connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("● " + hostLbl + " · synced")
+		}
+	} else {
+		connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("● synced")
+		if !m.connected {
+			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("● reconnecting")
+		}
 	}
 	footInner := max(12, w-4)
 	wsRight := ""
 	if m.cfg.ShowWorkspacePath {
-		wsRight = ansi.Truncate(shortenHome(m.workspace), max(8, footInner-lipgloss.Width(connDot)-2), "…")
+		wsRight = ansi.Truncate(m.displayWorkspace(), max(8, footInner-lipgloss.Width(connDot)-2), "…")
 	}
 	footerLine := connDot
 	if wsRight != "" {

@@ -279,7 +279,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.pasteClipboardCmd()
 		}
 		if msg.Paste {
-			if items, ok := parsePastedImagePaths(string(msg.Runes), m.workspace); ok {
+			localWS := m.workspace
+			if m.isRemoteHost() {
+				localWS = m.localWorkspace
+			}
+			if items, ok := parsePastedImagePaths(string(msg.Runes), localWS); ok {
+				if m.isRemoteHost() {
+					m.setToast("Uploading attachment to " + m.activeHostName + "…")
+					return m, m.uploadRemoteAttachmentsCmd(m.hostGen, items)
+				}
 				m.addAttachments(items)
 				return m, nil
 			}
@@ -420,6 +428,9 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == OverlayRenameSession {
 		return m.handleRenameSessionKey(msg)
 	}
+	if m.overlay == OverlayHostForm {
+		return m.handleHostFormKey(msg)
+	}
 	if msg.Type == tea.KeyEsc || isPaletteToggle {
 		wasSettings := m.overlay == OverlaySettings
 		m.revertThemePreview()
@@ -471,6 +482,33 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ovFilter = ""
 		m.ovSelected = 0
 		return m, nil
+	}
+	if m.overlay == OverlayHostPicker && (msg.Type == tea.KeyCtrlT || msg.Type == tea.KeyCtrlA || msg.Type == tea.KeyCtrlE || msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete) {
+		if msg.Type == tea.KeyCtrlA {
+			m.openHostFormNew()
+			return m, nil
+		}
+		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+			return m, nil
+		}
+		chosen := items[m.ovSelected]
+		if chosen.ID == "__host_add__" {
+			return m, nil
+		}
+		switch msg.Type {
+		case tea.KeyCtrlT:
+			m.setToast("Testing " + chosen.Title + "…")
+			return m, m.testHostCmd(m.hostGen, chosen.ID)
+		case tea.KeyCtrlE:
+			if chosen.ID == "local" {
+				m.setToast("Local host cannot be edited")
+				return m, nil
+			}
+			m.openHostFormEdit(chosen.ID)
+			return m, nil
+		case tea.KeyCtrlX, tea.KeyDelete:
+			return m, m.confirmDeleteHost(chosen.ID, chosen.Title)
+		}
 	}
 	switch msg.Type {
 	case tea.KeyUp:

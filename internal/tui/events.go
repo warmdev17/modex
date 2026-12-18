@@ -177,7 +177,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			tid := firstNonEmpty(p.ThreadID, p.Thread, m.knownDecThreads[p.DecisionID])
 			delete(m.knownDecThreads, p.DecisionID)
 			if m.notifDedup != nil {
-				m.notifDedup.MarkResolved(notify.CanonicalDedupKey("local", notify.KindDecisionRequired, tid, p.DecisionID, "", time.Now().UnixMilli()))
+				m.notifDedup.MarkResolved(notify.CanonicalDedupKey(m.notifHostKey(), notify.KindDecisionRequired, tid, p.DecisionID, "", time.Now().UnixMilli()))
 			}
 			m.removeDecision(p.DecisionID)
 		}

@@ -39,6 +39,8 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "new", Description: "Start a new chat with any ready runtime", Kind: "builtin", Builtin: true},
 		{Name: "home", Description: "Return to Modex launch screen", Kind: "builtin", Builtin: true},
 		{Name: "sessions", Description: "Switch, rename (Ctrl+R) or delete (Ctrl+X) conversations", Kind: "builtin", Builtin: true},
+		{Name: "hosts", Description: "Switch between Local & saved SSH / Cloud Relay hosts (/hosts)", Kind: "builtin", Builtin: true},
+		{Name: "workspace", Description: "Switch active workspace or remote project (/workspace [path])", Kind: "builtin", Builtin: true},
 		{Name: "resume", Description: "Resume the most recent exited conversation", Kind: "builtin", Builtin: true},
 		{Name: "rename", Description: "Rename the active conversation (/rename <title>)", Kind: "builtin", Builtin: true},
 		{Name: "delete", Description: "Delete the active conversation (confirms first)", Kind: "builtin", Builtin: true},
@@ -75,8 +77,16 @@ func builtinSlashCommands() []SlashItem {
 }
 
 func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) bootstrapDataMsg {
+	return fetchBootstrapForHost(ctx, hub, workspace, false)
+}
+
+func fetchBootstrapForHost(ctx context.Context, hub HubTransport, workspace string, isRemote bool) bootstrapDataMsg {
 	var msg bootstrapDataMsg
-	if raw, err := hub.Call(ctx, "agents/list", map[string]any{"workspace": workspace}); err == nil {
+	agParams := map[string]any{}
+	if workspace != "" {
+		agParams["workspace"] = workspace
+	}
+	if raw, err := hub.Call(ctx, "agents/list", agParams); err == nil {
 		msg.agents = parseAgentsList(raw)
 	} else {
 		msg.err = err
@@ -89,11 +99,21 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 		orchRuns  []OrchRunSummary
 		workers   []worker.Record
 		worktrees []worktree.WorktreeInfo
+		projects  []RemoteProjectItem
 	)
 	wg.Add(4)
+	if isRemote {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if raw, err := hub.Call(ctx, "projects/list", map[string]any{"limit": 100}); err == nil {
+				projects = parseProjectsList(raw)
+			}
+		}()
+	}
 	go func() {
 		defer wg.Done()
-		sessions = fetchSessions(ctx, hub, msg.agents, workspace)
+		sessions = fetchSessionsForHost(ctx, hub, msg.agents, workspace, isRemote)
 	}()
 	go func() {
 		defer wg.Done()
@@ -107,7 +127,11 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	}()
 	go func() {
 		defer wg.Done()
-		if raw, err := hub.Call(ctx, "workers/list", map[string]any{"workspace": workspace}); err == nil {
+		params := map[string]any{}
+		if workspace != "" {
+			params["workspace"] = workspace
+		}
+		if raw, err := hub.Call(ctx, "workers/list", params); err == nil {
 			var w struct {
 				Workers []worker.Record `json:"workers"`
 			}
@@ -118,6 +142,9 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	}()
 	go func() {
 		defer wg.Done()
+		if isRemote && strings.TrimSpace(workspace) == "" {
+			return
+		}
 		if raw, err := hub.Call(ctx, "worktrees/list", map[string]any{"workspace": workspace}); err == nil {
 			var wt worktree.ListResult
 			if json.Unmarshal(raw, &wt) == nil {
@@ -131,10 +158,15 @@ func fetchBootstrap(ctx context.Context, hub HubTransport, workspace string) boo
 	msg.orchRuns = orchRuns
 	msg.workers = workers
 	msg.worktrees = worktrees
+	msg.projects = projects
 	return msg
 }
 
 func fetchSessions(ctx context.Context, hub HubTransport, agents []AgentInfo, workspace string) []SessionItem {
+	return fetchSessionsForHost(ctx, hub, agents, workspace, false)
+}
+
+func fetchSessionsForHost(ctx context.Context, hub HubTransport, agents []AgentInfo, workspace string, allWorkspaces bool) []SessionItem {
 	sessionPages := make([][]SessionItem, len(agents))
 	var wg sync.WaitGroup
 	for i, ag := range agents {
@@ -144,7 +176,14 @@ func fetchSessions(ctx context.Context, hub HubTransport, agents []AgentInfo, wo
 		wg.Add(1)
 		go func(idx int, agentID string) {
 			defer wg.Done()
-			if raw, err := hub.Call(ctx, "threads/list", map[string]any{"agent": agentID, "workspace": workspace, "limit": 20}); err == nil {
+			params := map[string]any{"agent": agentID, "limit": 20}
+			if workspace != "" {
+				params["workspace"] = workspace
+			}
+			if allWorkspaces {
+				params["all_workspaces"] = true
+			}
+			if raw, err := hub.Call(ctx, "threads/list", params); err == nil {
 				sessionPages[idx] = parseThreadsList(raw, agentID, workspace)
 			}
 		}(i, ag.ID)
@@ -159,6 +198,28 @@ func fetchSessions(ctx context.Context, hub HubTransport, agents []AgentInfo, wo
 		return sessions[i].UpdatedAt > sessions[j].UpdatedAt
 	})
 	return sessions
+}
+
+func parseProjectsList(raw json.RawMessage) []RemoteProjectItem {
+	var payload struct {
+		Data []RemoteProjectItem `json:"data"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return nil
+	}
+	out := make([]RemoteProjectItem, 0, len(payload.Data))
+	for _, p := range payload.Data {
+		root := strings.TrimSpace(p.Root)
+		if root == "" {
+			continue
+		}
+		out = append(out, RemoteProjectItem{
+			ID:   strings.TrimSpace(p.ID),
+			Name: hubclient.SanitizeTerminalText(strings.TrimSpace(p.Name)),
+			Root: root,
+		})
+	}
+	return out
 }
 
 func parseAgentsList(raw json.RawMessage) []AgentInfo {
