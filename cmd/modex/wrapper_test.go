@@ -104,13 +104,13 @@ func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
 	if err := runArgs(ctx, nil, deps); err != nil {
 		t.Fatalf("bare TTY modex: %v", err)
 	}
-	if ranTUIOpts == nil || ranTUIOpts.Detail != tui.DetailVibe {
-		t.Fatalf("expected default DetailVibe TUI launch, got %+v", ranTUIOpts)
+	if ranTUIOpts == nil || ranTUIOpts.Detail != tui.DetailVibe || ranTUIOpts.DetailExplicit {
+		t.Fatalf("expected default DetailVibe non-explicit TUI launch, got %+v", ranTUIOpts)
 	}
 	if err := runArgs(ctx, []string{"tui", "--workspace", "/w", "--detail", "tech", "--thread", "cc:1"}, deps); err != nil {
 		t.Fatalf("modex tui --detail tech: %v", err)
 	}
-	if ranTUIOpts.Detail != tui.DetailTech || ranTUIOpts.ThreadID != "cc:1" || ranTUIOpts.Workspace != "/w" {
+	if ranTUIOpts.Detail != tui.DetailTech || !ranTUIOpts.DetailExplicit || ranTUIOpts.ThreadID != "cc:1" || ranTUIOpts.Workspace != "/w" {
 		t.Fatalf("unexpected TUI options: %+v", ranTUIOpts)
 	}
 

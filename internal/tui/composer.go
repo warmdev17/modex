@@ -175,6 +175,8 @@ type composerMeta struct {
 	RightHint     string
 	MinInputLines int
 	MaxInputLines int
+	Palette       tuiPalette
+	Transparent   bool
 }
 
 var (
@@ -184,6 +186,18 @@ var (
 	rgbPink     = [3]int{0xf5, 0xc2, 0xe7}
 	rgbText     = [3]int{0xcd, 0xd6, 0xf4}
 )
+
+func parseColorRGB(c lipgloss.Color, fallback [3]int) [3]int {
+	s := strings.TrimSpace(string(c))
+	if !strings.HasPrefix(s, "#") || len(s) != 7 {
+		return fallback
+	}
+	var r, g, b int
+	if n, err := fmt.Sscanf(s, "#%02x%02x%02x", &r, &g, &b); err == nil && n == 3 {
+		return [3]int{r, g, b}
+	}
+	return fallback
+}
 
 func lerpHexRGB(a, b [3]int, t float64) lipgloss.Color {
 	if t <= 0 {
@@ -202,21 +216,27 @@ func lerpHexRGB(a, b [3]int, t float64) lipgloss.Color {
 // a one-way left-to-right TrueColor comet wave spanning the full width when busy,
 // a subtle edge-tapered glow when focused, or a muted hairline when blurred.
 func renderHorizonBeam(width int, focused, busy, planMode bool, beamTick int) string {
+	return renderHorizonBeamWithPalette(width, focused, busy, planMode, beamTick, defaultTUIPalette())
+}
+
+func renderHorizonBeamWithPalette(width int, focused, busy, planMode bool, beamTick int, pal tuiPalette) string {
+	pal = pal.resolved()
 	if width < 8 {
 		width = 8
 	}
 	if !busy && !focused {
-		return lipgloss.NewStyle().Foreground(colorSurface0).Render(strings.Repeat("─", width))
+		return lipgloss.NewStyle().Foreground(pal.Surface0).Render(strings.Repeat("─", width))
 	}
 
-	accentRGB := rgbBlue
+	accentRGB := parseColorRGB(pal.Accent, rgbBlue)
 	if planMode {
-		accentRGB = rgbPink
+		accentRGB = parseColorRGB(pal.PlanAccent, rgbPink)
 	}
-	baseRGB := rgbSurface0
+	baseRGB := parseColorRGB(pal.Surface0, rgbSurface0)
 	if planMode {
-		baseRGB = rgbSurface1
+		baseRGB = parseColorRGB(pal.Surface1, rgbSurface1)
 	}
+	textRGB := parseColorRGB(pal.Text, rgbText)
 
 	var b strings.Builder
 	b.Grow(width * 8)
@@ -261,7 +281,7 @@ func renderHorizonBeam(width int, focused, busy, planMode bool, beamTick int) st
 			if q < 0.65 {
 				emitCell(lerpHexRGB(baseRGB, accentRGB, q/0.65))
 			} else {
-				emitCell(lerpHexRGB(accentRGB, rgbText, (q-0.65)/0.35))
+				emitCell(lerpHexRGB(accentRGB, textRGB, (q-0.65)/0.35))
 			}
 		}
 		flushRun(curFg, curCount)
@@ -272,7 +292,7 @@ func renderHorizonBeam(width int, focused, busy, planMode bool, beamTick int) st
 	if edgeW*2 >= width {
 		edgeW = max(1, (width-1)/2)
 	}
-	edgeBase := rgbSurface1
+	edgeBase := parseColorRGB(pal.Surface1, rgbSurface1)
 	for i := 0; i < width; i++ {
 		switch {
 		case i < edgeW:
@@ -293,8 +313,9 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 	if width < 20 {
 		width = 20
 	}
-	accent := activeAccent(planMode)
-	beam := renderHorizonBeam(width, focused, meta.Busy, planMode, meta.BeamTick)
+	pal := meta.Palette.resolved()
+	accent := pal.activeAccent(planMode)
+	beam := renderHorizonBeamWithPalette(width, focused, meta.Busy, planMode, meta.BeamTick, pal)
 
 	bodyW := width
 	innerW := bodyW - 4
@@ -306,12 +327,18 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		inputInnerW = 6
 	}
 
-	lineStyle := lipgloss.NewStyle().Background(colorMantle).Width(bodyW).Padding(0, 2)
+	optBg := func(st lipgloss.Style) lipgloss.Style {
+		if meta.Transparent {
+			return st
+		}
+		return st.Background(pal.Mantle)
+	}
+	lineStyle := optBg(lipgloss.NewStyle()).Width(bodyW).Padding(0, 2)
 	blankRow := lineStyle.Render("")
 	rows := []string{beam, blankRow}
 
 	if len(attachments) > 0 {
-		rows = append(rows, lineStyle.Render(renderAttachmentStrip(attachments, innerW, accent)))
+		rows = append(rows, lineStyle.Render(renderAttachmentStripWithPalette(attachments, innerW, accent, pal, meta.Transparent)))
 	}
 
 	minLines := meta.MinInputLines
@@ -323,25 +350,26 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		maxLines = 8
 	}
 
-	promptLead := lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render("❯ ")
-	promptCont := lipgloss.NewStyle().Background(colorMantle).Render("  ")
+	promptLead := optBg(lipgloss.NewStyle().Foreground(accent).Bold(true)).Render("❯ ")
+	promptCont := optBg(lipgloss.NewStyle()).Render("  ")
 	if !focused {
-		promptLead = lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render("❯ ")
+		promptLead = optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render("❯ ")
 	}
 
+	cursorInk := pal.contrastInk(accent, planMode)
 	var rawLines []string
 	cursorVisualRow := 0
 	if len(c.runes) == 0 {
 		cur := ""
 		phMax := inputInnerW
 		if focused {
-			cur = lipgloss.NewStyle().Background(accent).Foreground(colorCrust).Render(" ")
+			cur = lipgloss.NewStyle().Background(accent).Foreground(cursorInk).Render(" ")
 			phMax = inputInnerW - 1
 		}
 		if phMax < 1 {
 			phMax = 1
 		}
-		ph := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(ansi.Truncate(placeholder, phMax, "…"))
+		ph := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render(ansi.Truncate(placeholder, phMax, "…"))
 		wrapped := wrapLinesStrict(cur+ph, inputInnerW)
 		for i, wl := range wrapped {
 			prefix := promptCont
@@ -351,11 +379,11 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 			rawLines = append(rawLines, prefix+wl)
 		}
 	} else {
-		cursorStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
+		cursorStyle := optBg(lipgloss.NewStyle().Foreground(pal.Text))
 		if focused {
-			cursorStyle = lipgloss.NewStyle().Background(accent).Foreground(colorCrust)
+			cursorStyle = lipgloss.NewStyle().Background(accent).Foreground(cursorInk)
 		}
-		textSpan := lipgloss.NewStyle().Foreground(colorText).Background(colorMantle)
+		textSpan := optBg(lipgloss.NewStyle().Foreground(pal.Text))
 
 		var logicalLines [][]rune
 		lineStart := 0
@@ -443,11 +471,20 @@ func (c *composer) View(width int, focused, planMode bool, placeholder string, a
 		rows = append(rows, blankRow, lineStyle.Render(metaRow))
 	}
 
-	rows = append(rows, blankRow)
+	if meta.Transparent {
+		bottomRuleCol := pal.Surface0
+		if focused {
+			bottomRuleCol = pal.Surface1
+		}
+		rows = append(rows, lipgloss.NewStyle().Foreground(bottomRuleCol).Render(strings.Repeat("─", width)))
+	} else {
+		rows = append(rows, blankRow)
+	}
 	return strings.Join(rows, "\n")
 }
 
 func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta) string {
+	pal := meta.Palette.resolved()
 	agentText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.AgentLabel))
 	modelText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.ModelLabel))
 	effortText := strings.TrimSpace(hubclient.SanitizeTerminalText(meta.EffortLabel))
@@ -456,33 +493,40 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 		return ""
 	}
 
-	sep := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(" · ")
+	optBg := func(st lipgloss.Style) lipgloss.Style {
+		if meta.Transparent {
+			return st
+		}
+		return st.Background(pal.Mantle)
+	}
+	sep := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render(" · ")
 	var leftParts []string
 	if agentText != "" {
 		lead := "▲ "
 		if meta.Busy && strings.TrimSpace(meta.SpinnerFrame) != "" {
 			lead = strings.TrimSpace(meta.SpinnerFrame) + " "
 		}
-		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(accent).Background(colorMantle).Bold(true).Render(lead+agentText))
+		leftParts = append(leftParts, optBg(lipgloss.NewStyle().Foreground(accent).Bold(true)).Render(lead+agentText))
 	}
 	if modelText != "" {
-		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorSubtext).Background(colorMantle).Render(modelText))
+		leftParts = append(leftParts, optBg(lipgloss.NewStyle().Foreground(pal.Subtext)).Render(modelText))
 	}
 	if effortText != "" {
-		leftParts = append(leftParts, lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(effortText))
+		leftParts = append(leftParts, optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render(effortText))
 	}
 	left := strings.Join(leftParts, sep)
 	if meta.PlanMode {
-		pill := lipgloss.NewStyle().Foreground(colorCrust).Background(colorPink).Bold(true).Render(" PLAN ")
+		planInk := pal.contrastInk(pal.PlanAccent, true)
+		pill := lipgloss.NewStyle().Foreground(planInk).Background(pal.PlanAccent).Bold(true).Render(" PLAN ")
 		if left != "" {
-			left += lipgloss.NewStyle().Background(colorMantle).Render(" ") + pill
+			left += optBg(lipgloss.NewStyle()).Render(" ") + pill
 		} else {
 			left = pill
 		}
 	}
 	right := ""
 	if rightText != "" {
-		right = lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle).Render(rightText)
+		right = optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render(rightText)
 	}
 
 	leftW := lipgloss.Width(left)
@@ -502,14 +546,28 @@ func renderComposerMetaRow(innerW int, accent lipgloss.Color, meta composerMeta)
 	if gap < 1 {
 		gap = 1
 	}
-	spacer := lipgloss.NewStyle().Background(colorMantle).Render(strings.Repeat(" ", gap))
+	spacer := optBg(lipgloss.NewStyle()).Render(strings.Repeat(" ", gap))
 	return left + spacer + right
 }
 
 func renderAttachmentStrip(attachments []AttachmentItem, innerW int, accent lipgloss.Color) string {
-	space := lipgloss.NewStyle().Background(colorMantle).Foreground(colorOverlay0).Render(" ")
-	chipStyle := lipgloss.NewStyle().Foreground(accent).Background(colorSurface0).Bold(true)
-	hintStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorMantle)
+	return renderAttachmentStripWithPalette(attachments, innerW, accent, defaultTUIPalette(), false)
+}
+
+func renderAttachmentStripWithPalette(attachments []AttachmentItem, innerW int, accent lipgloss.Color, pal tuiPalette, transparent bool) string {
+	pal = pal.resolved()
+	optBg := func(st lipgloss.Style) lipgloss.Style {
+		if transparent {
+			return st
+		}
+		return st.Background(pal.Mantle)
+	}
+	space := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0)).Render(" ")
+	chipStyle := lipgloss.NewStyle().Foreground(accent).Bold(true)
+	if !transparent {
+		chipStyle = chipStyle.Background(pal.Surface0)
+	}
+	hintStyle := optBg(lipgloss.NewStyle().Foreground(pal.Overlay0))
 
 	parts := make([]string, 0, len(attachments))
 	for i := range attachments {

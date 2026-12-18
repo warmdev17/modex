@@ -10,6 +10,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/clientconfig"
+	"github.com/warmdev/modex/internal/theme"
 )
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -23,8 +25,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleOverlayKey(msg)
 	}
 
-	switch msg.Type {
-	case tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
+	if m.keyMatches(msg, "palette") || (msg.Type == tea.KeyCtrlK && !m.isKeyBoundElsewhere("ctrl+k", "palette")) || (msg.Type == tea.KeyF1 && !m.isKeyBoundElsewhere("f1", "palette")) {
 		m.overlay = OverlayPalette
 		m.ovFilter = ""
 		m.ovSelected = 0
@@ -45,15 +46,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	switch msg.Type {
-	case tea.KeyCtrlD:
+	switch {
+	case m.keyMatches(msg, "toggle_detail"):
 		if m.detail == DetailVibe {
 			m.setDetailLevel(DetailTech)
 		} else {
 			m.setDetailLevel(DetailVibe)
 		}
 		return m, nil
-	case tea.KeyCtrlO:
+	case m.keyMatches(msg, "toggle_expand_step"):
 		if m.activeOrchRunID != "" {
 			m.toggleOrchLatestStepExpanded()
 			return m, nil
@@ -68,28 +69,28 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.toggleLatestStepExpanded(false)
 		}
 		return m, nil
-	case tea.KeyCtrlB:
+	case m.keyMatches(msg, "toggle_sidebar"):
 		m.sidebarOpen = !m.sidebarOpen
 		return m, nil
-	case tea.KeyCtrlY:
+	case m.keyMatches(msg, "copy_last"):
 		m.copyLastAssistantReply()
 		return m, nil
-	case tea.KeyPgUp:
+	case msg.Type == tea.KeyPgUp:
 		m.scrollOffset += 8
 		if cmd := m.maybeLoadOlderHistory(); cmd != nil {
 			return m, cmd
 		}
 		return m, nil
-	case tea.KeyPgDown:
+	case msg.Type == tea.KeyPgDown:
 		m.scrollOffset -= 8
 		if m.scrollOffset < 0 {
 			m.scrollOffset = 0
 		}
 		return m, nil
-	case tea.KeyEnd:
+	case msg.Type == tea.KeyEnd:
 		m.scrollOffset = 0
 		return m, nil
-	case tea.KeyShiftTab:
+	case m.keyMatches(msg, "switch_mode"):
 		if m.activeOrchRunID != "" {
 			run := m.activeOrchRun()
 			if run == nil || !orchRunIsTerminal(run.Status) {
@@ -198,6 +199,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	if m.keyMatches(msg, "newline") {
+		m.comp.Insert("\n")
+		m.refreshSlashMatches()
+		return m, nil
+	}
+	if m.keyMatches(msg, "paste_clipboard") {
+		return m, m.pasteClipboardCmd()
+	}
+
 	switch msg.Type {
 	case tea.KeyEsc:
 		if !m.isBusy() && (m.noticeText != "" || m.toast != "") {
@@ -211,7 +221,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.requestStopTurn()
 	case tea.KeyEnter:
 		if msg.Alt {
-			m.comp.Insert("\n")
 			return m, nil
 		}
 		return m.submitComposer()
@@ -226,8 +235,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.comp.Backspace()
-	case tea.KeyCtrlV:
-		return m, m.pasteClipboardCmd()
 	case tea.KeyDelete:
 		m.comp.DeleteForward()
 	case tea.KeyLeft:
@@ -360,28 +367,34 @@ func parseChoiceNumber(raw string, max int) int {
 }
 
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	isPaletteToggle := m.keyMatches(msg, "palette") ||
+		(msg.Type == tea.KeyCtrlK && !m.isKeyBoundElsewhere("ctrl+k", "palette")) ||
+		(msg.Type == tea.KeyF1 && !m.isKeyBoundElsewhere("f1", "palette"))
+
 	if m.overlay == OverlayUsage {
-		switch msg.Type {
-		case tea.KeyEsc, tea.KeyEnter, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
+		if msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter || isPaletteToggle {
 			m.overlay = OverlayNone
-		case tea.KeyRunes:
-			if len(msg.Runes) == 1 {
-				switch msg.Runes[0] {
-				case 'q', 'Q':
-					m.overlay = OverlayNone
-				case 'r', 'R':
-					m.usageLoading = true
-					m.usageErr = ""
-					return m, m.refreshUsageCmd(true)
-				}
+			return m, nil
+		}
+		if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
+			switch msg.Runes[0] {
+			case 'q', 'Q':
+				m.overlay = OverlayNone
+			case 'r', 'R':
+				m.usageLoading = true
+				m.usageErr = ""
+				return m, m.refreshUsageCmd(true)
 			}
 		}
 		return m, nil
 	}
-	items := m.activeOverlayOptions()
-	switch msg.Type {
-	case tea.KeyEsc, tea.KeyCtrlK, tea.KeyCtrlP, tea.KeyF1:
+	if m.overlay == OverlayKeys && m.keyCaptureAction != "" {
+		return m.handleKeyCaptureInput(msg)
+	}
+	if msg.Type == tea.KeyEsc || isPaletteToggle {
 		wasSettings := m.overlay == OverlaySettings
+		m.revertThemePreview()
+		m.keyCaptureAction = ""
 		m.overlay = OverlayNone
 		m.confirmAction = nil
 		m.orchChainStep = 0
@@ -394,30 +407,53 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.settingsStatus = ""
 		}
 		return m, nil
+	}
+	items := m.activeOverlayOptions()
+	switch msg.Type {
 	case tea.KeyUp:
 		if m.ovSelected > 0 {
 			m.ovSelected--
 		}
+		m.previewSelectedThemeOrAccent()
 		return m, nil
 	case tea.KeyDown:
 		if m.ovSelected < len(items)-1 {
 			m.ovSelected++
 		}
+		m.previewSelectedThemeOrAccent()
 		return m, nil
 	case tea.KeyBackspace:
+		if m.overlay == OverlayKeys && m.ovFilter == "" && m.ovSelected >= 0 && m.ovSelected < len(items) {
+			chosen := items[m.ovSelected]
+			if strings.HasPrefix(chosen.ID, "keybind:") {
+				actID := strings.TrimPrefix(chosen.ID, "keybind:")
+				if a, ok := keyActionByID(actID); ok {
+					kb := m.activeKeybinds()
+					if conflict := findKeyConflict(kb, actID, a.Default); conflict != "" {
+						return m, m.showNotice("Default key "+a.Default+" already assigned to "+conflict, true)
+					}
+					a.Set(&kb, a.Default)
+					m.cfg.Keybindings = kb
+					return m, m.saveTUIConfigAndToast(a.Title + " reset to " + a.Default)
+				}
+			}
+		}
 		if len(m.ovFilter) > 0 {
 			r := []rune(m.ovFilter)
 			m.ovFilter = string(r[:len(r)-1])
 			m.ovSelected = 0
+			m.previewSelectedThemeOrAccent()
 		}
 		return m, nil
 	case tea.KeySpace:
 		m.ovFilter += " "
 		m.ovSelected = 0
+		m.previewSelectedThemeOrAccent()
 		return m, nil
 	case tea.KeyRunes:
 		m.ovFilter += string(msg.Runes)
 		m.ovSelected = 0
+		m.previewSelectedThemeOrAccent()
 		return m, nil
 	case tea.KeyEnter:
 		if len(items) == 0 || m.ovSelected >= len(items) {
@@ -436,7 +472,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) activeOverlayOptions() []PickerOption {
 	switch m.overlay {
 	case OverlayPalette:
-		actions := filterPaletteActions(builtInPaletteActions(), m.ovFilter)
+		actions := filterPaletteActions(builtInPaletteActionsWithKeybinds(m.activeKeybinds()), m.ovFilter)
 		opts := make([]PickerOption, 0, len(actions))
 		for _, a := range actions {
 			opts = append(opts, PickerOption{ID: a.ID, Title: a.Title, Subtitle: a.Description, Badge: a.Shortcut})
@@ -787,21 +823,214 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 				Badge:    "esc",
 			},
 		}
+	case OverlayTheme:
+		sysBadge := ""
+		if m.sharedCfg.ThemeMode == "system" {
+			sysBadge = "active"
+		}
+		opts := []PickerOption{
+			{
+				ID:       "mode:system",
+				Title:    "Follow System Theme",
+				Subtitle: "Auto-switch between Dark (" + m.sharedCfg.DarkTheme + ") and Light (" + m.sharedCfg.LightTheme + ")",
+				Badge:    sysBadge,
+			},
+		}
+		for _, spec := range theme.DarkThemes() {
+			badge := "dark"
+			if m.sharedCfg.DarkTheme == spec.ID {
+				if m.sharedCfg.ThemeMode == "dark" {
+					badge = "active · dark"
+				} else if m.sharedCfg.ThemeMode == "system" {
+					badge = "dark default"
+				}
+			}
+			opts = append(opts, PickerOption{
+				ID:           "theme:" + spec.ID,
+				Title:        spec.NameEn,
+				Subtitle:     spec.SubtitleEn,
+				Badge:        badge,
+				SwatchColors: []string{spec.Palette.Base, spec.Palette.Surface, spec.Palette.Accent, spec.Palette.PlanAccent, spec.Palette.Success},
+			})
+		}
+		for _, spec := range theme.LightThemes() {
+			badge := "light"
+			if m.sharedCfg.LightTheme == spec.ID {
+				if m.sharedCfg.ThemeMode == "light" {
+					badge = "active · light"
+				} else if m.sharedCfg.ThemeMode == "system" {
+					badge = "light default"
+				}
+			}
+			opts = append(opts, PickerOption{
+				ID:           "theme:" + spec.ID,
+				Title:        spec.NameEn,
+				Subtitle:     spec.SubtitleEn,
+				Badge:        badge,
+				SwatchColors: []string{spec.Palette.Base, spec.Palette.Surface, spec.Palette.Accent, spec.Palette.PlanAccent, spec.Palette.Success},
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayAccent:
+		var opts []PickerOption
+		curAccent := firstNonEmpty(m.sharedCfg.Accent, "theme")
+		for _, preset := range theme.Accents() {
+			res := theme.Resolve(m.sharedCfg.ThemeMode, m.sharedCfg.DarkTheme, m.sharedCfg.LightTheme, preset.ID, m.systemDark)
+			badge := ""
+			if strings.EqualFold(curAccent, preset.ID) {
+				badge = "active"
+			}
+			sub := "Accent " + res.Palette.Accent + " · Plan " + res.Palette.PlanAccent
+			if preset.ID == "theme" {
+				sub = "Use active theme default accent (" + res.Palette.Accent + ")"
+			}
+			opts = append(opts, PickerOption{
+				ID:           "accent:" + preset.ID,
+				Title:        preset.NameEn,
+				Subtitle:     sub,
+				Badge:        badge,
+				SwatchColors: []string{res.Palette.Accent, res.Palette.PlanAccent},
+			})
+		}
+		return filterPickerOptions(opts, m.ovFilter)
+	case OverlayKeys:
+		kb := m.activeKeybinds()
+		var opts []PickerOption
+		for _, a := range tuiKeyActions {
+			badge := keyDisplayLabel(a.Get(kb))
+			if m.keyCaptureAction == a.ID {
+				badge = "press key…"
+			}
+			opts = append(opts, PickerOption{
+				ID:       "keybind:" + a.ID,
+				Title:    a.Title,
+				Subtitle: a.Description + " (default: " + a.Default + ")",
+				Badge:    badge,
+			})
+		}
+		opts = append(opts, PickerOption{
+			ID:       "keys:reset",
+			Title:    "Reset all keybindings to defaults",
+			Subtitle: "Restore ctrl+p, ctrl+b, ctrl+d, ctrl+o, ctrl+y, ctrl+v, shift+tab, alt+enter",
+			Badge:    "reset",
+		})
+		return filterPickerOptions(opts, m.ovFilter)
 	case OverlaySettings:
-		recentBadge := "OFF"
-		if m.cfg.ShowHomeRecent {
-			recentBadge = "ON"
+		onOff := func(v bool) string {
+			if v {
+				return "ON"
+			}
+			return "OFF"
 		}
-		sub := "Display up to 3 recent workspace chats below the Home composer"
+		subRecent := "Display up to 3 recent workspace chats below the Home composer"
 		if m.settingsStatus != "" {
-			sub = m.settingsStatus
+			subRecent = m.settingsStatus
 		}
+		sidePos := "LEFT"
+		if m.isSidebarRight() {
+			sidePos = "RIGHT"
+		}
+		sideDef := strings.ToUpper(firstNonEmpty(m.cfg.SidebarDefault, "auto"))
+		detailLbl := strings.ToUpper(string(m.detail))
+		pal := m.p()
 		opts := []PickerOption{
 			{
 				ID:       "toggle_home_recent",
 				Title:    "Show recent sessions on Home",
-				Subtitle: sub,
-				Badge:    recentBadge,
+				Subtitle: subRecent,
+				Badge:    onOff(m.cfg.ShowHomeRecent),
+			},
+			{
+				ID:           "open_theme",
+				Title:        "UI Theme",
+				Subtitle:     "Browse all 19 Dark & Light palettes with live preview (/theme)",
+				Badge:        pal.ThemeName,
+				SwatchColors: []string{string(pal.Base), string(pal.Accent), string(pal.PlanAccent)},
+			},
+			{
+				ID:           "open_accent",
+				Title:        "Global Accent Color",
+				Subtitle:     "Choose accent preset with Plan collision safety (/accent)",
+				Badge:        firstNonEmpty(m.sharedCfg.Accent, "theme"),
+				SwatchColors: []string{string(pal.Accent), string(pal.PlanAccent)},
+			},
+			{
+				ID:       "cycle_theme_mode",
+				Title:    "Theme Mode",
+				Subtitle: "Cycle Dark, Light, or Follow System",
+				Badge:    strings.ToUpper(firstNonEmpty(m.sharedCfg.ThemeMode, "dark")),
+			},
+			{
+				ID:       "cycle_detail_mode",
+				Title:    "Default Detail Mode",
+				Subtitle: "Synced Vibe (clean chat) vs Tech (tool traces) saved in config.json",
+				Badge:    detailLbl,
+			},
+			{
+				ID:       "toggle_transparent_prompt",
+				Title:    "Transparent prompt & user bubbles",
+				Subtitle: "Omit background fills on composer & user bubbles for terminal glass",
+				Badge:    onOff(m.cfg.TransparentPrompt),
+			},
+			{
+				ID:       "toggle_sidebar_position",
+				Title:    "Sidebar position",
+				Subtitle: "Dock sessions/quota sidebar on Left or Right side",
+				Badge:    sidePos,
+			},
+			{
+				ID:       "cycle_sidebar_default",
+				Title:    "Sidebar startup visibility",
+				Subtitle: "Choose AUTO (Tech=open), OPEN, or HIDDEN on TUI launch",
+				Badge:    sideDef,
+			},
+			{
+				ID:       "cycle_sidebar_width",
+				Title:    "Sidebar width",
+				Subtitle: "Cycle sidebar column width (26 / 28 / 32 / 36 / 40 cols)",
+				Badge:    fmt.Sprintf("%d cols", firstNonZero(m.cfg.SidebarWidth, 32)),
+			},
+			{
+				ID:       "toggle_header_meta",
+				Title:    "Show header model & mode badges",
+				Subtitle: "Display runtime/model/detail badges in chat top header",
+				Badge:    onOff(m.cfg.ShowHeaderMeta),
+			},
+			{
+				ID:       "toggle_footer_hints",
+				Title:    "Show footer & prompt shortcut hints",
+				Subtitle: "Display keyboard shortcut hints beneath composer and footer",
+				Badge:    onOff(m.cfg.ShowFooterHints),
+			},
+			{
+				ID:       "toggle_workspace_path",
+				Title:    "Show workspace path in footer",
+				Subtitle: "Display repo path & git branch in Home/Chat/Orch footer",
+				Badge:    onOff(m.cfg.ShowWorkspacePath),
+			},
+			{
+				ID:       "toggle_sidebar_quota",
+				Title:    "Show quota meters in sidebar",
+				Subtitle: "Include context & provider 5h/7d rate bars in cockpit sidebar",
+				Badge:    onOff(m.cfg.ShowQuotaInSidebar),
+			},
+			{
+				ID:       "toggle_compact_messages",
+				Title:    "Compact chat message spacing",
+				Subtitle: "Remove extra vertical padding inside user message bubbles",
+				Badge:    onOff(m.cfg.CompactMessages),
+			},
+			{
+				ID:       "open_keybindings",
+				Title:    "Customize keybindings",
+				Subtitle: "Inspect or rebind keyboard shortcuts (/keys)",
+				Badge:    "/keys",
+			},
+			{
+				ID:       "reset_all_settings",
+				Title:    "Reset TUI & shared defaults",
+				Subtitle: "Restore default Catppuccin Mocha palette, layout & shortcuts",
+				Badge:    "reset",
 			},
 		}
 		return filterPickerOptions(opts, m.ovFilter)
@@ -811,6 +1040,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 
 func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 	mode := m.overlay
+	prevFilter := m.ovFilter
+	prevSelected := m.ovSelected
 	m.overlay = OverlayNone
 	m.ovFilter = ""
 	m.ovSelected = 0
@@ -1047,13 +1278,143 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		case "orch_cancel":
 			return m, m.orchRunActionCmd("orchestrator/run/cancel", act.Target, "")
 		}
+	case OverlayTheme:
+		m.themePreviewPrev = nil
+		if chosen.ID == "mode:system" {
+			m.sharedCfg.ThemeMode = "system"
+			m.refreshPalette()
+			return m, m.saveSharedAndToast("Theme mode: system (" + m.p().ThemeName + ")")
+		}
+		if id := strings.TrimPrefix(chosen.ID, "theme:"); id != chosen.ID {
+			if spec, ok := theme.ByID(id); ok {
+				if spec.Palette.IsDark {
+					m.sharedCfg.DarkTheme = spec.ID
+					m.sharedCfg.ThemeMode = "dark"
+				} else {
+					m.sharedCfg.LightTheme = spec.ID
+					m.sharedCfg.ThemeMode = "light"
+				}
+				m.refreshPalette()
+				return m, m.saveSharedAndToast("Theme: " + spec.NameEn)
+			}
+		}
+	case OverlayAccent:
+		m.themePreviewPrev = nil
+		if id := strings.TrimPrefix(chosen.ID, "accent:"); id != chosen.ID {
+			if preset, ok := theme.AccentByID(id); ok {
+				m.sharedCfg.Accent = preset.ID
+				m.refreshPalette()
+				return m, m.saveSharedAndToast("Accent: " + preset.NameEn)
+			}
+		}
+	case OverlayKeys:
+		m.overlay = OverlayKeys
+		m.ovFilter = prevFilter
+		m.ovSelected = prevSelected
+		if chosen.ID == "keys:reset" {
+			m.keyCaptureAction = ""
+			m.cfg.Keybindings = clientconfig.DefaultTUIKeybindings()
+			return m, m.saveTUIConfigAndToast("All keybindings reset to defaults")
+		}
+		if actID := strings.TrimPrefix(chosen.ID, "keybind:"); actID != chosen.ID {
+			m.keyCaptureAction = actID
+			return m, nil
+		}
 	case OverlaySettings:
+		var cmd tea.Cmd
 		switch chosen.ID {
 		case "toggle_home_recent":
-			cmd := m.setHomeRecentConfig(!m.cfg.ShowHomeRecent)
-			m.overlay = OverlaySettings
-			return m, cmd
+			cmd = m.setHomeRecentConfig(!m.cfg.ShowHomeRecent)
+		case "open_theme":
+			return m.openThemePicker(), nil
+		case "open_accent":
+			return m.openAccentPicker(), nil
+		case "cycle_theme_mode":
+			switch m.sharedCfg.ThemeMode {
+			case "dark":
+				m.sharedCfg.ThemeMode = "light"
+			case "light":
+				m.sharedCfg.ThemeMode = "system"
+			default:
+				m.sharedCfg.ThemeMode = "dark"
+			}
+			m.refreshPalette()
+			cmd = m.saveSharedAndToast("Theme mode: " + m.sharedCfg.ThemeMode + " (" + m.p().ThemeName + ")")
+		case "cycle_detail_mode":
+			if m.detail == DetailVibe {
+				m.setDetailLevel(DetailTech)
+				m.settingsStatus = "Default detail: TECH"
+			} else {
+				m.setDetailLevel(DetailVibe)
+				m.settingsStatus = "Default detail: VIBE"
+			}
+		case "toggle_transparent_prompt":
+			m.cfg.TransparentPrompt = !m.cfg.TransparentPrompt
+			lbl := "OFF"
+			if m.cfg.TransparentPrompt {
+				lbl = "ON"
+			}
+			cmd = m.saveTUIConfigAndToast("Transparent prompt " + lbl)
+		case "toggle_sidebar_position":
+			if m.isSidebarRight() {
+				m.cfg.SidebarPosition = "left"
+			} else {
+				m.cfg.SidebarPosition = "right"
+			}
+			cmd = m.saveTUIConfigAndToast("Sidebar position: " + strings.ToUpper(m.cfg.SidebarPosition))
+		case "cycle_sidebar_default":
+			switch strings.ToLower(strings.TrimSpace(m.cfg.SidebarDefault)) {
+			case "auto":
+				m.cfg.SidebarDefault = "open"
+				m.sidebarOpen = true
+			case "open":
+				m.cfg.SidebarDefault = "hidden"
+				m.sidebarOpen = false
+			default:
+				m.cfg.SidebarDefault = "auto"
+				m.sidebarOpen = m.detail == DetailTech
+			}
+			cmd = m.saveTUIConfigAndToast("Sidebar default: " + strings.ToUpper(m.cfg.SidebarDefault))
+		case "cycle_sidebar_width":
+			widths := []int{26, 28, 32, 36, 40}
+			cur := firstNonZero(m.cfg.SidebarWidth, 32)
+			nextW := widths[0]
+			for i, candidate := range widths {
+				if cur == candidate {
+					nextW = widths[(i+1)%len(widths)]
+					break
+				}
+			}
+			m.cfg.SidebarWidth = nextW
+			cmd = m.saveTUIConfigAndToast(fmt.Sprintf("Sidebar width: %d cols", nextW))
+		case "toggle_header_meta":
+			m.cfg.ShowHeaderMeta = !m.cfg.ShowHeaderMeta
+			cmd = m.saveTUIConfigAndToast("Header badges updated")
+		case "toggle_footer_hints":
+			m.cfg.ShowFooterHints = !m.cfg.ShowFooterHints
+			cmd = m.saveTUIConfigAndToast("Footer hints updated")
+		case "toggle_workspace_path":
+			m.cfg.ShowWorkspacePath = !m.cfg.ShowWorkspacePath
+			cmd = m.saveTUIConfigAndToast("Footer workspace path updated")
+		case "toggle_sidebar_quota":
+			m.cfg.ShowQuotaInSidebar = !m.cfg.ShowQuotaInSidebar
+			cmd = m.saveTUIConfigAndToast("Sidebar quota updated")
+		case "toggle_compact_messages":
+			m.cfg.CompactMessages = !m.cfg.CompactMessages
+			cmd = m.saveTUIConfigAndToast("Compact spacing updated")
+		case "open_keybindings":
+			m.overlay = OverlayKeys
+			m.ovFilter = ""
+			m.ovSelected = 0
+			m.keyCaptureAction = ""
+			return m, nil
+		case "reset_all_settings":
+			cmd = m.resetAllSettingsCmd()
 		}
+		m.overlay = OverlaySettings
+		m.ovFilter = prevFilter
+		m.ovSelected = prevSelected
+		return m, cmd
 	}
 	return m, nil
 }
@@ -1140,6 +1501,16 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		}
 	case "toggle_sidebar":
 		m.sidebarOpen = !m.sidebarOpen
+	case "switch_theme":
+		return m.openThemePicker(), nil
+	case "switch_accent":
+		return m.openAccentPicker(), nil
+	case "show_keybindings":
+		m.overlay = OverlayKeys
+		m.ovFilter = ""
+		m.ovSelected = 0
+		m.keyCaptureAction = ""
+		return m, nil
 	case "tui_settings":
 		m.overlay = OverlaySettings
 		m.ovFilter = ""
@@ -1334,6 +1705,12 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "sidebar":
 			m.sidebarOpen = !m.sidebarOpen
 			return m, nil
+		case "theme":
+			return m.handleThemeSlash(arg)
+		case "accent":
+			return m.handleAccentSlash(arg)
+		case "keys":
+			return m.handleKeysSlash(arg)
 		case "settings":
 			return m.handleSettingsSlash(arg)
 		case "stop":
@@ -1353,9 +1730,17 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.copyLastAssistantReply()
 			return m, nil
 		case "help":
-			helpMsg := "Shortcuts: Ctrl+P/K palette · Shift+Tab agent/mode · Ctrl+V paste · Ctrl+D vibe/tech · Ctrl+B sidebar · Ctrl+Y copy · Esc stop · @ file · /accounts · /orch · /stash · /takeover · /update · /usage"
+			kb := m.activeKeybinds()
+			helpMsg := fmt.Sprintf(
+				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /theme · /accent · /keys · /settings · /usage",
+				keyDisplayLabel(kb.Palette), keyDisplayLabel(kb.SwitchMode), keyDisplayLabel(kb.PasteClipboard),
+				keyDisplayLabel(kb.ToggleDetail), keyDisplayLabel(kb.ToggleSidebar), keyDisplayLabel(kb.CopyLast),
+			)
 			if m.activeOrchRunID != "" {
-				helpMsg = "Orchestrator: Ctrl+O/click step · Shift+Tab Direct/Re-plan · Esc stop · /approve [note] · /revise <notes> · /reject [reason] · /retry · /cleanup · /source · /step <n>"
+				helpMsg = fmt.Sprintf(
+					"Orchestrator: %s/click step · %s Direct/Re-plan · Esc stop · /approve [note] · /revise <notes> · /reject [reason] · /retry · /cleanup · /source · /step <n>",
+					keyDisplayLabel(kb.ToggleExpandStep), keyDisplayLabel(kb.SwitchMode),
+				)
 				return m, m.showNotice(helpMsg, false)
 			}
 			if m.threadID == "" {
@@ -1970,18 +2355,356 @@ func (m *Model) handleSettingsSlash(arg string) (tea.Model, tea.Cmd) {
 		m.settingsStatus = ""
 		return m, nil
 	}
-	if strings.EqualFold(fields[0], "recent") {
-		if len(fields) == 1 || strings.EqualFold(fields[1], "toggle") {
-			return m, m.setHomeRecentConfig(!m.cfg.ShowHomeRecent)
-		}
-		switch strings.ToLower(fields[1]) {
+	parseBoolArg := func(raw string, cur bool) (bool, bool) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "", "toggle":
+			return !cur, true
 		case "on", "true", "1", "yes":
-			return m, m.setHomeRecentConfig(true)
+			return true, true
 		case "off", "false", "0", "no":
-			return m, m.setHomeRecentConfig(false)
+			return false, true
 		default:
-			return m, m.showNotice("Usage: /settings [recent on|off|toggle]", true)
+			return cur, false
 		}
 	}
-	return m, m.showNotice("Usage: /settings [recent on|off|toggle]", true)
+	subCmd := strings.ToLower(fields[0])
+	valArg := ""
+	if len(fields) > 1 {
+		valArg = fields[1]
+	}
+	switch subCmd {
+	case "recent":
+		if next, ok := parseBoolArg(valArg, m.cfg.ShowHomeRecent); ok {
+			return m, m.setHomeRecentConfig(next)
+		}
+		return m, m.showNotice("Usage: /settings [recent on|off|toggle]", true)
+	case "transparent":
+		if next, ok := parseBoolArg(valArg, m.cfg.TransparentPrompt); ok {
+			m.cfg.TransparentPrompt = next
+			label := "OFF"
+			if next {
+				label = "ON"
+			}
+			return m, m.saveTUIConfigAndToast("Transparent prompt " + label)
+		}
+		return m, m.showNotice("Usage: /settings transparent [on|off|toggle]", true)
+	case "compact":
+		if next, ok := parseBoolArg(valArg, m.cfg.CompactMessages); ok {
+			m.cfg.CompactMessages = next
+			label := "OFF"
+			if next {
+				label = "ON"
+			}
+			return m, m.saveTUIConfigAndToast("Compact messages " + label)
+		}
+		return m, m.showNotice("Usage: /settings compact [on|off|toggle]", true)
+	case "header":
+		if next, ok := parseBoolArg(valArg, m.cfg.ShowHeaderMeta); ok {
+			m.cfg.ShowHeaderMeta = next
+			return m, m.saveTUIConfigAndToast("Header badges updated")
+		}
+	case "footer":
+		if next, ok := parseBoolArg(valArg, m.cfg.ShowFooterHints); ok {
+			m.cfg.ShowFooterHints = next
+			return m, m.saveTUIConfigAndToast("Footer hints updated")
+		}
+	case "path":
+		if next, ok := parseBoolArg(valArg, m.cfg.ShowWorkspacePath); ok {
+			m.cfg.ShowWorkspacePath = next
+			return m, m.saveTUIConfigAndToast("Footer workspace path updated")
+		}
+	case "quota":
+		if next, ok := parseBoolArg(valArg, m.cfg.ShowQuotaInSidebar); ok {
+			m.cfg.ShowQuotaInSidebar = next
+			return m, m.saveTUIConfigAndToast("Sidebar quota updated")
+		}
+	case "sidebar":
+		low := strings.ToLower(strings.TrimSpace(valArg))
+		switch low {
+		case "left", "right":
+			m.cfg.SidebarPosition = low
+			return m, m.saveTUIConfigAndToast("Sidebar position: " + strings.ToUpper(low))
+		case "auto", "open", "hidden":
+			m.cfg.SidebarDefault = low
+			if low == "open" {
+				m.sidebarOpen = true
+			} else if low == "hidden" {
+				m.sidebarOpen = false
+			}
+			return m, m.saveTUIConfigAndToast("Sidebar default: " + strings.ToUpper(low))
+		default:
+			if wVal, err := strconv.Atoi(low); err == nil && wVal >= 26 && wVal <= 44 {
+				m.cfg.SidebarWidth = wVal
+				return m, m.saveTUIConfigAndToast(fmt.Sprintf("Sidebar width: %d cols", wVal))
+			}
+			return m, m.showNotice("Usage: /settings sidebar left|right|auto|open|hidden|<26-44>", true)
+		}
+	case "reset":
+		return m, m.resetAllSettingsCmd()
+	}
+	return m, m.showNotice("Usage: /settings [recent|transparent|compact|sidebar|header|footer|path|quota|reset]", true)
+}
+
+func firstNonZero(v, fallback int) int {
+	if v == 0 {
+		return fallback
+	}
+	return v
+}
+
+func (m *Model) openThemePicker() tea.Model {
+	snap := m.sharedCfg
+	m.themePreviewPrev = &snap
+	m.overlay = OverlayTheme
+	m.ovFilter = ""
+	m.ovSelected = 0
+	opts := m.activeOverlayOptions()
+	curID := m.sharedCfg.DarkTheme
+	if m.sharedCfg.ThemeMode == "light" {
+		curID = m.sharedCfg.LightTheme
+	}
+	if m.sharedCfg.ThemeMode == "system" {
+		m.ovSelected = 0
+		return m
+	}
+	for i, o := range opts {
+		if o.ID == "theme:"+curID {
+			m.ovSelected = i
+			break
+		}
+	}
+	return m
+}
+
+func (m *Model) openAccentPicker() tea.Model {
+	snap := m.sharedCfg
+	m.themePreviewPrev = &snap
+	m.overlay = OverlayAccent
+	m.ovFilter = ""
+	m.ovSelected = 0
+	opts := m.activeOverlayOptions()
+	for i, o := range opts {
+		if o.ID == "accent:"+firstNonEmpty(m.sharedCfg.Accent, "theme") {
+			m.ovSelected = i
+			break
+		}
+	}
+	return m
+}
+
+func (m *Model) previewSelectedThemeOrAccent() {
+	if m.overlay != OverlayTheme && m.overlay != OverlayAccent {
+		return
+	}
+	opts := m.activeOverlayOptions()
+	if len(opts) == 0 || m.ovSelected < 0 || m.ovSelected >= len(opts) {
+		return
+	}
+	chosen := opts[m.ovSelected]
+	switch m.overlay {
+	case OverlayTheme:
+		if chosen.ID == "mode:system" {
+			m.sharedCfg.ThemeMode = "system"
+			m.refreshPalette()
+			return
+		}
+		if id := strings.TrimPrefix(chosen.ID, "theme:"); id != chosen.ID {
+			if spec, ok := theme.ByID(id); ok {
+				if spec.Palette.IsDark {
+					m.sharedCfg.DarkTheme = spec.ID
+					m.sharedCfg.ThemeMode = "dark"
+				} else {
+					m.sharedCfg.LightTheme = spec.ID
+					m.sharedCfg.ThemeMode = "light"
+				}
+				m.refreshPalette()
+			}
+		}
+	case OverlayAccent:
+		if id := strings.TrimPrefix(chosen.ID, "accent:"); id != chosen.ID {
+			if _, ok := theme.AccentByID(id); ok {
+				m.sharedCfg.Accent = id
+				m.refreshPalette()
+			}
+		}
+	}
+}
+
+func (m *Model) revertThemePreview() {
+	if m.themePreviewPrev == nil {
+		return
+	}
+	m.sharedCfg = *m.themePreviewPrev
+	m.themePreviewPrev = nil
+	m.refreshPalette()
+}
+
+func (m *Model) saveSharedAndToast(summary string) tea.Cmd {
+	if m.cfgStore != nil && m.cfgStore.Dir() != "" {
+		saved, err := m.cfgStore.SaveShared(m.sharedCfg)
+		m.sharedCfg = saved
+		if err != nil {
+			msg := "Saved in memory only (config write failed: " + err.Error() + ")"
+			m.settingsStatus = msg
+			m.setToast(msg)
+			return m.showNotice(msg, true)
+		}
+		m.settingsStatus = summary + " · saved"
+		m.setToast(summary)
+		return nil
+	}
+	m.settingsStatus = summary
+	m.setToast(summary)
+	return nil
+}
+
+func (m *Model) saveTUIConfigAndToast(summary string) tea.Cmd {
+	m.cfg = m.cfg.Normalize()
+	if err := saveTUIConfig(m.opts.ConfigPath, m.cfg); err != nil {
+		msg := "Saved in memory only (config write failed: " + err.Error() + ")"
+		m.settingsStatus = msg
+		m.setToast(msg)
+		return m.showNotice(msg, true)
+	}
+	if strings.TrimSpace(m.opts.ConfigPath) != "" {
+		m.settingsStatus = summary + " · saved to " + shortenHome(m.opts.ConfigPath)
+	} else {
+		m.settingsStatus = summary
+	}
+	m.setToast(summary)
+	return nil
+}
+
+func (m *Model) resetAllSettingsCmd() tea.Cmd {
+	defShared := clientconfig.DefaultSharedConfig()
+	defTUI := clientconfig.DefaultTUIConfig()
+	m.sharedCfg = defShared
+	m.cfg = defTUI
+	m.detail = DetailVibe
+	m.sidebarOpen = false
+	m.refreshPalette()
+	if m.cfgStore != nil && m.cfgStore.Dir() != "" {
+		if saved, err := m.cfgStore.SaveShared(defShared); err == nil {
+			m.sharedCfg = saved
+		} else {
+			return m.showNotice("Shared config reset failed: "+err.Error(), true)
+		}
+	}
+	if err := saveTUIConfig(m.opts.ConfigPath, m.cfg); err != nil {
+		return m.showNotice("TUI config reset failed: "+err.Error(), true)
+	}
+	m.settingsStatus = "Defaults restored"
+	m.setToast("Restored default TUI & shared preferences")
+	return nil
+}
+
+func (m *Model) handleKeyCaptureInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	actID := m.keyCaptureAction
+	action, okAct := keyActionByID(actID)
+	if !okAct {
+		m.keyCaptureAction = ""
+		return m, nil
+	}
+	if msg.Type == tea.KeyEsc {
+		m.keyCaptureAction = ""
+		m.setToast("Keybind edit cancelled")
+		return m, nil
+	}
+	if msg.Type == tea.KeyBackspace {
+		kb := m.activeKeybinds()
+		m.keyCaptureAction = ""
+		if conflict := findKeyConflict(kb, actID, action.Default); conflict != "" {
+			return m, m.showNotice("Default key "+action.Default+" already assigned to "+conflict, true)
+		}
+		action.Set(&kb, action.Default)
+		m.cfg.Keybindings = kb
+		return m, m.saveTUIConfigAndToast(action.Title + " reset to " + action.Default)
+	}
+	spec, ok := keyMsgToBindSpec(msg)
+	if !ok {
+		m.keyCaptureAction = ""
+		return m, m.showNotice("Invalid key combo — use ctrl+<key>, alt+<letter>, shift+tab, or f1..f12", true)
+	}
+	kb := m.activeKeybinds()
+	if conflict := findKeyConflict(kb, actID, spec); conflict != "" {
+		m.keyCaptureAction = ""
+		return m, m.showNotice("Key "+spec+" already assigned to "+conflict, true)
+	}
+	action.Set(&kb, spec)
+	m.cfg.Keybindings = kb
+	m.keyCaptureAction = ""
+	return m, m.saveTUIConfigAndToast(formatBindingUpdate(action, spec))
+}
+
+func (m *Model) handleThemeSlash(arg string) (tea.Model, tea.Cmd) {
+	clean := strings.ToLower(strings.TrimSpace(arg))
+	if clean == "" {
+		return m.openThemePicker(), nil
+	}
+	switch clean {
+	case "system", "dark", "light":
+		m.sharedCfg.ThemeMode = clean
+		m.refreshPalette()
+		return m, m.saveSharedAndToast("Theme mode: " + clean + " (" + m.p().ThemeName + ")")
+	}
+	spec, ok := theme.ByID(clean)
+	if !ok {
+		return m, m.showNotice("Unknown theme "+arg+" — run /theme to browse all 19", true)
+	}
+	if spec.Palette.IsDark {
+		m.sharedCfg.DarkTheme = spec.ID
+		m.sharedCfg.ThemeMode = "dark"
+	} else {
+		m.sharedCfg.LightTheme = spec.ID
+		m.sharedCfg.ThemeMode = "light"
+	}
+	m.refreshPalette()
+	return m, m.saveSharedAndToast("Theme: " + spec.NameEn)
+}
+
+func (m *Model) handleAccentSlash(arg string) (tea.Model, tea.Cmd) {
+	clean := strings.ToLower(strings.TrimSpace(arg))
+	if clean == "" {
+		return m.openAccentPicker(), nil
+	}
+	preset, ok := theme.AccentByID(clean)
+	if !ok {
+		return m, m.showNotice("Unknown accent "+arg+" — run /accent to choose", true)
+	}
+	m.sharedCfg.Accent = preset.ID
+	m.refreshPalette()
+	return m, m.saveSharedAndToast("Accent: " + preset.NameEn)
+}
+
+func (m *Model) handleKeysSlash(arg string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	if len(fields) == 0 {
+		m.overlay = OverlayKeys
+		m.ovFilter = ""
+		m.ovSelected = 0
+		m.keyCaptureAction = ""
+		return m, nil
+	}
+	if strings.EqualFold(fields[0], "reset") {
+		m.cfg.Keybindings = clientconfig.DefaultTUIKeybindings()
+		return m, m.saveTUIConfigAndToast("All keybindings reset to defaults")
+	}
+	if len(fields) != 2 {
+		return m, m.showNotice("Usage: /keys [reset | <action> <combo>]", true)
+	}
+	action, okAct := keyActionByID(fields[0])
+	if !okAct {
+		return m, m.showNotice("Unknown action "+fields[0]+" — open /keys to list actions", true)
+	}
+	spec, okSpec := clientconfig.NormalizeTUIKeySpec(fields[1])
+	if !okSpec {
+		return m, m.showNotice("Invalid TUI key combo "+fields[1]+" — use ctrl+<key> (not c/i/m), alt+<letter>, shift+tab, or f1..f12", true)
+	}
+	kb := m.activeKeybinds()
+	if conflict := findKeyConflict(kb, action.ID, spec); conflict != "" {
+		return m, m.showNotice("Key "+spec+" already assigned to "+conflict, true)
+	}
+	action.Set(&kb, spec)
+	m.cfg.Keybindings = kb
+	return m, m.saveTUIConfigAndToast(formatBindingUpdate(action, spec))
 }
