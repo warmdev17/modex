@@ -9,15 +9,18 @@ import select
 import struct
 import subprocess
 import sys
-import tempfile
 import termios
 import time
 
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 
 def measure(host):
-    with tempfile.TemporaryDirectory(prefix="modex-picker-timing-") as directory:
+    with temp_supervisor_dir(prefix="modex-picker-timing-") as directory:
         root = Path(directory)
         workspace = root / "project"
         workspace.mkdir()
@@ -68,7 +71,9 @@ def measure(host):
                     cli.wait(timeout=5)
             os.close(master)
             os.close(slave)
-            subprocess.run([host, "--state-dir", str(state), "--stop"], capture_output=True, timeout=10)
+            stopped = stop_supervisor([host, "--state-dir", str(state)], state, timeout=10)
+            if stopped.returncode != 0:
+                raise RuntimeError(f"supervisor stop failed ({stopped.returncode})")
 
 
 def main():

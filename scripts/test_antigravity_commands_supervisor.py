@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 HOST = os.environ.get("MODEX_HOST_BINARY")
@@ -17,7 +19,7 @@ HOST = os.environ.get("MODEX_HOST_BINARY")
 @unittest.skipUnless(HOST and os.name == "posix", "requires a built Unix host")
 class AntigravityCommandsSupervisorTests(unittest.TestCase):
     def test_catalog_does_not_send_and_explicit_prompt_reaches_native_session(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-commands-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-commands-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -68,7 +70,9 @@ class AntigravityCommandsSupervisorTests(unittest.TestCase):
             finally:
                 if client:
                     client.close()
-                subprocess.run(control + ["--stop"], capture_output=True, timeout=10)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
 
 if __name__ == "__main__":

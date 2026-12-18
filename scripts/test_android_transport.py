@@ -10,8 +10,13 @@ import shutil
 import shlex
 import socket
 import subprocess
-import tempfile
+import sys
 import time
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 
 
 def main():
@@ -35,7 +40,7 @@ def main():
     def run(command, **kwargs):
         return subprocess.run(command, check=True, capture_output=True, timeout=45, **kwargs)
 
-    with tempfile.TemporaryDirectory(prefix='modex-android-ssh-') as directory:
+    with temp_supervisor_dir(prefix='modex-android-ssh-') as directory:
         root = Path(directory)
         for name in ('host', 'client'):
             run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(root / name)])
@@ -132,7 +137,6 @@ for line in sys.stdin:
                 run([host, "--background", "--workspace", str(root), "--state-dir", str(second_state), "--codex", str(fake)])
                 second_started = True
             if args.journal_recovery:
-                from live_supervisor_smoke import AttachedRPC
                 warmup = AttachedRPC(host, state, root)
                 try:
                     warmup.call('status')
@@ -194,10 +198,22 @@ for line in sys.stdin:
                     run(adb + ['shell', 'run-as', 'dev.modex', 'rm', '-f', 'files/smoke-key'])
             finally:
                 try:
-                    if second_started:
-                        run([host, "--stop", "--state-dir", str(second_state)])
-                    if started:
-                        run([host, '--stop', '--state-dir', str(state)])
+                    stop_error = None
+                    for active, st in ((second_started, second_state), (started, state)):
+                        if not active:
+                            continue
+                        try:
+                            res = stop_supervisor([host, '--state-dir', str(st)], st, timeout=45)
+                        except TimeoutError as err:
+                            if stop_error is None:
+                                stop_error = err
+                            continue
+                        if res.returncode != 0 and stop_error is None:
+                            stop_error = subprocess.CalledProcessError(
+                                res.returncode, res.args, output=res.stdout, stderr=res.stderr
+                            )
+                    if stop_error is not None:
+                        raise stop_error
                 finally:
                     sshd.terminate()
                     sshd.wait(timeout=5)

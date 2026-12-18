@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 HOST = os.environ.get("MODEX_HOST_BINARY")
@@ -45,7 +47,7 @@ REPLY = '''        if kind == "agy" and method is None and str(request.get("id",
 @unittest.skipUnless(HOST and os.name == "posix", "requires a built Unix host")
 class AntigravityQuestionsSupervisorTests(unittest.TestCase):
     def test_native_values_writein_cancel_reattach_and_stop(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-questions-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-questions-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -123,8 +125,6 @@ class AntigravityQuestionsSupervisorTests(unittest.TestCase):
                 if client:
                     client.close()
                 if launched:
-                    self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
-                    deadline = time.monotonic() + 8
-                    while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                        time.sleep(.05)
+                    self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
                     self.assertFalse((state / "endpoint.json").exists())
+                    self.assertFalse((state / "engine" / "engine.json").exists())

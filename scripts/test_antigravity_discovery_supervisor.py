@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 from test_shared_agent_supervisor import FIXTURE
 
 
@@ -18,7 +20,7 @@ HOST = os.environ.get("MODEX_HOST_BINARY")
 @unittest.skipUnless(HOST and os.name == "posix", "requires a built Unix host")
 class AntigravityDiscoverySupervisorTests(unittest.TestCase):
     def test_discovery_keeps_native_identity_and_saved_rows_after_failure(self):
-        with tempfile.TemporaryDirectory(prefix="modex-native-discovery-") as directory:
+        with temp_supervisor_dir(prefix="modex-native-discovery-") as directory:
             root = Path(directory)
             workspace, other, state = root / "workspace", root / "other", root / "state"
             workspace.mkdir()
@@ -61,11 +63,9 @@ class AntigravityDiscoverySupervisorTests(unittest.TestCase):
                 return AttachedRPC(host, state, workspace)
 
             def stop():
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
-                deadline = time.monotonic() + 8
-                while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                    time.sleep(.05)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
                 self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
             def list_native(**params):
                 return client.call("threads/list", dict(agent="antigravity", limit=100, **params))

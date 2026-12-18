@@ -6,12 +6,15 @@ from pathlib import Path
 import secrets
 import struct
 import subprocess
-import tempfile
+import sys
 import time
 import unittest
 import zlib
 
-from live_supervisor_smoke import AttachedRPC
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from live_supervisor_smoke import AttachedRPC, stop_supervisor, temp_supervisor_dir
 
 
 HOST = os.environ.get("MODEX_HOST_BINARY")
@@ -31,7 +34,7 @@ def red_png():
 @unittest.skipUnless(HOST and AGY, "requires a built host and authenticated Antigravity CLI")
 class AntigravitySupervisorTests(unittest.TestCase):
     def test_antigravity_command_activity_live_and_after_restart(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-command-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-command-") as directory:
             root = Path(directory)
             workspace = root / "workspace"
             workspace.mkdir()
@@ -47,11 +50,9 @@ class AntigravitySupervisorTests(unittest.TestCase):
                 return AttachedRPC(host, state, workspace)
 
             def stop():
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
-                deadline = time.monotonic() + 8
-                while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                    time.sleep(.05)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
                 self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
             client = None
             try:
@@ -115,7 +116,7 @@ class AntigravitySupervisorTests(unittest.TestCase):
                     stop()
 
     def test_antigravity_followup_while_streaming(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-steer-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-steer-") as directory:
             workspace = Path(directory) / "workspace"
             workspace.mkdir()
             state = Path(directory) / "state"
@@ -177,10 +178,12 @@ class AntigravitySupervisorTests(unittest.TestCase):
             finally:
                 if client is not None:
                     client.close()
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
     def test_antigravity_conversation_survives_restart(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-supervisor-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-supervisor-") as directory:
             root = Path(directory)
             workspace = root / "workspace"
             workspace.mkdir()
@@ -193,12 +196,10 @@ class AntigravitySupervisorTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, "isolated supervisor did not start")
 
             def stop():
-                result = subprocess.run(control + ["--stop"], capture_output=True, timeout=10)
+                result = stop_supervisor(control, state, timeout=10)
                 self.assertEqual(result.returncode, 0, "isolated supervisor did not stop")
-                deadline = time.monotonic() + 8
-                while (state / "endpoint.json").exists() and time.monotonic() < deadline:
-                    time.sleep(.05)
                 self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
 
             client = None
             started = False
@@ -280,7 +281,7 @@ class AntigravitySupervisorTests(unittest.TestCase):
                     stop()
 
     def test_antigravity_attachments_reach_model(self):
-        with tempfile.TemporaryDirectory(prefix="modex-agy-attachments-") as directory:
+        with temp_supervisor_dir(prefix="modex-agy-attachments-") as directory:
             root = Path(directory)
             workspace, state = root / "workspace", root / "state"
             workspace.mkdir()
@@ -327,4 +328,6 @@ class AntigravitySupervisorTests(unittest.TestCase):
             finally:
                 if client is not None:
                     client.close()
-                self.assertEqual(subprocess.run(control + ["--stop"], capture_output=True, timeout=10).returncode, 0)
+                self.assertEqual(stop_supervisor(control, state, timeout=10).returncode, 0)
+                self.assertFalse((state / "endpoint.json").exists())
+                self.assertFalse((state / "engine" / "engine.json").exists())
