@@ -38,6 +38,8 @@ import type {
   AgentInfo,
   AttachmentItem,
   ChatMessage,
+  ClientConfigBundle,
+  ClientConfigPatch,
   DecisionItem,
   DetailLevel,
   EffortOption,
@@ -85,7 +87,75 @@ interface PersistedPrefs {
   expandedProjects: string[];
 }
 
+export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
+  const s = bundle.shared;
+  const d = bundle.desktop;
+  const themeMode: ThemeMode = s.theme_mode === 'light' || s.theme_mode === 'system' ? s.theme_mode : 'dark';
+  const inspectorTab: InspectorTab =
+    d.inspector_tab === 'git' || d.inspector_tab === 'checkpoints' || d.inspector_tab === 'orch'
+      ? d.inspector_tab
+      : 'session';
+  return {
+    themeMode,
+    darkThemeId: s.dark_theme || 'catppuccin-mocha',
+    lightThemeId: s.light_theme || 'catppuccin-latte',
+    accentId: s.accent || 'theme',
+    lang: s.lang === 'vi' ? 'vi' : 'en',
+    detail: s.detail_mode === 'tech' ? 'tech' : 'vibe',
+    sidebarOpen: typeof d.sidebar_open === 'boolean' ? d.sidebar_open : true,
+    inspectorOpen: typeof d.inspector_open === 'boolean' ? d.inspector_open : false,
+    inspectorTab,
+    terminalOpen: typeof d.terminal_open === 'boolean' ? d.terminal_open : false,
+    expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
+  };
+}
+
+export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
+  return {
+    shared: {
+      theme_mode: prefs.themeMode,
+      dark_theme: prefs.darkThemeId,
+      light_theme: prefs.lightThemeId,
+      accent: prefs.accentId,
+      lang: prefs.lang,
+      detail_mode: prefs.detail,
+    },
+    desktop: {
+      sidebar_open: prefs.sidebarOpen,
+      inspector_open: prefs.inspectorOpen,
+      inspector_tab: prefs.inspectorTab,
+      terminal_open: prefs.terminalOpen,
+      expanded_projects: prefs.expandedProjects,
+    },
+  };
+}
+
+export function shouldMigrateLegacyPrefs(bundle: ClientConfigBundle, hasLocalPrefs: boolean): boolean {
+  return !bundle.shared_exists && !bundle.desktop_exists && hasLocalPrefs;
+}
+
+export async function syncInitialConfig(
+  cfgClient: Pick<ModexWSClient, 'getConfig' | 'saveConfig'>,
+  localPrefs: PersistedPrefs,
+  hasLocalPrefs: boolean,
+): Promise<{ bundle: ClientConfigBundle; migrated: boolean }> {
+  const bundle = await cfgClient.getConfig();
+  if (shouldMigrateLegacyPrefs(bundle, hasLocalPrefs)) {
+    const saved = await cfgClient.saveConfig(prefsToConfigPatch(localPrefs));
+    return { bundle: saved, migrated: true };
+  }
+  return { bundle, migrated: false };
+}
+
 const PREFS_KEY = 'modex_desktop_prefs_v1';
+
+function hasLegacyLocalStoragePrefs(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(PREFS_KEY));
+  } catch {
+    return false;
+  }
+}
 
 function loadPrefs(): PersistedPrefs {
   try {
@@ -164,10 +234,28 @@ function mergeModelMetadata(primary: ModelInfo[], fallback: ModelInfo[]): ModelI
 }
 
 export function useModexStore() {
+  const hadLegacyPrefsRef = useRef<boolean | null>(null);
+  if (hadLegacyPrefsRef.current === null) {
+    hadLegacyPrefsRef.current = hasLegacyLocalStoragePrefs();
+  }
   const [prefs, setPrefs] = useState<PersistedPrefs>(loadPrefs);
+  const initialPrefsRef = useRef<PersistedPrefs>(prefs);
+  const prefsDirtyBeforeHydrateRef = useRef<boolean>(false);
+  const configHydratedRef = useRef<boolean>(false);
+  const [configHydrated, setConfigHydrated] = useState<boolean>(false);
+  const lastSyncedPatchJsonRef = useRef<string>('');
+  const configSaveTimerRef = useRef<number | null>(null);
+  const [configDir, setConfigDir] = useState<string>('');
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true,
   );
+
+  const setPrefsTracked: typeof setPrefs = useCallback((updater) => {
+    if (!configHydratedRef.current) {
+      prefsDirtyBeforeHydrateRef.current = true;
+    }
+    setPrefs(updater);
+  }, []);
 
   useEffect(() => {
     try {
@@ -1309,6 +1397,24 @@ export function useModexStore() {
 
         c.connect();
         void refreshHostsRef.current(c);
+        void syncInitialConfig(c, initialPrefsRef.current, Boolean(hadLegacyPrefsRef.current))
+          .then(({ bundle, migrated }) => {
+            if (!mounted) return;
+            setConfigDir(bundle.config_dir || '');
+            const diskPrefs = bundleToPrefs(bundle);
+            lastSyncedPatchJsonRef.current = JSON.stringify(prefsToConfigPatch(diskPrefs));
+            configHydratedRef.current = true;
+            if (!migrated && !prefsDirtyBeforeHydrateRef.current) {
+              setPrefs(diskPrefs);
+            }
+            setConfigHydrated(true);
+          })
+          .catch(() => {
+            if (mounted) {
+              configHydratedRef.current = true;
+              setConfigHydrated(true);
+            }
+          });
       })
       .catch((err) => {
         if (mounted) {
@@ -1320,9 +1426,37 @@ export function useModexStore() {
     return () => {
       mounted = false;
       if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+      if (configSaveTimerRef.current !== null) window.clearTimeout(configSaveTimerRef.current);
       wsInstance?.close();
     };
   }, [refreshCatalogueAndSessions]);
+
+  useEffect(() => {
+    if (!client || !configHydrated) return;
+    const patch = prefsToConfigPatch(prefs);
+    const nextJson = JSON.stringify(patch);
+    if (nextJson === lastSyncedPatchJsonRef.current) return;
+    if (configSaveTimerRef.current !== null) {
+      window.clearTimeout(configSaveTimerRef.current);
+    }
+    configSaveTimerRef.current = window.setTimeout(() => {
+      configSaveTimerRef.current = null;
+      void client
+        .saveConfig(patch)
+        .then(() => {
+          lastSyncedPatchJsonRef.current = nextJson;
+        })
+        .catch(() => {
+          // Non-fatal: keep localStorage cache until next edit or reconnect
+        });
+    }, 250);
+    return () => {
+      if (configSaveTimerRef.current !== null) {
+        window.clearTimeout(configSaveTimerRef.current);
+        configSaveTimerRef.current = null;
+      }
+    };
+  }, [client, configHydrated, prefs]);
 
   useEffect(() => {
     const c = clientRef.current;
@@ -2104,7 +2238,7 @@ export function useModexStore() {
   }, [activeThreadId, activeWorkspace]);
 
   const toggleProjectExpanded = useCallback((projectId: string) => {
-    setPrefs((prev) => {
+    setPrefsTracked((prev) => {
       const exists = prev.expandedProjects.includes(projectId);
       return {
         ...prev,
@@ -2113,7 +2247,7 @@ export function useModexStore() {
           : [...prev.expandedProjects, projectId],
       };
     });
-  }, []);
+  }, [setPrefsTracked]);
 
   const retryHostConnection = useCallback(async () => {
     if (isTauriRuntime()) {
@@ -2387,7 +2521,8 @@ export function useModexStore() {
   return {
     t,
     prefs,
-    setPrefs,
+    setPrefs: setPrefsTracked,
+    configDir,
     activeThemeId,
     palette,
     syntax,

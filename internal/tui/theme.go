@@ -11,7 +11,9 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/theme"
 )
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -56,26 +58,153 @@ func OSC52Sequence(text string, inTmux bool) string {
 	return "\x1b]52;c;" + encoded + "\x07"
 }
 
-func activeAccent(planMode bool) lipgloss.Color {
-	if planMode {
-		return colorPink
+// tuiPalette maps semantic Modex UI & syntax tokens into lipgloss colors.
+// An unset tuiPalette resolves cleanly to defaultTUIPalette() (Catppuccin Mocha).
+type tuiPalette struct {
+	ThemeID    string
+	AccentID   string
+	ThemeName  string
+	IsDark     bool
+	Base       lipgloss.Color
+	Mantle     lipgloss.Color
+	Crust      lipgloss.Color
+	Surface0   lipgloss.Color
+	Surface1   lipgloss.Color
+	Overlay0   lipgloss.Color
+	Text       lipgloss.Color
+	Subtext    lipgloss.Color
+	Accent     lipgloss.Color
+	PlanAccent lipgloss.Color
+	OnAccent   lipgloss.Color
+	OnPlan     lipgloss.Color
+	Green      lipgloss.Color
+	Yellow     lipgloss.Color
+	Peach      lipgloss.Color
+	Red        lipgloss.Color
+	Mauve      lipgloss.Color
+	CodeStr    lipgloss.Color
+	CodeFunc   lipgloss.Color
+	CodeType   lipgloss.Color
+	Comment    lipgloss.Color
+	Keyword    lipgloss.Color
+}
+
+func defaultTUIPalette() tuiPalette {
+	return tuiPalette{
+		ThemeID:    "catppuccin-mocha",
+		AccentID:   "theme",
+		ThemeName:  "Catppuccin Mocha",
+		IsDark:     true,
+		Base:       colorBase,
+		Mantle:     colorMantle,
+		Crust:      colorCrust,
+		Surface0:   colorSurface0,
+		Surface1:   colorSurface1,
+		Overlay0:   colorOverlay0,
+		Text:       colorText,
+		Subtext:    colorSubtext,
+		Accent:     colorBlue,
+		PlanAccent: colorPink,
+		OnAccent:   colorCrust,
+		OnPlan:     colorCrust,
+		Green:      colorGreen,
+		Yellow:     colorYellow,
+		Peach:      colorPeach,
+		Red:        colorRed,
+		Mauve:      colorMauve,
+		CodeStr:    colorGreen,
+		CodeFunc:   colorBlue,
+		CodeType:   colorYellow,
+		Comment:    colorOverlay0,
+		Keyword:    colorMauve,
 	}
-	return colorBlue
+}
+
+func paletteFromShared(cfg clientconfig.SharedConfig, systemDark bool) tuiPalette {
+	res := theme.Resolve(cfg.ThemeMode, cfg.DarkTheme, cfg.LightTheme, cfg.Accent, systemDark)
+	p := res.Palette
+	s := res.Syntax
+	return tuiPalette{
+		ThemeID:    res.Spec.ID,
+		AccentID:   res.AccentID,
+		ThemeName:  res.Spec.NameEn,
+		IsDark:     p.IsDark,
+		Base:       lipgloss.Color(p.Base),
+		Mantle:     lipgloss.Color(p.Mantle),
+		Crust:      lipgloss.Color(p.Crust),
+		Surface0:   lipgloss.Color(p.Surface),
+		Surface1:   lipgloss.Color(p.Hairline),
+		Overlay0:   lipgloss.Color(p.Overlay),
+		Text:       lipgloss.Color(p.Text),
+		Subtext:    lipgloss.Color(p.Subtext),
+		Accent:     lipgloss.Color(p.Accent),
+		PlanAccent: lipgloss.Color(p.PlanAccent),
+		OnAccent:   lipgloss.Color(p.OnAccent),
+		OnPlan:     lipgloss.Color(p.OnPlan),
+		Green:      lipgloss.Color(p.Success),
+		Yellow:     lipgloss.Color(p.Warning),
+		Peach:      lipgloss.Color(p.Caution),
+		Red:        lipgloss.Color(p.Danger),
+		Mauve:      lipgloss.Color(s.Keyword),
+		CodeStr:    lipgloss.Color(s.String),
+		CodeFunc:   lipgloss.Color(s.Function),
+		CodeType:   lipgloss.Color(s.Type),
+		Comment:    lipgloss.Color(s.Comment),
+		Keyword:    lipgloss.Color(s.Keyword),
+	}
+}
+
+func (p tuiPalette) resolved() tuiPalette {
+	if p.ThemeID == "" && p.Accent == "" {
+		return defaultTUIPalette()
+	}
+	return p
+}
+
+func (p tuiPalette) activeAccent(planMode bool) lipgloss.Color {
+	pal := p.resolved()
+	if planMode {
+		return pal.PlanAccent
+	}
+	return pal.Accent
+}
+
+func (p tuiPalette) contrastInk(bg lipgloss.Color, planMode bool) lipgloss.Color {
+	pal := p.resolved()
+	if planMode && bg == pal.PlanAccent && pal.OnPlan != "" {
+		return pal.OnPlan
+	}
+	if !planMode && bg == pal.Accent && pal.OnAccent != "" {
+		return pal.OnAccent
+	}
+	if s := strings.TrimSpace(string(bg)); s != "" {
+		return lipgloss.Color(theme.ContrastInkFor(s))
+	}
+	return pal.Crust
+}
+
+func (p tuiPalette) statusColor(status string) lipgloss.Color {
+	pal := p.resolved()
+	switch strings.ToLower(status) {
+	case "ready", "running", "completed", "clean":
+		return pal.Green
+	case "waiting_decision", "dirty", "draining":
+		return pal.Yellow
+	case "failed", "unavailable", "error":
+		return pal.Red
+	case "interrupted", "exited":
+		return pal.Overlay0
+	default:
+		return pal.Accent
+	}
+}
+
+func activeAccent(planMode bool) lipgloss.Color {
+	return defaultTUIPalette().activeAccent(planMode)
 }
 
 func statusColor(status string) lipgloss.Color {
-	switch strings.ToLower(status) {
-	case "ready", "running", "completed", "clean":
-		return colorGreen
-	case "waiting_decision", "dirty", "draining":
-		return colorYellow
-	case "failed", "unavailable", "error":
-		return colorRed
-	case "interrupted", "exited":
-		return colorOverlay0
-	default:
-		return colorBlue
-	}
+	return defaultTUIPalette().statusColor(status)
 }
 
 // shortenHome replaces a leading user home directory prefix with "~".
@@ -123,9 +252,14 @@ func formatRelativeTime(ms int64, now time.Time) string {
 
 // modexWordmark renders a minimal 2-line Horizon emblem centered cleanly on Home.
 func modexWordmark(accent lipgloss.Color) string {
+	return modexWordmarkWithPalette(accent, defaultTUIPalette())
+}
+
+func modexWordmarkWithPalette(accent lipgloss.Color, pal tuiPalette) string {
+	pal = pal.resolved()
 	tri := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲")
-	title := lipgloss.NewStyle().Foreground(colorText).Bold(true).Render("M O D E X")
-	sub := lipgloss.NewStyle().Foreground(colorOverlay0).Render("multi-agent cockpit · synced")
+	title := lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render("M O D E X")
+	sub := lipgloss.NewStyle().Foreground(pal.Overlay0).Render("multi-agent cockpit · synced")
 	return tri + "  " + title + "\n" + sub
 }
 
@@ -133,6 +267,11 @@ func modexWordmark(accent lipgloss.Color) string {
 // horizontal rules, blockquotes, ordered/bullet lists with hanging indents, inline
 // bold with nested code/links, italic, and crisp links) constrained to width visual cells.
 func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
+	return renderMarkdownWithPalette(raw, width, accent, defaultTUIPalette())
+}
+
+func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal tuiPalette) string {
+	pal = pal.resolved()
 	if width <= 8 {
 		width = 8
 	}
@@ -146,17 +285,17 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 		codeBuf  []string
 	)
 
-	headingStyle := lipgloss.NewStyle().Foreground(colorMauve).Bold(true)
-	codeHeaderStyle := lipgloss.NewStyle().Foreground(colorOverlay0).Background(colorCrust).Padding(0, 1)
-	codeLineStyle := lipgloss.NewStyle().Foreground(colorText).Background(colorCrust)
+	headingStyle := lipgloss.NewStyle().Foreground(pal.Keyword).Bold(true)
+	codeHeaderStyle := lipgloss.NewStyle().Foreground(pal.Comment).Background(pal.Crust).Padding(0, 1)
+	codeLineStyle := lipgloss.NewStyle().Foreground(pal.Text).Background(pal.Crust)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
-	quoteBar := lipgloss.NewStyle().Foreground(colorSurface1).Render("┃ ")
-	quoteText := lipgloss.NewStyle().Foreground(colorSubtext)
+	quoteBar := lipgloss.NewStyle().Foreground(pal.Surface1).Render("┃ ")
+	quoteText := lipgloss.NewStyle().Foreground(pal.Subtext)
 	hrW := width
 	if hrW > 48 {
 		hrW = 48
 	}
-	hrLine := lipgloss.NewStyle().Foreground(colorSurface1).Render(strings.Repeat("─", hrW))
+	hrLine := lipgloss.NewStyle().Foreground(pal.Surface1).Render(strings.Repeat("─", hrW))
 
 	flushCode := func() {
 		if codeLang != "" {
@@ -202,7 +341,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if len(out) > 0 && out[len(out)-1] != "" {
 				out = append(out, "")
 			}
-			styledHeading := renderInlineMarkdown(heading, accent, colorMauve, true)
+			styledHeading := renderInlineMarkdownWithPalette(heading, accent, pal.Keyword, true, pal)
 			for _, part := range wrapLinesStrict(styledHeading, width) {
 				if !strings.Contains(part, "\x1b[") {
 					out = append(out, headingStyle.Render(part))
@@ -219,7 +358,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 				out = append(out, quoteBar)
 				continue
 			}
-			styled := renderInlineMarkdown(body, accent, colorSubtext, false)
+			styled := renderInlineMarkdownWithPalette(body, accent, pal.Subtext, false, pal)
 			bodyW := width - 2
 			if bodyW < 4 {
 				bodyW = 4
@@ -240,7 +379,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if bodyW < 4 {
 				bodyW = 4
 			}
-			styled := renderInlineMarkdown(body, accent, colorText, false)
+			styled := renderInlineMarkdownWithPalette(body, accent, pal.Text, false, pal)
 			leadPad := strings.Repeat(" ", indent)
 			contPad := strings.Repeat(" ", prefixW)
 			for i, part := range wrapLinesStrict(styled, bodyW) {
@@ -263,7 +402,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			if bodyW < 4 {
 				bodyW = 4
 			}
-			styled := renderInlineMarkdown(body, accent, colorText, false)
+			styled := renderInlineMarkdownWithPalette(body, accent, pal.Text, false, pal)
 			leadPad := strings.Repeat(" ", indent)
 			contPad := strings.Repeat(" ", prefixW)
 			for i, part := range wrapLinesStrict(styled, bodyW) {
@@ -283,7 +422,7 @@ func renderMarkdown(raw string, width int, accent lipgloss.Color) string {
 			continue
 		}
 
-		styled := renderInlineMarkdown(line, accent, colorText, false)
+		styled := renderInlineMarkdownWithPalette(line, accent, pal.Text, false, pal)
 		out = append(out, wrapLinesStrict(styled, width)...)
 	}
 	if inCode && len(codeBuf) > 0 {
@@ -397,11 +536,16 @@ func wrapLinesStrict(s string, width int) []string {
 }
 
 func renderInlineMarkdown(s string, accent, baseFg lipgloss.Color, bold bool) string {
+	return renderInlineMarkdownWithPalette(s, accent, baseFg, bold, defaultTUIPalette())
+}
+
+func renderInlineMarkdownWithPalette(s string, accent, baseFg lipgloss.Color, bold bool, pal tuiPalette) string {
+	pal = pal.resolved()
 	baseStyle := lipgloss.NewStyle().Foreground(baseFg)
 	if bold {
 		baseStyle = baseStyle.Bold(true)
 	}
-	codeStyle := lipgloss.NewStyle().Foreground(colorGreen)
+	codeStyle := lipgloss.NewStyle().Foreground(pal.CodeStr)
 	if bold {
 		codeStyle = codeStyle.Bold(true)
 	}
@@ -409,7 +553,7 @@ func renderInlineMarkdown(s string, accent, baseFg lipgloss.Color, bold bool) st
 	if bold {
 		linkStyle = linkStyle.Bold(true)
 	}
-	italicStyle := lipgloss.NewStyle().Foreground(colorSubtext).Italic(true)
+	italicStyle := lipgloss.NewStyle().Foreground(pal.Subtext).Italic(true)
 	if bold {
 		italicStyle = italicStyle.Bold(true)
 	}
@@ -439,7 +583,7 @@ func renderInlineMarkdown(s string, accent, baseFg lipgloss.Color, bold bool) st
 		if !bold && i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
 			if end := findClosingDoubleStar(s[i+2:]); end > 0 {
 				inner := s[i+2 : i+2+end]
-				b.WriteString(renderInlineMarkdown(inner, accent, baseFg, true))
+				b.WriteString(renderInlineMarkdownWithPalette(inner, accent, baseFg, true, pal))
 				i += 2 + end + 2
 				continue
 			}
@@ -590,6 +734,10 @@ func clampLines(lines []string, offsetFromBottom, height int) ([]string, int) {
 }
 
 func dotStatus(status string) string {
-	c := statusColor(status)
+	return dotStatusWithPalette(status, defaultTUIPalette())
+}
+
+func dotStatusWithPalette(status string, pal tuiPalette) string {
+	c := pal.statusColor(status)
 	return lipgloss.NewStyle().Foreground(c).Render("●") + " " + fmt.Sprintf("%s", hubclient.SanitizeTerminalText(status))
 }

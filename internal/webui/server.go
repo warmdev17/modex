@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -62,6 +63,7 @@ type RemoteTester func(ctx context.Context, profile remotehub.HostProfile) remot
 type Config struct {
 	ListenAddr     string
 	StateDir       string
+	ConfigDir      string
 	Workspace      string
 	AssetsDir      string
 	DevOrigin      string
@@ -107,6 +109,7 @@ type Server struct {
 	wg     sync.WaitGroup
 
 	hostStore    *remotehub.Store
+	cfgStore     *clientconfig.Store
 	remoteDialer RemoteDialer
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
@@ -241,6 +244,11 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	if hostStore == nil {
 		hostStore = remotehub.NewStore(stateDir)
 	}
+	configDir := strings.TrimSpace(cfg.ConfigDir)
+	if configDir == "" {
+		configDir = clientconfig.DefaultDir()
+	}
+	cfgStore := clientconfig.NewStore(configDir)
 	remoteDialer := cfg.RemoteDialer
 	if remoteDialer == nil {
 		remoteDialer = func(ctx context.Context, p remotehub.HostProfile, instance string, opts supervisor.HubDialOptions) (HubConn, error) {
@@ -283,6 +291,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		ctx:             ctx,
 		cancel:          cancel,
 		hostStore:       hostStore,
+		cfgStore:        cfgStore,
 		remoteDialer:    remoteDialer,
 		remoteTester:    remoteTester,
 		hostWakeCh:      make(chan struct{}, 1),
@@ -295,6 +304,9 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
+	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
+	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
+	mux.HandleFunc("POST /api/config/reset", s.requireAuth(s.handleResetConfig))
 	mux.HandleFunc("GET /api/hosts", s.requireAuth(s.handleListHosts))
 	mux.HandleFunc("POST /api/hosts", s.requireAuth(s.handleSaveHost))
 	mux.HandleFunc("POST /api/hosts/parse-pair", s.requireAuth(s.handleParsePairURI))
@@ -507,7 +519,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", normOrigin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return

@@ -49,6 +49,9 @@ const (
 	OverlayOrchOverview
 	OverlayConfirmAction
 	OverlaySettings
+	OverlayTheme
+	OverlayAccent
+	OverlayKeys
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -72,6 +75,7 @@ type Options struct {
 	ThreadID       string
 	AgentID        string
 	Detail         DetailLevel
+	DetailExplicit bool
 	Dialer         HubDialer
 	ClipboardOut   io.Writer
 	ClipboardPaste func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
@@ -266,12 +270,13 @@ type DecisionItem struct {
 
 // PickerOption is a generic selectable row inside modal pickers.
 type PickerOption struct {
-	ID          string
-	Title       string
-	Subtitle    string
-	Badge       string
-	Disabled    bool
-	PayloadText string
+	ID           string
+	Title        string
+	Subtitle     string
+	Badge        string
+	SwatchColors []string
+	Disabled     bool
+	PayloadText  string
 }
 
 // PaletteAction defines a Ctrl+K command palette entry.

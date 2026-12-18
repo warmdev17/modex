@@ -79,6 +79,12 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 		return errors.New("modex tui requires an interactive terminal (TTY); use 'modex agents|sessions|workers|worktrees|term --json' for non-interactive scripting")
 	}
 
+	detailExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "detail" {
+			detailExplicit = true
+		}
+	})
 	var lvl tui.DetailLevel
 	switch strings.ToLower(strings.TrimSpace(*detail)) {
 	case "", "vibe":
@@ -102,8 +108,9 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 		StateDir:   resolvedState,
 		ConfigPath: tui.DefaultConfigPath(),
 		ThreadID:   strings.TrimSpace(*threadID),
-		AgentID:   strings.TrimSpace(*agentID),
-		Detail:    lvl,
-		InTmux:    strings.TrimSpace(os.Getenv("TMUX")) != "",
+		AgentID:        strings.TrimSpace(*agentID),
+		Detail:         lvl,
+		DetailExplicit: detailExplicit,
+		InTmux:         strings.TrimSpace(os.Getenv("TMUX")) != "",
 	})
 }
