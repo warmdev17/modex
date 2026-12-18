@@ -119,6 +119,10 @@ func TestRouterACPFixture(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
+			if os.Getenv("MODEX_PRE_INIT_UPDATE") == "1" {
+				_ = out.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "native", "update": map[string]any{"sessionUpdate": "usage_update", "used": 999, "size": 1000}}})
+				time.Sleep(150 * time.Millisecond)
+			}
 			reply(json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.17"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{}}}}`))
 		case "":
 			_ = out.Encode(map[string]any{"jsonrpc": "2.0", "id": promptID, "result": map[string]string{"stopReason": "end_turn"}})
@@ -2634,5 +2638,70 @@ func TestThreadsFilteredSortsByRecencyAndTranscriptMtime(t *testing.T) {
 	}
 	if got[0]["updated_at_ms"] != int64(1700000099000) || got[0]["updated_at"] != int64(1700000099) {
 		t.Fatalf("unexpected transcript timestamp normalization: %+v", got[0])
+	}
+}
+
+func TestRouterClientInitOutsideMuAndBoundedTrackingMaps(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
+	root, bin, state := stage3RouterFixture(t)
+	t.Setenv("MODEX_PRE_INIT_UPDATE", "1")
+	r := New(context.Background(), bin, root, state)
+	defer r.Close()
+
+	// Seed a chat before client() returns so a pre-init update would have mutated c.usage if nil == nil bypassed guard.
+	r.mu.Lock()
+	r.chats["agy:pre"] = &chat{record: record{ID: "agy:pre", Native: "native", Workspace: root}}
+	r.subagents = map[string]subagentRef{"agy-sub:s1": {ID: "agy-sub:s1", ParentID: "agy:pre"}}
+	r.markPlanHandledLocked("agy:pre\x00t1\x00i1")
+	r.mu.Unlock()
+
+	clientDone := make(chan error, 1)
+	go func() {
+		_, err := r.client(root)
+		clientDone <- err
+	}()
+	// HasAnyPendingDecision acquires r.mu and must not stall behind acp.StartWithChatHandlers during initialize.
+	time.Sleep(15 * time.Millisecond)
+	muFree := make(chan struct{})
+	go func() {
+		_ = r.HasAnyPendingDecision()
+		close(muFree)
+	}()
+	select {
+	case <-muFree:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("HasAnyPendingDecision stalled on r.mu while Router.client initialized")
+	}
+	if err := <-clientDone; err != nil {
+		t.Fatalf("Router.client with pre-init update failed: %v", err)
+	}
+
+	r.mu.Lock()
+	if r.chats["agy:pre"].usage != nil {
+		r.mu.Unlock()
+		t.Fatalf("pre-init session/update mutated chat usage via nil client bypass: %+v", r.chats["agy:pre"].usage)
+	}
+	r.mu.Unlock()
+
+	// threads/delete must prune child subagents and handledPlans entries for deleted chat.
+	delParams, _ := json.Marshal(map[string]any{"thread_id": "agy:pre", "confirm": true})
+	if _, _, err := r.Handle(context.Background(), bridge.Command{Method: "threads/delete", Params: delParams}, nil); err != nil {
+		t.Fatalf("threads/delete: %v", err)
+	}
+	r.mu.Lock()
+	_, hasSub := r.subagents["agy-sub:s1"]
+	hasPlan := r.handledPlans["agy:pre\x00t1\x00i1"]
+	r.mu.Unlock()
+	if hasSub || hasPlan {
+		t.Fatalf("expected subagents (%v) and handledPlans (%v) pruned on threads/delete", hasSub, hasPlan)
+	}
+
+	// readinessEnvKey must ignore ephemeral SSH_CONNECTION source ports across reconnects.
+	k1 := readinessEnvKey([]string{"HOME=/home/u", "SSH_CONNECTION=10.0.0.2 51001 10.0.0.1 22", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"})
+	k2 := readinessEnvKey([]string{"HOME=/home/u", "SSH_CONNECTION=10.0.0.2 51002 10.0.0.1 22", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"})
+	if k1 != k2 {
+		t.Fatalf("expected identical readinessEnvKey across SSH source ports, got %q != %q", k1, k2)
 	}
 }

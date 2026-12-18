@@ -129,7 +129,14 @@ func ResolveStepWorkspace(ctx context.Context, worktreeRoot, baseWorkspace strin
 	if info, err := os.Stat(wt); err != nil || !info.IsDir() {
 		return ws
 	}
-	repoRoot, _, _, _ := InspectGitWorkspace(ctx, ws)
+	rootOut, err := runGit(ctx, ws, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ws
+	}
+	repoRoot := strings.TrimSpace(rootOut)
+	if canon, symErr := filepath.EvalSymlinks(repoRoot); symErr == nil && canon != "" {
+		repoRoot = canon
+	}
 	if repoRoot == "" {
 		return wt
 	}
@@ -243,12 +250,13 @@ func WorkspaceDeltaDiffSummary(ctx context.Context, dir, baseTreeSHA string, max
 			return "No file changes since the previous review round.", curTreeSHA, true
 		}
 		var b strings.Builder
-		if statOut, err := runGit(ctx, ws, "diff", "--stat", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(statOut) != "" {
+		limit := maxBytes + 4096
+		if statOut, err := runGitBounded(ctx, ws, limit, "diff", "--stat", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(statOut) != "" {
 			b.WriteString("Diff summary (since last round):\n")
 			b.WriteString(strings.TrimSpace(statOut))
 			b.WriteString("\n\n")
 		}
-		if diffOut, err := runGit(ctx, ws, "diff", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(diffOut) != "" {
+		if diffOut, err := runGitBounded(ctx, ws, limit, "diff", baseTreeSHA, curTreeSHA); err == nil && strings.TrimSpace(diffOut) != "" {
 			b.WriteString("Patch excerpt (since last round):\n")
 			b.WriteString(strings.TrimSpace(diffOut))
 			b.WriteByte('\n')
@@ -275,18 +283,19 @@ func WorkspaceDiffSummary(ctx context.Context, dir string, maxBytes int) string 
 		return "Workspace is not a Git repository; inspect files directly."
 	}
 	var b strings.Builder
-	if statusOut, err := runGit(ctx, ws, "status", "--short"); err == nil && strings.TrimSpace(statusOut) != "" {
+	limit := maxBytes + 4096
+	if statusOut, err := runGitBounded(ctx, ws, limit, "status", "--short"); err == nil && strings.TrimSpace(statusOut) != "" {
 		b.WriteString("Git status:\n")
 		b.WriteString(strings.TrimSpace(statusOut))
 		b.WriteString("\n\n")
 	}
 	if hasHead {
-		if statOut, err := runGit(ctx, ws, "diff", "--stat", "HEAD"); err == nil && strings.TrimSpace(statOut) != "" {
+		if statOut, err := runGitBounded(ctx, ws, limit, "diff", "--stat", "HEAD"); err == nil && strings.TrimSpace(statOut) != "" {
 			b.WriteString("Diff summary (vs HEAD):\n")
 			b.WriteString(strings.TrimSpace(statOut))
 			b.WriteString("\n\n")
 		}
-		if diffOut, err := runGit(ctx, ws, "diff", "HEAD"); err == nil && strings.TrimSpace(diffOut) != "" {
+		if diffOut, err := runGitBounded(ctx, ws, limit, "diff", "HEAD"); err == nil && strings.TrimSpace(diffOut) != "" {
 			b.WriteString("Patch excerpt:\n")
 			b.WriteString(strings.TrimSpace(diffOut))
 			b.WriteByte('\n')
@@ -298,11 +307,39 @@ func WorkspaceDiffSummary(ctx context.Context, dir string, maxBytes int) string 
 	return truncateUTF8Bytes(b.String(), maxBytes)
 }
 
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return b.buf.Write(p)
+	}
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		chunk := p
+		if len(chunk) > rem {
+			chunk = chunk[:rem]
+		}
+		b.buf.Write(chunk)
+	}
+	return len(p), nil
+}
+
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGitEnv(ctx, dir, nil, args...)
 }
 
+func runGitBounded(ctx context.Context, dir string, maxStdoutBytes int, args ...string) (string, error) {
+	return runGitEnvBounded(ctx, dir, nil, maxStdoutBytes, args...)
+}
+
 func runGitEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	return runGitEnvBounded(ctx, dir, extraEnv, 0, args...)
+}
+
+func runGitEnvBounded(ctx context.Context, dir string, extraEnv []string, maxStdoutBytes int, args ...string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -322,17 +359,18 @@ func runGitEnv(ctx context.Context, dir string, extraEnv []string, args ...strin
 		}
 		cmd.Env = append(base, extraEnv...)
 	}
-	var out, errBuf bytes.Buffer
+	out := limitedBuffer{limit: maxStdoutBytes}
+	errBuf := limitedBuffer{limit: 16 * 1024}
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
+		msg := strings.TrimSpace(errBuf.buf.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return out.String(), errors.New(msg)
+		return out.buf.String(), errors.New(msg)
 	}
-	return out.String(), nil
+	return out.buf.String(), nil
 }
 
 func validTreeOID(s string) bool {

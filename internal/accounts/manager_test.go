@@ -425,3 +425,94 @@ func TestInvalidateCacheEpochAndOpenCodeSingleActive(t *testing.T) {
 		t.Fatalf("expected exactly 1 active OpenCode account, got %d (%+v)", activeCredCount, ocSum.Accounts)
 	}
 }
+
+func TestManagerConcurrentSwitchAndDeleteSerialized(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workRec, err := store.CreateProfile("codex", "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	persRec, err := store.CreateProfile("codex", "Personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir, err := store.ProfileDir("codex", workRec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var switchMu sync.Mutex
+	var lastSwitchedDir string
+	workEntered := make(chan struct{})
+	releaseWork := make(chan struct{})
+
+	mgr := NewManager(store, RuntimeCallbacks{
+		CodexBin:  "missing-codex",
+		ClaudeBin: "missing-claude",
+		LookPath:  func(string) (string, error) { return "", errors.New("missing") },
+		SwitchCodexHome: func(_ context.Context, targetDir string) error {
+			if targetDir == workDir {
+				select {
+				case <-workEntered:
+				default:
+					close(workEntered)
+				}
+				<-releaseWork
+			}
+			switchMu.Lock()
+			lastSwitchedDir = targetDir
+			switchMu.Unlock()
+			return nil
+		},
+	})
+	defer mgr.Close()
+
+	workDone := make(chan error, 1)
+	personalDone := make(chan error, 1)
+	deleteErr := make(chan error, 1)
+
+	go func() {
+		_, sErr := mgr.SwitchAccount(context.Background(), "codex", workRec.ID, "")
+		workDone <- sErr
+	}()
+	<-workEntered
+	go func() {
+		_, sErr := mgr.SwitchAccount(context.Background(), "codex", persRec.ID, "")
+		personalDone <- sErr
+	}()
+	go func() {
+		_, dErr := mgr.DeleteAccount(context.Background(), "codex", workRec.ID)
+		deleteErr <- dErr
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	close(releaseWork)
+
+	if err := <-workDone; err != nil {
+		t.Fatalf("work switch failed: %v", err)
+	}
+	if err := <-personalDone; err != nil {
+		t.Fatalf("personal switch failed: %v", err)
+	}
+	_ = <-deleteErr // Either rejected (while work active) or allowed cleanly after personal became active, never split-brain.
+
+	switchMu.Lock()
+	gotDir := lastSwitchedDir
+	switchMu.Unlock()
+	activeID := store.ActiveAccountID("codex")
+	wantDir, err := store.ProfileDir("codex", activeID)
+	if err != nil {
+		t.Fatalf("active ProfileDir(%q): %v", activeID, err)
+	}
+	if gotDir != wantDir {
+		t.Fatalf("split-brain active Codex home: runtime switched to %q while store ActiveAccountID=%q (%q)", gotDir, activeID, wantDir)
+	}
+}

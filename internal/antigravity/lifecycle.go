@@ -179,6 +179,7 @@ func (r *Router) handleLifecycle(ctx context.Context, c *chat, method string, p 
 				r.resolveDecisionLocked(id, pend)
 			}
 		}
+		r.pruneChatTrackingLocked(c.ID)
 		nativeID := c.Native
 		workspace := c.Workspace
 		binary := r.binary

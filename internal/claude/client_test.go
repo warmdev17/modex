@@ -104,3 +104,89 @@ if os.environ.get("STUB_HANG_ON_EOF") == "1":
 		t.Fatalf("expected 2 fallback + 1 object allow responses in stdin log, got %d/%v (%s)", allowCount, sawObj, rawLog)
 	}
 }
+
+func TestClientCloseUnblocksBlockedWriteJSONAndPreservesTrailingStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("python shebang fixture requires POSIX execution")
+	}
+	dir := t.TempDir()
+
+	// 1. Subprocess never drains stdin after initialize; blocked >256KiB writeJSON must unblock when Close() closes stdin.
+	stallScript := filepath.Join(dir, "stall-claude")
+	stallBody := `#!/usr/bin/env python3
+import sys, json, time
+line = sys.stdin.readline()
+msg = json.loads(line)
+sys.stdout.write(json.dumps({
+    "type": "control_response",
+    "response": {"subtype": "success", "request_id": msg.get("request_id"), "response": {"models": [], "commands": []}}
+}) + "\n")
+sys.stdout.flush()
+time.sleep(30)
+`
+	if err := os.WriteFile(stallScript, []byte(stallBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cl, err := StartClient(context.Background(), ClientConfig{Binary: stallScript, Workspace: dir, Env: os.Environ()})
+	if err != nil {
+		t.Fatalf("StartClient stall: %v", err)
+	}
+
+	writeDone := make(chan error, 1)
+	go func() {
+		big := strings.Repeat("x", 512*1024)
+		writeDone <- cl.SendUserMessage([]map[string]any{{"type": "text", "text": big}})
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	closeStart := time.Now()
+	cl.Close()
+	if elapsed := time.Since(closeStart); elapsed > 4*time.Second {
+		t.Fatalf("Client.Close deadlocked against blocked writeJSON (%v)", elapsed)
+	}
+	select {
+	case wErr := <-writeDone:
+		if wErr == nil {
+			t.Fatal("expected blocked SendUserMessage to return error on Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked SendUserMessage did not unblock after Client.Close")
+	}
+
+	// 2. Trailing stderr written slightly after closing stdout must appear in exitErr without StderrPipe race.
+	errScript := filepath.Join(dir, "stderr-claude")
+	errBody := `#!/usr/bin/env python3
+import sys, json, time
+line = sys.stdin.readline()
+msg = json.loads(line)
+sys.stdout.write(json.dumps({
+    "type": "control_response",
+    "response": {"subtype": "success", "request_id": msg.get("request_id"), "response": {"models": [], "commands": []}}
+}) + "\n")
+sys.stdout.flush()
+sys.stdout.close()
+time.sleep(0.02)
+sys.stderr.write("TRAIL_STDERR_MARKER\n")
+sys.stderr.flush()
+sys.exit(1)
+`
+	if err := os.WriteFile(errScript, []byte(errBody), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clErr, err := StartClient(context.Background(), ClientConfig{Binary: errScript, Workspace: dir, Env: os.Environ()})
+	if err != nil {
+		t.Fatalf("StartClient stderr: %v", err)
+	}
+	defer clErr.Close()
+	select {
+	case <-clErr.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stderr-claude exit")
+	}
+	clErr.mu.Lock()
+	gotExitErr := clErr.exitErr
+	clErr.mu.Unlock()
+	if gotExitErr == nil || !strings.Contains(gotExitErr.Error(), "TRAIL_STDERR_MARKER") {
+		t.Fatalf("expected exitErr to contain trailing stderr marker, got %v", gotExitErr)
+	}
+}

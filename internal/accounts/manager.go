@@ -121,6 +121,7 @@ type Manager struct {
 	store *Store
 	cb    RuntimeCallbacks
 
+	opMu       sync.Mutex
 	mu         sync.Mutex
 	probeEpoch uint64
 	probeCache map[string]probeCacheEntry
@@ -548,15 +549,19 @@ func (m *Manager) DeleteAccount(ctx context.Context, agentID, accountID string) 
 	if m.store == nil {
 		return AgentAccountSummary{}, errors.New("account store unavailable")
 	}
+	m.opMu.Lock()
 	m.mu.Lock()
 	activeLoginRunning := m.logins[agentID+":"+accountID] != nil
 	m.mu.Unlock()
 	if activeLoginRunning {
+		m.opMu.Unlock()
 		return AgentAccountSummary{}, errors.New("Cancel active sign-in before deleting this profile")
 	}
 	if err := m.store.DeleteProfile(agentID, accountID); err != nil {
+		m.opMu.Unlock()
 		return AgentAccountSummary{}, err
 	}
+	m.opMu.Unlock()
 	m.InvalidateCache(agentID)
 	sum := m.SummarizeAgent(ctx, agentID, "")
 	m.emitAccountsUpdated(ctx)
@@ -568,48 +573,62 @@ func (m *Manager) SwitchAccount(ctx context.Context, agentID, accountID, integra
 	if m.store == nil {
 		return AgentAccountSummary{}, errors.New("account store unavailable")
 	}
+	m.opMu.Lock()
 	switch agentID {
 	case "codex":
 		if m.store.ActiveAccountID("codex") == normalizeAccountID(accountID) {
+			m.opMu.Unlock()
 			return m.SummarizeAgent(ctx, "codex", ""), nil
 		}
 		dir, err := m.store.ProfileDir("codex", accountID)
 		if err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, err
 		}
 		if m.cb.SwitchCodexHome != nil {
 			if err := m.cb.SwitchCodexHome(ctx, dir); err != nil {
+				m.opMu.Unlock()
 				return AgentAccountSummary{}, err
 			}
 		}
 		if err := m.store.SetActive("codex", accountID); err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, err
 		}
+		m.opMu.Unlock()
 	case "claude":
 		if m.store.ActiveAccountID("claude") == normalizeAccountID(accountID) {
+			m.opMu.Unlock()
 			return m.SummarizeAgent(ctx, "claude", ""), nil
 		}
 		dir, err := m.store.ProfileDir("claude", accountID)
 		if err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, err
 		}
 		if m.cb.SwitchClaudeDir != nil {
 			if err := m.cb.SwitchClaudeDir(dir); err != nil {
+				m.opMu.Unlock()
 				return AgentAccountSummary{}, err
 			}
 		}
 		if err := m.store.SetActive("claude", accountID); err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, err
 		}
+		m.opMu.Unlock()
 	case "opencode":
 		if m.cb.OpenCodeHasActive != nil && m.cb.OpenCodeHasActive() {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("cannot switch OpenCode account while a turn is running")
 		}
 		if strings.HasPrefix(accountID, "env:") {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("environment variable credentials are always active")
 		}
 		creds, found, err := ListOpenCodeCredentials(ctx, m.cb.OpenCodeBin, m.cb.BaseEnv, m.cb.LookPath, m.cb.RunCommand)
 		if !found || err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("OpenCode CLI authentication is unavailable")
 		}
 		var target *OpenCodeCredential
@@ -621,24 +640,31 @@ func (m *Manager) SwitchAccount(ctx context.Context, agentID, accountID, integra
 			}
 		}
 		if target == nil || target.Type != "credential" {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("OpenCode credential not found")
 		}
 		ocBin, err := m.cb.LookPath(m.cb.OpenCodeBin)
 		if err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("opencode binary unavailable")
 		}
 		pctx, cancel := context.WithTimeout(ctx, openCodeTimeout)
 		defer cancel()
 		_, _, exitCode, runErr := m.cb.RunCommand(pctx, ocBin, []string{"auth", "switch", target.Integration, target.ID}, m.cb.BaseEnv, "", maxProbeOutputBytes)
 		if runErr != nil || exitCode != 0 {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, errors.New("opencode auth switch failed; inspect 'opencode auth list' on the host")
 		}
 		if err := m.store.SetActive("opencode", target.ID); err != nil {
+			m.opMu.Unlock()
 			return AgentAccountSummary{}, err
 		}
+		m.opMu.Unlock()
 	case "antigravity":
+		m.opMu.Unlock()
 		return AgentAccountSummary{}, errors.New("Antigravity uses the host Google login directly")
 	default:
+		m.opMu.Unlock()
 		return AgentAccountSummary{}, errors.New("unknown agent")
 	}
 
@@ -702,8 +728,10 @@ func (m *Manager) startCodexDeviceLogin(ctx context.Context, accountID string) (
 	if m.store == nil {
 		return LoginStartResult{}, errors.New("account store unavailable")
 	}
+	m.opMu.Lock()
 	dir, err := m.store.ProfileDir("codex", accountID)
 	if err != nil {
+		m.opMu.Unlock()
 		return LoginStartResult{}, err
 	}
 	key := "codex:" + accountID
@@ -711,6 +739,7 @@ func (m *Manager) startCodexDeviceLogin(ctx context.Context, accountID string) (
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
+		m.opMu.Unlock()
 		return LoginStartResult{}, errors.New("account manager closing")
 	}
 	if existing, ok := m.logins[key]; ok {
@@ -718,6 +747,7 @@ func (m *Manager) startCodexDeviceLogin(ctx context.Context, accountID string) (
 		starting := existing.starting
 		res := existing.result
 		m.mu.Unlock()
+		m.opMu.Unlock()
 		if !starting || readyCh == nil {
 			return res, nil
 		}
@@ -734,6 +764,7 @@ func (m *Manager) startCodexDeviceLogin(ctx context.Context, accountID string) (
 	pendingEntry := &activeLogin{readyCh: make(chan struct{}), starting: true}
 	m.logins[key] = pendingEntry
 	m.mu.Unlock()
+	m.opMu.Unlock()
 
 	failStart := func(err error) (LoginStartResult, error) {
 		m.mu.Lock()

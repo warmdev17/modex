@@ -527,7 +527,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 			return nil, true, errors.New("invalid Antigravity steer")
 		}
 		r.mu.Lock()
-		if r.clients[c.Workspace] != client || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired {
+		if r.clients[c.Workspace] != client || c.active != turn || c.admitting || c.setting || c.optionsDirty || c.ModeRestoreRequired || !r.startTurnWorkerLocked() {
 			r.mu.Unlock()
 			return nil, true, errors.New("Antigravity turn is unavailable for steering")
 		}
@@ -536,6 +536,7 @@ func (r *Router) Handle(ctx context.Context, cmd bridge.Command, emit func(strin
 		sent := make(chan struct{})
 		done := make(chan error, 1)
 		go func() {
+			defer r.turnWG.Done()
 			promptCtx, cancelPrompt := context.WithCancel(r.ctx)
 			defer cancelPrompt()
 			timer := time.AfterFunc(20*time.Second, cancelPrompt)
@@ -696,6 +697,13 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 			c.Goal.Gen++
 		}
 	}
+	if !r.startTurnWorkerLocked() {
+		r.mu.Unlock()
+		if beforeStarted && coord != nil {
+			coord.CancelBeforeStart(beforeEv)
+		}
+		return nil, true, errors.New("Antigravity runtime is closed")
+	}
 	forkContext := c.ForkContext
 	c.active = turn
 	c.turnMode = effectiveChatModeLocked(c, client)
@@ -721,6 +729,7 @@ func (r *Router) startTurn(ctx context.Context, c *chat, p map[string]json.RawMe
 	done := make(chan error, 1)
 	var startedInCoord atomic.Bool
 	go func() {
+		defer r.turnWG.Done()
 		promptCtx, cancelPrompt := context.WithCancel(r.ctx)
 		defer cancelPrompt()
 		timer := time.AfterFunc(20*time.Second, cancelPrompt)

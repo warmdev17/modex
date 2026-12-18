@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/warmdev/modex/internal/bridge"
 )
@@ -446,5 +447,90 @@ func TestNativeCompletedBacklogPrecedesImmediatePhoneTurn(t *testing.T) {
 	}
 	if strings.Join(starts, ",") != "native_user,phone_user" || strings.Join(completions, ",") != "native_user,phone_user" || !nativePrompt || !nativeAnswer {
 		t.Fatalf("starts=%v completions=%v nativePrompt=%v nativeAnswer=%v events=%v", starts, completions, nativePrompt, nativeAnswer, eventMethods(collector.snapshot()))
+	}
+}
+
+func TestStreamNativeLockIsPerSessionAndNonBlocking(t *testing.T) {
+	workspace := canonicalTestDir(t)
+	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := openRegistry(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowChat, err := registry.add("ses_slow", workspace, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	slowPromptEntered := make(chan struct{})
+	releaseSlowPrompt := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/ses_slow/prompt"):
+			close(slowPromptEntered)
+			<-releaseSlowPrompt
+			jsonResponse(w, 200, `{"data":{"id":"turn_slow"}}`)
+		case r.URL.Path == "/api/session/ses_slow" || r.URL.Path == "/api/session/ses_fast":
+			sid := "ses_slow"
+			if strings.HasSuffix(r.URL.Path, "ses_fast") {
+				sid = "ses_fast"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": sid, "location": map[string]string{"directory": workspace}}})
+		case r.URL.Path == "/api/session/ses_slow/message":
+			jsonResponse(w, 200, `{"data":[{"id":"a1","type":"idle","outcome":"succeeded"}]}`)
+		case r.URL.Path == "/api/session/ses_fast/message":
+			jsonResponse(w, 200, `{"data":[{"id":"b1","type":"idle","outcome":"succeeded"}]}`)
+		default:
+			jsonResponse(w, 200, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+
+	router := &Router{registry: registry, ctx: context.Background()}
+	client := NewClient(server.URL, server.Client(), workspace)
+	synth := NewSynthesizer(workspace, nil)
+	decisions := NewDecisions(workspace, nil, synth.TurnID, client.ReplyPermission)
+	stream := NewStream(client, synth)
+	stream.native = map[string]*nativeWatch{
+		"ses_slow": {anchor: "a1", refs: 1},
+		"ses_fast": {anchor: "b1", refs: 1},
+	}
+	router.workspaces = map[string]*managedWorkspace{workspace: {client: client, synth: synth, stream: stream, decisions: decisions}}
+
+	startDone := make(chan error, 1)
+	go func() {
+		params, _ := json.Marshal(map[string]any{"thread_id": slowChat.ID, "text": "slow"})
+		_, _, herr := router.Handle(context.Background(), bridge.Command{Method: "turn/start", Params: params}, nil)
+		startDone <- herr
+	}()
+	select {
+	case <-slowPromptEntered:
+	case herr := <-startDone:
+		t.Fatalf("slow turn/start finished before prompt endpoint: %v", herr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for /ses_slow/prompt")
+	}
+
+	// ActiveNativeCLICount and unrelated ses_fast reconcileNative must not block on slow ses_slow prompt!
+	fastDone := make(chan struct{})
+	go func() {
+		if cnt := router.ActiveNativeCLICount(); cnt != 2 {
+			t.Errorf("expected ActiveNativeCLICount=2, got %d", cnt)
+		}
+		stream.reconcileNative(context.Background(), "ses_fast")
+		close(fastDone)
+	}()
+	select {
+	case <-fastDone:
+	case <-time.After(400 * time.Millisecond):
+		close(releaseSlowPrompt)
+		t.Fatal("unrelated session reconcileNative or ActiveNativeCLICount stalled on ses_slow turn/start")
+	}
+	close(releaseSlowPrompt)
+	if herr := <-startDone; herr != nil {
+		t.Fatalf("slow turn/start failed: %v", herr)
 	}
 }

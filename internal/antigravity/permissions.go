@@ -5,9 +5,15 @@ import (
 )
 
 func (r *Router) permission(workspace string, source **acp.Client, p acp.PermissionRequest) bool {
+	if source == nil {
+		return false
+	}
+	return r.permissionResolved(workspace, *source, p)
+}
+
+func (r *Router) permissionResolved(workspace string, client *acp.Client, p acp.PermissionRequest) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	client := *source
 	if client == nil || r.clients[workspace] != client || len(r.pending) >= 128 || !client.PermissionPending(p.ID) {
 		return false
 	}

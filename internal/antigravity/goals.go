@@ -136,8 +136,11 @@ func (r *Router) scheduleGoalContinuationLocked(c *chat, expectedGen uint64, imm
 			case <-timer.C:
 			}
 		}
-		if r.coordinator != nil {
-			releaseDrain, admitErr := r.coordinator.AdmitAutoTurn()
+		r.mu.Lock()
+		coord := r.coordinator
+		r.mu.Unlock()
+		if coord != nil {
+			releaseDrain, admitErr := coord.AdmitAutoTurn()
 			if admitErr != nil {
 				r.mu.Lock()
 				if c.Goal != nil && c.Goal.Status == "active" && c.Goal.Gen == expectedGen {

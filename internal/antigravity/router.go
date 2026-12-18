@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -154,8 +157,10 @@ type Router struct {
 	mu                       sync.Mutex
 	chats                    map[string]*chat
 	clients                  map[string]*acp.Client
+	clientStarting           map[string]chan struct{}
 	pending                  map[string]pending
 	handledPlans             map[string]bool
+	handledPlanOrder         []string
 	registration             chan struct{}
 	loadErr                  error
 	sshConnection            string
@@ -204,6 +209,7 @@ type Router struct {
 	subagentWG               sync.WaitGroup
 	subagentPoll             time.Duration
 	goalWG                   sync.WaitGroup
+	turnWG                   sync.WaitGroup
 	coordinator              *execution.Coordinator
 	settingsMu               sync.Mutex
 	settingsPath             string
@@ -356,7 +362,62 @@ func (r *Router) Close() {
 	r.subagentWG.Wait()
 	r.readinessWG.Wait()
 	r.goalWG.Wait()
+	r.turnWG.Wait()
 	r.modelsWG.Wait()
+}
+
+func (r *Router) startTurnWorkerLocked() bool {
+	if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+		return false
+	}
+	r.turnWG.Add(1)
+	return true
+}
+
+func (r *Router) markPlanHandledLocked(key string) {
+	if key == "" {
+		return
+	}
+	if r.handledPlans == nil {
+		r.handledPlans = map[string]bool{}
+	}
+	if !r.handledPlans[key] {
+		r.handledPlans[key] = true
+		r.handledPlanOrder = append(r.handledPlanOrder, key)
+	}
+	for len(r.handledPlanOrder) > 512 {
+		evict := r.handledPlanOrder[0]
+		r.handledPlanOrder = r.handledPlanOrder[1:]
+		delete(r.handledPlans, evict)
+	}
+}
+
+func (r *Router) pruneChatTrackingLocked(threadID string) {
+	if threadID == "" {
+		return
+	}
+	for subID, ref := range r.subagents {
+		if ref.ParentID == threadID {
+			delete(r.subagents, subID)
+		}
+	}
+	if len(r.handledPlans) > 0 {
+		prefix := threadID + "\x00"
+		kept := r.handledPlanOrder[:0]
+		for _, k := range r.handledPlanOrder {
+			if strings.HasPrefix(k, prefix) {
+				delete(r.handledPlans, k)
+				continue
+			}
+			kept = append(kept, k)
+		}
+		r.handledPlanOrder = kept
+		for k := range r.handledPlans {
+			if strings.HasPrefix(k, prefix) {
+				delete(r.handledPlans, k)
+			}
+		}
+	}
 }
 
 func valid(s string) bool {
@@ -581,23 +642,86 @@ func emitEvent(emit func(string, json.RawMessage), method string, params any) {
 }
 
 func (r *Router) client(workspace string) (*acp.Client, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if c := r.clients[workspace]; c != nil {
+	for {
+		r.mu.Lock()
+		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+			r.mu.Unlock()
+			return nil, errors.New("Antigravity runtime is closed")
+		}
+		if c := r.clients[workspace]; c != nil {
+			r.mu.Unlock()
+			return c, nil
+		}
+		if waitCh := r.clientStarting[workspace]; waitCh != nil {
+			rCtx := r.ctx
+			r.mu.Unlock()
+			var doneCh <-chan struct{}
+			if rCtx != nil {
+				doneCh = rCtx.Done()
+			}
+			select {
+			case <-waitCh:
+				continue
+			case <-doneCh:
+				return nil, errors.New("Antigravity runtime is closed")
+			}
+		}
+		if r.clientStarting == nil {
+			r.clientStarting = map[string]chan struct{}{}
+		}
+		waitCh := make(chan struct{})
+		r.clientStarting[workspace] = waitCh
+		env := r.childEnvironment()
+		rCtx, binary := r.ctx, r.binary
+		r.mu.Unlock()
+
+		var clientAtom atomic.Pointer[acp.Client]
+		c, e := acp.StartWithChatHandlers(rCtx, binary, workspace, env,
+			func(u acp.Update) {
+				if cur := clientAtom.Load(); cur != nil {
+					r.updateResolved(workspace, cur, u)
+				}
+			},
+			func(p acp.PermissionRequest) bool {
+				cur := clientAtom.Load()
+				if cur == nil {
+					return false
+				}
+				return r.permissionResolved(workspace, cur, p)
+			},
+			func(q acp.QuestionRequest) bool {
+				cur := clientAtom.Load()
+				if cur == nil {
+					return false
+				}
+				return r.questionResolved(workspace, cur, q)
+			},
+		)
+		if e == nil && c != nil {
+			clientAtom.Store(c)
+		}
+
+		r.mu.Lock()
+		delete(r.clientStarting, workspace)
+		close(waitCh)
+		if e != nil {
+			r.mu.Unlock()
+			return nil, e
+		}
+		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
+			r.mu.Unlock()
+			c.Close()
+			return nil, errors.New("Antigravity runtime is closed")
+		}
+		if existing := r.clients[workspace]; existing != nil {
+			r.mu.Unlock()
+			c.Close()
+			return existing, nil
+		}
+		r.clients[workspace] = c
+		r.mu.Unlock()
 		return c, nil
 	}
-	var c *acp.Client
-	var e error
-	c, e = acp.StartWithChatHandlers(r.ctx, r.binary, workspace, r.childEnvironment(),
-		func(u acp.Update) { r.update(workspace, &c, u) },
-		func(p acp.PermissionRequest) bool { return r.permission(workspace, &c, p) },
-		func(q acp.QuestionRequest) bool { return r.question(workspace, &c, q) },
-	)
-	if e != nil {
-		return nil, e
-	}
-	r.clients[workspace] = c
-	return c, nil
 }
 
 func promptAnchorPreview(text string, files []attachment) string {
@@ -681,7 +805,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	cacheEnabled := false
 	if ttl > 0 {
 		if ws, err := canonical(workspace); err == nil {
-			cacheKey = readinessCacheKey{workspace: ws, envKey: strings.Join(env, "\x00")}
+			cacheKey = readinessCacheKey{workspace: ws, envKey: readinessEnvKey(env)}
 			cacheEnabled = true
 			r.readinessMu.Lock()
 			if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
@@ -768,14 +892,45 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	}
 	entry["ready"] = true
 	if cacheEnabled {
+		now := time.Now()
 		r.readinessMu.Lock()
 		if r.readinessCache == nil {
 			r.readinessCache = map[readinessCacheKey]readinessCacheEntry{}
 		}
-		r.readinessCache[cacheKey] = readinessCacheEntry{at: time.Now(), entry: cloneReadiness(entry)}
+		for k, v := range r.readinessCache {
+			if now.Sub(v.at) >= ttl {
+				delete(r.readinessCache, k)
+			}
+		}
+		if len(r.readinessCache) >= 64 {
+			var oldestKey readinessCacheKey
+			var oldestAt time.Time
+			for k, v := range r.readinessCache {
+				if oldestAt.IsZero() || v.at.Before(oldestAt) {
+					oldestAt = v.at
+					oldestKey = k
+				}
+			}
+			delete(r.readinessCache, oldestKey)
+		}
+		r.readinessCache[cacheKey] = readinessCacheEntry{at: now, entry: cloneReadiness(entry)}
 		r.readinessMu.Unlock()
 	}
 	return entry
+}
+
+// readinessEnvKey normalizes ephemeral SSH_CONNECTION ports before hashing so
+// repeated SSH reconnects do not churn readinessCache with duplicate entries.
+func readinessEnvKey(env []string) string {
+	h := sha256.New()
+	for _, pair := range env {
+		if strings.HasPrefix(pair, "SSH_CONNECTION=") {
+			pair = "SSH_CONNECTION=1"
+		}
+		_, _ = h.Write([]byte(pair))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // limitedWriter bounds probe output without retaining provider details beyond the check.

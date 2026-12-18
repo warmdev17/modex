@@ -1258,3 +1258,68 @@ func TestCaptureAfterDeletedWorkspaceReleasesPendingTurnForCleanup(t *testing.T)
 	}
 }
 
+func TestRestoreOldestAtCapacityDoesNotSelfEvictTarget(t *testing.T) {
+	if !GitAvailable() {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	st, err := OpenGitStore(filepath.Join(t.TempDir(), "cp"))
+	if err != nil {
+		t.Fatalf("OpenGitStore: %v", err)
+	}
+	st.maxPerWS = 2
+
+	ws := t.TempDir()
+	filePath := filepath.Join(ws, "state.txt")
+	if err := os.WriteFile(filePath, []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CaptureBefore(ctx, execution.TurnEvent{ThreadID: "t1", ConversationID: "c1", Runtime: "codex", Workspace: ws, Summary: "initial"}); err != nil {
+		t.Fatalf("CaptureBefore 1: %v", err)
+	}
+	if err := os.WriteFile(filePath, []byte("v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CaptureAfter(ctx, execution.TurnEvent{ThreadID: "t1", ConversationID: "c1", Runtime: "codex", Workspace: ws, Summary: "second"}); err != nil {
+		t.Fatalf("CaptureAfter 2: %v", err)
+	}
+
+	cps, err := st.List(ctx, "t1", "c1", ws, 50)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(cps) != 2 {
+		t.Fatalf("expected 2 checkpoints at cap, got %d", len(cps))
+	}
+	oldest := cps[len(cps)-1]
+
+	// Dirty workspace so Restore persists a pre-restore safety backup while at maxPerWS=2.
+	if err := os.WriteFile(filePath, []byte("v3-unsaved\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.Restore(ctx, "t1", "c1", oldest.ID)
+	if err != nil {
+		t.Fatalf("Restore oldest at capacity: %v", err)
+	}
+	if res.SafetyCheckpoint == nil {
+		t.Fatalf("expected pre_restore safety checkpoint at capacity, got %+v", res)
+	}
+	gotContent, err := os.ReadFile(filePath)
+	if err != nil || string(gotContent) != "v1\n" {
+		t.Fatalf("restored file=%q (err=%v), want %q", string(gotContent), err, "v1\n")
+	}
+	afterCps, err := st.List(ctx, "t1", "c1", ws, 50)
+	if err != nil {
+		t.Fatalf("List after restore: %v", err)
+	}
+	foundOldest := false
+	for _, cp := range afterCps {
+		if cp.ID == oldest.ID {
+			foundOldest = true
+		}
+	}
+	if !foundOldest {
+		t.Fatalf("expected restored oldest checkpoint %s not to be self-evicted; got %+v", oldest.ID, afterCps)
+	}
+}
+
