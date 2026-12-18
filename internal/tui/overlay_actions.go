@@ -509,8 +509,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 			},
 			{
 				ID:       "toggle_transparent_prompt",
-				Title:    "Transparent prompt & user bubbles",
-				Subtitle: "Omit background fills on composer & user bubbles for terminal glass",
+				Title:    "Transparent glass UI",
+				Subtitle: "Omit background fills on prompt, bubbles, menus, modals & code",
 				Badge:    onOff(m.cfg.TransparentPrompt),
 			},
 			{
@@ -949,7 +949,7 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			if m.cfg.TransparentPrompt {
 				lbl = "ON"
 			}
-			cmd = m.saveTUIConfigAndToast("Transparent prompt " + lbl)
+			cmd = m.saveTUIConfigAndToast("Transparent UI " + lbl)
 		case "toggle_sidebar_position":
 			if m.isSidebarRight() {
 				m.cfg.SidebarPosition = "left"
@@ -1047,7 +1047,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	case "go_home":
 		return m, m.resetToHome()
 	case "switch_session":
-		m.overlay = OverlaySessionPicker
+		return m, m.openSessionPicker()
+	case "resume_last":
+		return m, m.resumeLastSession()
 	case "switch_model":
 		if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
 			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
@@ -1111,7 +1113,7 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		m.overlay = OverlayUsage
 		m.usageLoading = true
 		m.usageErr = ""
-		return m, m.refreshUsageCmd(true)
+		return m, batchNonNil(m.ensureSpinnerCmd(), m.refreshUsageCmd(true))
 	case "paste_clipboard":
 		return m, m.pasteClipboardCmd()
 	case "toggle_detail":
@@ -1147,9 +1149,23 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		}
 		return m, m.requestStopTurn()
 	case "quit":
+		m.flushLastSessionOnExit()
 		m.quitting = true
 		m.closeHub()
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+func (m *Model) openSessionPicker() tea.Cmd {
+	m.overlay = OverlaySessionPicker
+	m.ovFilter = ""
+	m.ovSelected = 0
+	if m.hub != nil && m.connected {
+		if len(m.visibleSessions()) == 0 && len(m.orchRuns) == 0 {
+			m.sessionsLoading = true
+		}
+		return m.refreshSessionsCmd()
+	}
+	return nil
 }

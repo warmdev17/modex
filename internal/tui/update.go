@@ -12,13 +12,21 @@ import (
 func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		changed := m.hasWindowSize && (msg.Width != m.width || msg.Height != m.height)
+		resync := m.focusResyncPending
+		m.hasWindowSize = true
+		m.focusResyncPending = false
 		m.width = msg.Width
 		m.height = msg.Height
+		if changed || resync {
+			return m, tea.ClearScreen
+		}
 		return m, nil
 
 	case tea.FocusMsg:
 		m.windowFocused = true
-		return m, nil
+		m.focusResyncPending = true
+		return m, tea.WindowSize()
 
 	case tea.BlurMsg:
 		m.windowFocused = false
@@ -34,12 +42,14 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != 0 && (!m.spinnerOn || msg.gen != m.spinnerGen) {
 			return m, nil
 		}
-		if !m.isBusy() || m.quitting {
+		if !m.needsSpinner() || m.quitting {
 			m.stopSpinner()
 			return m, nil
 		}
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
-		m.beamTick++
+		if m.isBusy() {
+			m.beamTick++
+		}
 		return m, m.scheduleSpinnerTickCmd()
 
 	case streamPaceTickMsg:
@@ -178,6 +188,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnStartedAt = time.Time{}
 		m.stopSpinner()
 		m.usageLoading = false
+		m.sessionsLoading = false
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
 		m.connErr = "Reconnecting to modex-host…"
@@ -234,6 +245,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.bootstrapLoaded = true
+		m.sessionsLoading = false
 		if msg.err != nil {
 			m.setErrorToast("Host load warning: " + msg.err.Error())
 			return m, nil
@@ -250,6 +262,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
+		if m.pendingResume {
+			m.pendingResume = false
+			m.pendingBootstrapOpen = false
+			return m, batchNonNil(saveAgentsCacheCmd(m.opts.StateDir, msg.agents, m.preferredCacheAgentID()), m.resumeLastSession())
+		}
 		if m.pendingBootstrapOpen {
 			m.pendingBootstrapOpen = false
 			if m.activeOrchRunID != "" {
@@ -476,7 +493,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refreshSessionsCmd()
 
 	case sessionsRefreshedMsg:
-		if msg.gen != m.sessionsRefreshGen || msg.err != nil {
+		if msg.gen != m.sessionsRefreshGen {
+			return m, nil
+		}
+		m.sessionsLoading = false
+		if msg.err != nil {
 			return m, nil
 		}
 		m.sessions = msg.sessions
@@ -929,6 +950,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
+	prevEntry := m.currentSessionEntry()
+	m.pendingResume = false
 	m.clearStreamPacer()
 	m.clearThreadLoading()
 	m.clearNotice()
@@ -1054,6 +1077,15 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	if needStatus || needModels || needCommands || needPerms {
 		if hcmd := m.hydrateThreadMetaCmd(m.openGen, ag, m.threadID, m.workspace, needStatus, needModels, needCommands); hcmd != nil {
 			cmds = append(cmds, hcmd)
+		}
+	}
+	if curr := m.currentSessionEntry(); curr != nil {
+		if prevEntry != nil && !prevEntry.sameTarget(*curr) {
+			cp := *prevEntry
+			m.lastExitedSession = &cp
+		}
+		if scmd := saveLastSessionCmd(m.opts.StateDir, *curr); scmd != nil {
+			cmds = append(cmds, scmd)
 		}
 	}
 	return tea.Batch(cmds...)

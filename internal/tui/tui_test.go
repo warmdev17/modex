@@ -1539,8 +1539,8 @@ func TestTUIUsageCommandSidebarSteeringAndComposerHeight(t *testing.T) {
 	if startTurnCalls != 0 || m.overlay != OverlayUsage {
 		t.Fatalf("expected /usage to open OverlayUsage without calling turn/start, overlay=%v startCalls=%d", m.overlay, startTurnCalls)
 	}
-	if usageCmd != nil {
-		m.Update(usageCmd())
+	for _, rmsg := range runTeaBatchAndCollect(usageCmd) {
+		m.Update(rmsg)
 	}
 	if forceStatusCalls != 1 {
 		t.Fatalf("expected /usage to query threads/status with force_reload=true, got %d", forceStatusCalls)
@@ -1776,7 +1776,9 @@ func TestTUIReviewGapUsageIsolationInterruptResumeWebPlanAndNarrowModal(t *testi
 	if m.usageLoading || m.usageErr != "" {
 		t.Fatalf("expected cycleHomeAgent to clear usageLoading and usageErr immediately, loading=%v err=%q", m.usageLoading, m.usageErr)
 	}
-	m.Update(uCmd())
+	for _, rmsg := range runTeaBatchAndCollect(uCmd) {
+		m.Update(rmsg)
+	}
 	wantWS := "/repo/other-worktree"
 	if len(statusWS) != 1 || statusWS[0] != wantWS {
 		t.Fatalf("expected Home /usage to pass session's workspace %q, got %v", wantWS, statusWS)

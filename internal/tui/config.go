@@ -146,17 +146,20 @@ func saveAgentsCache(stateDir string, agents []AgentInfo, lastAgentID string) er
 		LastAgentID: strings.TrimSpace(lastAgentID),
 		Agents:      entries,
 	}
-	dir := filepath.Dir(path)
+	return writePrivateJSONFile(filepath.Dir(path), "tui-agents-cache.json.tmp-*", path, cache)
+}
+
+func writePrivateJSONFile(dir, pattern, destPath string, v any) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(cache, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(dir, "tui-agents-cache.json.tmp-*")
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}
@@ -182,7 +185,7 @@ func saveAgentsCache(stateDir string, agents []AgentInfo, lastAgentID string) er
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, destPath); err != nil {
 		return err
 	}
 	cleanup = false
@@ -200,6 +203,205 @@ func saveAgentsCacheCmd(stateDir string, agents []AgentInfo, lastAgentID string)
 	}
 	return func() tea.Msg {
 		_ = saveAgentsCache(stateDir, cloned, lastAgentID)
+		return nil
+	}
+}
+
+const (
+	tuiLastSessionVersion       = 1
+	tuiLastSessionMaxWorkspaces = 64
+)
+
+var lastSessionWriteMu sync.Mutex
+
+type tuiLastSessionEntry struct {
+	Kind      string    `json:"kind"` // "thread" or "orch"
+	ThreadID  string    `json:"thread_id,omitempty"`
+	OrchRunID string    `json:"orch_run_id,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
+	Workspace string    `json:"workspace,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type tuiLastSessionStore struct {
+	Version     int                            `json:"version"`
+	Last        *tuiLastSessionEntry           `json:"last,omitempty"`
+	ByWorkspace map[string]tuiLastSessionEntry `json:"by_workspace,omitempty"`
+}
+
+func (e tuiLastSessionEntry) normalizedKind() string {
+	if strings.EqualFold(strings.TrimSpace(e.Kind), "orch") {
+		return "orch"
+	}
+	return "thread"
+}
+
+func (e tuiLastSessionEntry) valid() bool {
+	if e.normalizedKind() == "orch" {
+		return strings.TrimSpace(e.OrchRunID) != ""
+	}
+	return strings.TrimSpace(e.ThreadID) != ""
+}
+
+func (e tuiLastSessionEntry) sameTarget(other tuiLastSessionEntry) bool {
+	if e.normalizedKind() != other.normalizedKind() {
+		return false
+	}
+	if e.normalizedKind() == "orch" {
+		return strings.TrimSpace(e.OrchRunID) == strings.TrimSpace(other.OrchRunID)
+	}
+	return strings.TrimSpace(e.ThreadID) == strings.TrimSpace(other.ThreadID)
+}
+
+func cleanWorkspaceKey(ws string) string {
+	clean := strings.TrimSpace(ws)
+	if clean == "" {
+		return ""
+	}
+	return filepath.Clean(clean)
+}
+
+func lastSessionCachePath(stateDir string) string {
+	clean := strings.TrimSpace(stateDir)
+	if clean == "" {
+		return ""
+	}
+	return filepath.Join(clean, "tui-last-session.json")
+}
+
+func readLastSessionStore(path string) (tuiLastSessionStore, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return tuiLastSessionStore{}, false
+	}
+	var store tuiLastSessionStore
+	if err := json.Unmarshal(raw, &store); err != nil || store.Version != tuiLastSessionVersion {
+		return tuiLastSessionStore{}, false
+	}
+	return store, true
+}
+
+func loadLastSession(stateDir, workspace string) *tuiLastSessionEntry {
+	path := lastSessionCachePath(stateDir)
+	if path == "" {
+		return nil
+	}
+	store, ok := readLastSessionStore(path)
+	if !ok {
+		return nil
+	}
+	cleanWS := cleanWorkspaceKey(workspace)
+	if cleanWS != "" && len(store.ByWorkspace) > 0 {
+		if entry, found := store.ByWorkspace[cleanWS]; found && entry.valid() {
+			cp := entry
+			return &cp
+		}
+	}
+	if store.Last != nil && store.Last.valid() {
+		if cleanWS == "" || cleanWorkspaceKey(store.Last.Workspace) == cleanWS {
+			cp := *store.Last
+			return &cp
+		}
+	}
+	return nil
+}
+
+func saveLastSession(stateDir string, entry tuiLastSessionEntry) error {
+	path := lastSessionCachePath(stateDir)
+	if path == "" || !entry.valid() {
+		return nil
+	}
+	entry.Kind = entry.normalizedKind()
+	entry.ThreadID = strings.TrimSpace(entry.ThreadID)
+	entry.OrchRunID = strings.TrimSpace(entry.OrchRunID)
+	entry.Agent = strings.TrimSpace(entry.Agent)
+	entry.Workspace = cleanWorkspaceKey(entry.Workspace)
+	entry.Title = strings.TrimSpace(entry.Title)
+	if entry.UpdatedAt.IsZero() {
+		entry.UpdatedAt = time.Now().UTC()
+	}
+
+	lastSessionWriteMu.Lock()
+	defer lastSessionWriteMu.Unlock()
+
+	store, ok := readLastSessionStore(path)
+	if !ok {
+		store = tuiLastSessionStore{Version: tuiLastSessionVersion}
+	}
+	if store.ByWorkspace == nil {
+		store.ByWorkspace = make(map[string]tuiLastSessionEntry)
+	}
+	lastCopy := entry
+	store.Last = &lastCopy
+	if entry.Workspace != "" {
+		store.ByWorkspace[entry.Workspace] = entry
+		for len(store.ByWorkspace) > tuiLastSessionMaxWorkspaces {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range store.ByWorkspace {
+				if k == entry.Workspace {
+					continue
+				}
+				if oldestKey == "" || v.UpdatedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.UpdatedAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(store.ByWorkspace, oldestKey)
+		}
+	}
+	return writePrivateJSONFile(filepath.Dir(path), "tui-last-session.json.tmp-*", path, store)
+}
+
+func clearLastSessionForIDs(stateDir string, ids []string) error {
+	path := lastSessionCachePath(stateDir)
+	if path == "" || len(ids) == 0 {
+		return nil
+	}
+	drop := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if clean := strings.TrimSpace(id); clean != "" {
+			drop[clean] = true
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+
+	lastSessionWriteMu.Lock()
+	defer lastSessionWriteMu.Unlock()
+
+	store, ok := readLastSessionStore(path)
+	if !ok {
+		return nil
+	}
+	changed := false
+	if store.Last != nil && (drop[strings.TrimSpace(store.Last.ThreadID)] || drop[strings.TrimSpace(store.Last.OrchRunID)]) {
+		store.Last = nil
+		changed = true
+	}
+	for ws, entry := range store.ByWorkspace {
+		if drop[strings.TrimSpace(entry.ThreadID)] || drop[strings.TrimSpace(entry.OrchRunID)] {
+			delete(store.ByWorkspace, ws)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writePrivateJSONFile(filepath.Dir(path), "tui-last-session.json.tmp-*", path, store)
+}
+
+func saveLastSessionCmd(stateDir string, entry tuiLastSessionEntry) tea.Cmd {
+	if strings.TrimSpace(stateDir) == "" || !entry.valid() {
+		return nil
+	}
+	return func() tea.Msg {
+		_ = saveLastSession(stateDir, entry)
 		return nil
 	}
 }

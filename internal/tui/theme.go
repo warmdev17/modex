@@ -61,32 +61,33 @@ func OSC52Sequence(text string, inTmux bool) string {
 // tuiPalette maps semantic Modex UI & syntax tokens into lipgloss colors.
 // An unset tuiPalette resolves cleanly to defaultTUIPalette() (Catppuccin Mocha).
 type tuiPalette struct {
-	ThemeID    string
-	AccentID   string
-	ThemeName  string
-	IsDark     bool
-	Base       lipgloss.Color
-	Mantle     lipgloss.Color
-	Crust      lipgloss.Color
-	Surface0   lipgloss.Color
-	Surface1   lipgloss.Color
-	Overlay0   lipgloss.Color
-	Text       lipgloss.Color
-	Subtext    lipgloss.Color
-	Accent     lipgloss.Color
-	PlanAccent lipgloss.Color
-	OnAccent   lipgloss.Color
-	OnPlan     lipgloss.Color
-	Green      lipgloss.Color
-	Yellow     lipgloss.Color
-	Peach      lipgloss.Color
-	Red        lipgloss.Color
-	Mauve      lipgloss.Color
-	CodeStr    lipgloss.Color
-	CodeFunc   lipgloss.Color
-	CodeType   lipgloss.Color
-	Comment    lipgloss.Color
-	Keyword    lipgloss.Color
+	ThemeID     string
+	AccentID    string
+	ThemeName   string
+	IsDark      bool
+	Base        lipgloss.Color
+	Mantle      lipgloss.Color
+	Crust       lipgloss.Color
+	Surface0    lipgloss.Color
+	Surface1    lipgloss.Color
+	Overlay0    lipgloss.Color
+	Text        lipgloss.Color
+	Subtext     lipgloss.Color
+	Accent      lipgloss.Color
+	PlanAccent  lipgloss.Color
+	OnAccent    lipgloss.Color
+	OnPlan      lipgloss.Color
+	Green       lipgloss.Color
+	Yellow      lipgloss.Color
+	Peach       lipgloss.Color
+	Red         lipgloss.Color
+	Mauve       lipgloss.Color
+	CodeStr     lipgloss.Color
+	CodeFunc    lipgloss.Color
+	CodeType    lipgloss.Color
+	Comment     lipgloss.Color
+	Keyword     lipgloss.Color
+	Transparent bool
 }
 
 func defaultTUIPalette() tuiPalette {
@@ -156,7 +157,9 @@ func paletteFromShared(cfg clientconfig.SharedConfig, systemDark bool) tuiPalett
 
 func (p tuiPalette) resolved() tuiPalette {
 	if p.ThemeID == "" && p.Accent == "" {
-		return defaultTUIPalette()
+		d := defaultTUIPalette()
+		d.Transparent = p.Transparent
+		return d
 	}
 	return p
 }
@@ -288,6 +291,9 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 	headingStyle := lipgloss.NewStyle().Foreground(pal.Keyword).Bold(true)
 	codeHeaderStyle := lipgloss.NewStyle().Foreground(pal.Comment).Background(pal.Crust).Padding(0, 1)
 	codeLineStyle := lipgloss.NewStyle().Foreground(pal.Text).Background(pal.Crust)
+	codeBar := lipgloss.NewStyle().Foreground(pal.Surface1)
+	codeComment := lipgloss.NewStyle().Foreground(pal.Comment)
+	codeText := lipgloss.NewStyle().Foreground(pal.Text)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
 	quoteBar := lipgloss.NewStyle().Foreground(pal.Surface1).Render("┃ ")
 	quoteText := lipgloss.NewStyle().Foreground(pal.Subtext)
@@ -298,6 +304,21 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 	hrLine := lipgloss.NewStyle().Foreground(pal.Surface1).Render(strings.Repeat("─", hrW))
 
 	flushCode := func() {
+		if pal.Transparent {
+			if codeLang != "" {
+				out = append(out, codeBar.Render("╭─ ")+codeComment.Render(ansi.Truncate(codeLang, max(4, width-3), "…")))
+			}
+			innerWidth := max(4, width-2)
+			for _, cl := range codeBuf {
+				wrapped := ansi.Hardwrap(cl, innerWidth, true)
+				for _, part := range strings.Split(wrapped, "\n") {
+					out = append(out, codeBar.Render("│ ")+codeText.Render(part))
+				}
+			}
+			codeBuf = nil
+			codeLang = ""
+			return
+		}
 		if codeLang != "" {
 			out = append(out, codeHeaderStyle.Width(width).Render(codeLang))
 		}

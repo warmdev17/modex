@@ -772,10 +772,40 @@ func (m *Model) prependOlderMessages(older []ChatMessage) int {
 		}
 		add = append(add, cm)
 	}
-	if len(add) == 0 {
+	mergedTools := 0
+	if len(add) > 0 && len(m.messages) > 0 {
+		last := add[len(add)-1]
+		if last.Role == "assistant" && strings.TrimSpace(last.Text) == "" && len(last.Attachments) == 0 && len(last.Tools) > 0 && m.messages[0].Role == "assistant" {
+			existingIDs := make(map[string]bool, len(m.messages[0].Tools))
+			for _, tl := range m.messages[0].Tools {
+				if tl.ID != "" {
+					existingIDs[tl.ID] = true
+				}
+			}
+			var toPrepend []ToolEvent
+			for _, tl := range last.Tools {
+				if tl.ID != "" && existingIDs[tl.ID] {
+					continue
+				}
+				if tl.ID != "" {
+					existingIDs[tl.ID] = true
+				}
+				toPrepend = append(toPrepend, tl)
+			}
+			if len(toPrepend) > 0 {
+				m.messages[0].Tools = append(toPrepend, m.messages[0].Tools...)
+				m.messages[0].Rev++
+				mergedTools = len(toPrepend)
+			}
+			add = add[:len(add)-1]
+		}
+	}
+	if len(add) == 0 && mergedTools == 0 {
 		return 0
 	}
-	m.messages = append(add, m.messages...)
+	if len(add) > 0 {
+		m.messages = append(add, m.messages...)
+	}
 	m.txCache.entries = nil
-	return len(add)
+	return len(add) + mergedTools
 }

@@ -33,8 +33,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "home":
 			return m, m.resetToHome()
 		case "sessions":
-			m.overlay = OverlaySessionPicker
-			return m, nil
+			return m, m.openSessionPicker()
+		case "resume":
+			return m, m.resumeLastSession()
 		case "model":
 			if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
@@ -154,7 +155,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.overlay = OverlayUsage
 			m.usageLoading = true
 			m.usageErr = ""
-			return m, m.refreshUsageCmd(true)
+			return m, batchNonNil(m.ensureSpinnerCmd(), m.refreshUsageCmd(true))
 		case "paste":
 			return m, m.pasteClipboardCmd()
 		case "attach":
@@ -274,6 +275,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		atts := slices.Clone(m.attachments)
 		m.attachments = nil
 		m.scrollOffset = 0
+		m.pendingResume = false
 		m.pendingTurn = true
 		m.turnStartedAt = time.Now()
 		return m, tea.Batch(m.ensureSpinnerCmd(), m.startThreadAndSendCmd(ag, m.workspace, m.modelID, m.mode, text, atts))
@@ -869,7 +871,7 @@ func (m *Model) handleSettingsSlash(arg string) (tea.Model, tea.Cmd) {
 			if next {
 				label = "ON"
 			}
-			return m, m.saveTUIConfigAndToast("Transparent prompt " + label)
+			return m, m.saveTUIConfigAndToast("Transparent UI " + label)
 		}
 		return m, m.showNotice("Usage: /settings transparent [on|off|toggle]", true)
 	case "compact":

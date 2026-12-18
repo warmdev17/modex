@@ -448,3 +448,12 @@ func singleLineTruncate(s string, maxRunes int) string {
 	}
 	return string(runes[:maxRunes-1]) + "…"
 }
+
+func hasConversationText(msgs []ChatMessage) bool {
+	for _, cm := range msgs {
+		if strings.TrimSpace(cm.Text) != "" || len(cm.Attachments) > 0 {
+			return true
+		}
+	}
+	return false
+}

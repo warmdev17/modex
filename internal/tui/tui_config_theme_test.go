@@ -2,8 +2,12 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/warmdev/modex/internal/clientconfig"
+	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/theme"
 )
 
@@ -346,5 +351,757 @@ func TestTUIAccentPreviewRevertSystemLightDetectionAndSettingsReset(t *testing.T
 	submitComposerLine(m, "/settings reset")
 	if m.cfg.TransparentPrompt || m.sharedCfg.ThemeMode != "dark" {
 		t.Fatalf("expected /settings reset to restore defaults, got tui=%+v shared=%+v", m.cfg, m.sharedCfg)
+	}
+}
+
+func TestTUITransparentOverlaysMenusUsageDecisionAndCode(t *testing.T) {
+	prevProf := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProf)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, clientconfig.TUIFileName)
+	cfg := clientconfig.DefaultTUIConfig()
+	cfg.TransparentPrompt = true
+	if err := saveTUIConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("saveTUIConfig: %v", err)
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	defer m.closeHub()
+
+	bgSGR := func(col lipgloss.Color) string {
+		s := strings.TrimSuffix(lipgloss.NewStyle().Background(col).Render(" "), " \x1b[0m")
+		return strings.TrimPrefix(s, "\x1b[")
+	}
+	opaqueContainerBgs := []struct {
+		name string
+		code string
+	}{
+		{"Surface0", bgSGR(colorSurface0)},
+		{"Mantle", bgSGR(colorMantle)},
+		{"Surface1", bgSGR(colorSurface1)},
+		{"Crust", bgSGR(colorCrust)},
+	}
+	assertNoOpaqueContainerBg := func(label, out string) {
+		t.Helper()
+		for _, bg := range opaqueContainerBgs {
+			if strings.Contains(out, bg.code) {
+				t.Fatalf("%s emitted opaque %s container background %s:\n%q", label, bg.name, bg.code, out)
+			}
+		}
+	}
+
+	// 1. Cold-start Home agent dock uses transparent bone lines (no Surface0 pills).
+	coldHome := m.View()
+	assertNoOpaqueContainerBg("cold-start Home", coldHome)
+
+	// 2. Centered modals: OverlayPalette, OverlaySettings, OverlayTheme (swatches) use glass border and no container slabs.
+	for _, tc := range []struct {
+		name    string
+		overlay OverlayMode
+	}{
+		{"OverlayPalette", OverlayPalette},
+		{"OverlaySettings", OverlaySettings},
+		{"OverlayTheme", OverlayTheme},
+	} {
+		m.overlay = tc.overlay
+		m.ovSelected = 0
+		m.ovFilter = ""
+		out := m.View()
+		plain := ansi.Strip(out)
+		if !strings.Contains(plain, "┌") || !strings.Contains(plain, "┘") {
+			t.Fatalf("%s transparent modal missing thin glass border:\n%s", tc.name, plain)
+		}
+		assertNoOpaqueContainerBg(tc.name, out)
+	}
+	m.overlay = OverlayNone
+
+	// Disabled selected row + wide/CJK subtitles + long tab filter keep invariant height and width <= modalW.
+	palTrans := m.p()
+	wideOpts := []PickerOption{
+		{ID: "disabled", Title: "Unavailable item", Subtitle: "日本語とTiếng Việtの長すぎる説明テキスト", Badge: "LOCKED", Disabled: true},
+		{ID: "alpha", Title: "Alpha", Subtitle: "Quá dài với ký tự rộng 日本語テスト và tiếng Việt", Badge: "Ctrl+P", SwatchColors: []string{"#89B4FA", "#F5C2E7"}},
+		{ID: "beta", Title: "Beta", Subtitle: "Second active option", Badge: "Alt+1"},
+	}
+	longFilter := strings.Repeat("フィルター\t", 16)
+	for _, tw := range []int{40, 120} {
+		modalW := tw - 6
+		if modalW > 96 {
+			modalW = 96
+		}
+		if tw < 40 {
+			modalW = max(24, tw-2)
+		} else if modalW < 36 {
+			modalW = 36
+		}
+		var baseH int
+		for sel := 0; sel < len(wideOpts); sel++ {
+			rendered := renderModalOverlayWithPalette("Transparent Modal", longFilter, wideOpts, sel, tw, 22, colorBlue, palTrans)
+			assertNoOpaqueContainerBg("transparent modal disabled/CJK", rendered)
+			if sel == 0 && strings.Contains(rendered, "48;") {
+				t.Fatalf("expected disabled selected modal in transparent mode to emit zero background codes, got %q", rendered)
+			}
+			plain := ansi.Strip(rendered)
+			h := lipglossLinesCount(plain)
+			if sel == 0 {
+				baseH = h
+			} else if h != baseH {
+				t.Fatalf("transparent modal height jumped at width=%d sel=%d (%d vs %d)\n%s", tw, sel, h, baseH, plain)
+			}
+			for _, line := range strings.Split(plain, "\n") {
+				if lw := ansi.StringWidth(line); lw > modalW {
+					t.Fatalf("transparent modal line exceeded modalW=%d (width=%d) at tw=%d: %q", modalW, lw, tw, line)
+				}
+			}
+		}
+	}
+
+	// 3. Usage modal (OverlayUsage): glass border, quota text preserved, zero background fills.
+	usedPct := 35.0
+	ctxTok := int64(32000)
+	ctxWin := int64(128000)
+	totTok := int64(48000)
+	winMins := int64(300)
+	m.threadID = "t-usage"
+	m.agentID = "antigravity"
+	m.agents = []AgentInfo{{ID: "antigravity", Label: "Antigravity", Ready: true}}
+	m.usage = &SessionUsage{
+		PlanType:      "BYO Host",
+		ContextTokens: &ctxTok,
+		TotalTokens:   &totTok,
+		ContextWindow: &ctxWin,
+		Primary:       &RateLimitWindow{UsedPercent: &usedPct, WindowDurationMins: &winMins},
+	}
+	m.overlay = OverlayUsage
+	usageView := m.View()
+	usagePlain := ansi.Strip(usageView)
+	if !strings.Contains(usagePlain, "┌") || !strings.Contains(usagePlain, "┘") || !strings.Contains(usagePlain, "Usage & Quota") {
+		t.Fatalf("expected transparent Usage modal border & title, got:\n%s", usagePlain)
+	}
+	if strings.Contains(usageView, "48;") {
+		t.Fatalf("expected transparent Usage modal to emit zero background codes, got %q", usageView)
+	}
+	m.overlay = OverlayNone
+
+	// 4. Inline popups (/Commands & @Files) keep exact cardW width and zero container slabs on Home and Chat.
+	popupOpts := []PickerOption{
+		{Title: "/settings", Subtitle: "Configure layout, transparency, chrome & ~/.config/modex/"},
+		{Title: "@internal/tui/overlays.go", Subtitle: "TUI glass overlays"},
+	}
+	const cardW = 64
+	inlineTrans := renderInlinePopupSizedWithPalette("Commands", popupOpts, 1, cardW, 6, true, colorBlue, palTrans)
+	assertNoOpaqueContainerBg("transparent inline popup", inlineTrans)
+	for _, line := range strings.Split(ansi.Strip(inlineTrans), "\n") {
+		if w := ansi.StringWidth(line); w != cardW {
+			t.Fatalf("expected inline popup line exact width %d, got %d: %q", cardW, w, line)
+		}
+	}
+	// Verify integrated Home and Chat rendering with active slash popup emits zero container slabs.
+	m.comp.SetText("/")
+	m.slashMatches = []SlashItem{
+		{Name: "theme", Description: "Switch UI theme"},
+		{Name: "settings", Description: "TUI Settings"},
+	}
+	m.slashSel = 0
+	m.threadID = ""
+	assertNoOpaqueContainerBg("Home slash popup", m.View())
+	m.threadID = "t-usage"
+	assertNoOpaqueContainerBg("Chat slash popup", m.View())
+	m.comp.SetText("")
+	m.slashMatches = nil
+
+	// 5. Decision banner: zero 48; backgrounds in transparent mode.
+	dec := &DecisionItem{
+		ID:      "dec-1",
+		Reason:  "Command execution",
+		Command: "go test ./internal/tui/...",
+	}
+	decTrans := renderDecisionBannerWithPalette(dec, 0, "", 72, colorBlue, palTrans)
+	if strings.Contains(decTrans, "48;") {
+		t.Fatalf("expected transparent decision banner without background codes, got %q", decTrans)
+	}
+
+	// 6. Markdown fenced code blocks: glass border glyphs, zero Crust fill, strict width.
+	mdTrans := renderMarkdownWithPalette("```go\nfmt.Println(\"hello transparent glass\")\n```", 32, colorBlue, palTrans)
+	mdPlain := ansi.Strip(mdTrans)
+	if !strings.Contains(mdPlain, "╭─ go") || !strings.Contains(mdPlain, "│ ") {
+		t.Fatalf("expected transparent markdown code block glyphs, got:\n%s", mdPlain)
+	}
+	if strings.Contains(mdTrans, "48;") {
+		t.Fatalf("expected transparent markdown code block to emit zero background codes, got %q", mdTrans)
+	}
+	for _, line := range strings.Split(mdPlain, "\n") {
+		if lw := ansi.StringWidth(line); lw > 32 {
+			t.Fatalf("transparent markdown line exceeded width 32 (%d): %q", lw, line)
+		}
+	}
+
+	// 7. Opaque fallback (TransparentPrompt = false) preserves Surface0 / Mantle / Crust slabs.
+	palOpaque := defaultTUIPalette()
+	palOpaque.Transparent = false
+	opaqueModal := renderModalOverlayWithPalette("Opaque Modal", "", wideOpts[1:], 0, 100, 24, colorBlue, palOpaque)
+	if !strings.Contains(opaqueModal, bgSGR(colorSurface0)) || !strings.Contains(opaqueModal, bgSGR(colorMantle)) {
+		t.Fatalf("expected opaque modal to preserve Surface0 & Mantle backgrounds, got %q", opaqueModal)
+	}
+	m.cfg.TransparentPrompt = false
+	opaqueUsage := renderUsageModalWithPalette(m, 100, 24, colorBlue, m.p())
+	if !strings.Contains(opaqueUsage, bgSGR(colorSurface0)) {
+		t.Fatalf("expected opaque Usage modal to preserve Surface0 background, got %q", opaqueUsage)
+	}
+	opaquePopup := renderInlinePopupSizedWithPalette("Commands", popupOpts, 1, cardW, 6, true, colorBlue, palOpaque)
+	if !strings.Contains(opaquePopup, bgSGR(colorSurface0)) {
+		t.Fatalf("expected opaque inline popup to preserve Surface0 background, got %q", opaquePopup)
+	}
+	opaqueDec := renderDecisionBannerWithPalette(dec, 0, "", 72, colorBlue, palOpaque)
+	if !strings.Contains(opaqueDec, bgSGR(colorMantle)) {
+		t.Fatalf("expected opaque decision banner to preserve Mantle background, got %q", opaqueDec)
+	}
+	opaqueMD := renderMarkdownWithPalette("```go\nfmt.Println(1)\n```", 32, colorBlue, palOpaque)
+	if !strings.Contains(opaqueMD, bgSGR(colorCrust)) {
+		t.Fatalf("expected opaque markdown code block to preserve Crust background, got %q", opaqueMD)
+	}
+}
+
+func TestTUISessionsSkeletonAndNonJumpingUsageSpinner(t *testing.T) {
+	prevProf := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prevProf)
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.agentID = "antigravity"
+	m.agents = []AgentInfo{{ID: "antigravity", Label: "Antigravity", Ready: true}}
+
+	// 1. Opening /sessions before bootstrap finishes shows bone skeleton rows in both transparent & opaque modes.
+	submitComposerLine(m, "/sessions")
+	if m.overlay != OverlaySessionPicker {
+		t.Fatalf("expected OverlaySessionPicker, got %v", m.overlay)
+	}
+	for _, trans := range []bool{true, false} {
+		m.cfg.TransparentPrompt = trans
+		out := m.View()
+		plain := ansi.Strip(out)
+		if !strings.Contains(plain, "Loading… · Esc") || !strings.Contains(plain, "━") || strings.Contains(plain, "No matching items.") {
+			t.Fatalf("expected /sessions skeleton (trans=%v) without 'No matching items.', got:\n%s", trans, plain)
+		}
+		if trans && strings.Contains(out, "48;") {
+			t.Fatalf("expected transparent /sessions skeleton without 48; backgrounds, got %q", out)
+		}
+	}
+
+	// Up/Down/Enter on empty loading picker must not panic or close via fake selection.
+	m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	m.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlaySessionPicker || m.loadingThread != "" {
+		t.Fatalf("expected safe no-op navigation on skeleton /sessions, overlay=%v loading=%q", m.overlay, m.loadingThread)
+	}
+
+	// Typing a filter cancels skeleton presentation to show normal filter match behavior, clearing restores skeleton until bootstrap.
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("xyz")})
+	if strings.Contains(ansi.Strip(m.View()), "Loading… · Esc") || !strings.Contains(ansi.Strip(m.View()), "No matching items.") {
+		t.Fatalf("expected non-empty filter to show 'No matching items.', got:\n%s", ansi.Strip(m.View()))
+	}
+	for i := 0; i < 3; i++ {
+		m.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+
+	// Bootstrap completes -> skeleton clears and real sessions appear.
+	m.Update(bootstrapDataMsg{
+		agents: m.agents,
+		sessions: []SessionItem{
+			{ID: "cx:s1", Agent: "antigravity", Title: "Hydrated Session One", Workspace: "/repo/modex"},
+		},
+	})
+	afterBoot := ansi.Strip(m.View())
+	if strings.Contains(afterBoot, "Loading…") || !strings.Contains(afterBoot, "Hydrated Session One") {
+		t.Fatalf("expected hydrated sessions after bootstrapDataMsg, got:\n%s", afterBoot)
+	}
+
+	// Failed sessionsRefreshedMsg on matching gen clears m.sessionsLoading so skeletons never stall.
+	m.sessions = nil
+	m.sessionsLoading = true
+	m.sessionsRefreshGen++
+	m.Update(sessionsRefreshedMsg{gen: m.sessionsRefreshGen, err: errors.New("boom")})
+	if m.sessionsLoading {
+		t.Fatal("expected matching-gen sessionsRefreshedMsg error to clear sessionsLoading")
+	}
+	if strings.Contains(ansi.Strip(m.View()), "Loading…") {
+		t.Fatalf("expected cleared skeleton after sessionsRefreshedMsg error, got:\n%s", ansi.Strip(m.View()))
+	}
+	m.overlay = OverlayNone
+
+	// 2. Usage modal: fixed 2-cell header spinner (▲ vs Braille), zero height jump, zero "Refreshing context", and cold skeleton bones.
+	m.cfg.TransparentPrompt = true
+	m.threadID = "t-usage"
+	usedPct := 25.0
+	ctxTok := int64(250000)
+	ctxWin := int64(1000000)
+	win5h := int64(300)
+	m.usage = &SessionUsage{
+		PlanType:      "Google AI Ultra",
+		ContextTokens: &ctxTok,
+		ContextWindow: &ctxWin,
+		Primary:       &RateLimitWindow{UsedPercent: &usedPct, WindowDurationMins: &win5h},
+	}
+
+	// Refresh via /usage starts usageLoading + spinner without setting m.isBusy().
+	submitComposerLine(m, "/usage")
+	if m.overlay != OverlayUsage || !m.usageLoading || !m.spinnerOn || m.isBusy() {
+		t.Fatalf("expected OverlayUsage loading spinner active with isBusy=false, got ov=%v loading=%v spin=%v busy=%v",
+			m.overlay, m.usageLoading, m.spinnerOn, m.isBusy())
+	}
+	startIdx := m.spinnerIdx
+	m.Update(spinnerTickMsg{})
+	if m.spinnerIdx == startIdx {
+		t.Fatal("expected spinnerTickMsg to advance spinnerIdx while OverlayUsage is refreshing")
+	}
+
+	for _, tw := range []int{42, 100} {
+		m.Update(tea.WindowSizeMsg{Width: tw, Height: 30})
+		m.usageLoading = true
+		loadingModal := renderUsageModalWithPalette(m, tw, 30, colorBlue, m.p())
+		loadingPlain := ansi.Strip(loadingModal)
+		wantSpin := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+		if strings.Contains(loadingPlain, "Refreshing context") || !strings.Contains(loadingPlain, wantSpin+" Usage") {
+			t.Fatalf("tw=%d expected Braille spinner prefix without 'Refreshing context' row, got:\n%s", tw, loadingPlain)
+		}
+
+		m.usageLoading = false
+		idleModal := renderUsageModalWithPalette(m, tw, 30, colorBlue, m.p())
+		idlePlain := ansi.Strip(idleModal)
+		if !strings.Contains(idlePlain, "▲ Usage") {
+			t.Fatalf("tw=%d expected ▲ Usage when idle, got:\n%s", tw, idlePlain)
+		}
+		if hL, hI := lipglossLinesCount(loadingPlain), lipglossLinesCount(idlePlain); hL != hI {
+			t.Fatalf("tw=%d Usage modal height jumped between loading=%d and idle=%d\nLOADING:\n%s\nIDLE:\n%s",
+				tw, hL, hI, loadingPlain, idlePlain)
+		}
+		// Full View() non-blank line count is also strictly identical.
+		countNonBlank := func(s string) int {
+			n := 0
+			for _, l := range strings.Split(ansi.Strip(s), "\n") {
+				if strings.TrimSpace(l) != "" {
+					n++
+				}
+			}
+			return n
+		}
+		m.usageLoading = true
+		vLoad := countNonBlank(m.View())
+		m.usageLoading = false
+		vIdle := countNonBlank(m.View())
+		if vLoad != vIdle {
+			t.Fatalf("tw=%d m.View() Usage modal non-blank rows jumped: %d vs %d", tw, vLoad, vIdle)
+		}
+	}
+
+	// Completing load stops spinner ticks cleanly.
+	m.usageLoading = true
+	m.Update(usageLoadedMsg{threadID: m.threadID, agent: m.agentID, usage: m.usage})
+	if m.usageLoading {
+		t.Fatal("expected usageLoadedMsg to clear usageLoading")
+	}
+	m.Update(spinnerTickMsg{})
+	if m.spinnerOn {
+		t.Fatal("expected spinnerOn to turn false once usageLoading finished")
+	}
+
+	// Cold Usage open (m.usage == nil && m.usageLoading == true) renders transparent bone lines with zero 48; codes.
+	m.usage = nil
+	m.usageLoading = true
+	coldUsageOut := m.View()
+	coldUsagePlain := ansi.Strip(coldUsageOut)
+	if !strings.Contains(coldUsagePlain, "━") || strings.Contains(coldUsagePlain, "Refreshing context") {
+		t.Fatalf("expected cold Usage loading bones without extra banner, got:\n%s", coldUsagePlain)
+	}
+	if strings.Contains(coldUsageOut, "48;") {
+		t.Fatalf("expected transparent cold Usage skeleton without 48; codes, got %q", coldUsageOut)
+	}
+}
+
+func TestTUIResumeLastExitedSessionPersistenceAndFallback(t *testing.T) {
+	stateDir := t.TempDir()
+	fake := newFakeHubTransport("inst-resume")
+	defer fake.Close()
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "agents/list":
+			return json.RawMessage(`{"data":[{"id":"codex","label":"Codex","ready":true}]}`), nil
+		case "threads/list":
+			return json.RawMessage(`{"data":[{"id":"cx:last-1","agent":"codex","name":"Last One","workspace":"/repo/modex","updated_at":1000},{"id":"cx:last-2","agent":"codex","name":"Last Two","workspace":"/repo/modex","updated_at":2000}]}`), nil
+		case "threads/read":
+			tid, _ := params["thread_id"].(string)
+			return json.RawMessage(`{"active_turn":false,"mode":"default","messages":[{"id":"u1","role":"user","text":"Hi ` + tid + `"}]}`), nil
+		case "orchestrator/run/get":
+			rid, _ := params["run_id"].(string)
+			return json.RawMessage(`{"run":{"id":"` + rid + `","title":"Orch Resume","goal":"Ship","status":"completed","workspace":"/repo/modex","steps":[]}}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	codex := AgentInfo{ID: "codex", Label: "Codex", Ready: true}
+	runAll := func(m *Model, cmd tea.Cmd) {
+		for _, msg := range runTeaBatchAndCollect(cmd) {
+			_, next := m.Update(msg)
+			if next != nil {
+				for _, msg2 := range runTeaBatchAndCollect(next) {
+					m.Update(msg2)
+				}
+			}
+		}
+	}
+
+	// 1. Open cx:last-1, quit via Ctrl+C -> persisted with 0600; restart m2 in same workspace -> /resume opens cx:last-1.
+	m1 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	m1.hub = fake
+	m1.connected = true
+	m1.agents = []AgentInfo{codex}
+	m1.bootstrapLoaded = true
+	m1.sessions = []SessionItem{
+		{ID: "cx:last-1", Agent: "codex", Title: "Last One", Workspace: "/repo/modex", UpdatedAt: 1000},
+		{ID: "cx:last-2", Agent: "codex", Title: "Last Two", Workspace: "/repo/modex", UpdatedAt: 2000},
+	}
+	runAll(m1, m1.openThreadCmd(codex, "cx:last-1", "/repo/modex", false))
+	if m1.threadID != "cx:last-1" {
+		t.Fatalf("expected cx:last-1 opened in m1, got %q", m1.threadID)
+	}
+	m1.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+
+	lastPath := lastSessionCachePath(stateDir)
+	info, err := os.Stat(lastPath)
+	if err != nil {
+		t.Fatalf("expected tui-last-session.json written at %s: %v", lastPath, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %o", lastPath, info.Mode().Perm())
+	}
+
+	mOther := NewModel(context.Background(), Options{Workspace: "/repo/other", StateDir: stateDir})
+	defer mOther.closeHub()
+	if mOther.lastExitedSession != nil {
+		t.Fatalf("expected unrelated workspace /repo/other NOT to load /repo/modex session, got %+v", mOther.lastExitedSession)
+	}
+
+	m2 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: stateDir})
+	defer m2.closeHub()
+	m2.hub = fake
+	m2.connected = true
+	m2.agents = []AgentInfo{codex}
+	runAll(m2, submitComposerLine(m2, "/resume"))
+	if m2.threadID != "cx:last-1" {
+		t.Fatalf("expected /resume on restarted m2 to reopen cx:last-1, got %q", m2.threadID)
+	}
+
+	// 2. /home remembers cx:last-1 and /resume reopens it; switching to cx:last-2 lets /resume hop back to cx:last-1.
+	runAll(m2, submitComposerLine(m2, "/home"))
+	if m2.threadID != "" || m2.lastExitedSession == nil || m2.lastExitedSession.ThreadID != "cx:last-1" {
+		t.Fatalf("expected /home to save cx:last-1 as lastExitedSession, tid=%q last=%+v", m2.threadID, m2.lastExitedSession)
+	}
+	runAll(m2, submitComposerLine(m2, "/resume"))
+	if m2.threadID != "cx:last-1" {
+		t.Fatalf("expected /resume after /home to reopen cx:last-1, got %q", m2.threadID)
+	}
+	runAll(m2, m2.openThreadCmd(codex, "cx:last-2", "/repo/modex", false))
+	if m2.threadID != "cx:last-2" || m2.lastExitedSession == nil || m2.lastExitedSession.ThreadID != "cx:last-1" {
+		t.Fatalf("expected switch to cx:last-2 to retain cx:last-1 in lastExitedSession, tid=%q last=%+v", m2.threadID, m2.lastExitedSession)
+	}
+	runAll(m2, submitComposerLine(m2, "/resume"))
+	if m2.threadID != "cx:last-1" || m2.lastExitedSession == nil || m2.lastExitedSession.ThreadID != "cx:last-2" {
+		t.Fatalf("expected /resume to hop back to cx:last-1 and remember cx:last-2, tid=%q last=%+v", m2.threadID, m2.lastExitedSession)
+	}
+
+	// 3. Remote deletion of active thread does NOT record deleted session as resumable and clears disk store.
+	m2.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    1,
+		Event:  "threads/updated",
+		Params: json.RawMessage(`{"action":"deleted","agent":"codex","thread_id":"cx:last-1"}`),
+	}})
+	if m2.threadID != "" {
+		t.Fatalf("expected deleted thread reset to Home, got %q", m2.threadID)
+	}
+	if m2.lastExitedSession != nil && m2.lastExitedSession.ThreadID == "cx:last-1" {
+		t.Fatalf("deleted thread cx:last-1 must not remain in lastExitedSession: %+v", m2.lastExitedSession)
+	}
+	if reloaded := loadLastSession(stateDir, "/repo/modex"); reloaded != nil && reloaded.ThreadID == "cx:last-1" {
+		t.Fatalf("deleted thread cx:last-1 must be purged from tui-last-session.json: %+v", reloaded)
+	}
+
+	// 4. Cold fallback: empty stateDir + !bootstrapLoaded queues pendingResume, then opens newest on bootstrapDataMsg.
+	coldDir := t.TempDir()
+	m3 := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: coldDir})
+	defer m3.closeHub()
+	m3.hub = fake
+	m3.connected = true
+	submitComposerLine(m3, "/resume")
+	if !m3.pendingResume {
+		t.Fatal("expected pendingResume=true when /resume runs before initial bootstrap")
+	}
+	_, bootCmd := m3.Update(bootstrapDataMsg{
+		agents: []AgentInfo{{ID: "opencode", Label: "OpenCode", Ready: true}},
+		sessions: []SessionItem{
+			{ID: "oc:older", Agent: "opencode", Title: "Older", Workspace: "/repo/modex", UpdatedAt: 100},
+			{ID: "oc:newest", Agent: "opencode", Title: "Newest", Workspace: "/repo/modex", UpdatedAt: 5000},
+		},
+	})
+	runAll(m3, bootCmd)
+	if m3.threadID != "oc:newest" {
+		t.Fatalf("expected cold /resume fallback to open oc:newest, got %q", m3.threadID)
+	}
+
+	// 5. Orchestrator run /home -> /resume reopens the same Orchestrator run.
+	m3.orchRuns = []OrchRunSummary{{ID: "run-1", Title: "Orch Resume", Status: "completed", Workspace: "/repo/modex", UpdatedAt: 9000}}
+	runAll(m3, m3.openOrchRun("run-1"))
+	if m3.activeOrchRunID != "run-1" {
+		t.Fatalf("expected run-1 opened, got %q", m3.activeOrchRunID)
+	}
+	runAll(m3, submitComposerLine(m3, "/home"))
+	if m3.activeOrchRunID != "" || m3.lastExitedSession == nil || m3.lastExitedSession.OrchRunID != "run-1" {
+		t.Fatalf("expected /home from run-1 to remember orch run-1, active=%q last=%+v", m3.activeOrchRunID, m3.lastExitedSession)
+	}
+	runAll(m3, submitComposerLine(m3, "/resume"))
+	if m3.activeOrchRunID != "run-1" {
+		t.Fatalf("expected /resume to reopen orch run-1, got %q", m3.activeOrchRunID)
+	}
+}
+
+func TestTUIFocusAndCtrlLResyncsWindowSizeAndClearsScreen(t *testing.T) {
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer m.closeHub()
+
+	// 1. First WindowSizeMsg initializes dimensions without emitting ClearScreen.
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if !m.hasWindowSize || m.width != 100 || m.height != 30 {
+		t.Fatalf("expected initial window size 100x30 recorded, got %dx%d has=%v", m.width, m.height, m.hasWindowSize)
+	}
+	if cmd != nil {
+		t.Fatalf("expected nil cmd on first WindowSizeMsg, got %v", cmd)
+	}
+
+	// 2. Repeating the identical size without focusResyncPending is a no-op.
+	_, cmd = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if cmd != nil {
+		t.Fatalf("expected nil cmd on duplicate WindowSizeMsg, got %v", cmd)
+	}
+
+	// 3. Changing size emits ClearScreen to erase stale layout artifacts.
+	_, cmd = m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	if cmd == nil {
+		t.Fatal("expected ClearScreen cmd on changed WindowSizeMsg")
+	}
+	if msgType := fmt.Sprintf("%T", cmd()); !strings.Contains(msgType, "clearScreenMsg") {
+		t.Fatalf("expected clearScreenMsg on resize, got %s", msgType)
+	}
+
+	// 4. Switching back into TUI pane emits WindowSize() query and arms focusResyncPending.
+	_, focusCmd := m.Update(tea.FocusMsg{})
+	if !m.windowFocused || !m.focusResyncPending || focusCmd == nil {
+		t.Fatalf("expected FocusMsg to arm focusResyncPending and request WindowSize, focused=%v pending=%v cmd=%v", m.windowFocused, m.focusResyncPending, focusCmd)
+	}
+	if msgType := fmt.Sprintf("%T", focusCmd()); !strings.Contains(msgType, "windowSizeMsg") {
+		t.Fatalf("expected WindowSize() request msg on FocusMsg, got %s", msgType)
+	}
+
+	// 5. Same-size WindowSizeMsg after FocusMsg forces ClearScreen and clears focusResyncPending.
+	_, resyncCmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	if m.focusResyncPending {
+		t.Fatal("expected focusResyncPending to clear after WindowSizeMsg")
+	}
+	if resyncCmd == nil {
+		t.Fatal("expected ClearScreen cmd on post-FocusMsg WindowSizeMsg")
+	}
+	if msgType := fmt.Sprintf("%T", resyncCmd()); !strings.Contains(msgType, "clearScreenMsg") {
+		t.Fatalf("expected clearScreenMsg after FocusMsg resync, got %s", msgType)
+	}
+
+	// 6. Ctrl+L triggers full ClearScreen + WindowSize batch when unbound, and defers if rebound.
+	_, ctrlLCmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if !m.focusResyncPending || ctrlLCmd == nil {
+		t.Fatalf("expected Ctrl+L to trigger resync batch, pending=%v cmd=%v", m.focusResyncPending, ctrlLCmd)
+	}
+	var gotClear, gotSize bool
+	for _, msg := range runTeaBatchAndCollect(ctrlLCmd) {
+		switch msgName := fmt.Sprintf("%T", msg); {
+		case strings.Contains(msgName, "clearScreenMsg"):
+			gotClear = true
+		case strings.Contains(msgName, "windowSizeMsg"):
+			gotSize = true
+		}
+	}
+	if !gotClear || !gotSize {
+		t.Fatalf("expected Ctrl+L batch to emit clearScreenMsg + windowSizeMsg, got clear=%v size=%v", gotClear, gotSize)
+	}
+
+	// Reset pending flag, rebind toggle_sidebar -> ctrl+l, and confirm Ctrl+L does not trigger resync.
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m.cfg.Keybindings.ToggleSidebar = "ctrl+l"
+	wasSidebar := m.sidebarOpen
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if m.focusResyncPending || m.sidebarOpen == wasSidebar {
+		t.Fatalf("expected rebound ctrl+l to toggle sidebar without resync, pending=%v sidebar=%v", m.focusResyncPending, m.sidebarOpen)
+	}
+}
+
+func TestTUIHistoryBackfillSkipsToolOnlyPagesAndMergesCrossPageTools(t *testing.T) {
+	fake := newFakeHubTransport("inst-hist")
+	defer fake.Close()
+
+	var requestedCursors []string
+	var requestedLimits []int
+	makeToolItems := func(prefix string, count int) []map[string]any {
+		items := make([]map[string]any, 0, count)
+		for i := 0; i < count; i++ {
+			if i%5 == 0 {
+				items = append(items, map[string]any{
+					"id":   fmt.Sprintf("%s-th-%d", prefix, i),
+					"role": "reasoning",
+					"text": fmt.Sprintf("Thought step %s %d", prefix, i),
+				})
+				continue
+			}
+			items = append(items, map[string]any{
+				"id":      fmt.Sprintf("%s-cmd-%d", prefix, i),
+				"role":    "command",
+				"command": fmt.Sprintf("echo %s-%d", prefix, i),
+				"status":  "completed",
+			})
+		}
+		return items
+	}
+
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "threads/open":
+			return json.RawMessage(`{"thread":{"id":"agy:long","agent":"antigravity","workspace":"/repo/modex","mode":"default"}}`), nil
+		case "threads/read":
+			cur, _ := params["cursor"].(string)
+			limFloat, _ := params["limit"].(float64)
+			requestedCursors = append(requestedCursors, cur)
+			requestedLimits = append(requestedLimits, int(limFloat))
+			switch cur {
+			case "":
+				return json.Marshal(map[string]any{
+					"active_turn": true,
+					"next_cursor": "p2",
+					"messages":    makeToolItems("p1", 50),
+				})
+			case "p2":
+				return json.Marshal(map[string]any{
+					"active_turn": true,
+					"next_cursor": "p3",
+					"messages":    makeToolItems("p2", 50),
+				})
+			case "p3":
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "p4",
+					"messages": append(
+						[]map[string]any{
+							{"id": "u1", "role": "user", "text": "Fix TUI history pagination"},
+							{"id": "a1", "role": "assistant", "text": "Working through the codebase checks."},
+						},
+						makeToolItems("p3", 4)...,
+					),
+				})
+			case "p4":
+				t.Fatal("backfill should stop once page p3 provides conversational text")
+				return nil, nil
+			case "older-tools":
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "older-end",
+					"messages":    makeToolItems("older", 3),
+				})
+			case "older-end":
+				return json.Marshal(map[string]any{
+					"active_turn": false,
+					"next_cursor": "",
+					"messages": []map[string]any{
+						{"id": "u0", "role": "user", "text": "Earlier user prompt"},
+						{"id": "a0", "role": "assistant", "text": "Earlier reply before tools"},
+						{"id": "older-tail-cmd", "role": "command", "command": "git status", "status": "completed"},
+					},
+				})
+			default:
+				return json.Marshal(map[string]any{"active_turn": false, "messages": []any{}})
+			}
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	// Part A: openThreadStage1 raises limit to 50 and auto-backfills tool-only pages until conversational text arrives.
+	ag := AgentInfo{ID: "antigravity", Label: "Antigravity", Ready: true}
+	opened := openThreadStage1(context.Background(), fake, ag, "agy:long", "/repo/modex", false, "", "", nil, nil, nil)
+	if opened.err != nil {
+		t.Fatalf("unexpected openThreadStage1 error: %v", opened.err)
+	}
+	if len(requestedCursors) != 3 || requestedCursors[0] != "" || requestedCursors[1] != "p2" || requestedCursors[2] != "p3" {
+		t.Fatalf("expected cursors [\"\", p2, p3], got %v", requestedCursors)
+	}
+	for i, lim := range requestedLimits {
+		if lim != defaultHistoryReadLimit {
+			t.Fatalf("expected request %d limit=%d, got %d", i, defaultHistoryReadLimit, lim)
+		}
+	}
+	if opened.historyCursor != "p4" {
+		t.Fatalf("expected final historyCursor=p4, got %q", opened.historyCursor)
+	}
+	if !hasConversationText(opened.messages) || len(opened.messages) != 3 {
+		t.Fatalf("expected [user u1, assistant a1, assistant(104 tools)], got %d msgs: %+v", len(opened.messages), opened.messages)
+	}
+	if len(opened.messages[2].Tools) != 104 {
+		t.Fatalf("expected 104 tools merged into trailing assistant turn block, got %d", len(opened.messages[2].Tools))
+	}
+
+	// Part B: loadOlderHistoryCmd backfills tool-only page + prependOlderMessages folds trailing tools into m.messages[0].
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer m.closeHub()
+	m.hub = fake
+	m.connected = true
+	m.threadID = "agy:long"
+	m.agentID = "antigravity"
+	m.workspace = "/repo/modex"
+	m.historyCursor = "older-tools"
+	m.messages = []ChatMessage{
+		{
+			ID:    "a-current",
+			Role:  "assistant",
+			Text:  "Continuing from tool sequence",
+			Tools: []ToolEvent{{ID: "cur-cmd-1", Kind: "command", Title: "$ go test ./...", Status: "completed"}},
+		},
+	}
+
+	cmd := m.loadOlderHistoryCmd()
+	if cmd == nil {
+		t.Fatal("expected loadOlderHistoryCmd")
+	}
+	olderMsg := cmd().(olderHistoryLoadedMsg)
+	if olderMsg.err != nil {
+		t.Fatalf("unexpected olderHistoryLoadedMsg error: %v", olderMsg.err)
+	}
+	if olderMsg.nextCursor != "" {
+		t.Fatalf("expected empty nextCursor after backfilling through older-end, got %q", olderMsg.nextCursor)
+	}
+	m.Update(olderMsg)
+	if m.toast == "Reached start of conversation" {
+		t.Fatalf("did not expect false 'Reached start of conversation' toast after backfilled prepend")
+	}
+	// Expected transcript: [u0, a0, a-current(with older-tail-cmd + 3 older-tools + cur-cmd-1)].
+	if len(m.messages) != 3 {
+		t.Fatalf("expected 3 grouped messages after cross-page tool merge, got %d: %+v", len(m.messages), m.messages)
+	}
+	if m.messages[0].ID != "u0" || m.messages[1].ID != "a0" || m.messages[2].ID != "a-current" {
+		t.Fatalf("unexpected message order after prepend: [%s, %s, %s]", m.messages[0].ID, m.messages[1].ID, m.messages[2].ID)
+	}
+	if gotTools := len(m.messages[2].Tools); gotTools != 5 {
+		t.Fatalf("expected 5 tools merged onto a-current (1 older-tail + 3 older-page + 1 cur), got %d", gotTools)
+	}
+	if m.messages[2].Tools[0].ID != "older-tail-cmd" || m.messages[2].Tools[4].ID != "cur-cmd-1" {
+		t.Fatalf("unexpected chronological tool order: %+v", m.messages[2].Tools)
 	}
 }

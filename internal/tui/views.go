@@ -65,7 +65,8 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlayUsage {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderUsageModalWithPalette(m, w, h, accent, pal))
 		}
-		modal := renderModalOverlayWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal)
+		loading := m.overlay == OverlaySessionPicker && m.isSessionsLoading()
+		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 	}
 
@@ -330,7 +331,11 @@ func (m *Model) renderHomeAgentDock(cardW int, accent lipgloss.Color) string {
 		widths := []int{10, 12, 11}
 		pills := make([]string, 0, len(widths))
 		for _, pw := range widths {
-			pills = append(pills, renderBoneBar(pw, pal.Surface0))
+			if pal.Transparent {
+				pills = append(pills, renderBoneLineWithPalette(pw, "", pal))
+			} else {
+				pills = append(pills, renderBoneBar(pw, pal.Surface0))
+			}
 		}
 		row := ansi.Truncate(strings.Join(pills, "  "), cardW, "…")
 		return lipgloss.NewStyle().Width(cardW).Align(lipgloss.Center).Render(row)
