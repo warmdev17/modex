@@ -56,6 +56,54 @@ func (m *Model) effectiveHostDisplayName() string {
 	return "This computer"
 }
 
+func looksLikeWindowsPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if len(trimmed) >= 3 {
+		c0 := trimmed[0]
+		if ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+			return true
+		}
+	}
+	return strings.HasPrefix(trimmed, `\\`) && len(trimmed) > 2
+}
+
+func isHostAbsPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "/") || looksLikeWindowsPath(trimmed) {
+		return true
+	}
+	return filepath.IsAbs(trimmed)
+}
+
+func pathBaseNameAny(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.ContainsRune(trimmed, '\\') || looksLikeWindowsPath(trimmed) {
+		return hostBaseName(trimmed, true)
+	}
+	return filepath.Base(trimmed)
+}
+
+func normalizeWorkspaceCacheKey(ws string) string {
+	trimmed := strings.TrimSpace(ws)
+	if trimmed == "" {
+		return ""
+	}
+	if looksLikeWindowsPath(trimmed) || strings.ContainsRune(trimmed, '\\') {
+		norm := strings.ReplaceAll(trimmed, "\\", "/")
+		if len(norm) > 3 || !strings.HasSuffix(norm, ":/") {
+			norm = strings.TrimRight(norm, "/")
+		}
+		return strings.ToLower(norm)
+	}
+	return filepath.Clean(trimmed)
+}
+
 func cleanHostPath(ws string, isRemote bool) string {
 	trimmed := strings.TrimSpace(ws)
 	if trimmed == "" {
@@ -247,6 +295,7 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	}
 
 	m.hostGen++
+	m.dialGen++
 	m.openGen++
 	m.bootstrapGen++
 	m.modeReqGen++
@@ -934,6 +983,9 @@ func (m *Model) saveHostForm() (tea.Model, tea.Cmd) {
 	if err != nil {
 		f.errMsg = err.Error()
 		return m, nil
+	}
+	if m.hostTestResults != nil {
+		delete(m.hostTestResults, saved.ID)
 	}
 	_ = m.reloadSavedHosts()
 	m.hostForm = nil

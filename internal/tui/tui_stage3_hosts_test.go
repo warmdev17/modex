@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/pair"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -290,6 +292,35 @@ func TestTUIHostsSwitchLifecycleAndSessionIsolation(t *testing.T) {
 		t.Fatalf("expected remote lastExitedByHost to preserve original workspace /srv/remote/app, got %+v", remEntry)
 	}
 
+	// Home rename/delete keeps lastExitedByHost synchronized.
+	m.sessions = []SessionItem{{ID: "cc:rem-1", Agent: "claude", Title: "Remote Session", Workspace: "/srv/remote/app"}}
+	m.updateSessionTitle("cc:rem-1", "Renamed Remote")
+	if remEntry := m.lastExitedByHost[savedRemote.ID]; remEntry == nil || remEntry.Title != "Renamed Remote" {
+		t.Fatalf("expected lastExitedByHost updated on rename, got %+v", remEntry)
+	}
+	m.pruneLocalSessions([]string{"cc:rem-1"})
+	if m.lastExitedByHost[savedRemote.ID] != nil {
+		t.Fatalf("expected lastExitedByHost pruned on delete, got %+v", m.lastExitedByHost[savedRemote.ID])
+	}
+
+	// Remote Windows path helpers, orchestrator matching & slashCacheKey normalization.
+	m.Update(hubEventMsg{
+		hostGen: m.hostGen,
+		ev: supervisor.HubEvent{
+			Event:  "orchestrator/run/updated",
+			Params: json.RawMessage(`{"run":{"id":"orch-win","title":"Win Run","goal":"Ship","status":"running","workspace":"c:/Users/dev/winapp/"}}`),
+		},
+	})
+	if len(m.orchRuns) != 1 || m.orchRuns[0].ID != "orch-win" {
+		t.Fatalf("expected Windows remote orchestrator update matched via sameHostWorkspace, got %+v", m.orchRuns)
+	}
+	if !isHostAbsPath(`C:\Users\dev\shot.png`) || pathBaseNameAny(`C:\Users\dev\shot.png`) != "shot.png" {
+		t.Fatal("expected Windows remote attachment path & basename recognized on all OSes")
+	}
+	if slashCacheKey("codex", `C:\Users\Dev\Repo\`) != slashCacheKey("codex", `c:/users/dev/repo`) {
+		t.Fatal("expected consistent slashCacheKey across Windows separator/case variants")
+	}
+
 	// Switch back to local -> closes remoteHub and restores localWorkspace + local last session.
 	submitComposerLine(m, "/hosts local")
 	select {
@@ -361,12 +392,57 @@ func TestTUIHostGenerationFencing(t *testing.T) {
 	m.Update(decisionAckMsg{hostGen: staleGen, decisionID: "dec-1", err: errors.New("stale dec")})
 	m.Update(hostTestedMsg{hostGen: staleGen, hostID: remotehub.LocalProfileID, res: remotehub.TestResult{OK: true, LatencyMS: 99}})
 	m.Update(remoteAttachmentsUploadedMsg{hostGen: staleGen, items: []AttachmentItem{{Path: "/stale/img.png", Kind: "image"}}})
+	m.Update(clipboardPasteMsg{hostGen: staleGen, attachments: []AttachmentItem{{Path: "/stale/paste.png", Kind: "image"}}, text: "stale text"})
+	m.Update(threadMetaHydratedMsg{
+		hostGen:   staleGen,
+		gen:       m.openGen,
+		threadID:  m.threadID,
+		agent:     "codex",
+		workspace: m.workspace,
+		models:    []ModelInfo{{ID: "stale-hydrated-model"}},
+		slashCmds: []SlashItem{{Name: "stale-cmd"}},
+		usage:     &SessionUsage{PlanType: "StaleHydratedPlan"},
+	})
+	m.Update(threadMetaHydratedMsg{
+		hostGen:   m.hostGen,
+		gen:       m.openGen - 1,
+		threadID:  m.threadID,
+		agent:     "codex",
+		workspace: m.workspace,
+		models:    []ModelInfo{{ID: "stale-open-model"}},
+		slashCmds: []SlashItem{{Name: "stale-open-cmd"}},
+		usage:     &SessionUsage{PlanType: "StaleOpenPlan"},
+	})
 
 	if m.threadID != "cx:cur" || len(m.agents) != 0 || len(m.models) != 0 || m.usage != nil ||
 		len(m.sessions) != 0 || len(m.accounts) != 0 || len(m.orchRuns) != 0 ||
-		m.hostUpdate != nil || len(m.attachments) != 0 || len(m.hostTestResults) != 0 {
-		t.Fatalf("stale hostGen messages leaked into active host state: agents=%v models=%v usage=%v sessions=%v att=%v",
-			m.agents, m.models, m.usage, m.sessions, m.attachments)
+		m.hostUpdate != nil || len(m.attachments) != 0 || len(m.hostTestResults) != 0 ||
+		len(m.modelsCache) != 0 || len(m.slashCache) != 0 || len(m.usageCache) != 0 {
+		t.Fatalf("stale hostGen/openGen messages leaked into active host state: agents=%v models=%v usage=%v caches=(%d,%d,%d)",
+			m.agents, m.models, m.usage, len(m.modelsCache), len(m.slashCache), len(m.usageCache))
+	}
+
+	// 3. Same-host reconnect while disconnected bumps dialGen so canceled old dial & stale tick cannot overlap.
+	m.connected = false
+	m.hub = nil
+	oldCtxCanceled := 0
+	m.dialCancel = func() { oldCtxCanceled++ }
+	m.dialGen = 10
+	oldDialGen := m.dialGen
+	m.switchHost(remotehub.LocalProfileID)
+	if oldCtxCanceled != 1 || m.dialGen != 11 {
+		t.Fatalf("expected same-host reconnect to cancel old dial and bump dialGen, canceled=%d dialGen=%d", oldCtxCanceled, m.dialGen)
+	}
+	sentinelCancelCalled := 0
+	m.dialCancel = func() { sentinelCancelCalled++ }
+	if _, cmd := m.Update(hubConnectedMsg{hostGen: m.hostGen, dialGen: oldDialGen, err: context.Canceled}); cmd != nil {
+		t.Fatal("expected canceled old-dialGen hubConnectedMsg to be ignored")
+	}
+	if sentinelCancelCalled != 0 || m.dialCancel == nil {
+		t.Fatal("stale dialGen hubConnectedMsg cleared active dialCancel")
+	}
+	if _, cmd := m.Update(reconnectTickMsg{hostGen: m.hostGen, dialGen: oldDialGen}); cmd != nil {
+		t.Fatal("expected stale dialGen reconnectTickMsg to be ignored")
 	}
 }
 
@@ -508,6 +584,9 @@ func TestTUIHostManagementFormPairMaskingProbeAndDelete(t *testing.T) {
 	if dialCalls != 2 {
 		t.Fatalf("expected editing active host to trigger reconnect (2nd dial), got dialCalls=%d", dialCalls)
 	}
+	if _, stillHasOldProbe := m.hostTestResults[managedHost.ID]; stillHasOldProbe {
+		t.Fatalf("expected editing host profile to clear stale hostTestResults badge")
+	}
 	updated, _ := store.Get(managedHost.ID)
 	if updated.HasManagedKey || updated.IdentityPath != keyFile {
 		t.Fatalf("expected ClearManagedKey=true when file path provided, got HasManagedKey=%v IdentityPath=%q", updated.HasManagedKey, updated.IdentityPath)
@@ -571,15 +650,24 @@ func TestTUIRemoteSFTPAttachmentsChromeAndNotifications(t *testing.T) {
 		t.Fatalf("write png: %v", err)
 	}
 
+	var oscOut bytes.Buffer
 	m := NewModel(context.Background(), Options{
-		Workspace: t.TempDir(),
-		StateDir:  stateDir,
-		HostID:    remoteProf.ID,
+		Workspace:         `C:\Users\dev\modex`,
+		WorkspaceExplicit: true,
+		StateDir:          stateDir,
+		HostID:            remoteProf.ID,
+		ClipboardOut:      &oscOut,
 		ClipboardPaste: func(_ context.Context, _, _ string) ([]AttachmentItem, string, error) {
 			return []AttachmentItem{{Path: pngPath, Kind: "image", Name: "clip.png", Size: int64(len(pngBytes))}}, "", nil
 		},
 	})
 	defer m.closeHub()
+	if cwd, err := os.Getwd(); err == nil && cwd != "" && m.localWorkspace != filepath.Clean(cwd) {
+		t.Fatalf("expected --host remote --workspace not to pollute localWorkspace; got %q vs cwd %q", m.localWorkspace, filepath.Clean(cwd))
+	}
+	if m.workspace != `C:\Users\dev\modex` {
+		t.Fatalf("expected explicit Windows remote workspace preserved, got %q", m.workspace)
+	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
 	m.hub = remoteHub
 	m.connected = true
@@ -632,16 +720,47 @@ func TestTUIRemoteSFTPAttachmentsChromeAndNotifications(t *testing.T) {
 	}
 	m.activeOrchRunID = ""
 
-	// 3. Notifications use remote HostName in alert toast and notifHostKey in dedup.
+	// 3. Notifications use remote HostName in OS/OSC payload and notifHostKey in dedup.
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("SSH_CONNECTION", "1")
 	m.sharedCfg.Notifications.InApp = true
+	m.sharedCfg.Notifications.OS = true
+	m.cfg.OSCNotifications = true
 	m.windowFocused = false
 	m.sessions = []SessionItem{{ID: "cc:other", Agent: "claude", Title: "Background Run", Workspace: "/srv/app"}}
 	m.maybeNotifyHubEvent(supervisor.HubEvent{
 		Event:  "turn/completed",
 		Params: json.RawMessage(`{"thread_id":"cc:other","turn":{"id":"t1","status":"completed"}}`),
 	})
-	if !strings.Contains(m.toast, "BuildBox") && !strings.Contains(m.toast, "Background Run") {
+	if !strings.Contains(m.toast, "Background Run") {
 		t.Fatalf("expected notification toast rendered on remote host event, got %q", m.toast)
+	}
+	if !strings.Contains(oscOut.String(), "BuildBox") {
+		t.Fatalf("expected remote HostName BuildBox in OSC notification payload, got %q", oscOut.String())
+	}
+	// Decision dedup key isolates local vs remote HostKey across decision/required and decision/resolved.
+	m.maybeNotifyHubEvent(supervisor.HubEvent{
+		Event:  "decision/required",
+		Params: json.RawMessage(`{"decision_id":"dec-x","thread_id":"cc:other","reason":"Approve"}`),
+	})
+	if m.notifDedup.ShouldAlert(notify.CanonicalDedupKey(m.notifHostKey(), notify.KindDecisionRequired, "cc:other", "dec-x", "", 0)) {
+		t.Fatal("expected remote decision/required entry to suppress repeat remote alert")
+	}
+	if !m.notifDedup.ShouldAlert(notify.CanonicalDedupKey(remotehub.LocalProfileID, notify.KindDecisionRequired, "cc:other", "dec-x", "", 0)) {
+		t.Fatal("expected local host key NOT to collide with remote decision/required dedup entry")
+	}
+	m.Update(hubEventMsg{
+		hostGen: m.hostGen,
+		ev: supervisor.HubEvent{
+			Event:  "decision/resolved",
+			Params: json.RawMessage(`{"decision_id":"dec-y","thread_id":"cc:other"}`),
+		},
+	})
+	if m.notifDedup.ShouldAlert(notify.CanonicalDedupKey(m.notifHostKey(), notify.KindDecisionRequired, "cc:other", "dec-y", "", 0)) {
+		t.Fatal("expected remote decision/resolved event to suppress matching remote decision alerts")
+	}
+	if !m.notifDedup.ShouldAlert(notify.CanonicalDedupKey(remotehub.LocalProfileID, notify.KindDecisionRequired, "cc:other", "dec-y", "", 0)) {
+		t.Fatal("expected local host key NOT to collide with remote decision/resolved tombstone")
 	}
 
 	// 4. Local host keeps exact clean local chrome without '@' remote prefix.

@@ -96,7 +96,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hubConnectedMsg:
-		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+		if (msg.hostGen != 0 && msg.hostGen != m.hostGen) || (msg.dialGen != 0 && msg.dialGen != m.dialGen) {
 			if msg.client != nil {
 				_ = msg.client.Close()
 			}
@@ -132,7 +132,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 			}
 			hostGen := m.hostGen
-			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen} })
+			dialGen := m.dialGen
+			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })
 		}
 		wasConnected := m.connected
 		if m.hub != nil {
@@ -190,7 +191,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), m.loadAgentsFastCmd(), m.bootstrapCmd())
 
 	case reconnectTickMsg:
-		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+		if (msg.hostGen != 0 && msg.hostGen != m.hostGen) || (msg.dialGen != 0 && msg.dialGen != m.dialGen) {
 			return m, nil
 		}
 		if m.connected || m.quitting {
@@ -249,7 +250,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		hostGen := m.hostGen
-		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen} })
+		m.dialGen++
+		dialGen := m.dialGen
+		return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })
 
 	case agentsLoadedMsg:
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
@@ -479,6 +482,15 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applyOpenedThread(msg)
 
 	case threadMetaHydratedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
+		if msg.gen != 0 && msg.gen != m.openGen {
+			return m, nil
+		}
+		if msg.threadID != "" && msg.threadID != m.threadID {
+			return m, nil
+		}
 		if len(msg.models) > 0 && msg.agent != "" {
 			m.modelsCache[msg.agent] = slices.Clone(msg.models)
 		}
@@ -487,12 +499,6 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.usage != nil && msg.agent != "" {
 			m.usageCache[msg.agent] = mergeSessionUsage(m.usageCache[msg.agent], quotaFromUsageWithoutContext(msg.usage))
-		}
-		if msg.gen != 0 && msg.gen != m.openGen {
-			return m, nil
-		}
-		if msg.threadID != "" && msg.threadID != m.threadID {
-			return m, nil
 		}
 		if len(msg.models) > 0 && len(m.models) == 0 {
 			m.models = slices.Clone(msg.models)
@@ -1187,6 +1193,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clipboardPasteMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.setErrorToast(msg.err.Error())
 			return m, nil

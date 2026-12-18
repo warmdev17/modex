@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -273,6 +272,7 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 
 func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws string, needStatus, needModels, needCommands bool) tea.Cmd {
 	hub := m.hub
+	hostGen := m.hostGen
 	ctx := m.ctx
 	needPerms := threadID != "" && agent.HasCapability("permission_profiles")
 	if hub == nil || (!needStatus && !needModels && !needCommands && !needPerms) {
@@ -285,6 +285,7 @@ func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws s
 		hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
 		res := hydrateThreadMeta(hctx, hub, agent, threadID, ws, needStatus, needModels, needCommands)
+		res.hostGen = hostGen
 		res.gen = gen
 		return res
 	}
@@ -362,7 +363,7 @@ func parseCodexFileReferences(text string) []AttachmentItem {
 	}
 	out := make([]AttachmentItem, 0, len(files))
 	for _, f := range files {
-		if strings.TrimSpace(f.Name) == "" || !filepath.IsAbs(f.Path) || len(f.Path) > 32768 || strings.ContainsAny(f.Path, "\r\n\x00") {
+		if strings.TrimSpace(f.Name) == "" || !isHostAbsPath(f.Path) || len(f.Path) > 32768 || strings.ContainsAny(f.Path, "\r\n\x00") {
 			return nil
 		}
 		out = append(out, AttachmentItem{
@@ -426,6 +427,7 @@ func (m *Model) pasteClipboardCmd() tea.Cmd {
 	if fn == nil {
 		fn = readSystemClipboard
 	}
+	hostGen := m.hostGen
 	stateDir := m.opts.StateDir
 	ws := m.workspace
 	if m.isRemoteHost() {
@@ -436,7 +438,7 @@ func (m *Model) pasteClipboardCmd() tea.Cmd {
 		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		atts, text, err := fn(pctx, stateDir, ws)
-		return clipboardPasteMsg{attachments: atts, text: text, err: err}
+		return clipboardPasteMsg{hostGen: hostGen, attachments: atts, text: text, err: err}
 	}
 }
 
@@ -730,6 +732,14 @@ func (m *Model) clampSessionOverlaySelection() {
 }
 
 func (m *Model) updateSessionTitle(tid, title string) bool {
+	if m.lastExitedSession != nil && strings.TrimSpace(m.lastExitedSession.ThreadID) == tid {
+		m.lastExitedSession.Title = title
+	}
+	if m.lastExitedByHost != nil {
+		if prev := m.lastExitedByHost[m.notifHostKey()]; prev != nil && strings.TrimSpace(prev.ThreadID) == tid {
+			prev.Title = title
+		}
+	}
 	for i := range m.sessions {
 		if m.sessions[i].ID == tid {
 			m.sessions[i].Title = title
@@ -831,6 +841,12 @@ func (m *Model) pruneLocalSessions(ids []string) {
 	}
 	if m.lastExitedSession != nil && drop[strings.TrimSpace(m.lastExitedSession.ThreadID)] {
 		m.lastExitedSession = nil
+	}
+	if m.lastExitedByHost != nil {
+		hostKey := m.notifHostKey()
+		if prev := m.lastExitedByHost[hostKey]; prev != nil && drop[strings.TrimSpace(prev.ThreadID)] {
+			delete(m.lastExitedByHost, hostKey)
+		}
 	}
 	if !m.isRemoteHost() && m.opts.StateDir != "" {
 		_ = clearLastSessionForIDs(m.opts.StateDir, ids)

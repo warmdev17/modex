@@ -249,7 +249,7 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		opts := []PickerOption{{
 			ID:       "stash-save",
 			Title:    "Save working changes (git stash -u)",
-			Subtitle: shortenHome(m.workspace),
+			Subtitle: m.displayWorkspace(),
 			Badge:    "save",
 		}}
 		for _, st := range m.stashes {

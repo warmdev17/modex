@@ -324,6 +324,7 @@ type PaletteAction struct {
 // Internal Bubble Tea messages.
 type hubConnectedMsg struct {
 	hostGen   uint64
+	dialGen   uint64
 	hostID    string
 	transport string
 	client    HubTransport
@@ -343,6 +344,7 @@ type hubDisconnectedMsg struct {
 
 type reconnectTickMsg struct {
 	hostGen uint64
+	dialGen uint64
 }
 
 type spinnerTickMsg struct {
@@ -412,6 +414,7 @@ type threadOpenedMsg struct {
 }
 
 type threadMetaHydratedMsg struct {
+	hostGen           uint64
 	gen               uint64
 	threadID          string
 	agent             string
@@ -507,6 +510,7 @@ type rpcNoticeMsg struct {
 }
 
 type clipboardPasteMsg struct {
+	hostGen     uint64
 	attachments []AttachmentItem
 	text        string
 	err         error

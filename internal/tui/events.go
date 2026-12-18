@@ -3,7 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -261,7 +260,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 	case "orchestrator/run/updated":
 		if upd := parseOrchRunSingle(ev.Params); upd != nil {
 			orchWS := m.orchWorkspace()
-			if orchWS == "" || upd.Workspace == "" || filepath.Clean(upd.Workspace) == filepath.Clean(orchWS) {
+			if orchWS == "" || upd.Workspace == "" || sameHostWorkspace(upd.Workspace, orchWS, m.isRemoteHost()) {
 				m.upsertOrchRun(*upd)
 				if m.activeOrchRunID == upd.ID {
 					m.syncVisibleDecisions()
@@ -603,10 +602,10 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 							parts = append(parts, hubclient.SanitizeTerminalText(c.Text))
 						}
 					case "localImage":
-						if filepath.IsAbs(c.Path) && !strings.ContainsAny(c.Path, "\r\n\x00") {
+						if isHostAbsPath(c.Path) && !strings.ContainsAny(c.Path, "\r\n\x00") {
 							inferredAtts = append(inferredAtts, AttachmentItem{
 								Path: c.Path,
-								Name: hubclient.SanitizeTerminalText(filepath.Base(c.Path)),
+								Name: hubclient.SanitizeTerminalText(pathBaseNameAny(c.Path)),
 								Kind: "image",
 							})
 						}
@@ -616,7 +615,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 				}
 				var atts []AttachmentItem
 				for _, a := range p.Item.Attachments {
-					name := firstNonEmpty(a.Name, filepath.Base(a.Path))
+					name := firstNonEmpty(a.Name, pathBaseNameAny(a.Path))
 					atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
 				}
 				if len(atts) == 0 {

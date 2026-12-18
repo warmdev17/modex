@@ -2,7 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -265,7 +264,7 @@ func parseHistoryAttachments(raw []struct {
 	}
 	atts := make([]AttachmentItem, 0, len(raw))
 	for _, a := range raw {
-		name := firstNonEmpty(a.Name, filepath.Base(a.Path))
+		name := firstNonEmpty(a.Name, pathBaseNameAny(a.Path))
 		atts = append(atts, AttachmentItem{Path: a.Path, Name: hubclient.SanitizeTerminalText(name), Kind: a.Kind})
 	}
 	return atts

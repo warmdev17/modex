@@ -229,6 +229,7 @@ type Model struct {
 	remoteDialer        RemoteHubDialer
 	remoteTester        RemoteHubTester
 	hostGen             uint64
+	dialGen             uint64
 	dialCancel          context.CancelFunc
 	activeHostID        string
 	activeHostName      string
@@ -284,13 +285,14 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	ws := strings.TrimSpace(opts.Workspace)
+	cwdWS := ""
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		cwdWS = filepath.Clean(wd)
+	}
 	localWS := ws
 	if localWS == "" {
-		if wd, err := os.Getwd(); err == nil {
-			localWS = wd
-		}
-	}
-	if localWS != "" {
+		localWS = cwdWS
+	} else {
 		localWS = filepath.Clean(localWS)
 	}
 	cfgStore := clientconfig.NewStore(configDirFromPath(opts.ConfigPath))
@@ -417,6 +419,8 @@ func NewModel(ctx context.Context, opts Options) *Model {
 			m.activeHostTransport = prof.Mode
 			m.activeHostProfile = &cp
 			m.connErr = "Connecting to " + prof.Name + "…"
+			// Keep localWorkspace anchored to local cwd so remote --workspace never pollutes local switches/attachments.
+			m.localWorkspace = cwdWS
 			if opts.WorkspaceExplicit {
 				cleanWS := cleanHostPath(opts.Workspace, true)
 				m.workspace = cleanWS
@@ -550,7 +554,9 @@ func (m *Model) dialHubCmd() tea.Cmd {
 		m.dialCancel()
 		m.dialCancel = nil
 	}
+	m.dialGen++
 	hostGen := m.hostGen
+	dialGen := m.dialGen
 	hostID := firstNonEmpty(m.activeHostID, remotehub.LocalProfileID)
 	var prof remotehub.HostProfile
 	isRemote := false
@@ -583,7 +589,7 @@ func (m *Model) dialHubCmd() tea.Cmd {
 		}
 		if isRemote {
 			if remoteDial == nil {
-				return hubConnectedMsg{hostGen: hostGen, hostID: hostID, transport: prof.Mode, err: errors.New("remote host dialer unavailable")}
+				return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: prof.Mode, err: errors.New("remote host dialer unavailable")}
 			}
 			hc, err := remoteDial(dialCtx, prof, prevInst, opts)
 			if err != nil && cursor > 0 && isCursorOrInstanceError(err) && dialCtx.Err() == nil {
@@ -592,7 +598,7 @@ func (m *Model) dialHubCmd() tea.Cmd {
 			}
 			if err == nil && hc != nil && (dialCtx.Err() != nil || ctx.Err() != nil) {
 				_ = hc.Close()
-				return hubConnectedMsg{hostGen: hostGen, hostID: hostID, transport: prof.Mode, err: context.Canceled}
+				return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: prof.Mode, err: context.Canceled}
 			}
 			tr := prof.Mode
 			if err == nil && hc != nil {
@@ -600,7 +606,7 @@ func (m *Model) dialHubCmd() tea.Cmd {
 					tr = rc.Transport()
 				}
 			}
-			return hubConnectedMsg{hostGen: hostGen, hostID: hostID, transport: tr, client: hc, err: err}
+			return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: hostID, transport: tr, client: hc, err: err}
 		}
 
 		hc, ep, err := dial(dialCtx, stateDir, opts)
@@ -610,9 +616,9 @@ func (m *Model) dialHubCmd() tea.Cmd {
 		}
 		if err == nil && hc != nil && (dialCtx.Err() != nil || ctx.Err() != nil) {
 			_ = hc.Close()
-			return hubConnectedMsg{hostGen: hostGen, hostID: remotehub.LocalProfileID, transport: "local", err: context.Canceled}
+			return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: remotehub.LocalProfileID, transport: "local", err: context.Canceled}
 		}
-		return hubConnectedMsg{hostGen: hostGen, hostID: remotehub.LocalProfileID, transport: "local", client: hc, ep: ep, err: err}
+		return hubConnectedMsg{hostGen: hostGen, dialGen: dialGen, hostID: remotehub.LocalProfileID, transport: "local", client: hc, ep: ep, err: err}
 	}
 }
 
@@ -795,7 +801,7 @@ func (m *Model) clearThreadLoading() {
 }
 
 func slashCacheKey(agentID, ws string) string {
-	return agentID + "\x00" + filepath.Clean(ws)
+	return agentID + "\x00" + normalizeWorkspaceCacheKey(ws)
 }
 
 func (m *Model) stopSpinner() {
