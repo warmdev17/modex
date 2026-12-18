@@ -604,7 +604,7 @@ func renderSnippetFormModalWithPalette(m *Model, termWidth, maxHeight int, accen
 				start = lineCount - maxPreview
 			}
 			for li := start; li < lineCount; li++ {
-				lineTxt := hubclient.SanitizeTerminalText(bodyLines[li])
+				lineTxt := strings.ReplaceAll(hubclient.SanitizeTerminalText(bodyLines[li]), "\t", " ")
 				if focused && li == lineCount-1 {
 					lineTxt += "_"
 				}

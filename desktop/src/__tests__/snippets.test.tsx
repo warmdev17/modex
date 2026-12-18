@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { Composer } from '../components/Composer';
 import { SettingsModal } from '../components/SettingsModal';
 import { stringsFor } from '../i18n/strings';
 import * as bridgeConfig from '../lib/bridgeConfig';
-import { expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../lib/snippets';
+import { expandSnippet, MAX_SNIPPET_BODY_BYTES, normalizeSnippetName, parseSnippetTagsCsv } from '../lib/snippets';
 import { useModexStore } from '../state/useModexStore';
+import { useSnippetsController } from '../state/useSnippetsController';
+import type { ModexWSClient } from '../lib/wsClient';
 import type { PromptSnippet } from '../lib/types';
 
 const t = stringsFor('en');
@@ -130,12 +132,198 @@ describe('Prompt Snippets helpers, Composer, SettingsModal, and Store sync', () 
     expect(onSend).not.toHaveBeenCalled();
     expect(onToast).toHaveBeenCalledWith(expect.stringContaining('missing'), true);
 
-    // 4. Bare `/snip` + Enter opens Snippets tab and clears draft.
-    fireEvent.change(textarea, { target: { value: '/snip' } });
+    // 4. Multiline `/snip <name> <multiline args>` expands locally instead of sending raw command.
+    fireEvent.change(textarea, { target: { value: '/snip review-pr focus on:\n- locking' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(textarea.value).toBe('Audit focus on:\n- locking and check focus on:\n- locking regressions.');
+    expect(onSend).not.toHaveBeenCalled();
+
+    // 5. Exact slug ranks before earlier substring matches, and args are not swallowed by another snippet description.
+    fireEvent.change(textarea, { target: { value: '' } });
+  });
+
+  it('ranks exact /snip slug matches ahead of substring matches and closes popup once args start after space', () => {
+    const onSend = vi.fn();
+    const collisionSnippets: PromptSnippet[] = [
+      {
+        name: 'alpha',
+        description: 'check auth flow',
+        body: 'Wrong snippet',
+      },
+      {
+        name: 'api-review',
+        description: 'Substring before exact',
+        body: 'API review body',
+      },
+      {
+        name: 'check',
+        description: 'Run check',
+        body: 'Inspect {{input}} cleanly',
+      },
+      {
+        name: 'review',
+        description: 'Exact slug target',
+        body: 'Exact review body',
+      },
+    ];
+
+    function CollisionHarness() {
+      const [draftText, setDraftText] = useState('');
+      return (
+        <Composer
+          t={t}
+          client={null}
+          activeThreadId=""
+          activeAgent="codex"
+          agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: [] }]}
+          workspace="/repo/modex"
+          models={[]}
+          activeModel=""
+          activeEffort=""
+          activeMode="default"
+          availableModes={['default', 'plan']}
+          modeOptions={[]}
+          thoughtOptions={[]}
+          plannerOption={null}
+          executorOption={null}
+          permissionState={null}
+          activeTurnId=""
+          turnStartedAt={0}
+          pendingTurn={false}
+          stoppingTurn={false}
+          draftText={draftText}
+          attachments={[]}
+          slashCommands={[]}
+          snippets={collisionSnippets}
+          onChangeDraft={setDraftText}
+          onChangeAttachments={vi.fn()}
+          onSend={onSend}
+          onInterrupt={vi.fn()}
+          onChangeModel={vi.fn()}
+          onChangeEffort={vi.fn()}
+          onChangeMode={vi.fn()}
+          onChangeOption={vi.fn()}
+          onLoadPermissions={vi.fn()}
+          onChangePermissionProfile={vi.fn()}
+          onChangeDetail={vi.fn()}
+          onToggleTerminal={vi.fn()}
+          onToggleInspector={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onPreviewImage={vi.fn()}
+          onToast={vi.fn()}
+        />
+      );
+    }
+
+    render(<CollisionHarness />);
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+
+    // Exact slug `review` wins over alphabetically earlier substring `api-review`.
+    fireEvent.change(textarea, { target: { value: '/snip review' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(textarea.value).toBe('Exact review body');
+    expect(onSend).not.toHaveBeenCalled();
+
+    // Typing `/snip check auth` closes autocomplete once space follows slug so `auth` expands `check` instead of inserting `alpha`.
+    fireEvent.change(textarea, { target: { value: '/snip check auth' } });
+    expect(screen.queryByText('/snip alpha')).toBeNull();
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(textarea.value).toBe('Inspect auth cleanly');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('prevents bare /snip from regressing and validates snippet byte limits locally in SettingsModal', async () => {
+    const onSend = vi.fn();
+    const onOpenSnippets = vi.fn();
+    const onSaveSnippet = vi.fn(async (input) => input);
+
+    function BareHarness() {
+      const [draftText, setDraftText] = useState('/snip');
+      return (
+        <Composer
+          t={t}
+          client={null}
+          activeThreadId=""
+          activeAgent="codex"
+          agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: [] }]}
+          workspace="/repo/modex"
+          models={[]}
+          activeModel=""
+          activeEffort=""
+          activeMode="default"
+          availableModes={['default', 'plan']}
+          modeOptions={[]}
+          thoughtOptions={[]}
+          plannerOption={null}
+          executorOption={null}
+          permissionState={null}
+          activeTurnId=""
+          turnStartedAt={0}
+          pendingTurn={false}
+          stoppingTurn={false}
+          draftText={draftText}
+          attachments={[]}
+          slashCommands={[]}
+          snippets={SAMPLE_SNIPPETS}
+          onChangeDraft={setDraftText}
+          onChangeAttachments={vi.fn()}
+          onSend={onSend}
+          onInterrupt={vi.fn()}
+          onChangeModel={vi.fn()}
+          onChangeEffort={vi.fn()}
+          onChangeMode={vi.fn()}
+          onChangeOption={vi.fn()}
+          onLoadPermissions={vi.fn()}
+          onChangePermissionProfile={vi.fn()}
+          onChangeDetail={vi.fn()}
+          onToggleTerminal={vi.fn()}
+          onToggleInspector={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenSnippets={onOpenSnippets}
+          onPreviewImage={vi.fn()}
+          onToast={vi.fn()}
+        />
+      );
+    }
+
+    render(<BareHarness />);
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    // Bare `/snip` + Enter opens Snippets tab and clears draft.
     fireEvent.keyDown(textarea, { key: 'Enter' });
     expect(onOpenSnippets).toHaveBeenCalledTimes(1);
     expect(textarea.value).toBe('');
     expect(onSend).not.toHaveBeenCalled();
+
+    // Oversized body (> MAX_SNIPPET_BODY_BYTES) fails immediately on client without invoking onSaveSnippet.
+    render(
+      <SettingsModal
+        t={t}
+        open={true}
+        initialTab="snippets"
+        client={null}
+        snippets={SAMPLE_SNIPPETS}
+        onSaveSnippet={onSaveSnippet}
+        themeMode="dark"
+        darkThemeId="catppuccin-mocha"
+        lightThemeId="catppuccin-latte"
+        accentId="theme"
+        lang="en"
+        onChangeThemeMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onSelectAccent={vi.fn()}
+        onChangeLang={vi.fn()}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: t.newSnippet }));
+    fireEvent.change(screen.getByPlaceholderText(t.snippetNamePlaceholder), { target: { value: 'too-big' } });
+    fireEvent.change(screen.getByPlaceholderText(t.snippetBodyPlaceholder), {
+      target: { value: 'x'.repeat(MAX_SNIPPET_BODY_BYTES + 1) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: t.snippetSave }));
+    expect(onSaveSnippet).not.toHaveBeenCalled();
+    expect(screen.getByText(/exceeds/i)).toBeTruthy();
   });
 
   it('supports create, immutable-name edit, insert, and Escape-safe confirm delete in SettingsModal Snippets tab', async () => {
@@ -306,5 +494,38 @@ describe('Prompt Snippets helpers, Composer, SettingsModal, and Store sync', () 
         value: origMatchMedia,
       });
     }
+  });
+
+  it('drops stale in-flight silent GET /api/snippets responses that settle after saveSnippet', async () => {
+    let resolveStaleGet!: (v: { version: number; snippets: PromptSnippet[] }) => void;
+    const staleGetPromise = new Promise<{ version: number; snippets: PromptSnippet[] }>((res) => {
+      resolveStaleGet = res;
+    });
+    const fakeClient = {
+      getSnippets: vi.fn(() => staleGetPromise),
+      saveSnippet: vi.fn(async (input: { name: string; body: string }) => ({
+        snippet: { name: input.name, body: input.body },
+        snippets: [{ name: input.name, body: input.body }],
+      })),
+      deleteSnippet: vi.fn(),
+    } as unknown as ModexWSClient;
+
+    const { result, unmount } = renderHook(() => {
+      const clientRef = useRef<ModexWSClient | null>(fakeClient);
+      return useSnippetsController({ client: fakeClient, clientRef });
+    });
+
+    const staleRefresh = result.current.refreshSnippets({ silent: true });
+    await act(async () => {
+      await result.current.saveSnippet({ name: 'fresh', body: 'Fresh body' });
+    });
+    expect(result.current.snippets).toEqual([{ name: 'fresh', body: 'Fresh body' }]);
+
+    await act(async () => {
+      resolveStaleGet({ version: 1, snippets: [{ name: 'stale', body: 'Old body' }] });
+      await staleRefresh;
+    });
+    expect(result.current.snippets).toEqual([{ name: 'fresh', body: 'Fresh body' }]);
+    unmount();
   });
 });

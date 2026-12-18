@@ -14,21 +14,28 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
   const [snippets, setSnippets] = useState<PromptSnippet[]>([]);
   const [loadingSnippets, setLoadingSnippets] = useState(false);
   const lastFocusRefreshRef = useRef(0);
+  const refreshEpochRef = useRef(0);
+  const mutSeqRef = useRef(0);
 
   const refreshSnippets = useCallback(
     async (opts?: { silent?: boolean; explicitClient?: ModexWSClient }) => {
       const c = opts?.explicitClient ?? clientRef.current;
       if (!c) return;
+      const epoch = ++refreshEpochRef.current;
       if (!opts?.silent) setLoadingSnippets(true);
       try {
         const res = await c.getSnippets();
-        setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+        if (epoch === refreshEpochRef.current) {
+          setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+        }
       } catch (err) {
         if (!opts?.silent) {
           throw err;
         }
       } finally {
-        if (!opts?.silent) setLoadingSnippets(false);
+        if (!opts?.silent) {
+          setLoadingSnippets(false);
+        }
       }
     },
     [clientRef],
@@ -50,8 +57,12 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
     async (input: { name: string; title?: string; description?: string; body: string; tags?: string[] }) => {
       const c = clientRef.current;
       if (!c) throw new Error('Bridge is unavailable');
+      const mutSeq = ++mutSeqRef.current;
       const res = await c.saveSnippet(input);
-      setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+      if (mutSeq === mutSeqRef.current) {
+        ++refreshEpochRef.current;
+        setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+      }
       return res.snippet;
     },
     [clientRef],
@@ -61,8 +72,12 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
     async (name: string) => {
       const c = clientRef.current;
       if (!c) throw new Error('Bridge is unavailable');
+      const mutSeq = ++mutSeqRef.current;
       const res = await c.deleteSnippet(name);
-      setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+      if (mutSeq === mutSeqRef.current) {
+        ++refreshEpochRef.current;
+        setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+      }
       return res.ok;
     },
     [clientRef],

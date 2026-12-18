@@ -181,3 +181,42 @@ func TestTUISnippetsFormCreateImmutableEditAndConfirmedDelete(t *testing.T) {
 		t.Fatalf("expected snippets.json empty after delete, got %+v", remaining)
 	}
 }
+
+func TestTUISnippetsEscFormAndInMemoryFallbackAndTabSanitization(t *testing.T) {
+	// Empty ConfigPath uses in-memory snippet storage without panicking or losing CRUD.
+	fake := newFakeHubTransport("inst-mem")
+	m := NewModel(context.Background(), Options{
+		Workspace:  t.TempDir(),
+		ConfigPath: "",
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+			return fake, supervisor.Endpoint{Instance: "inst-mem"}, nil
+		},
+	})
+	m.width = 110
+	m.height = 36
+
+	m.openSnippetPickerOverlay("")
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlA})
+	if m.overlay != OverlaySnippetForm {
+		t.Fatalf("expected OverlaySnippetForm, got %v", m.overlay)
+	}
+	// Esc inside form returns to picker without discarding picker state.
+	m.handleSnippetFormKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlaySnippetPicker || m.snippetForm != nil {
+		t.Fatalf("expected Esc from form to return to OverlaySnippetPicker, got overlay=%v", m.overlay)
+	}
+
+	// Create in-memory snippet containing literal tab in body -> modal border widths stay intact.
+	m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlA})
+	m.handleSnippetFormKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("tab-check")})
+	m.snippetForm.focus = 4
+	m.handleSnippetFormKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("col1\tcol2")})
+	view := m.View()
+	if strings.Contains(ansi.Strip(view), "\t") {
+		t.Fatalf("expected tabs sanitized in rendered TUI snippet form preview")
+	}
+	m.handleSnippetFormKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if len(m.snippets) != 1 || m.snippets[0].Name != "tab-check" || m.snippets[0].Body != "col1\tcol2" {
+		t.Fatalf("expected raw tab preserved in memory while preview sanitized: %+v", m.snippets)
+	}
+}

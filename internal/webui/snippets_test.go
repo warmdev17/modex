@@ -45,7 +45,7 @@ func TestWebUISnippetsEndpointsAuthCRUDValidationAndDiskSync(t *testing.T) {
 	st := srv.Startup()
 	client := &http.Client{}
 
-	// 1. Auth required (401).
+	// 1. Auth required (401) across GET/POST/DELETE.
 	resp, err := client.Get(st.URL + "/api/snippets")
 	if err != nil {
 		t.Fatalf("unauthed GET /api/snippets: %v", err)
@@ -53,6 +53,23 @@ func TestWebUISnippetsEndpointsAuthCRUDValidationAndDiskSync(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on unauthed GET /api/snippets, got %d", resp.StatusCode)
+	}
+	rUnauthPost, err := client.Post(st.URL+"/api/snippets", "application/json", bytes.NewReader([]byte(`{"name":"a","body":"b"}`)))
+	if err != nil {
+		t.Fatalf("unauthed POST /api/snippets: %v", err)
+	}
+	rUnauthPost.Body.Close()
+	if rUnauthPost.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthed POST /api/snippets, got %d", rUnauthPost.StatusCode)
+	}
+	reqUnauthDel, _ := http.NewRequest(http.MethodDelete, st.URL+"/api/snippets/a", nil)
+	rUnauthDel, err := client.Do(reqUnauthDel)
+	if err != nil {
+		t.Fatalf("unauthed DELETE /api/snippets/a: %v", err)
+	}
+	rUnauthDel.Body.Close()
+	if rUnauthDel.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthed DELETE /api/snippets/a, got %d", rUnauthDel.StatusCode)
 	}
 
 	authedReq := func(method, path string, body []byte) *http.Response {
@@ -111,6 +128,21 @@ func TestWebUISnippetsEndpointsAuthCRUDValidationAndDiskSync(t *testing.T) {
 	onDisk := clientconfig.NewStore(cfgDir).LoadSnippets()
 	if len(onDisk.Snippets) != 1 || onDisk.Snippets[0].Name != "review_pr" {
 		t.Fatalf("expected snippets.json synced on disk, got %+v", onDisk)
+	}
+
+	// Update existing snippet via second POST & verify 405 on unsupported method.
+	rPost2 := authedReq(http.MethodPost, "/api/snippets", []byte(`{"name":"review_pr","title":"PR Audit v2","body":"Updated {{args}}"}`))
+	rPost2.Body.Close()
+	if rPost2.StatusCode != http.StatusOK {
+		t.Fatalf("POST update /api/snippets status=%d", rPost2.StatusCode)
+	}
+	if updated := clientconfig.NewStore(cfgDir).LoadSnippets().Snippets; len(updated) != 1 || updated[0].Body != "Updated {{args}}" {
+		t.Fatalf("expected updated body on disk, got %+v", updated)
+	}
+	rBadMethod := authedReq(http.MethodPut, "/api/snippets", nil)
+	rBadMethod.Body.Close()
+	if rBadMethod.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on PUT /api/snippets, got %d", rBadMethod.StatusCode)
 	}
 
 	// 4. Validation errors (400 empty/bad JSON/bad name, 413 oversized, 404 missing delete).

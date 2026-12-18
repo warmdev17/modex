@@ -291,9 +291,12 @@ export function Composer({
     el.style.height = `${Math.min(200, Math.max(44, el.scrollHeight))}px`;
   }, [draftText]);
 
-  // Detect active /snip <query>, /command, or @file query at end of prompt
-  const snipMatch = !isBusy ? /(?:^|\s)(\/snip\s+([^\n]*))$/.exec(draftText) : null;
-  const slashMatch = !isBusy && !snipMatch ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(draftText) : null;
+  // Detect active /snip <slug-query>, /command, or @file query at end of prompt.
+  // Stop matching /snip autocomplete once whitespace separates <slug> from <args>,
+  // so Enter delegates `/snip <slug> <args>` to applyLocalSlashCommand locally.
+  const snipMatch = !isBusy ? /(?:^|\s)(\/snip(?:s|pets?)?\s+([^\s\n]*))$/.exec(draftText) : null;
+  const inSnipCommandWithArgs = /^\s*\/snip(?:s|pets?)?\s+\S/i.test(draftText);
+  const slashMatch = !isBusy && !snipMatch && !inSnipCommandWithArgs ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(draftText) : null;
   const atMatch = !slashMatch && !snipMatch ? /(?:^|\s)@([^\s@]*)$/.exec(draftText) : null;
 
   useEffect(() => {
@@ -329,10 +332,19 @@ export function Composer({
     { id: 'builtin-set', label: '/settings', desc: 'Open Desktop & Host Settings', insertText: '/settings', runImmediately: true },
   ];
 
-  const popupOptions: AutocompleteOption[] = snipMatch
-    ? snippets
+  const popupOptions: AutocompleteOption[] = (() => {
+    if (snipMatch) {
+      const q = snipMatch[2].trim().toLowerCase();
+      const score = (s: PromptSnippet): number => {
+        if (!q) return 0;
+        const name = s.name.toLowerCase();
+        if (name === q) return 0;
+        if (name.startsWith(q)) return 1;
+        if (name.includes(q)) return 2;
+        return 3;
+      };
+      return snippets
         .filter((s) => {
-          const q = snipMatch[2].trim().toLowerCase();
           if (!q) return true;
           return (
             s.name.toLowerCase().includes(q) ||
@@ -341,6 +353,7 @@ export function Composer({
             (s.tags ?? []).some((tg) => tg.toLowerCase().includes(q))
           );
         })
+        .sort((a, b) => score(a) - score(b))
         .map((s) => ({
           id: `snip-${s.name}`,
           label: `/snip ${s.name}`,
@@ -349,25 +362,29 @@ export function Composer({
           replaceSpanLength: snipMatch[1].length,
           isSnippet: true,
           snippetName: s.name,
-        }))
-    : slashMatch
-      ? [
-          ...builtinCommands,
-          ...slashCommands.map((c) => ({
-            id: `cmd-${c.name}`,
-            label: `/${c.name}`,
-            desc: c.description,
-            insertText: `/${c.name} `,
-          })),
-        ].filter((o) => o.label.slice(1).toLowerCase().includes(slashMatch[1].toLowerCase()))
-      : atMatch
-        ? atFiles.map((f) => ({
-            id: `file-${f.relativePath}`,
-            label: `@${f.relativePath}`,
-            desc: f.name,
-            insertText: `@${f.relativePath} `,
-          }))
-        : [];
+        }));
+    }
+    if (slashMatch) {
+      return [
+        ...builtinCommands,
+        ...slashCommands.map((c) => ({
+          id: `cmd-${c.name}`,
+          label: `/${c.name}`,
+          desc: c.description,
+          insertText: `/${c.name} `,
+        })),
+      ].filter((o) => o.label.slice(1).toLowerCase().includes(slashMatch[1].toLowerCase()));
+    }
+    if (atMatch) {
+      return atFiles.map((f) => ({
+        id: `file-${f.relativePath}`,
+        label: `@${f.relativePath}`,
+        desc: f.name,
+        insertText: `@${f.relativePath} `,
+      }));
+    }
+    return [];
+  })();
 
   useEffect(() => {
     setSelIndex(0);
@@ -408,7 +425,7 @@ export function Composer({
       }
       return 'consumed_clear';
     }
-    const snipCmd = /^\/snip(?:s|pets?)?\s+(.+)$/i.exec(trimmed);
+    const snipCmd = /^\/snip(?:s|pets?)?\s+([\s\S]+)$/i.exec(trimmed);
     if (snipCmd) {
       const rest = snipCmd[1].trim();
       const firstMatch = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rest);

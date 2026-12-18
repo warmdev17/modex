@@ -3,7 +3,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
-import { expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../../lib/snippets';
+import { MAX_SNIPPET_BODY_BYTES, expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../../lib/snippets';
 import type { PromptSnippet } from '../../lib/types';
 
 export interface SnippetsTabProps {
@@ -108,6 +108,10 @@ export function SnippetsTab({
     }
     if (!body.trim()) {
       setFormError('Snippet body must not be empty');
+      return;
+    }
+    if (new TextEncoder().encode(body).length > MAX_SNIPPET_BODY_BYTES) {
+      setFormError(`Snippet body exceeds ${MAX_SNIPPET_BODY_BYTES} bytes limit`);
       return;
     }
     setSaving(true);
