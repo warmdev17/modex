@@ -62,3 +62,12 @@ export async function resolveBridgeConfig(): Promise<BridgeConfig> {
 export async function restartTauriBridge(): Promise<BridgeConfig> {
   return invoke<BridgeConfig>('restart_bridge');
 }
+
+export async function focusTauriMainWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('focus_main_window');
+  } catch {
+    // Ignore window focus failures on restricted compositors
+  }
+}

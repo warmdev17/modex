@@ -83,9 +83,9 @@ export function isSubagentThreadId(tid: string): boolean {
   return tid.startsWith('cc-sub:') || tid.startsWith('oc-sub:') || tid.startsWith('agy-sub:');
 }
 
-export function isSubagentOrInternalEvent(tid: string, params: Record<string, unknown>): boolean {
+export function isSubagentEvent(tid: string, params: Record<string, unknown>): boolean {
   if (isSubagentThreadId(tid)) return true;
-  if (params.is_subagent === true || params.subagent === true || params.is_orch_step === true) return true;
+  if (params.is_subagent === true || params.subagent === true) return true;
   const src = asStr(params.thread_source).trim().toLowerCase();
   if (src === 'subagent') return true;
   if (asStr(params.parent_thread_id).trim() || asStr(params.parentThreadId).trim()) return true;
@@ -93,6 +93,11 @@ export function isSubagentOrInternalEvent(tid: string, params: Record<string, un
   if (asStr(thread.thread_source).trim().toLowerCase() === 'subagent') return true;
   if (asStr(thread.parent_thread_id).trim() || asStr(thread.parentThreadId).trim()) return true;
   return false;
+}
+
+export function isSubagentOrInternalEvent(tid: string, params: Record<string, unknown>): boolean {
+  if (params.is_orch_step === true) return true;
+  return isSubagentEvent(tid, params);
 }
 
 export function parseAgentsList(raw: unknown): AgentInfo[] {

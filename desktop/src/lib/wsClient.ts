@@ -11,6 +11,7 @@ import type {
   PreviewTunnelSession,
   RelayDiscoveredHost,
 } from './types';
+import type { NotificationClickPayload } from './notifications';
 
 export interface HubStatusMsg {
   connected: boolean;
@@ -44,6 +45,7 @@ export interface HubEventMsg {
 type StatusListener = (status: HubStatusMsg) => void;
 type EventListener = (ev: HubEventMsg) => void;
 type HostSwitchedListener = (msg: HostSwitchedMsg) => void;
+type NotificationClickListener = (payload: NotificationClickPayload) => void;
 
 interface PendingRPC {
   resolve: (value: unknown) => void;
@@ -59,6 +61,7 @@ export class ModexWSClient {
   private statusListeners = new Set<StatusListener>();
   private eventListeners = new Set<EventListener>();
   private hostSwitchedListeners = new Set<HostSwitchedListener>();
+  private notificationClickListeners = new Set<NotificationClickListener>();
   private closed = false;
   private backoffMs = 500;
   private reconnectTimer: number | null = null;
@@ -95,6 +98,11 @@ export class ModexWSClient {
   onHostSwitched(fn: HostSwitchedListener): () => void {
     this.hostSwitchedListeners.add(fn);
     return () => this.hostSwitchedListeners.delete(fn);
+  }
+
+  onNotificationClick(fn: NotificationClickListener): () => void {
+    this.notificationClickListeners.add(fn);
+    return () => this.notificationClickListeners.delete(fn);
   }
 
   connect(): void {
@@ -142,6 +150,18 @@ export class ModexWSClient {
         };
         for (const listener of this.hostSwitchedListeners) {
           listener(msg);
+        }
+        return;
+      }
+      if (typ === 'notification_click') {
+        const payload: NotificationClickPayload = {
+          thread_id: typeof frame.thread_id === 'string' ? frame.thread_id : '',
+          orch_run_id: typeof frame.orch_run_id === 'string' ? frame.orch_run_id : '',
+          host_id: typeof frame.host_id === 'string' ? frame.host_id : '',
+          decision_id: typeof frame.decision_id === 'string' ? frame.decision_id : '',
+        };
+        for (const listener of this.notificationClickListeners) {
+          listener(payload);
         }
         return;
       }
@@ -425,6 +445,23 @@ export class ModexWSClient {
     return this.apiJson<ClientConfigBundle>('/api/config/reset', {
       method: 'POST',
       body: JSON.stringify({ scope }),
+    });
+  }
+
+  sendNotification(payload: {
+    title: string;
+    body: string;
+    tag?: string;
+    urgency?: 'normal' | 'critical';
+    sound?: boolean;
+    thread_id?: string;
+    orch_run_id?: string;
+    host_id?: string;
+    decision_id?: string;
+  }): Promise<{ ok: boolean; native_os: boolean; backend?: string; in_ssh?: boolean }> {
+    return this.apiJson<{ ok: boolean; native_os: boolean; backend?: string; in_ssh?: boolean }>('/api/notify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 

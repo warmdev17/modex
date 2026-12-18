@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Activity, Bell, Check, Download, HardDrive, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
 import { HostsSection } from './HostsSection';
 import { Skeleton, SkeletonLines } from './Skeleton';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
 import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../lib/parsers';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../theme/catalog';
 import type { Dict, Lang } from '../i18n/strings';
@@ -13,12 +15,13 @@ import type {
   HostTestResult,
   HostUpdateApplyResult,
   HostUpdateCheck,
+  NotificationClientConfig,
   ParsedPairURI,
   RelayDiscoveredHost,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
-export type SettingsTab = 'appearance' | 'accounts' | 'hosts' | 'host';
+export type SettingsTab = 'appearance' | 'notifications' | 'accounts' | 'hosts' | 'host';
 
 interface SettingsModalProps {
   t: Dict;
@@ -47,10 +50,13 @@ interface SettingsModalProps {
   accentId: string;
   lang: Lang;
   configDir?: string;
+  notifications?: NotificationClientConfig;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
   onChangeLang: (lang: Lang) => void;
+  onChangeNotifications?: (next: NotificationClientConfig) => void;
+  onSendTestNotification?: () => void;
   onAccountsChanged?: () => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
@@ -138,14 +144,21 @@ export function SettingsModal({
   accentId,
   lang,
   configDir,
+  notifications,
   onChangeThemeMode,
   onSelectTheme,
   onSelectAccent,
   onChangeLang,
+  onChangeNotifications,
+  onSendTestNotification,
   onAccountsChanged,
   onClose,
   onToast,
 }: SettingsModalProps) {
+  const notifPrefs = normalizeNotificationPrefs(notifications ?? DEFAULT_NOTIFICATION_PREFS);
+  const [browserPerm, setBrowserPerm] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  );
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [loadingDoctor, setLoadingDoctor] = useState(false);
@@ -333,16 +346,23 @@ export function SettingsModal({
   return (
     <div className="mx-modal-backdrop" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={t.settings}>
       <div className="mx-modal-card" style={{ maxWidth: 760, height: 'min(680px, 84vh)' }} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="mx-modal-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div className="mx-modal-head" style={{ gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
             <h3 className="mx-modal-title">{t.settings}</h3>
-            <div className="mx-seg">
+            <div className="mx-seg" style={{ flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className={`mx-seg-item ${tab === 'appearance' ? 'active' : ''}`}
                 onClick={() => setTab('appearance')}
               >
                 {t.themeMode}
+              </button>
+              <button
+                type="button"
+                className={`mx-seg-item ${tab === 'notifications' ? 'active' : ''}`}
+                onClick={() => setTab('notifications')}
+              >
+                {t.notificationsTab}
               </button>
               <button
                 type="button"
@@ -484,6 +504,80 @@ export function SettingsModal({
                 </div>
               ) : null}
             </>
+          ) : tab === 'notifications' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.notificationsSubtitle}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {!isTauriRuntime() && browserPerm !== 'unsupported' && (
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-outlined"
+                      disabled={browserPerm === 'granted'}
+                      onClick={() => {
+                        if (typeof Notification === 'undefined' || !Notification.requestPermission) return;
+                        void Notification.requestPermission().then((res) => setBrowserPerm(res));
+                      }}
+                    >
+                      <Bell size={13} />
+                      <span>{browserPerm === 'granted' ? t.notifBrowserGranted : t.notifBrowserPermission}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    onClick={() => onSendTestNotification?.()}
+                  >
+                    <Bell size={13} />
+                    <span>{t.notifSendTest}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="mx-card" style={{ padding: 0, overflow: 'hidden' }}>
+                {(
+                  [
+                    ['in_app', t.notifInApp, t.notifInAppDesc],
+                    ['os', t.notifOS, t.notifOSDesc],
+                    ['on_turn_completed', t.notifTurnCompleted, t.notifTurnCompletedDesc],
+                    ['on_turn_failed', t.notifTurnFailed, t.notifTurnFailedDesc],
+                    ['on_decision_required', t.notifDecisionRequired, t.notifDecisionRequiredDesc],
+                    ['sound', t.notifSound, t.notifSoundDesc],
+                    ['when_unfocused_only', t.notifWhenUnfocused, t.notifWhenUnfocusedDesc],
+                  ] as Array<[keyof NotificationClientConfig, string, string]>
+                ).map(([key, label, desc], idx) => {
+                  const enabled = Boolean(notifPrefs[key]);
+                  return (
+                    <div
+                      key={key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 14,
+                        padding: '10px 14px',
+                        borderTop: idx > 0 ? '1px solid var(--mx-hairline)' : 'none',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                        <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--mx-text)' }}>{label}</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{desc}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        aria-label={label}
+                        className={`mx-switch ${enabled ? 'on' : ''}`}
+                        onClick={() => onChangeNotifications?.({ ...notifPrefs, [key]: !enabled })}
+                      >
+                        <span className="mx-switch-thumb" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           ) : tab === 'accounts' ? (
             <AccountsSection
               key={activeHostId}
