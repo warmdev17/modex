@@ -138,7 +138,12 @@ class AndroidConcurrencyHardeningTest {
 
         val cache = ModelCatalogueCache(freshTtlMs = 1_000L, maxEntries = 32)
         for (i in 1..40) {
-            cache.put(RuntimeScope("codex", "/ws/$i"), listOf(ModelOption("m-$i", "m-$i")), "", 10_000L)
+            cache.put(
+                RuntimeScope("codex", "/ws/$i"),
+                listOf(ModelOption("m-$i", "m-$i", "medium", emptyList())),
+                "",
+                10_000L,
+            )
         }
         assertNull(cache.get(RuntimeScope("codex", "/ws/1")))
         assertNotNull(cache.get(RuntimeScope("codex", "/ws/40")))
@@ -204,7 +209,15 @@ class AndroidConcurrencyHardeningTest {
         val tunnelMutexField = PreviewStateHolder::class.java.getDeclaredField("tunnelMutex").apply { isAccessible = true }
         val tunnelMutex = tunnelMutexField.get(holder) as Mutex
         tunnelMutex.lock()
-        val target = PreviewTarget(id = "t1", url = "http://127.0.0.1:4173", host = "127.0.0.1", port = 4173, label = "dev")
+        val target = PreviewTarget(
+            id = "t1",
+            url = "http://127.0.0.1:4173",
+            host = "127.0.0.1",
+            port = 4173,
+            label = "dev",
+            source = "detected",
+            listening = true,
+        )
 
         holder.openTarget(target)
         assertTrue(holder.previewTunnelConnectingOrFalse())
@@ -229,7 +242,7 @@ class AndroidConcurrencyHardeningTest {
     }
 
     @Test
-    fun appUpdaterDownloadCancelsCheckAndPreventsCheckOverwrite() {
+    fun appUpdaterDownloadCancelsCheckAndPreventsCheckOverwrite() = runBlocking {
         val cache = tmp.newFolder("updater-race")
         val apkBytes = "apk-content".toByteArray()
         val apkSha = MessageDigest.getInstance("SHA-256").digest(apkBytes).joinToString("") { "%02x".format(it) }
@@ -359,6 +372,8 @@ class AndroidConcurrencyHardeningTest {
             allowWriteFinish.countDown()
             assertTrue(writeCompleted.await(5, TimeUnit.SECONDS))
             assertEquals("queued message", savedJson?.getJSONObject("thr-1")?.getString("text"))
+        assertFalse(shouldMarkSessionSettingUncertain(sendFailure = true))
+        assertTrue(shouldMarkSessionSettingUncertain(sendFailure = false))
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }

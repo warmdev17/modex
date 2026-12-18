@@ -5,6 +5,8 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
+internal fun shouldMarkSessionSettingUncertain(sendFailure: Boolean): Boolean = !sendFailure
+
 internal fun ModexViewModel.applyIncomingFrame(frame: JSONObject) {
     try {
         when (val decoded = decodeIncomingFrame(frame)) {
@@ -146,6 +148,11 @@ internal fun ModexViewModel.applyResponseFrame(
         if (sessionRequest == null || !connected || sessionRequest.thread != selected ||
             sessionRequest.generation != selectionGeneration || ownedThread != selected) return
         permissionsWorking = false
+        if (!shouldMarkSessionSettingUncertain(sendFailure)) {
+            notifCb?.invoke(false, "Delivery uncertain")
+            if (notifCb == null) error = "Delivery uncertain. Reconnect and observe before retrying."
+            return
+        }
         val result = response.result
         if (result == null) {
             permissionProfiles = emptyList()
@@ -247,6 +254,10 @@ private fun ModexViewModel.applyResponseError(
     }
     if (operation.first == "threads/mode") {
         modeChanging = false
+        if (!shouldMarkSessionSettingUncertain(sendFailure)) {
+            if (notifCb == null) error = "Delivery uncertain. Reconnect and observe before retrying."
+            return
+        }
         modeUncertain = true
         sessionStatus = sessionStatus?.copy(mode = "")
         sessionStatusError = "Mode change was not confirmed. Reload status before trying again."
@@ -254,6 +265,10 @@ private fun ModexViewModel.applyResponseError(
     }
     if (operation.first == "threads/status") {
         sessionStatusLoading = hasVisibleSessionStatusLoadingImpl()
+        if (!shouldMarkSessionSettingUncertain(sendFailure)) {
+            if (notifCb == null) error = "Delivery uncertain. Reconnect and observe before retrying."
+            return
+        }
         if (sessionRequest?.silent != true || sessionStatus == null) {
             sessionStatusError = "Session status is unavailable. Check the connection and update modex-host if needed."
         }
