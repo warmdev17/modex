@@ -31,8 +31,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinnerTickMsg:
+		if msg.gen != 0 && (!m.spinnerOn || msg.gen != m.spinnerGen) {
+			return m, nil
+		}
 		if !m.isBusy() || m.quitting {
-			m.spinnerOn = false
+			m.stopSpinner()
 			return m, nil
 		}
 		m.spinnerIdx = (m.spinnerIdx + 1) % len(spinnerFrames)
@@ -82,6 +85,12 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case hubConnectedMsg:
+		if m.quitting {
+			if msg.client != nil {
+				_ = msg.client.Close()
+			}
+			return m, nil
+		}
 		if msg.err != nil {
 			m.connected = false
 			m.connErr = msg.err.Error()
@@ -114,13 +123,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flushStreamPacer()
 			m.cursor = ready.Cursor
 			m.historySeq = 0
+			m.bootstrapGen++
+			m.modeReqGen++
+			m.optionReqGen++
 			m.sessionsRefreshGen++
 			m.sessionsRefreshSeq++
 			m.activeTurn = ""
 			m.pendingTurn = false
 			m.stoppingTurn = false
 			m.turnStartedAt = time.Time{}
-			m.spinnerOn = false
+			m.stopSpinner()
 			m.clearThreadLoading()
 			clear(m.modelsCache)
 			clear(m.slashCache)
@@ -155,13 +167,16 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.flushStreamPacer()
 		m.connected = false
+		m.bootstrapGen++
+		m.modeReqGen++
+		m.optionReqGen++
 		m.sessionsRefreshGen++
 		m.sessionsRefreshSeq++
 		m.activeTurn = ""
 		m.pendingTurn = false
 		m.stoppingTurn = false
 		m.turnStartedAt = time.Time{}
-		m.spinnerOn = false
+		m.stopSpinner()
 		m.usageLoading = false
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
@@ -215,6 +230,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case bootstrapDataMsg:
+		if msg.gen != 0 && msg.gen != m.bootstrapGen {
+			return m, nil
+		}
 		m.bootstrapLoaded = true
 		if msg.err != nil {
 			m.setErrorToast("Host load warning: " + msg.err.Error())
@@ -223,11 +241,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.attachSynced = true
 		m.agents = msg.agents
 		m.agentsFromCache = false
-		m.sessions = msg.sessions
+		if msg.sessionsGen == 0 || msg.sessionsGen == m.sessionsRefreshGen {
+			m.sessions = msg.sessions
+			m.clampSessionOverlaySelection()
+		}
 		if len(msg.orchRuns) > 0 || m.orchRuns == nil {
 			m.orchRuns = msg.orchRuns
 		}
-		m.clampSessionOverlaySelection()
 		m.workers = msg.workers
 		m.worktrees = msg.worktrees
 		if m.pendingBootstrapOpen {
@@ -305,7 +325,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.opened.err != nil {
 			m.pendingTurn = false
 			m.turnStartedAt = time.Time{}
-			m.spinnerOn = false
+			m.stopSpinner()
 			m.comp.SetText(msg.restoreText)
 			m.attachments = msg.restoreAttachments
 			m.setErrorToast(msg.opened.err.Error())
@@ -315,7 +335,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.turnErr != nil {
 			m.pendingTurn = false
 			m.turnStartedAt = time.Time{}
-			m.spinnerOn = false
+			m.stopSpinner()
 			m.comp.SetText(msg.restoreText)
 			m.attachments = msg.restoreAttachments
 			m.appendSystemMsg(msg.turnErr.Error(), true)
@@ -467,7 +487,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && msg.agent != "" {
 			m.modelsCache[msg.agent] = slices.Clone(msg.models)
 		}
-		if msg.err == nil && msg.agent == m.agentID {
+		if msg.err == nil && msg.agent == m.agentID && (msg.gen == 0 || msg.gen == m.openGen) && (m.threadID == "" || len(m.models) == 0) {
 			m.models = msg.models
 			if m.modelID == "" {
 				m.modelID = defaultModelID(msg.models)
@@ -479,6 +499,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case optionUpdatedMsg:
+		if (msg.gen != 0 && msg.gen != m.optionReqGen) || (msg.threadID != "" && msg.threadID != m.threadID) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.orchChainStep = 0
 			if msg.threadID == m.threadID && msg.optionID == "model" && m.modelID == msg.value {
@@ -610,7 +633,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modeUpdatedMsg:
-		if msg.threadID != "" && msg.threadID != m.threadID {
+		if (msg.gen != 0 && msg.gen != m.modeReqGen) || (msg.threadID != "" && msg.threadID != m.threadID) {
 			return m, nil
 		}
 		if msg.err != nil {
@@ -914,6 +937,8 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.orchLoadingRunID = ""
 	m.orchReplanMode = false
 	m.orchOpenGen++
+	m.modeReqGen++
+	m.optionReqGen++
 	clear(m.orchExpandedSteps)
 	m.hasOpenedThread = true
 	m.orchChainStep = 0
@@ -1018,7 +1043,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 		}
 	} else if !m.isBusy() {
 		m.turnStartedAt = time.Time{}
-		m.spinnerOn = false
+		m.stopSpinner()
 	}
 
 	ag := m.findAgent(msg.agent)

@@ -34,6 +34,9 @@ type Model struct {
 	backoff              time.Duration
 	cursor               uint64
 	openGen              uint64
+	bootstrapGen         uint64
+	modeReqGen           uint64
+	optionReqGen         uint64
 	pendingBootstrapOpen bool
 	bootstrapLoaded      bool
 	cfg                  TUIConfig
@@ -133,6 +136,7 @@ type Model struct {
 	spinnerIdx           int
 	beamTick             int
 	spinnerOn            bool
+	spinnerGen           uint64
 	turnStartedAt        time.Time
 	toast                string
 	toastSeq             uint64
@@ -267,8 +271,13 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		cancel:            cancel,
 		opts:              opts,
 		clientID:          clientID,
-		backoff:           250 * time.Millisecond,
-		openGen:           1,
+		backoff:            250 * time.Millisecond,
+		openGen:            1,
+		bootstrapGen:       1,
+		modeReqGen:         1,
+		optionReqGen:       1,
+		sessionsRefreshGen: 1,
+		spinnerGen:         1,
 		workspace:         filepath.Clean(ws),
 		repoWorkspace:     filepath.Clean(ws),
 		agentID:           strings.TrimSpace(opts.AgentID),
@@ -324,9 +333,17 @@ func NewModel(ctx context.Context, opts Options) *Model {
 
 // Run launches the full-screen Bubble Tea TUI and blocks until quit or ctx cancellation.
 func Run(ctx context.Context, opts Options) error {
+	return runProgram(ctx, opts, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus())
+}
+
+func runProgram(ctx context.Context, opts Options, programOpts ...tea.ProgramOption) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m := NewModel(ctx, opts)
 	defer m.closeHub()
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus(), tea.WithContext(m.ctx))
+	allOpts := append([]tea.ProgramOption{tea.WithContext(ctx)}, programOpts...)
+	p := tea.NewProgram(m, allOpts...)
 	m.sendMsg = p.Send
 	_, err := p.Run()
 	return err
@@ -416,6 +433,10 @@ func (m *Model) dialHubCmd() tea.Cmd {
 			CLI:        true,
 			Heartbeat:  true,
 		})
+		if err == nil && hc != nil && ctx.Err() != nil {
+			_ = hc.Close()
+			return hubConnectedMsg{err: ctx.Err()}
+		}
 		return hubConnectedMsg{client: hc, ep: ep, err: err}
 	}
 }
@@ -588,9 +609,16 @@ func slashCacheKey(agentID, ws string) string {
 	return agentID + "\x00" + filepath.Clean(ws)
 }
 
+func (m *Model) stopSpinner() {
+	m.spinnerOn = false
+	m.spinnerGen++
+}
+
 func (m *Model) scheduleSpinnerTickCmd() tea.Cmd {
+	m.spinnerGen++
+	gen := m.spinnerGen
 	return tea.Tick(90*time.Millisecond, func(time.Time) tea.Msg {
-		return spinnerTickMsg{}
+		return spinnerTickMsg{gen: gen}
 	})
 }
 
@@ -694,6 +722,8 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 func (m *Model) resetToHome() tea.Cmd {
 	m.clearStreamPacer()
 	m.openGen++
+	m.modeReqGen++
+	m.optionReqGen++
 	m.clearThreadLoading()
 	m.clearNotice()
 	m.hasOpenedThread = false
@@ -718,7 +748,7 @@ func (m *Model) resetToHome() tea.Cmd {
 	m.pendingTurn = false
 	m.stoppingTurn = false
 	m.turnStartedAt = time.Time{}
-	m.spinnerOn = false
+	m.stopSpinner()
 	m.messages = nil
 	m.attachments = nil
 	m.decisions = nil

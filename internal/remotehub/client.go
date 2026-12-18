@@ -594,14 +594,13 @@ func (c *RemoteHubClient) Done() <-chan struct{} { return c.done }
 func (c *RemoteHubClient) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		if c.stdin != nil {
-			_ = c.stdin.Close()
+		// Close the underlying SSH transport first so mux teardown unblocks active writers
+		// without touching ssh.channel.sentEOF outside writeMu.
+		if c.sshClient != nil {
+			_ = c.sshClient.Close()
 		}
 		if c.sess != nil {
 			_ = c.sess.Close()
-		}
-		if c.sshClient != nil {
-			_ = c.sshClient.Close()
 		}
 	})
 	return nil
@@ -771,9 +770,11 @@ func (c *RemoteHubClient) Call(ctx context.Context, method string, params any) (
 	}
 
 	c.writeMu.Lock()
-	if err = ctx.Err(); err == nil {
-		_, err = c.stdin.Write(append(payload, '\n'))
+	if err = ctx.Err(); err != nil {
+		c.writeMu.Unlock()
+		return nil, err
 	}
+	_, err = c.stdin.Write(append(payload, '\n'))
 	c.writeMu.Unlock()
 	if err != nil {
 		_ = c.Close()

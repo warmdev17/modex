@@ -306,7 +306,9 @@ type hubDisconnectedMsg struct {
 
 type reconnectTickMsg struct{}
 
-type spinnerTickMsg struct{}
+type spinnerTickMsg struct {
+	gen uint64
+}
 
 type noticeExpireMsg struct {
 	seq uint64
@@ -322,12 +324,14 @@ type notifyOSFallbackMsg struct {
 }
 
 type bootstrapDataMsg struct {
-	agents    []AgentInfo
-	sessions  []SessionItem
-	orchRuns  []OrchRunSummary
-	workers   []worker.Record
-	worktrees []worktree.WorktreeInfo
-	err       error
+	gen         uint64
+	sessionsGen uint64
+	agents      []AgentInfo
+	sessions    []SessionItem
+	orchRuns    []OrchRunSummary
+	workers     []worker.Record
+	worktrees   []worktree.WorktreeInfo
+	err         error
 }
 
 type agentsLoadedMsg struct {
@@ -412,6 +416,7 @@ type usageLoadedMsg struct {
 }
 
 type modelsLoadedMsg struct {
+	gen    uint64
 	agent  string
 	models []ModelInfo
 	err    error
@@ -426,6 +431,7 @@ type homePromptStartedMsg struct {
 }
 
 type optionUpdatedMsg struct {
+	gen        uint64
 	threadID   string
 	optionID   string
 	prevValue  string
@@ -460,6 +466,7 @@ type clipboardPasteMsg struct {
 }
 
 type modeUpdatedMsg struct {
+	gen         uint64
 	threadID    string
 	prevMode    string
 	hasPrevMode bool

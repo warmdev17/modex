@@ -1174,3 +1174,119 @@ func TestRelayURLValidationRedirectsMultiPOPAndSFTPCancel(t *testing.T) {
 		t.Fatalf("SFTPUpload cancellation blocked too long (%v)", time.Since(start))
 	}
 }
+
+func TestRemoteHubClientCloseRaceAndCanceledCtxCall(t *testing.T) {
+	clientPEM, clientSigner, _ := generateTestEd25519(t)
+	srv := startFakeSSHServer(t, clientSigner, makePrivateTempDir(t), false)
+
+	prof := HostProfile{
+		ID:              "host_race_test",
+		Name:            "Race Box",
+		Mode:            ModeDirect,
+		Platform:        PlatformPOSIX,
+		Host:            "127.0.0.1",
+		Port:            parseHostPort(t, srv.addr),
+		User:            "warmdev",
+		HostFingerprint: srv.hostFP,
+	}
+
+	// 1. Pre-canceled Call context must fail without tearing down shared SSH connection.
+	rc, err := DialProfile(context.Background(), prof, clientPEM, "", supervisor.HubDialOptions{
+		ClientID:   "desktop0000000099",
+		ClientKind: "desktop",
+	})
+	if err != nil {
+		t.Fatalf("DialProfile: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := rc.Call(canceledCtx, "agents/list", nil); !errors.Is(err, context.Canceled) {
+		_ = rc.Close()
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	select {
+	case <-rc.Done():
+		t.Fatal("canceled Call context tore down healthy shared RemoteHubClient")
+	default:
+	}
+	if _, err := rc.Call(context.Background(), "agents/list", nil); err != nil {
+		_ = rc.Close()
+		t.Fatalf("subsequent healthy Call failed after canceled Call: %v", err)
+	}
+	_ = rc.Close()
+
+	// 2. Concurrent Call vs Close iterations must never trigger x/crypto/ssh sentEOF data race.
+	for i := 0; i < 10; i++ {
+		c, derr := DialProfile(context.Background(), prof, clientPEM, "", supervisor.HubDialOptions{
+			ClientID:   "desktop0000000098",
+			ClientKind: "desktop",
+		})
+		if derr != nil {
+			t.Fatalf("DialProfile iter %d: %v", i, derr)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, cerr := c.Call(context.Background(), "agents/list", nil); cerr != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			time.Sleep(time.Millisecond)
+			_ = c.Close()
+		}()
+		wg.Wait()
+	}
+}
+
+func TestRelayNetConnCloseDoesNotWaitForHandshakeOnBlackholedServer(t *testing.T) {
+	accepted := make(chan struct{})
+	hangClose := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		close(accepted)
+		<-hangClose
+		_ = c.CloseNow()
+	}))
+	defer func() {
+		close(hangClose)
+		srv.Close()
+	}()
+
+	pin := certFingerprintSHA256(srv.Certificate().Raw)
+	wsURL := httpToWSBase(srv.URL) + "/v1/client/ws?host_id=h1"
+	conn, err := DialRelayNetConn(context.Background(), wsURL, pin, "tok")
+	if err != nil {
+		t.Fatalf("DialRelayNetConn: %v", err)
+	}
+	<-accepted
+
+	start := time.Now()
+	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		// CloseNow returns nil; tolerate net.ErrClosed only.
+		t.Logf("Close returned %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("relayNetConn.Close stalled for %v on blackholed WS peer", elapsed)
+	}
+}
+
+func parseHostPort(t *testing.T, addr string) int {
+	t.Helper()
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", addr, err)
+	}
+	port := 0
+	for i := 0; i < len(p); i++ {
+		port = port*10 + int(p[i]-'0')
+	}
+	return port
+}

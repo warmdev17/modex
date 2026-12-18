@@ -22,10 +22,16 @@ func (m *Model) bootstrapCmd() tea.Cmd {
 	if hub == nil {
 		return nil
 	}
+	m.bootstrapGen++
+	gen := m.bootstrapGen
+	sessionsGen := m.sessionsRefreshGen
 	return func() tea.Msg {
 		bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		return fetchBootstrap(bctx, hub, ws)
+		msg := fetchBootstrap(bctx, hub, ws)
+		msg.gen = gen
+		msg.sessionsGen = sessionsGen
+		return msg
 	}
 }
 
@@ -51,6 +57,7 @@ func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 	hub := m.hub
 	ws := m.workspace
 	ctx := m.ctx
+	gen := m.openGen
 	if hub == nil || strings.TrimSpace(agentID) == "" {
 		return nil
 	}
@@ -59,9 +66,9 @@ func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 		defer cancel()
 		raw, err := hub.Call(mctx, "models/list", map[string]any{"agent": agentID, "workspace": ws})
 		if err != nil {
-			return modelsLoadedMsg{agent: agentID, err: err}
+			return modelsLoadedMsg{gen: gen, agent: agentID, err: err}
 		}
-		return modelsLoadedMsg{agent: agentID, models: parseModelsList(raw)}
+		return modelsLoadedMsg{gen: gen, agent: agentID, models: parseModelsList(raw)}
 	}
 }
 
@@ -250,7 +257,8 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 func (m *Model) hydrateThreadMetaCmd(gen uint64, agent AgentInfo, threadID, ws string, needStatus, needModels, needCommands bool) tea.Cmd {
 	hub := m.hub
 	ctx := m.ctx
-	if hub == nil || (!needStatus && !needModels && !needCommands) {
+	needPerms := threadID != "" && agent.HasCapability("permission_profiles")
+	if hub == nil || (!needStatus && !needModels && !needCommands && !needPerms) {
 		return nil
 	}
 	if ws == "" {
@@ -482,9 +490,11 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 	modelID := strings.TrimSpace(firstNonEmpty(m.modelID, defaultModelID(m.models)))
 	effort := strings.TrimSpace(m.effort)
 	ctx := m.ctx
+	m.modeReqGen++
+	gen := m.modeReqGen
 	if hub == nil {
 		return func() tea.Msg {
-			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: errHubReconnecting}
+			return modeUpdatedMsg{gen: gen, threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: errHubReconnecting}
 		}
 	}
 	return func() tea.Msg {
@@ -492,7 +502,7 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 		defer cancel()
 		if ag.HasCapability("session_options") {
 			_, err := hub.Call(mctx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": "mode", "value": targetMode})
-			return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
+			return modeUpdatedMsg{gen: gen, threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
 		}
 		if modelID == "" {
 			if rawModels, merr := hub.Call(mctx, "models/list", map[string]any{"agent": ag.ID, "workspace": ws}); merr == nil {
@@ -507,7 +517,7 @@ func (m *Model) setModeCmd(prevMode, targetMode string) tea.Cmd {
 			params["effort"] = effort
 		}
 		_, err := hub.Call(mctx, "threads/mode", params)
-		return modeUpdatedMsg{threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
+		return modeUpdatedMsg{gen: gen, threadID: tid, prevMode: prevMode, hasPrevMode: true, mode: targetMode, err: err}
 	}
 }
 
@@ -516,9 +526,12 @@ func (m *Model) setOptionCmd(optionID, prevValue, value, label string) tea.Cmd {
 	tid := m.threadID
 	ws := m.workspace
 	ctx := m.ctx
+	m.optionReqGen++
+	gen := m.optionReqGen
 	if hub == nil {
 		return func() tea.Msg {
 			return optionUpdatedMsg{
+				gen:       gen,
 				threadID:  tid,
 				optionID:  optionID,
 				prevValue: prevValue,
@@ -534,6 +547,7 @@ func (m *Model) setOptionCmd(optionID, prevValue, value, label string) tea.Cmd {
 		raw, err := hub.Call(octx, "threads/options/set", map[string]any{"thread_id": tid, "workspace": ws, "id": optionID, "value": value})
 		if err != nil {
 			return optionUpdatedMsg{
+				gen:       gen,
 				threadID:  tid,
 				optionID:  optionID,
 				prevValue: prevValue,
@@ -543,6 +557,7 @@ func (m *Model) setOptionCmd(optionID, prevValue, value, label string) tea.Cmd {
 			}
 		}
 		return optionUpdatedMsg{
+			gen:        gen,
 			threadID:   tid,
 			optionID:   optionID,
 			prevValue:  prevValue,
@@ -692,6 +707,7 @@ func (m *Model) updateSessionTitle(tid, title string) bool {
 	for i := range m.sessions {
 		if m.sessions[i].ID == tid {
 			m.sessions[i].Title = title
+			m.sessionsRefreshGen++
 			return true
 		}
 	}
@@ -699,7 +715,11 @@ func (m *Model) updateSessionTitle(tid, title string) bool {
 }
 
 func (m *Model) pruneLocalSessions(ids []string) {
-	if len(ids) == 0 || len(m.sessions) == 0 {
+	if len(ids) == 0 {
+		return
+	}
+	m.sessionsRefreshGen++
+	if len(m.sessions) == 0 {
 		return
 	}
 	drop := make(map[string]bool, len(ids))
@@ -726,6 +746,7 @@ func (m *Model) bumpSessionIfPresent(tid string) {
 			item.UpdatedAt = now
 			copy(m.sessions[1:i+1], m.sessions[0:i])
 			m.sessions[0] = item
+			m.sessionsRefreshGen++
 			m.clampSessionOverlaySelection()
 			return
 		}
@@ -759,10 +780,16 @@ func (m *Model) refreshWorktreesCmd() tea.Cmd {
 	if hub == nil {
 		return nil
 	}
+	m.bootstrapGen++
+	gen := m.bootstrapGen
+	sessionsGen := m.sessionsRefreshGen
 	return func() tea.Msg {
 		bctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		return fetchBootstrap(bctx, hub, ws)
+		msg := fetchBootstrap(bctx, hub, ws)
+		msg.gen = gen
+		msg.sessionsGen = sessionsGen
+		return msg
 	}
 }
 

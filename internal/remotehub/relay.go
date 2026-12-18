@@ -397,8 +397,12 @@ func (c *relayNetConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.cancelConn()
-		err = c.Conn.Close()
-		_ = c.ws.CloseNow()
+		// Force immediate TCP teardown before Conn.Close() so a blackholed relay
+		// cannot stall callers for the 5-10s WebSocket closeHandshake timeout.
+		if c.ws != nil {
+			err = c.ws.CloseNow()
+		}
+		_ = c.Conn.Close()
 		if c.httpTr != nil {
 			c.httpTr.CloseIdleConnections()
 		}

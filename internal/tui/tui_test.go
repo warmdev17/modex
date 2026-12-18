@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4158,5 +4159,193 @@ func TestTUIReviewRegressionsWideRuneToastRepeatTTLUnreadyFallbackAndSpinners(t 
 	if mBoot.agentID != "codex" || mBoot.homeAgentAutoPicked {
 		t.Fatalf("expected manual Shift+Tab choice preserved across instanceChanged reconnect & bootstrapDataMsg, got agent=%q auto=%v",
 			mBoot.agentID, mBoot.homeAgentAutoPicked)
+	}
+}
+
+func TestTUIRunCleanQuitSpinnerGenHubLeakAndStaleAsyncGuards(t *testing.T) {
+	// 1. Ctrl+C quit via runProgram must return nil (NOT tea.ErrProgramKilled).
+	var quitHubClosed atomic.Bool
+	quitFake := newFakeHubTransport("inst-quit")
+	err := runProgram(
+		context.Background(),
+		Options{
+			Workspace: "/repo/modex",
+			Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+				return quitFake, supervisor.Endpoint{Instance: "inst-quit"}, nil
+			},
+		},
+		tea.WithInput(bytes.NewReader([]byte{3})), // Ctrl+C
+		tea.WithOutput(io.Discard),
+		tea.WithoutRenderer(),
+	)
+	if err != nil {
+		t.Fatalf("expected clean nil return on Ctrl+C quit, got %v", err)
+	}
+	select {
+	case <-quitFake.Done():
+		quitHubClosed.Store(true)
+	default:
+	}
+	if !quitHubClosed.Load() {
+		t.Fatal("expected connected HubTransport closed on clean Ctrl+C quit")
+	}
+
+	// 2. dialHubCmd canceled mid-dial and hubConnectedMsg while quitting must close HubTransport.
+	mDial := NewModel(context.Background(), Options{
+		Workspace: "/repo/modex",
+		Dialer: func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+			return nil, supervisor.Endpoint{}, nil
+		},
+	})
+	lateHub := newFakeHubTransport("inst-late-dial")
+	mDial.opts.Dialer = func(_ context.Context, _ string, _ supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+		mDial.cancel()
+		return lateHub, supervisor.Endpoint{Instance: "inst-late-dial"}, nil
+	}
+	res := mDial.dialHubCmd()()
+	if msg, ok := res.(hubConnectedMsg); !ok || msg.client != nil || msg.err == nil {
+		t.Fatalf("expected canceled dialHubCmd to drop client and return err, got %+v", res)
+	}
+	select {
+	case <-lateHub.Done():
+	default:
+		t.Fatal("expected canceled dialHubCmd to close returned HubTransport immediately")
+	}
+
+	mQuit := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer mQuit.closeHub()
+	mQuit.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	lateArriving := newFakeHubTransport("inst-arrived-after-quit")
+	_, qCmd := mQuit.Update(hubConnectedMsg{client: lateArriving})
+	if qCmd != nil || mQuit.hub != nil {
+		t.Fatalf("expected hubConnectedMsg while quitting ignored, hub=%v cmd=%v", mQuit.hub, qCmd)
+	}
+	select {
+	case <-lateArriving.Done():
+	default:
+		t.Fatal("expected hubConnectedMsg while quitting to close late HubTransport")
+	}
+
+	// 3. spinnerGen drops stale 90ms ticker chains across idle -> busy transitions.
+	mSpin := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer mSpin.closeHub()
+	mSpin.threadID = "cc:spin-gen"
+	mSpin.pendingTurn = true
+	cmd1 := mSpin.ensureSpinnerCmd()
+	if cmd1 == nil {
+		t.Fatal("expected initial spinner cmd")
+	}
+	gen1 := mSpin.spinnerGen
+	mSpin.applyOpenedThread(threadOpenedMsg{gen: mSpin.openGen, threadID: "cc:spin-gen", agent: "claude"})
+	mSpin.pendingTurn = true
+	if cmd2 := mSpin.ensureSpinnerCmd(); cmd2 == nil {
+		t.Fatal("expected restarted spinner cmd")
+	}
+	beamBefore := mSpin.beamTick
+	_, staleSpinCmd := mSpin.Update(spinnerTickMsg{gen: gen1})
+	if staleSpinCmd != nil || mSpin.beamTick != beamBefore {
+		t.Fatalf("expected stale spinnerTickMsg gen=%d ignored when spinnerGen=%d, cmd=%v beam=%d->%d",
+			gen1, mSpin.spinnerGen, staleSpinCmd, beamBefore, mSpin.beamTick)
+	}
+
+	// 4. Stale bootstrapDataMsg, modeUpdatedMsg, optionUpdatedMsg, modelsLoadedMsg, and hydrateThreadMetaCmd permissions guard.
+	permFake := newFakeHubTransport("inst-perms")
+	var permsCalled atomic.Int32
+	permFake.handler = func(method string, _ map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "agents/list":
+			return json.RawMessage(`{"data":[{"id":"claude","label":"Claude Code","ready":true,"capabilities":["permission_profiles","models"]}]}`), nil
+		case "threads/list":
+			return json.RawMessage(`{"data":[{"id":"cc:1","agent":"claude","name":"Live"}]}`), nil
+		case "threads/permissions":
+			permsCalled.Add(1)
+			return json.RawMessage(`{"profile":"workspace","profiles":[{"id":"workspace","label":"Workspace"}]}`), nil
+		case "models/list":
+			return json.RawMessage(`{"data":[{"id":"m-home","displayName":"Home Model"}]}`), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}
+	mAsync := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer mAsync.closeHub()
+	mAsync.hub = permFake
+	mAsync.connected = true
+	mAsync.agents = []AgentInfo{{ID: "claude", Label: "Claude Code", Ready: true, Capabilities: []string{"permission_profiles", "models"}}}
+	mAsync.agentID = "claude"
+	mAsync.sessions = []SessionItem{{ID: "cc:keep", Agent: "claude", Title: "Keep"}}
+	mAsync.modelsCache["claude"] = []ModelInfo{{ID: "m-cached", DisplayName: "Cached"}}
+	mAsync.slashCache[slashCacheKey("claude", "/repo/modex")] = []SlashItem{{Name: "help"}}
+
+	homeModelCmd := mAsync.loadModelsCmd("claude")
+	bsCmd := mAsync.bootstrapCmd()
+	bsMsg := bsCmd().(bootstrapDataMsg)
+	// Prune locally before bootstrap finishes -> stale sessions in bootstrap must NOT resurrect deleted session!
+	mAsync.pruneLocalSessions([]string{"cc:1"})
+	bsMsg.sessions = []SessionItem{{ID: "cc:1", Agent: "claude", Title: "Deleted"}}
+	mAsync.Update(bsMsg)
+	for _, s := range mAsync.sessions {
+		if s.ID == "cc:1" {
+			t.Fatalf("expected stale bootstrapDataMsg not to resurrect locally pruned session, got %+v", mAsync.sessions)
+		}
+	}
+	// Bump bootstrapGen via refreshWorktreesCmd -> earlier bootstrapMsg is dropped entirely.
+	bsOld := bootstrapDataMsg{gen: mAsync.bootstrapGen, err: errors.New("old failure")}
+	_ = mAsync.refreshWorktreesCmd()
+	mAsync.Update(bsOld)
+	if strings.Contains(mAsync.toast, "old failure") {
+		t.Fatalf("expected stale bootstrapDataMsg error dropped, got toast %q", mAsync.toast)
+	}
+
+	// applyOpenedThread with cached models/slash must STILL hydrate threads/permissions!
+	openCmd := mAsync.applyOpenedThread(threadOpenedMsg{
+		gen:       mAsync.openGen + 1,
+		threadID:  "cc:1",
+		agent:     "claude",
+		workspace: "/repo/modex",
+		model:     "m-session",
+		mode:      "default",
+		models:    []ModelInfo{{ID: "m-session", DisplayName: "Session Model"}},
+		slashCmds: []SlashItem{{Name: "help"}},
+	})
+	mAsync.openGen++
+	if openCmd == nil {
+		t.Fatal("expected hydrateThreadMetaCmd for permission_profiles when models/slash cached")
+	}
+	hCmd := mAsync.hydrateThreadMetaCmd(mAsync.openGen, mAsync.agents[0], "cc:1", "/repo/modex", false, false, false)
+	if hCmd == nil {
+		t.Fatal("expected hydrateThreadMetaCmd non-nil for permission_profiles-only hydration")
+	}
+	hydrated := hCmd().(threadMetaHydratedMsg)
+	mAsync.Update(hydrated)
+	if permsCalled.Load() != 1 || mAsync.permissionProfile != "workspace" {
+		t.Fatalf("expected threads/permissions hydrated, calls=%d profile=%q", permsCalled.Load(), mAsync.permissionProfile)
+	}
+
+	// Stale Home modelsLoadedMsg must NOT overwrite session models!
+	mAsync.Update(homeModelCmd())
+	if len(mAsync.models) != 1 || mAsync.models[0].ID != "m-session" {
+		t.Fatalf("expected stale Home modelsLoadedMsg not to overwrite session models, got %+v", mAsync.models)
+	}
+
+	// Rapid out-of-order modeUpdatedMsg & stale optionUpdatedMsg must be dropped.
+	modeCmd1 := mAsync.setModeCmd("default", "plan")
+	modeCmd2 := mAsync.setModeCmd("plan", "default")
+	mAsync.mode = "default"
+	mAsync.planMode = false
+	mAsync.Update(modeCmd2())
+	mAsync.Update(modeCmd1())
+	if mAsync.mode != "default" || mAsync.planMode {
+		t.Fatalf("expected stale modeUpdatedMsg #1 dropped, got mode=%q plan=%v", mAsync.mode, mAsync.planMode)
+	}
+
+	mAsync.orchChainStep = 1
+	optCmd1 := mAsync.setOptionCmd("model", "m-session", "m-other", "Other")
+	_ = mAsync.setOptionCmd("model", "m-other", "m-final", "Final")
+	oldOpt := optCmd1().(optionUpdatedMsg)
+	oldOpt.err = errors.New("stale opt err")
+	mAsync.Update(oldOpt)
+	if mAsync.orchChainStep != 1 || mAsync.noticeText != "" {
+		t.Fatalf("expected stale optionUpdatedMsg dropped before touching orchChainStep/notice, step=%d notice=%q",
+			mAsync.orchChainStep, mAsync.noticeText)
 	}
 }

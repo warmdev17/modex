@@ -413,15 +413,17 @@ func (s *Server) Close() {
 	}
 
 	s.hubMu.Lock()
-	if s.dialCancel != nil {
-		s.dialCancel()
-		s.dialCancel = nil
-	}
-	if s.hub != nil {
-		_ = s.hub.Close()
-		s.hub = nil
-	}
+	dialCancel := s.dialCancel
+	s.dialCancel = nil
+	hub := s.hub
+	s.hub = nil
 	s.hubMu.Unlock()
+	if dialCancel != nil {
+		dialCancel()
+	}
+	if hub != nil {
+		_ = hub.Close()
+	}
 
 	s.wg.Wait()
 }
@@ -721,8 +723,8 @@ func (s *Server) runHubLoop() {
 			continue
 		}
 
-		backoff = 500 * time.Millisecond
 		ready := hc.Ready()
+		connectedAt := time.Now()
 		instanceChanged := prevInst != "" && ready.Instance != "" && prevInst != ready.Instance
 		s.hub = hc
 		s.hubReady = ready
@@ -802,6 +804,23 @@ func (s *Server) runHubLoop() {
 		if stale {
 			continue
 		}
+		if time.Since(connectedAt) >= 5*time.Second {
+			backoff = 500 * time.Millisecond
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-s.hostWakeCh:
+			timer.Stop()
+			continue
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
 	}
 }
 
@@ -835,5 +854,11 @@ func OpenBrowser(targetURL string) error {
 	default:
 		cmd = exec.Command("xdg-open", targetURL)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
 }
