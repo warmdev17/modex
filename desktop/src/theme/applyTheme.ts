@@ -97,13 +97,19 @@ export function applyDesktopDisplaySettings(settings: DesktopDisplaySettings): v
   root.dataset.mxTransparentComposer = settings.transparentComposer ? 'true' : 'false';
 }
 
+export const SELECTION_STYLE_ID = 'mx-selection-style';
+
+export function resolveSelectionBackground(palette: ModexPalette): string {
+  return rgba(palette.accent, palette.isDark ? 0.32 : 0.28);
+}
+
 export function buildXtermTheme(palette: ModexPalette, syntax: SyntaxPalette): ITheme {
   return {
     background: palette.crust,
     foreground: palette.text,
     cursor: palette.accent,
     cursorAccent: palette.crust,
-    selectionBackground: rgba(palette.accent, palette.isDark ? 0.28 : 0.22),
+    selectionBackground: resolveSelectionBackground(palette),
     black: palette.crust,
     red: palette.danger,
     green: palette.success,
@@ -124,7 +130,9 @@ export function buildXtermTheme(palette: ModexPalette, syntax: SyntaxPalette): I
 }
 
 export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette): void {
+  if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  const selectionBg = resolveSelectionBackground(palette);
   const controlTrack = !palette.isDark
     ? palette.crust
     : palette.crust === palette.base
@@ -161,6 +169,7 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
     '--mx-warning': palette.warning,
     '--mx-caution': palette.caution,
     '--mx-primary-container': primaryContainer,
+    '--mx-selection-bg': selectionBg,
     '--mx-error-container': errorContainer,
     '--mx-plan-container': planContainer,
     '--mx-diff-add-bg': palette.diffAddBg,
@@ -185,6 +194,20 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
 
   for (const [key, value] of Object.entries(vars)) {
     root.style.setProperty(key, value);
+  }
+  if (document.head) {
+    const existing = document.getElementById(SELECTION_STYLE_ID);
+    let styleEl: HTMLStyleElement | null = null;
+    if (existing instanceof HTMLStyleElement) {
+      styleEl = existing;
+    } else if (!existing) {
+      styleEl = document.createElement('style');
+      styleEl.id = SELECTION_STYLE_ID;
+      document.head.appendChild(styleEl);
+    }
+    if (styleEl) {
+      styleEl.textContent = `::selection, input::selection, textarea::selection { background-color: ${selectionBg}; }`;
+    }
   }
   root.style.colorScheme = palette.isDark ? 'dark' : 'light';
   document.body.style.backgroundColor = palette.base;
