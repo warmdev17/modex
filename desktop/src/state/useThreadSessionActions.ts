@@ -20,7 +20,7 @@ import type {
   TakeoverPrompt,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
-import { addThreadId, agentSupportsTakeover, isTakeoverError, removeThreadId } from './storeHelpers';
+import { addThreadId, agentSupportsTakeover, isTakeoverError, isThreadUnloadedError, removeThreadId } from './storeHelpers';
 
 export interface UseThreadSessionActionsDeps {
   t: Dict;
@@ -167,6 +167,7 @@ export function useThreadSessionActions({
         return false;
       }
 
+      const isExistingThread = Boolean(activeThreadId);
       let targetThread = activeThreadId;
       let targetAgent = activeAgent;
       let targetWs = activeWorkspace;
@@ -366,8 +367,23 @@ export function useThreadSessionActions({
         { id: optMsgId, role: 'user', text: opts.displayText, attachments: attList, tools: [], createdAt: Date.now() },
       ]);
 
+      let cancelledDuringResume = false;
       try {
-        const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+        let startTurnRes: Record<string, unknown>;
+        try {
+          startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+        } catch (firstErr) {
+          const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+          if (!isExistingThread || !isThreadUnloadedError(firstMsg)) {
+            throw firstErr;
+          }
+          await c.call('threads/resume', { thread_id: targetThread, workspace: targetWs });
+          if (pendingInterruptRef.current) {
+            cancelledDuringResume = true;
+            throw new Error('cancelled');
+          }
+          startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
+        }
         const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
         if (tObj.status === 'completed') {
           setRunningThreadIds((prev) => removeThreadId(prev, targetThread));
@@ -405,11 +421,13 @@ export function useThreadSessionActions({
           setDrafts((prev) => ({ ...prev, [targetThread]: text }));
           setAttachments(attList);
         }
-        const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
-        if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
-          setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+        if (!cancelledDuringResume) {
+          const errMsg = err instanceof Error ? err.message : 'Failed to start turn';
+          if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, targetAgent)) {
+            setTakeoverPrompt({ threadId: targetThread, agent: targetAgent, workspace: targetWs, reason: errMsg });
+          }
+          pushToast(errMsg, true);
         }
-        pushToast(errMsg, true);
         return false;
       }
     },
@@ -569,18 +587,31 @@ export function useThreadSessionActions({
           if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
           applyParsedOptions(parseSessionOptions(res));
         } else {
-          await c.call('threads/mode', {
+          const modeParams = {
             thread_id: reqThread,
             workspace: activeWorkspace,
             mode: nextMode,
             model: modeModel,
             ...(activeEffort ? { effort: activeEffort } : {}),
-          });
+          };
+          try {
+            await c.call('threads/mode', modeParams);
+          } catch (firstErr) {
+            const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+            if (!isThreadUnloadedError(firstMsg)) throw firstErr;
+            await c.call('threads/resume', { thread_id: reqThread, workspace: activeWorkspace });
+            if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+            await c.call('threads/mode', modeParams);
+          }
         }
       } catch (err) {
         if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
         setActiveMode(prevMode);
-        pushToast(err instanceof Error ? err.message : 'Failed changing mode', true);
+        const errMsg = err instanceof Error ? err.message : 'Failed changing mode';
+        if (isTakeoverError(errMsg) && agentSupportsTakeover(agents, activeAgent)) {
+          setTakeoverPrompt({ threadId: reqThread, agent: activeAgent, workspace: activeWorkspace, reason: errMsg });
+        }
+        pushToast(errMsg, true);
       }
     },
     [
@@ -601,6 +632,7 @@ export function useThreadSessionActions({
       pushToast,
       setActiveMode,
       setHomeMode,
+      setTakeoverPrompt,
       t.midTurnModeGuard,
     ],
   );
@@ -856,10 +888,20 @@ export function useThreadSessionActions({
     const gen = openGenRef.current;
     const reqThread = activeThreadId;
     try {
-      const res = await c.call<Record<string, unknown>>('threads/permissions', {
+      const permParams = {
         thread_id: reqThread,
         workspace: activeWorkspace,
-      });
+      };
+      let res: Record<string, unknown>;
+      try {
+        res = await c.call<Record<string, unknown>>('threads/permissions', permParams);
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+        if (!isThreadUnloadedError(firstMsg)) throw firstErr;
+        await c.call('threads/resume', { thread_id: reqThread, workspace: activeWorkspace });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        res = await c.call<Record<string, unknown>>('threads/permissions', permParams);
+      }
       if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
       const parsed = parseSessionPermissions(res);
       setPermissionState((prev) => ({
@@ -882,11 +924,21 @@ export function useThreadSessionActions({
       const gen = openGenRef.current;
       const reqThread = activeThreadId;
       try {
-        const res = await c.call<Record<string, unknown>>('threads/permissions', {
+        const permParams = {
           thread_id: reqThread,
           workspace: activeWorkspace,
           profile: profileId,
-        });
+        };
+        let res: Record<string, unknown>;
+        try {
+          res = await c.call<Record<string, unknown>>('threads/permissions', permParams);
+        } catch (firstErr) {
+          const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+          if (!isThreadUnloadedError(firstMsg)) throw firstErr;
+          await c.call('threads/resume', { thread_id: reqThread, workspace: activeWorkspace });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+          res = await c.call<Record<string, unknown>>('threads/permissions', permParams);
+        }
         if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
         const parsed = parseSessionPermissions(res);
         setPermissionState((prev) => ({
@@ -911,10 +963,20 @@ export function useThreadSessionActions({
     const reqThread = activeThreadId;
     setLoadingUsage(true);
     try {
-      const st = await c.call<Record<string, unknown>>('threads/status', {
+      const statusParams = {
         thread_id: reqThread,
         workspace: activeWorkspace,
-      });
+      };
+      let st: Record<string, unknown>;
+      try {
+        st = await c.call<Record<string, unknown>>('threads/status', statusParams);
+      } catch (firstErr) {
+        const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+        if (!isThreadUnloadedError(firstMsg)) throw firstErr;
+        await c.call('threads/resume', { thread_id: reqThread, workspace: activeWorkspace });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
+        st = await c.call<Record<string, unknown>>('threads/status', statusParams);
+      }
       if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
       const parsed = parseThreadStatus(st);
       if (parsed.usage) setUsage(parsed.usage);
