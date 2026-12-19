@@ -336,7 +336,8 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 		codeLang = ""
 	}
 
-	for _, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") {
 			if !inCode {
@@ -350,6 +351,15 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 		}
 		if inCode {
 			codeBuf = append(codeBuf, line)
+			continue
+		}
+
+		if tbl, ok := parseMarkdownTable(lines, i); ok {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			out = append(out, renderMarkdownTable(tbl, width, accent, pal)...)
+			i += tbl.consumed - 1
 			continue
 		}
 

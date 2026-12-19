@@ -54,12 +54,14 @@ import {
   type PersistedPrefs,
 } from './prefs';
 import {
+  addThreadId,
   agentSupportsTakeover,
   applyThreadsUpdatedToSessionList,
   isTakeoverError,
   isThreadNotLoaded,
   isThreadUnloadedError,
   mergeModelMetadata,
+  removeThreadId,
 } from './storeHelpers';
 import { dispatchHubEvent } from './hubEventReducer';
 import { useHostsController } from './useHostsController';
@@ -171,6 +173,8 @@ export function useModexStore() {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [runningThreadIds, setRunningThreadIds] = useState<Set<string>>(() => new Set());
+  const threadTurnEpochRef = useRef<Map<string, number>>(new Map());
   const [showArchived, setShowArchived] = useState<boolean>(false);
 
   const [homeAgent, setHomeAgent] = useState<string>('');
@@ -508,6 +512,7 @@ export function useModexStore() {
       const supportsGoals = agInfo?.capabilities.includes('goals') ?? false;
       const supportsPermissions = agInfo?.capabilities.includes('permission_profiles') ?? false;
 
+      const startTurnEpoch = threadTurnEpochRef.current.get(threadId) ?? 0;
       try {
         const readP = c.call<Record<string, unknown>>('threads/read', {
           thread_id: threadId,
@@ -524,12 +529,16 @@ export function useModexStore() {
         const rawTurnId = typeof readRes.active_turn_id === 'string' ? readRes.active_turn_id.trim() : '';
         const isActiveTurn = Boolean(rawTurnId) || readRes.active_turn === true;
         const turnId = rawTurnId || (isActiveTurn ? 'active' : '');
+        const epochChanged = (threadTurnEpochRef.current.get(threadId) ?? 0) !== startTurnEpoch;
         const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
         setMessages(decoded);
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
-        setActiveTurnId(turnId);
-        setTurnStartedAt(resolveActiveTurnStartedAt(readRes));
+        if (!epochChanged) {
+          setActiveTurnId(turnId);
+          setRunningThreadIds((prev) => (isActiveTurn ? addThreadId(prev, threadId) : removeThreadId(prev, threadId)));
+          setTurnStartedAt(resolveActiveTurnStartedAt(readRes));
+        }
 
         const threadObj = (readRes.thread && typeof readRes.thread === 'object' ? readRes.thread : {}) as Record<string, unknown>;
         const resolvedAgent = (typeof threadObj.agent === 'string' && threadObj.agent) || agent;
@@ -778,9 +787,11 @@ export function useModexStore() {
         messagesRef,
         openGenRef,
         knownDecisionThreadsRef: notifCtrl.knownDecisionThreadsRef,
+        threadTurnEpochRef,
         notifDedupRef: notifCtrl.notifDedupRef,
         pushToastRef,
         setSessions,
+        setRunningThreadIds,
         setDecisions,
         setInAppNotifications: notifCtrl.setInAppNotifications,
         setPendingPlan,
@@ -841,6 +852,8 @@ export function useModexStore() {
       setAgents([]);
       setProjects([]);
       setSessions([]);
+      setRunningThreadIds(new Set());
+      threadTurnEpochRef.current.clear();
       orchCtrl.setOrchestratorRuns([]);
       orchCtrl.setOrchActionBusy(false);
       setModels([]);
@@ -926,6 +939,9 @@ export function useModexStore() {
           if (st.hostname) setHostname(st.hostname);
           if (st.version) setVersionStr(st.version);
           if (st.connected) {
+            if (st.instance_changed) {
+              setRunningThreadIds(new Set());
+            }
             void refreshCatalogueAndSessions(c, showArchivedRef.current, true);
             if (st.instance_changed && activeThreadRef.current) {
               void openThreadRef.current(activeThreadRef.current);
@@ -1131,6 +1147,7 @@ export function useModexStore() {
     setStoppingTurn,
     setTurnStartedAt,
     setActiveTurnId,
+    setRunningThreadIds,
     setMessages,
     setHistoryCursor,
     setUsage,
@@ -1224,6 +1241,13 @@ export function useModexStore() {
     agents.some((a) => a.capabilities.includes('orchestrator_runs')) ||
     orchCtrl.orchestratorRuns.length > 0;
 
+  const effectiveRunningThreadIds = useMemo(() => {
+    if (activeThreadId && (pendingTurn || Boolean(activeTurnId))) {
+      return addThreadId(runningThreadIds, activeThreadId);
+    }
+    return runningThreadIds;
+  }, [activeThreadId, activeTurnId, pendingTurn, runningThreadIds]);
+
   return {
     t,
     prefs,
@@ -1255,6 +1279,7 @@ export function useModexStore() {
     projects,
     sessions: visibleSessions,
     allSessions: sessions,
+    runningThreadIds: effectiveRunningThreadIds,
     orchestratorRuns: orchCtrl.orchestratorRuns,
     orchestratorSupported,
     activeOrchRunId: orchCtrl.activeOrchRunId,

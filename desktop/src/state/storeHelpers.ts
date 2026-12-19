@@ -44,6 +44,41 @@ export function applyThreadsUpdatedToSessionList(
   return prev;
 }
 
+export function addThreadId(prev: Set<string>, id: string): Set<string> {
+  const clean = id.trim();
+  if (!clean || prev.has(clean)) return prev;
+  const next = new Set(prev);
+  next.add(clean);
+  return next;
+}
+
+export function removeThreadId(prev: Set<string>, id: string): Set<string> {
+  const clean = id.trim();
+  if (!clean || !prev.has(clean)) return prev;
+  const next = new Set(prev);
+  next.delete(clean);
+  return next;
+}
+
+export function removeThreadIds(prev: Set<string>, ids: Iterable<string>): Set<string> {
+  let next: Set<string> | null = null;
+  for (const raw of ids) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    if (next ? next.has(clean) : prev.has(clean)) {
+      if (!next) next = new Set(prev);
+      next.delete(clean);
+    }
+  }
+  return next ?? prev;
+}
+
+export function bumpThreadTurnEpoch(epochs: Map<string, number>, id: string): void {
+  const clean = id.trim();
+  if (!clean) return;
+  epochs.set(clean, (epochs.get(clean) ?? 0) + 1);
+}
+
 export function mergeModelMetadata(primary: ModelInfo[], fallback: ModelInfo[]): ModelInfo[] {
   if (primary.length === 0) return fallback;
   if (fallback.length === 0) return primary;

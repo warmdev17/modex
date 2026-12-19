@@ -10,7 +10,13 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +43,85 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
+
+internal enum class CloudHostsSectionState { LOADING_SKELETON, LOAD_ERROR, EMPTY, HOSTS }
+
+internal fun resolveCloudHostsSectionState(
+    hostsEmpty: Boolean,
+    syncing: Boolean,
+    hasSyncedHosts: Boolean,
+    error: String,
+): CloudHostsSectionState = when {
+    !hostsEmpty -> CloudHostsSectionState.HOSTS
+    syncing || (!hasSyncedHosts && error.isBlank()) -> CloudHostsSectionState.LOADING_SKELETON
+    error.isNotBlank() -> CloudHostsSectionState.LOAD_ERROR
+    else -> CloudHostsSectionState.EMPTY
+}
+
+internal fun shouldHideSavedHostUnderCloud(
+    relayHostId: String,
+    relayUrl: String,
+    cloudSessionServerUrl: String?,
+    cloudHostIds: Set<String>,
+    hasSyncedHosts: Boolean,
+    syncing: Boolean,
+    error: String = "",
+): Boolean {
+    if (relayHostId.isBlank() || cloudSessionServerUrl.isNullOrBlank()) return false
+    if (relayHostId in cloudHostIds) return true
+    val awaitingFirstSync = syncing || (!hasSyncedHosts && error.isBlank())
+    if (awaitingFirstSync) {
+        return normalizeCloudServerUrl(relayUrl) == normalizeCloudServerUrl(cloudSessionServerUrl)
+    }
+    return false
+}
+
+@Composable
+private fun CloudHostSkeletonCard(palette: ModexPalette) {
+    val transition = rememberInfiniteTransition(label = "cloudHostSkeleton")
+    val pulse = transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.90f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "cloudHostSkeletonAlpha",
+    )
+    val loadingLabel = tr("Loading linked computers", "Đang tải danh sách máy tính đã liên kết")
+    Surface(
+        color = palette.mantle,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, softHairline(palette)),
+        modifier = Modifier.semantics { contentDescription = loadingLabel },
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .graphicsLayer { alpha = pulse.value },
+        ) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(palette.surface))
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.width(124.dp).height(14.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
+                    Box(Modifier.width(176.dp).height(11.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
+                }
+                Box(Modifier.width(46.dp).height(10.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.width(88.dp).height(40.dp).clip(RoundedCornerShape(10.dp)).background(palette.surface))
+            }
+        }
+    }
+}
 
 internal enum class NotificationSettingsAction { RequestPermission, OpenSystemSettings }
 
@@ -484,9 +570,23 @@ internal fun ConnectionHome() {
                     val cloudSession = cloud.session
                     val cloudHosts = cloud.hosts
                     val cloudHostIds = cloudHosts.map { it.hostId }.toSet()
+                    val cloudSectionState = resolveCloudHostsSectionState(
+                        hostsEmpty = cloudHosts.isEmpty(),
+                        syncing = cloud.syncing,
+                        hasSyncedHosts = cloud.hasSyncedHosts,
+                        error = cloud.error,
+                    )
                     val visible = manager.profiles.filterNot { profile ->
-                        val rid = manager.controller(profile.id).savedConnection?.relayHostId
-                        !rid.isNullOrBlank() && rid in cloudHostIds
+                        val savedConn = manager.controller(profile.id).savedConnection
+                        savedConn != null && shouldHideSavedHostUnderCloud(
+                            relayHostId = savedConn.relayHostId,
+                            relayUrl = savedConn.relayUrl,
+                            cloudSessionServerUrl = cloudSession?.serverUrl,
+                            cloudHostIds = cloudHostIds,
+                            hasSyncedHosts = cloud.hasSyncedHosts,
+                            syncing = cloud.syncing,
+                            error = cloud.error,
+                        )
                     }
                     if (cloudHostError.isNotBlank()) {
                         Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
@@ -526,15 +626,67 @@ internal fun ConnectionHome() {
                                     }
                                 }
                             }
-                            if (cloudHosts.isEmpty()) {
-                                item(key = "cloud-empty") {
-                                    Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
-                                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
+                            if (cloudSectionState == CloudHostsSectionState.HOSTS && cloud.error.isNotBlank()) {
+                                item(key = "cloud-sync-warning") {
+                                    Text(
+                                        cloud.error,
+                                        color = palette.danger,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            when (cloudSectionState) {
+                                CloudHostsSectionState.LOADING_SKELETON -> {
+                                    item(key = "cloud-skeleton") {
+                                        CloudHostSkeletonCard(palette)
+                                    }
+                                }
+                                CloudHostsSectionState.LOAD_ERROR -> {
+                                    item(key = "cloud-error") {
+                                        Surface(
+                                            color = palette.mantle,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                                        ) {
+                                            Column(
+                                                Modifier.fillMaxWidth().padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    tr("Couldn't sync Modex Cloud", "Không thể đồng bộ Modex Cloud"),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    cloud.error,
+                                                    color = palette.subtext,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                                Row(Modifier.fillMaxWidth()) {
+                                                    Spacer(Modifier.weight(1f))
+                                                    Button(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier.heightIn(min = 48.dp),
+                                                        onClick = cloud::refresh,
+                                                    ) {
+                                                        Text(tr("Retry", "Thử lại"))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                CloudHostsSectionState.EMPTY -> {
+                                    item(key = "cloud-empty") {
+                                        Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
+                                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                                Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                                CloudHostsSectionState.HOSTS -> Unit
                             }
                             items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
                                 val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
@@ -560,6 +712,8 @@ internal fun ConnectionHome() {
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                     vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
+                                                    cloud.syncing && cloud.hostsFromCache -> Text(tr("Checking…", "Đang kiểm tra…"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                                                    cloud.hostsFromCache -> Text(tr("Unverified", "Chưa xác minh"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
                                                     ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
                                                     else -> Text(tr("Offline", "Ngoại tuyến"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
                                                 }
