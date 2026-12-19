@@ -72,6 +72,9 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         stage == "ssh" && ("auth fail" in detail || "authentication" in detail) -> "SSH authentication failed. Check SSH username and whether this key is authorized on the target."
         stage == "ssh" -> "SSH connection failed. Check the current host IP, port, network, sshd and SSH algorithm compatibility."
         stage == "attach" && "another client is attached" in detail -> "Supervisor already has another client attached. Disconnect that client, then reconnect here."
+        stage == "attach" && "too many clients attached" in detail -> "Supervisor reached its concurrent client limit. Close unused Modex clients, then reconnect."
+        stage == "attach" && "previous client did not disconnect in time" in detail -> "Previous connection from this device is still closing. Reconnect in a moment."
+        stage == "attach" && "pending decisions exceed relay limit" in detail -> "Host has too many pending decisions to replay. Resolve them on your computer, then reconnect."
         recoverJournal -> "Session sync was interrupted. Reconnect to refresh it and review any uncertain actions."
         stage == "attach" && "supervisor is unavailable" in detail -> "SSH connected, but the supervisor is unavailable. Check the host state directory and start the supervisor."
         stage == "attach" && ("not found" in detail || "no such file" in detail || "unknown command:" in detail || "is not recognized" in detail || "permission denied" in detail) -> "SSH connected, but the remote host binary could not run. Check its absolute path and executable permission; /tmp files may disappear after reboot."
@@ -85,12 +88,15 @@ internal fun connectionFailure(stage: String, error: Exception, stderr: String =
         "permission denied" in detail ||
         "authentication failed" in detail ||
         "invalid supervisor reply" in detail ||
+        "too many clients attached" in detail ||
+        "pending decisions exceed relay limit" in detail ||
         recoverJournal
     val retryable = when {
         "frame limit exceeded" in detail -> false
         stage == "stream" -> true
         stage == "attach" && !permanentAttachError ->
             "another client is attached" in detail ||
+                "previous client did not disconnect in time" in detail ||
                 "supervisor closed before attach" in detail ||
                 "supervisor handshake failed" in detail ||
                 "supervisor is unavailable" in detail ||

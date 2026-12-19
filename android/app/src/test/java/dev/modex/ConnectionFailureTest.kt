@@ -78,6 +78,19 @@ class ConnectionFailureTest {
         assertFalse(connectionFailure("relay", RelayConnectException("offline", "503")).retryable)
         assertFalse(connectionFailure("relay", RelayConnectException("limit", "429")).retryable)
     }
+    @Test fun classifiesHubAttachErrors() {
+        val tooMany = connectionFailure("attach", Exception(), "modex-host: too many clients attached")
+        assertTrue(tooMany.message!!.contains("concurrent client limit"))
+        assertFalse(tooMany.retryable)
+
+        val stillClosing = connectionFailure("attach", Exception(), "modex-host: previous client did not disconnect in time")
+        assertTrue(stillClosing.message!!.contains("still closing"))
+        assertTrue(stillClosing.retryable)
+
+        val overflow = connectionFailure("attach", Exception(), "modex-host: pending decisions exceed relay limit")
+        assertTrue(overflow.message!!.contains("pending decisions"))
+        assertFalse(overflow.retryable)
+    }
     @Test fun autoReconnectBoundedToForegroundAndTransientDrops() {
         assertEquals(500L, nextAutoReconnectDelayMs(0))
         assertEquals(1_500L, nextAutoReconnectDelayMs(1))

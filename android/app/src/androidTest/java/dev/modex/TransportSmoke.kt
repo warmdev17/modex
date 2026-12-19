@@ -129,7 +129,7 @@ class TransportSmoke : Instrumentation() {
                         })
                     } catch (e: Exception) { if (!received) throw e }
                     finally { transport.close() }
-                    check(received && journal.cursor > 0)
+                    check(received && !journal.instance.isNullOrBlank() && (journal.hubMode || journal.cursor > 0))
                     Thread.sleep(200)
                 }
                 var trusted = false

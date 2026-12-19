@@ -24,6 +24,60 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
+private val UNCERTAIN_WRITE_METHODS = setOf(
+    "turn/start", "turn/steer", "turn/interrupt",
+    "decision/respond", "plans/respond", "threads/permissions",
+    "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
+    "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
+    "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
+    "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup",
+)
+
+internal data class HubReconnectPlan(
+    val clearDecisions: Boolean,
+    val clearPending: Boolean,
+    val uncertainWrite: Boolean,
+    val uncertainOrchestrator: Boolean,
+    val resumeThread: String,
+)
+
+internal fun planHubReconnect(
+    recovering: Boolean,
+    hubMode: Boolean,
+    resynced: Boolean,
+    pendingMethods: Collection<String>,
+    reconnectThread: String,
+): HubReconnectPlan {
+    if (recovering) {
+        return HubReconnectPlan(
+            clearDecisions = true,
+            clearPending = true,
+            uncertainWrite = pendingMethods.any { it in UNCERTAIN_WRITE_METHODS },
+            uncertainOrchestrator = pendingMethods.any { it.startsWith("orchestrator/run/") },
+            resumeThread = "",
+        )
+    }
+    if (!hubMode) {
+        return HubReconnectPlan(
+            clearDecisions = false,
+            clearPending = false,
+            uncertainWrite = false,
+            uncertainOrchestrator = false,
+            resumeThread = reconnectThread,
+        )
+    }
+    val hasPending = pendingMethods.isNotEmpty()
+    val uncertainWrite = hasPending && pendingMethods.any { it in UNCERTAIN_WRITE_METHODS }
+    val uncertainOrch = hasPending && pendingMethods.any { it.startsWith("orchestrator/run/") }
+    return HubReconnectPlan(
+        clearDecisions = resynced,
+        clearPending = hasPending,
+        uncertainWrite = uncertainWrite,
+        uncertainOrchestrator = uncertainOrch,
+        resumeThread = if (uncertainWrite) "" else reconnectThread,
+    )
+}
+
 internal sealed class StreamSignal {
     data class Hello(val capabilities: BackendCapabilities, val journal: JournalState, val recovering: Boolean) : StreamSignal()
     data class Frame(val frame: JSONObject, val journal: JournalState) : StreamSignal()
@@ -515,37 +569,52 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             backendCapabilities = capabilities
                             if (capabilities.runtimes.isNotEmpty()) sharedThreadPages.setAgents(capabilities.runtimes)
                             if (!capabilities.sessionLifecycle) archived = false
+                            val reconnectPlan = planHubReconnect(
+                                recovering = recovering,
+                                hubMode = signal.journal.hubMode,
+                                resynced = signal.journal.lastHelloResynced,
+                                pendingMethods = pending.values.map { it.first },
+                                reconnectThread = reconnectThread,
+                            )
                             if (recovering) {
-                                val uncertain = pending.values.any {
-                                    it.first in setOf(
-                                        "turn/start", "turn/steer", "turn/interrupt",
-                                        "decision/respond", "plans/respond", "threads/permissions",
-                                        "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
-                                        "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
-                                        "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
-                                        "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup",
-                                    )
-                                }
-                                val uncertainOrch = pending.values.any { it.first.startsWith("orchestrator/run/") }
                                 invalidateSessionRequestsImpl()
                                 clearJournalStateImpl(signal.journal)
-                                if (uncertain) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
+                                if (reconnectPlan.uncertainWrite) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
                                 schedulePersistImpl(urgent = true)
                                 orchestratorState.resetState(preserveActiveRun = capabilities.orchestratorRuns)
-                                if (uncertainOrch) {
+                                if (reconnectPlan.uncertainOrchestrator) {
                                     orchestratorState.orchestratorRunError = "Session reconnected. Refresh the Orchestrator run before repeating an action whose result was unclear."
                                 }
                             } else {
                                 journal = signal.journal
                                 orchestratorState.resetState(preserveActiveRun = false)
+                                if (reconnectPlan.clearDecisions) {
+                                    decisions = emptyList()
+                                    answeringDecisionIds = emptySet()
+                                }
+                                if (reconnectPlan.clearPending) {
+                                    pending.clear()
+                                    queuedAnswerRequests.clear()
+                                    answeringDecisionIds = emptySet()
+                                    sentAttachmentPaths.clear()
+                                    steeringDrafts.clear()
+                                    planSending = false
+                                    modeChanging = false
+                                    goalUncertain = false
+                                    if (reconnectPlan.uncertainWrite) error = "Session reconnected. Review the conversation before repeating any action whose result was unclear."
+                                    if (reconnectPlan.uncertainOrchestrator) {
+                                        orchestratorState.orchestratorRunError = "Session reconnected. Refresh the Orchestrator run before repeating an action whose result was unclear."
+                                    }
+                                    schedulePersistImpl(urgent = true)
+                                }
                             }
                             hostOps.resetHostReloadState()
                             hostOps.resetHostStorageState()
                             hostOps.resetHostUpdateState()
                             hostOps.resetHostDoctorState()
                             if (isHostDrainingError(error)) error = ""
-                            val resumeThread = if (recovering) "" else reconnectThread
-                            if (recovering) reconnectThread = ""
+                            val resumeThread = reconnectPlan.resumeThread
+                            if (resumeThread.isEmpty()) reconnectThread = ""
                             connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
                             resetCatalogueCacheImpl(clearVisible = true)
                             val defaultAgent = defaultChatAgent(capabilities)
@@ -565,7 +634,9 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                         }
                         is StreamSignal.Frame -> {
                             signal.journal.frame(signal.frame) { applyIncomingFrame(it) }
-                            schedulePersistImpl(urgent = !isStreamingDeltaFrame(signal.frame))
+                            if (!signal.frame.optBoolean("ephemeral")) {
+                                schedulePersistImpl(urgent = !isStreamingDeltaFrame(signal.frame))
+                            }
                         }
                     }
                 }
