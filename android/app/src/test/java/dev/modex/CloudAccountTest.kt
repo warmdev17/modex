@@ -267,4 +267,187 @@ class CloudAccountTest {
         assertEquals(HostPlatform.POSIX, cloudHostPlatform("/home/warmdev/.local/state/modex-phone"))
         assertEquals(HostPlatform.POSIX, cloudHostPlatform(""))
     }
+
+    @Test
+    fun cachedCloudHostsRoundTripResetsOnlineAndDeduplicates() {
+        val h1 = CloudHostInfo(
+            hostId = "host-1",
+            name = "arch",
+            kind = "relay_host",
+            online = true,
+            homePop = "pop-sg",
+            sshUser = "warmdev",
+            sshHostPin = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            stateDir = "/home/warmdev/.local/state/modex-phone",
+            lastSeen = "2026-12-19T12:00:00Z",
+        )
+        val dup = h1.copy(name = "duplicate")
+        val encoded = writeCachedCloudHosts(
+            buildList {
+                add(h1.copy(hostId = "  host-1  "))
+                add(dup)
+                add(h1.copy(hostId = "   "))
+                for (i in 2..140) {
+                    add(h1.copy(hostId = "host-$i", name = "node-$i", online = true))
+                }
+            },
+        )
+        assertEquals(128, encoded.length())
+        assertEquals("host-1", encoded.getJSONObject(0).getString("host_id"))
+        assertFalse("Cached payload must persist online=false", encoded.getJSONObject(0).getBoolean("online"))
+
+        // Verify reader also enforces the 128-entry cap.
+        val oversizedRaw = org.json.JSONArray()
+        for (i in 1..140) {
+            oversizedRaw.put(h1.copy(hostId = "read-$i", online = true).toJson())
+        }
+        assertEquals(128, readCachedCloudHosts(oversizedRaw).size)
+
+        // Inject invalid entries to verify reader skips malformed items safely.
+        val noisy = org.json.JSONArray()
+            .put("bad-string")
+            .put(JSONObject().put("name", "missing-id"))
+            .put(h1.toJson())
+            .put(dup.toJson())
+        val restored = readCachedCloudHosts(noisy)
+        assertEquals(1, restored.size)
+        val got = restored.single()
+        assertEquals("host-1", got.hostId)
+        assertEquals("arch", got.name)
+        assertEquals("pop-sg", got.homePop)
+        assertEquals("warmdev", got.sshUser)
+        assertEquals(h1.sshHostPin, got.sshHostPin)
+        assertEquals(h1.stateDir, got.stateDir)
+        assertEquals(h1.lastSeen, got.lastSeen)
+        assertFalse("Cached hosts must not claim Online before live sync", got.online)
+        assertTrue(readCachedCloudHosts(null).isEmpty())
+    }
+
+    @Test
+    fun resolvesCloudHostsSectionStateWithoutEmptyFlash() {
+        // Cold boot before first sync completes shows skeleton instead of empty state.
+        assertEquals(
+            CloudHostsSectionState.LOADING_SKELETON,
+            resolveCloudHostsSectionState(hostsEmpty = true, syncing = false, hasSyncedHosts = false, error = ""),
+        )
+        assertEquals(
+            CloudHostsSectionState.LOADING_SKELETON,
+            resolveCloudHostsSectionState(hostsEmpty = true, syncing = true, hasSyncedHosts = false, error = ""),
+        )
+        assertEquals(
+            CloudHostsSectionState.LOADING_SKELETON,
+            resolveCloudHostsSectionState(hostsEmpty = true, syncing = true, hasSyncedHosts = true, error = "prior"),
+        )
+        // Failed first sync shows retryable error instead of falsely reporting 0 linked computers.
+        assertEquals(
+            CloudHostsSectionState.LOAD_ERROR,
+            resolveCloudHostsSectionState(hostsEmpty = true, syncing = false, hasSyncedHosts = false, error = "Network unavailable"),
+        )
+        // Empty state appears only after a clean completed sync with 0 hosts.
+        assertEquals(
+            CloudHostsSectionState.EMPTY,
+            resolveCloudHostsSectionState(hostsEmpty = true, syncing = false, hasSyncedHosts = true, error = ""),
+        )
+        // Cached hosts remain visible during sync and even after transient refresh errors.
+        assertEquals(
+            CloudHostsSectionState.HOSTS,
+            resolveCloudHostsSectionState(hostsEmpty = false, syncing = true, hasSyncedHosts = false, error = ""),
+        )
+        assertEquals(
+            CloudHostsSectionState.HOSTS,
+            resolveCloudHostsSectionState(hostsEmpty = false, syncing = false, hasSyncedHosts = false, error = "Offline"),
+        )
+    }
+
+    @Test
+    fun hidesMatchingCloudProfilesDuringColdSyncWithoutHidingDirectSsh() {
+        // Direct SSH hosts are never hidden.
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "",
+                relayUrl = "",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = emptySet(),
+                hasSyncedHosts = false,
+                syncing = true,
+            ),
+        )
+        // Already-synced Cloud host IDs are deduplicated into the Modex Cloud section.
+        assertTrue(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-1",
+                relayUrl = "https://relay.modex.io.vn",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = setOf("host-1"),
+                hasSyncedHosts = true,
+                syncing = false,
+            ),
+        )
+        // During cold sync, matching-server Cloud profiles stay hidden so they don't teleport.
+        assertTrue(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-1",
+                relayUrl = "https://relay.modex.io.vn/",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = emptySet(),
+                hasSyncedHosts = false,
+                syncing = true,
+            ),
+        )
+        // Profiles pointing to a different relay server remain visible.
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-other",
+                relayUrl = "https://other.modex.example",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = emptySet(),
+                hasSyncedHosts = false,
+                syncing = true,
+            ),
+        )
+        // Once sync finishes cleanly, an unlinked profile is no longer hidden.
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-unlinked",
+                relayUrl = "https://relay.modex.io.vn",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = setOf("host-1"),
+                hasSyncedHosts = true,
+                syncing = false,
+            ),
+        )
+        // Failed cold sync must NOT hide saved Cloud Relay profiles (user needs Connect/Edit/Remove).
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-1",
+                relayUrl = "https://relay.modex.io.vn",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = emptySet(),
+                hasSyncedHosts = false,
+                syncing = false,
+                error = "Network unavailable",
+            ),
+        )
+        // Blank relayUrl or signed-out session never hides saved profiles.
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-1",
+                relayUrl = "",
+                cloudSessionServerUrl = "https://relay.modex.io.vn",
+                cloudHostIds = emptySet(),
+                hasSyncedHosts = false,
+                syncing = true,
+            ),
+        )
+        assertFalse(
+            shouldHideSavedHostUnderCloud(
+                relayHostId = "host-1",
+                relayUrl = "https://relay.modex.io.vn",
+                cloudSessionServerUrl = null,
+                cloudHostIds = setOf("host-1"),
+                hasSyncedHosts = false,
+                syncing = false,
+            ),
+        )
+    }
 }

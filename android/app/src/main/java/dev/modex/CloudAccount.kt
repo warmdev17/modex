@@ -12,7 +12,10 @@ import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
 import org.bouncycastle.crypto.util.OpenSSHPrivateKeyUtil
 import org.bouncycastle.crypto.util.OpenSSHPublicKeyUtil
+import org.json.JSONArray
 import org.json.JSONObject
+
+private const val MAX_CACHED_CLOUD_HOSTS = 128
 
 internal data class CloudAccountProfile(
     val ownerId: String,
@@ -39,7 +42,44 @@ internal data class CloudHostInfo(
     val sshHostPin: String = "",
     val stateDir: String = "",
     val lastSeen: String = "",
-)
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("host_id", hostId)
+        .put("name", name)
+        .put("kind", kind)
+        .put("online", online)
+        .put("home_pop", homePop)
+        .put("ssh_user", sshUser)
+        .put("ssh_host_pin", sshHostPin)
+        .put("state_dir", stateDir)
+        .put("last_seen", lastSeen)
+}
+
+internal fun writeCachedCloudHosts(hosts: List<CloudHostInfo>): JSONArray {
+    val array = JSONArray()
+    val seen = LinkedHashSet<String>()
+    for (host in hosts) {
+        if (array.length() >= MAX_CACHED_CLOUD_HOSTS) break
+        val id = host.hostId.trim()
+        if (id.isEmpty() || !seen.add(id)) continue
+        array.put(host.copy(hostId = id, online = false).toJson())
+    }
+    return array
+}
+
+internal fun readCachedCloudHosts(raw: JSONArray?): List<CloudHostInfo> {
+    if (raw == null) return emptyList()
+    val result = mutableListOf<CloudHostInfo>()
+    val seen = LinkedHashSet<String>()
+    for (i in 0 until raw.length()) {
+        if (result.size >= MAX_CACHED_CLOUD_HOSTS) break
+        val obj = raw.optJSONObject(i) ?: continue
+        val parsed = readCloudHostInfo(obj) ?: continue
+        if (!seen.add(parsed.hostId)) continue
+        result += parsed.copy(online = false)
+    }
+    return result
+}
 
 internal data class CloudAuthProviders(
     val password: Boolean = true,

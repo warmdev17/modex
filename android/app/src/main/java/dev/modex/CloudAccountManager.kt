@@ -29,6 +29,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
 
     var session by mutableStateOf<CloudSession?>(null); private set
     var hosts by mutableStateOf<List<CloudHostInfo>>(emptyList()); private set
+    var hasSyncedHosts by mutableStateOf(false); private set
+    var hostsFromCache by mutableStateOf(false); private set
     var providers by mutableStateOf(CloudAuthProviders()); private set
     var loading by mutableStateOf(false); private set
     var syncing by mutableStateOf(false); private set
@@ -52,6 +54,13 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     devicePublicKeyLine = pub
                 }
                 session = loaded
+                if (loaded != null) {
+                    val cached = readCachedCloudHosts(data.optJSONArray("cached_hosts"))
+                    if (cached.isNotEmpty()) {
+                        hosts = cached
+                        hostsFromCache = true
+                    }
+                }
             }
         }
         if (session != null) {
@@ -85,10 +94,12 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         next: CloudSession,
         privCopy: ByteArray?,
         pubLine: String,
+        cachedHosts: List<CloudHostInfo>,
         expectedGen: Long,
     ) {
         session = next
         val payload = next.toJson()
+            .put("cached_hosts", writeCachedCloudHosts(cachedHosts))
         scope.launch(persistDispatcher + NonCancellable) {
             try {
                 if (expectedGen != sessionGeneration) return@launch
@@ -161,7 +172,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
             error = "Enter a valid https:// Modex Cloud URL."
             return
         }
-        val gen = sessionGeneration
+        var activeGen = sessionGeneration
         val existingPriv = devicePrivateKey?.copyOf()
         val existingPub = devicePublicKeyLine
         val existingFp = session?.deviceKeyFingerprint.orEmpty()
@@ -171,20 +182,28 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         authJob = scope.launch {
             var keyForIo: GeneratedSshKey? = null
             try {
-                val (resolvedSession, cloudHosts, resolvedKeyPair) = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     val (token, profile) = call(base)
                     val resolvedKey = resolveOrGenerateDeviceKey(existingPriv, existingPub, existingFp)
                     keyForIo = resolvedKey.first
                     val (keyId, fp) = CloudApiClient.uploadSshKey(base, token, deviceLabel(), resolvedKey.first.publicKeyLine)
                     val freshProfile = runCatching { CloudApiClient.fetchAccount(base, token) }.getOrDefault(profile)
-                    val cloudList = runCatching { CloudApiClient.fetchHosts(base, token) }.getOrDefault(emptyList())
-                    Triple(CloudSession(base, token, freshProfile, keyId, fp), cloudList, resolvedKey)
+                    val hostsResult = runCatching { CloudApiClient.fetchHosts(base, token) }
+                    hostsResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                    Pair(CloudSession(base, token, freshProfile, keyId, fp) to hostsResult, resolvedKey)
                 }
-                val (resolvedKey, generatedFresh) = resolvedKeyPair
-                if (gen != sessionGeneration) {
+                val (resolvedSession, hostsResult) = outcome.first
+                val (resolvedKey, generatedFresh) = outcome.second
+                if (activeGen != sessionGeneration) {
                     resolvedKey.privateKeyPem.fill(0)
                     return@launch
                 }
+                // Cancel any older account refresh and fence it out before committing the new session.
+                refreshJob?.cancel()
+                refreshJob = null
+                syncing = false
+                sessionGeneration++
+                activeGen = sessionGeneration
                 if (generatedFresh || devicePrivateKey == null) {
                     devicePrivateKey?.fill(0)
                     devicePrivateKey = resolvedKey.privateKeyPem.copyOf()
@@ -192,9 +211,21 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 }
                 val persistCopy = devicePrivateKey?.copyOf()
                 resolvedKey.privateKeyPem.fill(0)
-                persistSessionAsync(resolvedSession, persistCopy, devicePublicKeyLine, gen)
-                hosts = cloudHosts
-                error = ""
+                val syncedHosts = hostsResult.getOrNull()
+                if (syncedHosts != null) {
+                    hosts = syncedHosts
+                    hostsFromCache = false
+                    hasSyncedHosts = true
+                    error = ""
+                    persistSessionAsync(resolvedSession, persistCopy, devicePublicKeyLine, syncedHosts, activeGen)
+                } else {
+                    hosts = emptyList()
+                    hostsFromCache = false
+                    hasSyncedHosts = false
+                    error = hostsResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "Could not load your linked computers."
+                    persistSessionAsync(resolvedSession, persistCopy, devicePublicKeyLine, emptyList(), activeGen)
+                }
                 app.pushManager.sync()
             } catch (cancelled: CancellationException) {
                 keyForIo?.privateKeyPem?.fill(0)
@@ -203,11 +234,11 @@ internal class CloudAccountManager(private val app: ModexApplication) {
             } catch (e: Exception) {
                 keyForIo?.privateKeyPem?.fill(0)
                 existingPriv?.fill(0)
-                if (gen == sessionGeneration) {
+                if (activeGen == sessionGeneration) {
                     error = e.message?.takeIf { it.isNotBlank() } ?: "Could not sign in to Modex Cloud."
                 }
             } finally {
-                if (gen == sessionGeneration) loading = false
+                if (activeGen == sessionGeneration) loading = false
             }
         }
     }
@@ -258,8 +289,10 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     }
                     resolvedKey.privateKeyPem.fill(0)
                 }
-                persistSessionAsync(updatedSession, devicePrivateKey?.copyOf(), devicePublicKeyLine, gen)
+                persistSessionAsync(updatedSession, devicePrivateKey?.copyOf(), devicePublicKeyLine, updatedHosts, gen)
                 hosts = updatedHosts
+                hostsFromCache = false
+                hasSyncedHosts = true
                 app.pushManager.sync()
             } catch (cancelled: CancellationException) {
                 generatedKey?.privateKeyPem?.fill(0)
@@ -306,6 +339,9 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 }
                 if (gen == sessionGeneration) {
                     hosts = nextHosts
+                    hostsFromCache = false
+                    hasSyncedHosts = true
+                    persistSessionAsync(current, devicePrivateKey?.copyOf(), devicePublicKeyLine, nextHosts, gen)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -344,6 +380,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     private fun clearLocalSession() {
         session = null
         hosts = emptyList()
+        hasSyncedHosts = false
+        hostsFromCache = false
         error = ""
         loading = false
         syncing = false
