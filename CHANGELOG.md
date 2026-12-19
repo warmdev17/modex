@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.106] - 2026-12-20
+
+### Added
+- **CLI/TUI GFM Markdown tables (#203):** Added rounded transparent box-drawing tables (`╭┬╮` / `│` / `├┼┤` / `╰┴╯`) in Modex CLI/TUI with water-filling + proportional column widths, left/center/right alignment, HTML `<br>` line breaks (preserving `<br>` inside code spans), escaped/code-span pipe handling, multi-line row dividers, streaming stability, and stacked vertical card fallback on narrow terminals.
+- **Desktop/WebUI sidebar working indicators (#204):** Tracked active and background running threads globally (`runningThreadIds` with `threadTurnEpochRef` fencing against stale `threads/read` snapshots) and added Android-parity accent dots on agent icons, running spinners on session rows, and spinners on collapsed Project rows with running children (honoring `prefers-reduced-motion`).
+
+### Changed
+- **Gradle cache default moved off `/tmp` (#201):** Updated `Makefile` to default `GRADLE_USER_HOME` to `${XDG_CACHE_HOME}/modex-gradle` / `~/.cache/modex-gradle` instead of `/tmp/modex-gradle` (`tmpfs`).
+
+### Fixed
+- **Android Hosts cold-start flash & Cloud Relay SWR cache (#202):** Added encrypted SWR `cached_hosts` persistence, `CloudHostSkeletonCard` shimmer loading, retryable error card, `"Checking…"` / `"Unverified"` status badges, `authenticate()` race fencing, and cold-sync dedup guards preventing `"No computers linked yet"` flashes and Cloud Relay profile teleport into saved SSH hosts.
+- **Desktop translucent text selection (#205):** Replaced opaque `--mx-primary-container` `::selection` fills with a shared translucent accent tint (`0.32` dark / `0.28` light) matching xterm, removed the forced foreground `color` override so syntax highlighting and links stay intact, and injected concrete `rgba(...)` literals via `#mx-selection-style` to avoid WebKitGTK dynamic `var()` quirks.
+- **Desktop Codex unloaded-thread auto-resume (#206):** Automatically recovers unloaded (`status: notLoaded`) and `session_not_owned` / `thread_not_found` Codex threads via single-flight `threads/resume` during `openThread` Stage 2 and retries once across `turn/start`, `threads/mode`, `threads/permissions`, and `threads/status`, rolling back cleanly on mid-resume Stop and preserving `active_writer` takeover prompts.
+
 ## [v0.1.0-dev.105] - 2026-12-19
 
 ### Changed
