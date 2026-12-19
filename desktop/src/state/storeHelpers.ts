@@ -4,6 +4,16 @@ export function isTakeoverError(msg: string): boolean {
   return /active_writer|session_not_owned|session_busy/i.test(msg);
 }
 
+export function isThreadUnloadedError(msg: string): boolean {
+  return /session_not_owned|thread_not_found/i.test(msg);
+}
+
+export function isThreadNotLoaded(threadObj: Record<string, unknown>): boolean {
+  const st = threadObj.status;
+  if (st === 'notLoaded') return true;
+  return Boolean(st) && typeof st === 'object' && (st as Record<string, unknown>).type === 'notLoaded';
+}
+
 export function agentSupportsTakeover(agentsList: AgentInfo[], agentId: string): boolean {
   const ag = agentsList.find((a) => a.id === agentId);
   if (!ag) return agentId === 'codex';

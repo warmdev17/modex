@@ -53,7 +53,14 @@ import {
   syncInitialConfig,
   type PersistedPrefs,
 } from './prefs';
-import { agentSupportsTakeover, applyThreadsUpdatedToSessionList, isTakeoverError, mergeModelMetadata } from './storeHelpers';
+import {
+  agentSupportsTakeover,
+  applyThreadsUpdatedToSessionList,
+  isTakeoverError,
+  isThreadNotLoaded,
+  isThreadUnloadedError,
+  mergeModelMetadata,
+} from './storeHelpers';
 import { dispatchHubEvent } from './hubEventReducer';
 import { useHostsController } from './useHostsController';
 import { useNotificationsController } from './useNotificationsController';
@@ -557,10 +564,70 @@ export function useModexStore() {
         loadingThreadRef.current = '';
         setLoadingThread(false);
 
+        const needsInitialResume = isThreadNotLoaded(threadObj);
+        let resumePromise: Promise<boolean> | null = null;
+        const ensureResumed = (): Promise<boolean> => {
+          if (resumePromise) return resumePromise;
+          resumePromise = (async () => {
+            try {
+              const res = await c.call<Record<string, unknown>>('threads/resume', {
+                thread_id: threadId,
+                workspace: ws,
+              });
+              if (gen === openGenRef.current) {
+                const resModel = typeof res.model === 'string' ? res.model : '';
+                const resMode = typeof res.collaboration_mode === 'string' ? res.collaboration_mode : '';
+                const resEffort = typeof res.effort === 'string' ? res.effort : '';
+                if (resModel) setActiveModel(resModel);
+                if (resMode) setActiveMode(resMode);
+                if (resEffort) setActiveEffort(resEffort);
+                if (
+                  typeof res.permission_profile === 'string' ||
+                  typeof res.sandbox === 'string' ||
+                  typeof res.approval_policy === 'string' ||
+                  typeof res.approvals_reviewer === 'string'
+                ) {
+                  setPermissionState((prev) => ({
+                    ...(prev ?? { profiles: [] }),
+                    profile: typeof res.permission_profile === 'string' ? res.permission_profile : prev?.profile,
+                    sandbox: typeof res.sandbox === 'string' ? res.sandbox : prev?.sandbox,
+                    approvalPolicy: typeof res.approval_policy === 'string' ? res.approval_policy : prev?.approvalPolicy,
+                    approvalsReviewer:
+                      typeof res.approvals_reviewer === 'string' ? res.approvals_reviewer : prev?.approvalsReviewer,
+                  }));
+                }
+              }
+              return true;
+            } catch (err) {
+              if (gen === openGenRef.current) {
+                const errMsg = err instanceof Error ? err.message : 'Failed to resume session';
+                if (isTakeoverError(errMsg) && agentSupportsTakeover(agentsRef.current, resolvedAgent)) {
+                  setTakeoverPrompt({ threadId, agent: resolvedAgent, workspace: ws, reason: errMsg });
+                }
+              }
+              return false;
+            }
+          })();
+          return resumePromise;
+        };
+
         const stage2: Promise<void>[] = [
-          c
-            .call<Record<string, unknown>>('threads/status', { thread_id: threadId, workspace: ws })
-            .then((st) => {
+          (async () => {
+            try {
+              if (needsInitialResume) {
+                const ok = await ensureResumed();
+                if (!ok || gen !== openGenRef.current) return;
+              }
+              let st: Record<string, unknown>;
+              try {
+                st = await c.call<Record<string, unknown>>('threads/status', { thread_id: threadId, workspace: ws });
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : '';
+                if (needsInitialResume || !isThreadUnloadedError(errMsg)) throw err;
+                const ok = await ensureResumed();
+                if (!ok || gen !== openGenRef.current) return;
+                st = await c.call<Record<string, unknown>>('threads/status', { thread_id: threadId, workspace: ws });
+              }
               if (gen !== openGenRef.current) return;
               const parsed = parseThreadStatus(st);
               if (parsed.model) setActiveModel(parsed.model);
@@ -578,11 +645,12 @@ export function useModexStore() {
                   approvalsReviewer: parsed.approvalsReviewer || prev?.approvalsReviewer,
                 }));
               }
-            })
-            .catch(() => undefined)
-            .finally(() => {
+            } catch {
+              // Non-fatal
+            } finally {
               if (gen === openGenRef.current) setLoadingUsage(false);
-            }),
+            }
+          })(),
           c
             .call<Record<string, unknown>>('threads/commands', { thread_id: threadId, workspace: ws })
             .then((cmds) => {
@@ -592,9 +660,28 @@ export function useModexStore() {
         ];
         if (supportsPermissions) {
           stage2.push(
-            c
-              .call<Record<string, unknown>>('threads/permissions', { thread_id: threadId, workspace: ws })
-              .then((permRes) => {
+            (async () => {
+              try {
+                if (needsInitialResume) {
+                  const ok = await ensureResumed();
+                  if (!ok || gen !== openGenRef.current) return;
+                }
+                let permRes: Record<string, unknown>;
+                try {
+                  permRes = await c.call<Record<string, unknown>>('threads/permissions', {
+                    thread_id: threadId,
+                    workspace: ws,
+                  });
+                } catch (err) {
+                  const errMsg = err instanceof Error ? err.message : '';
+                  if (needsInitialResume || !isThreadUnloadedError(errMsg)) throw err;
+                  const ok = await ensureResumed();
+                  if (!ok || gen !== openGenRef.current) return;
+                  permRes = await c.call<Record<string, unknown>>('threads/permissions', {
+                    thread_id: threadId,
+                    workspace: ws,
+                  });
+                }
                 if (gen !== openGenRef.current) return;
                 const parsedPerm = parseSessionPermissions(permRes);
                 setPermissionState((prev) => ({
@@ -604,8 +691,10 @@ export function useModexStore() {
                   approvalsReviewer: parsedPerm.approvalsReviewer || prev?.approvalsReviewer,
                   profiles: parsedPerm.profiles.length > 0 ? parsedPerm.profiles : (prev?.profiles ?? []),
                 }));
-              })
-              .catch(() => undefined),
+              } catch {
+                // Non-fatal
+              }
+            })(),
           );
         }
         if (
