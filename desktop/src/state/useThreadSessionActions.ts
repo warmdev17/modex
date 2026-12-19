@@ -20,7 +20,7 @@ import type {
   TakeoverPrompt,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
-import { agentSupportsTakeover, isTakeoverError } from './storeHelpers';
+import { addThreadId, agentSupportsTakeover, isTakeoverError, removeThreadId } from './storeHelpers';
 
 export interface UseThreadSessionActionsDeps {
   t: Dict;
@@ -70,6 +70,7 @@ export interface UseThreadSessionActionsDeps {
   setStoppingTurn: React.Dispatch<React.SetStateAction<boolean>>;
   setTurnStartedAt: React.Dispatch<React.SetStateAction<number>>;
   setActiveTurnId: React.Dispatch<React.SetStateAction<string>>;
+  setRunningThreadIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   setHistoryCursor: React.Dispatch<React.SetStateAction<string | null>>;
   setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
@@ -127,6 +128,7 @@ export function useThreadSessionActions({
   setStoppingTurn,
   setTurnStartedAt,
   setActiveTurnId,
+  setRunningThreadIds,
   setMessages,
   setHistoryCursor,
   setUsage,
@@ -353,6 +355,7 @@ export function useThreadSessionActions({
       const optMsgId = `user-${Date.now()}`;
       pendingInterruptRef.current = false;
       setPendingTurn(true);
+      setRunningThreadIds((prev) => addThreadId(prev, targetThread));
       setTurnStartedAt((prev) => prev || Date.now());
       if (clearComposer) {
         setDrafts((prev) => ({ ...prev, [targetThread]: '' }));
@@ -366,6 +369,16 @@ export function useThreadSessionActions({
       try {
         const startTurnRes = await c.call<Record<string, unknown>>('turn/start', params);
         const tObj = (startTurnRes.turn && typeof startTurnRes.turn === 'object' ? startTurnRes.turn : {}) as Record<string, unknown>;
+        if (tObj.status === 'completed') {
+          setRunningThreadIds((prev) => removeThreadId(prev, targetThread));
+          if (activeThreadRef.current === targetThread) {
+            pendingInterruptRef.current = false;
+            setActiveTurnId('');
+            setPendingTurn(false);
+            setStoppingTurn(false);
+            setTurnStartedAt(0);
+          }
+        }
         if (typeof tObj.id === 'string' && tObj.id && tObj.status !== 'completed') {
           setActiveTurnId(tObj.id);
           if (pendingInterruptRef.current) {
@@ -384,6 +397,7 @@ export function useThreadSessionActions({
       } catch (err) {
         pendingInterruptRef.current = false;
         setPendingTurn(false);
+        setRunningThreadIds((prev) => removeThreadId(prev, targetThread));
         setStoppingTurn(false);
         setTurnStartedAt(0);
         setMessages((prev) => prev.filter((m) => m.id !== optMsgId));
@@ -435,6 +449,7 @@ export function useThreadSessionActions({
       setMessages,
       setPendingTurn,
       setPermissionState,
+      setRunningThreadIds,
       setStoppingTurn,
       setTakeoverPrompt,
       setTurnStartedAt,
@@ -500,6 +515,7 @@ export function useThreadSessionActions({
         setActiveTurnId('');
         setPendingTurn(false);
         setTurnStartedAt(0);
+        setRunningThreadIds((prev) => removeThreadId(prev, activeThreadId));
       } else {
         pushToast(msg, true);
       }
@@ -514,6 +530,7 @@ export function useThreadSessionActions({
     pushToast,
     setActiveTurnId,
     setPendingTurn,
+    setRunningThreadIds,
     setStoppingTurn,
     setTurnStartedAt,
     stoppingTurn,

@@ -10,12 +10,15 @@ import { formatOrchStatusLabel, isOrchestratorRunActive, orchStatusTone } from '
 import type { ModexWSClient } from '../lib/wsClient';
 import type { AgentInfo, OrchestratorRun, ProjectItem, SessionItem } from '../lib/types';
 
+const EMPTY_RUNNING_THREADS: ReadonlySet<string> = new Set();
+
 interface SidebarProps {
   t: Dict;
   client: ModexWSClient | null;
   agents?: AgentInfo[];
   projects: ProjectItem[];
   sessions: SessionItem[];
+  runningThreadIds?: ReadonlySet<string>;
   orchestratorRuns?: OrchestratorRun[];
   orchestratorSupported?: boolean;
   loading?: boolean;
@@ -61,6 +64,7 @@ export function Sidebar({
   agents = [],
   projects,
   sessions,
+  runningThreadIds = EMPTY_RUNNING_THREADS,
   orchestratorRuns = [],
   orchestratorSupported = false,
   loading = false,
@@ -255,6 +259,7 @@ export function Sidebar({
 
   const renderSessionRow = (s: SessionItem) => {
     const active = !activeOrchRunId && s.id === activeThreadId;
+    const running = runningThreadIds.has(s.id);
     const rel = formatRelTime(s.updatedAt);
     return (
       <div
@@ -270,7 +275,10 @@ export function Sidebar({
           }
         }}
       >
-        <AgentIcon agent={s.agent} size={16} />
+        <span className="mx-session-agent-wrap">
+          <AgentIcon agent={s.agent} size={16} />
+          {running && <span className="mx-session-running-dot" aria-hidden="true" />}
+        </span>
         <div className="mx-session-meta">
           <div className="mx-session-title">{s.title}</div>
           <div className="mx-session-sub">
@@ -278,6 +286,14 @@ export function Sidebar({
             {rel && <span className="tabular">· {rel}</span>}
           </div>
         </div>
+        {running && (
+          <span
+            className="mx-session-spinner"
+            role="status"
+            aria-label={`${s.title} — ${t.working}`}
+            title={t.working}
+          />
+        )}
         <button
           type="button"
           className="mx-btn mx-btn-icon mx-session-menu-btn"
@@ -465,6 +481,7 @@ export function Sidebar({
                 {projects.map((p) => {
                   const children = groupedByProject.map.get(p.id) ?? [];
                   const expanded = query ? children.length > 0 : expandedProjects.includes(p.id);
+                  const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
                   return (
                     <div key={p.id} className="mx-project-group">
                       <div
@@ -484,6 +501,14 @@ export function Sidebar({
                         <span className="mx-project-name" title={p.root}>
                           {p.name}
                         </span>
+                        {hasRunningChild && (
+                          <span
+                            className="mx-session-spinner mx-project-spinner"
+                            role="status"
+                            aria-label={`${p.name} — ${t.working}`}
+                            title={`${p.name}: ${t.working}`}
+                          />
+                        )}
                         <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
                           {children.length}
                         </span>
