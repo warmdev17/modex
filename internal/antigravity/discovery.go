@@ -64,7 +64,11 @@ func (r *Router) closeDiscoveryClient() {
 }
 
 func (r *Router) acquireDiscoveryClient(ctx context.Context, workspace string, all bool, env []string, envKey string) (*acp.Client, error) {
-	if r.discoveryClient != nil && r.discoveryEnvKey == envKey && (all || r.discoveryWorkspace == workspace) {
+	r.mu.Lock()
+	stale := r.discoveryClientStale
+	r.discoveryClientStale = false
+	r.mu.Unlock()
+	if !stale && r.discoveryClient != nil && r.discoveryEnvKey == envKey && (all || r.discoveryWorkspace == workspace) {
 		return r.discoveryClient, nil
 	}
 	if old := r.discoveryClient; old != nil {
@@ -134,6 +138,7 @@ func (r *Router) startBackgroundDiscovery(workspace string, all bool, env []stri
 }
 
 func (r *Router) discoverThreads(ctx context.Context, workspace string, all bool, env []string) error {
+	r.checkBinaryUpdated()
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}

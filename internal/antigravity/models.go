@@ -15,6 +15,8 @@ import (
 type reasoningEffortEntry struct {
 	Effort      string `json:"reasoningEffort"`
 	Description string `json:"description"`
+	nativeID    string
+	nativeLabel string
 }
 
 type modelEntry struct {
@@ -33,15 +35,67 @@ type effortSpec struct {
 }
 
 var modelEffortSpecs = []effortSpec{
-	{idSuffix: "-low", labelSuffix: "(Low)", effort: "low", rank: 0, description: "Fast responses with light reasoning"},
-	{idSuffix: "-medium", labelSuffix: "(Medium)", effort: "medium", rank: 1, description: "Balanced speed and reasoning depth"},
-	{idSuffix: "-high", labelSuffix: "(High)", effort: "high", rank: 2, description: "Deeper reasoning for complex tasks"},
-	{idSuffix: "-xhigh", labelSuffix: "(XHigh)", effort: "xhigh", rank: 3, description: "Maximum reasoning depth"},
+	{idSuffix: "-none", labelSuffix: "(None)", effort: "none", rank: 0, description: "Fastest responses with minimal extra reasoning"},
+	{idSuffix: "-minimal", labelSuffix: "(Minimal)", effort: "minimal", rank: 1, description: "Minimal reasoning for quick, straightforward tasks"},
+	{idSuffix: "-low", labelSuffix: "(Low)", effort: "low", rank: 2, description: "Fast responses with light reasoning"},
+	{idSuffix: "-medium", labelSuffix: "(Medium)", effort: "medium", rank: 3, description: "Balanced speed and reasoning depth"},
+	{idSuffix: "-extra-high", labelSuffix: "(Extra High)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-extra-high", labelSuffix: "(XHigh)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-xhigh", labelSuffix: "(Extra High)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-xhigh", labelSuffix: "(Extra)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-xhigh", labelSuffix: "(XHigh)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-extra", labelSuffix: "(Extra High)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-extra", labelSuffix: "(Extra)", effort: "xhigh", rank: 5, description: "Extra high reasoning depth"},
+	{idSuffix: "-high", labelSuffix: "(High)", effort: "high", rank: 4, description: "Deeper reasoning for complex tasks"},
+	{idSuffix: "-max", labelSuffix: "(Max)", effort: "max", rank: 6, description: "Maximum reasoning depth"},
+	{idSuffix: "-ultra", labelSuffix: "(Ultra)", effort: "ultra", rank: 7, description: "Maximum reasoning depth"},
+}
+
+func canonicalEffortKey(raw string) string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	clean = strings.ReplaceAll(clean, "_", "-")
+	clean = strings.Join(strings.Fields(clean), "-")
+	switch clean {
+	case "extra-high", "extrahigh", "extra", "x-high", "xhigh":
+		return "xhigh"
+	case "med":
+		return "medium"
+	case "min":
+		return "minimal"
+	default:
+		return clean
+	}
+}
+
+func normalizeEffortSlug(raw string) string {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range clean {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case r == ' ' || r == '-' || r == '_':
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		default:
+			return ""
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" || len(slug) > 32 {
+		return ""
+	}
+	return slug
 }
 
 func effortRank(effort string) int {
+	canonical := canonicalEffortKey(effort)
 	for _, spec := range modelEffortSpecs {
-		if spec.effort == effort {
+		if spec.effort == canonical {
 			return spec.rank
 		}
 	}
@@ -60,10 +114,39 @@ func splitModelVariant(id, label string) (baseID, displayName, effort string) {
 			}
 		}
 	}
+	// Generic fallback for unseen future effort tiers (e.g., `gemini-5-next-deep\tGemini Next (Deep)`).
+	if open := strings.LastIndex(trimmedLabel, "("); open > 0 && strings.HasSuffix(trimmedLabel, ")") {
+		inner := strings.TrimSpace(trimmedLabel[open+1 : len(trimmedLabel)-1])
+		prefixName := strings.TrimSpace(trimmedLabel[:open])
+		slug := normalizeEffortSlug(inner)
+		if prefixName != "" && slug != "" && strings.HasSuffix(id, "-"+slug) {
+			base := strings.TrimSuffix(id, "-"+slug)
+			if base != "" {
+				return base, prefixName, canonicalEffortKey(slug)
+			}
+		}
+	}
 	if trimmedLabel == "" {
 		return id, id, ""
 	}
 	return id, trimmedLabel, ""
+}
+
+func splitModelLine(line string) []string {
+	if strings.ContainsRune(line, '\t') {
+		return strings.SplitN(line, "\t", 2)
+	}
+	for i := 0; i < len(line)-1; i++ {
+		if line[i] == ' ' && line[i+1] == ' ' {
+			id := strings.TrimSpace(line[:i])
+			label := strings.TrimSpace(line[i+2:])
+			if id != "" && label != "" {
+				return []string{id, label}
+			}
+			break
+		}
+	}
+	return []string{line}
 }
 
 func validModelToken(s string) bool {
@@ -80,7 +163,7 @@ func parseModelsOutput(raw []byte) []modelEntry {
 		if line == "" || strings.ContainsFunc(line, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 2)
+		parts := splitModelLine(line)
 		id := strings.TrimSpace(parts[0])
 		if !validModelToken(id) || strings.ContainsFunc(id, unicode.IsSpace) {
 			continue
@@ -128,6 +211,8 @@ func parseModelsOutput(raw []byte) []modelEntry {
 			entry.SupportedReasoningEfforts = append(entry.SupportedReasoningEfforts, reasoningEffortEntry{
 				Effort:      effort,
 				Description: desc,
+				nativeID:    id,
+				nativeLabel: label,
 			})
 		}
 	}
@@ -137,11 +222,14 @@ func parseModelsOutput(raw []byte) []modelEntry {
 		sort.Slice(entry.SupportedReasoningEfforts, func(i, j int) bool {
 			return effortRank(entry.SupportedReasoningEfforts[i].Effort) < effortRank(entry.SupportedReasoningEfforts[j].Effort)
 		})
-		for _, pref := range []string{"high", "medium", "low", "xhigh"} {
+		for _, pref := range []string{"high", "medium", "low", "xhigh", "max", "ultra", "minimal", "none"} {
 			if seenEfforts[id][pref] {
 				entry.DefaultReasoningEffort = pref
 				break
 			}
+		}
+		if entry.DefaultReasoningEffort == "" && len(entry.SupportedReasoningEfforts) > 0 {
+			entry.DefaultReasoningEffort = entry.SupportedReasoningEfforts[len(entry.SupportedReasoningEfforts)-1].Effort
 		}
 		result = append(result, *entry)
 	}
@@ -165,6 +253,7 @@ func (r *Router) SetModelsCacheTTL(ttl time.Duration) {
 
 // Models returns the host's Antigravity model catalog in Codex models/list shape.
 func (r *Router) Models(ctx context.Context, workspace string) (any, error) {
+	r.checkBinaryUpdated()
 	r.mu.Lock()
 	ttl := r.modelsTTL
 	binary := r.binary

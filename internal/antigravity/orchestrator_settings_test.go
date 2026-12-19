@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/hoststate"
 )
@@ -542,5 +543,105 @@ exit 1
 	rawCalls, _ := os.ReadFile(callsLog)
 	if strings.TrimSpace(string(rawCalls)) != "call" {
 		t.Fatalf("expected exactly 1 background refresh call, got %q", string(rawCalls))
+	}
+}
+
+func TestBuildOrchestratorOptionsExposesFullCatalogAndResolvesLegacyAliases(t *testing.T) {
+	rawCatalog := strings.Join([]string{
+		"gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+		"gemini-4-neon-high\tGemini Neon (High)",
+		"gemini-4-neon-medium\tGemini Neon (Medium)",
+		"gemini-4-neon-low\tGemini Neon (Low)",
+		"gemini-4-carbon-high\tGemini Carbon (High)",
+		"gemini-helium-xhigh\tGemini Helium (XHigh)",
+		"gemini-helium-high\tGemini Helium (High)",
+		"gemini-4-hydrogen-high\tGemini Hydrogen (High)",
+		"gemini-4-hydrogen-low\tGemini Hydrogen (Low)",
+		"claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+		"claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+		"gemini-5-nova-high\tGemini Nova (High)",
+		"gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+		"gemini-pro-orchestrator\tOrchestrator (Carbon)",
+	}, "\n")
+	models := parseModelsOutput([]byte(rawCatalog))
+
+	for _, tc := range []struct {
+		name        string
+		saved       string
+		wantCurrent string
+		wantGroup   string
+		wantCount   int
+	}{
+		{name: "renamed legacy generation label", saved: "Gemini 4 Neon (XHigh)", wantCurrent: "Gemini Neon (XHigh)", wantGroup: "Gemini Neon", wantCount: 4},
+		{name: "renamed legacy extra high synonym", saved: "Gemini 4 Neon (Extra High)", wantCurrent: "Gemini Neon (XHigh)", wantGroup: "Gemini Neon", wantCount: 4},
+		{name: "raw native variant id", saved: "gemini-4-neon-xhigh", wantCurrent: "Gemini Neon (XHigh)", wantGroup: "Gemini Neon", wantCount: 4},
+		{name: "bare base model id", saved: "gemini-4-neon", wantCurrent: "Gemini Neon (High)", wantGroup: "Gemini Neon", wantCount: 4},
+		{name: "missing effort falls back to live family default", saved: "Gemini 4 Neon (Ultra)", wantCurrent: "Gemini Neon (High)", wantGroup: "Gemini Neon", wantCount: 4},
+		{name: "unknown custom model stays visible", saved: "Custom Ghost (High)", wantCurrent: "Custom Ghost (High)", wantGroup: "Custom Ghost", wantCount: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := buildOrchestratorOptions(models, canonicalOrchestratorModelID, agyOrchestratorConfig{
+				Planner:  tc.saved,
+				Executor: "Gemini Helium (High)",
+			})
+			if len(opts) != 2 {
+				t.Fatalf("expected Planner + Executor options, got %d", len(opts))
+			}
+			planner, executor := opts[0], opts[1]
+			if planner.CurrentValue != tc.wantCurrent {
+				t.Fatalf("planner.CurrentValue=%q want %q", planner.CurrentValue, tc.wantCurrent)
+			}
+			var plannerGroupCount int
+			plannerGroups := map[string]bool{}
+			for _, v := range planner.Values {
+				plannerGroups[v.Group] = true
+				if v.Group == tc.wantGroup {
+					plannerGroupCount++
+				}
+			}
+			if plannerGroupCount != tc.wantCount {
+				t.Fatalf("group %q count=%d want %d (values=%+v)", tc.wantGroup, plannerGroupCount, tc.wantCount, planner.Values)
+			}
+			if tc.name != "unknown custom model stays visible" && plannerGroups["Gemini 4 Neon"] {
+				t.Fatalf("expected zero orphan 'Gemini 4 Neon' group, got groups=%v", plannerGroups)
+			}
+			// BOTH Planner and Executor expose ALL 7 non-orchestrator families (including Gemini Helium & Gemini Nova).
+			execGroups := map[string]bool{}
+			for _, v := range executor.Values {
+				execGroups[v.Group] = true
+			}
+			for _, wantFam := range []string{"Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen", "Claude Opus 5.5", "Claude Sonnet 5.5", "Gemini Nova"} {
+				if !plannerGroups[wantFam] || !execGroups[wantFam] {
+					t.Fatalf("expected full catalog family %q in both Planner (%v) and Executor (%v)", wantFam, plannerGroups, execGroups)
+				}
+			}
+		})
+	}
+
+	// Distinct live generations must not collide before exact-normalized matching.
+	coexist := parseModelsOutput([]byte("gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-5-neon-high\tGemini 5 Neon (High)\ngemini-5-neon-xhigh\tGemini 5 Neon (XHigh)\n"))
+	opts := buildOrchestratorOptions(coexist, canonicalOrchestratorModelID, agyOrchestratorConfig{Planner: "Gemini 4 Neon (High)"})
+	if opts[0].CurrentValue != "Gemini 4 Neon (High)" {
+		t.Fatalf("expected exact generation match, got %q", opts[0].CurrentValue)
+	}
+}
+
+func TestResolveNativeOrchestratorIDMatchesFuturePresetsDynamically(t *testing.T) {
+	offered := []acp.OptionValue{
+		{Value: "gemini-pro-orchestrator", Name: "Orchestrator (Carbon)"},
+		{Value: "gemini-pro-orchestrator-neon", Name: "Orchestrator (Neon)"},
+		{Value: "gemini-pro-orchestrator-helium", Name: "Orchestrator (Helium)"},
+	}
+	if got := resolveNativeOrchestratorID(offered, "Gemini Helium (High)", "gemini-pro-orchestrator"); got != "gemini-pro-orchestrator-helium" {
+		t.Fatalf("helium preset got %q", got)
+	}
+	if got := resolveNativeOrchestratorID(offered, "Gemini 4 Neon (XHigh)", "gemini-pro-orchestrator"); got != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("neon preset got %q", got)
+	}
+	if got := resolveNativeOrchestratorID(offered, "Gemini Carbon (High)", "gemini-pro-orchestrator-neon"); got != "gemini-pro-orchestrator" {
+		t.Fatalf("carbon display-name preset got %q", got)
+	}
+	if got := resolveNativeOrchestratorID(offered, "Claude Opus 5.5 (High)", "gemini-pro-orchestrator-neon"); got != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("unmatched planner should preserve fallbackCurrent, got %q", got)
 	}
 }

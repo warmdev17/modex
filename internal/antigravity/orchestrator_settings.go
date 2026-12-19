@@ -32,38 +32,80 @@ type agyOrchestratorConfig struct {
 }
 
 var (
-	plannerRoleFamilies  = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5"}
-	executorRoleFamilies = []string{"gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"}
+	defaultPlannerPreferences  = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5"}
+	defaultExecutorPreferences = []string{"gemini-helium", "gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5-5"}
 )
+
+var orchestratorQualifierStopWords = map[string]bool{
+	"gemini": true, "claude": true, "orchestrator": true, "pro": true,
+	"model": true, "thinking": true, "preview": true,
+	"none": true, "minimal": true, "low": true, "medium": true,
+	"high": true, "xhigh": true, "extra": true, "max": true, "ultra": true,
+}
 
 func isOrchestratorModel(modelID string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(modelID)), "orchestrator")
 }
 
+func extractQualifierTokens(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.Fields(normalizeFamilyKey(raw)) {
+		if tok == "" || orchestratorQualifierStopWords[tok] || isAllDigits(tok) || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+func orchestratorOptionQualifiers(v acp.OptionValue) (valueQuals, nameQuals []string) {
+	lowerVal := strings.ToLower(strings.TrimSpace(v.Value))
+	if idx := strings.Index(lowerVal, "orchestrator-"); idx >= 0 {
+		valueQuals = extractQualifierTokens(lowerVal[idx+len("orchestrator-"):])
+	}
+	trimmedName := strings.TrimSpace(v.Name)
+	if open := strings.LastIndex(trimmedName, "("); open >= 0 && strings.HasSuffix(trimmedName, ")") {
+		nameQuals = extractQualifierTokens(trimmedName[open+1 : len(trimmedName)-1])
+	}
+	return valueQuals, nameQuals
+}
+
 func resolveNativeOrchestratorID(offered []acp.OptionValue, plannerLabel, fallbackCurrent string) string {
+	var orchOpts []acp.OptionValue
 	var orchIDs []string
 	for _, v := range offered {
 		if isOrchestratorModel(v.Value) {
+			orchOpts = append(orchOpts, v)
 			orchIDs = append(orchIDs, v.Value)
 		}
 	}
 	if len(orchIDs) == 0 {
 		return ""
 	}
-	hint := strings.ToLower(strings.TrimSpace(plannerLabel))
-	if hint != "" {
-		switch {
-		case strings.Contains(hint, "neon"):
-			if slices.Contains(orchIDs, "gemini-pro-orchestrator-neon") {
-				return "gemini-pro-orchestrator-neon"
+	hintTokens := extractQualifierTokens(plannerLabel)
+	if len(hintTokens) > 0 {
+		hintSet := make(map[string]bool, len(hintTokens))
+		for _, tok := range hintTokens {
+			hintSet[tok] = true
+		}
+		// Prefer explicit ID suffix match (e.g. gemini-pro-orchestrator-neon / -helium),
+		// then display-name parenthetical match (e.g. Orchestrator (Carbon) -> gemini-pro-orchestrator).
+		for _, v := range orchOpts {
+			valueQuals, _ := orchestratorOptionQualifiers(v)
+			for _, q := range valueQuals {
+				if hintSet[q] {
+					return v.Value
+				}
 			}
-		case strings.Contains(hint, "argon"):
-			if slices.Contains(orchIDs, "gemini-pro-orchestrator-argon") {
-				return "gemini-pro-orchestrator-argon"
-			}
-		case strings.Contains(hint, "carbon"):
-			if slices.Contains(orchIDs, canonicalOrchestratorModelID) {
-				return canonicalOrchestratorModelID
+		}
+		for _, v := range orchOpts {
+			_, nameQuals := orchestratorOptionQualifiers(v)
+			for _, q := range nameQuals {
+				if hintSet[q] {
+					return v.Value
+				}
 			}
 		}
 	}
@@ -252,6 +294,7 @@ func (r *Router) refreshOrchestratorConfig() agyOrchestratorConfig {
 }
 
 func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activeModel string) ([]modelEntry, agyOrchestratorConfig) {
+	r.checkBinaryUpdated()
 	cfg := r.refreshOrchestratorConfig()
 	if !isOrchestratorModel(activeModel) {
 		r.mu.Lock()
@@ -327,7 +370,11 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 }
 
 func effortLabelSuffix(effort string) string {
-	switch strings.ToLower(strings.TrimSpace(effort)) {
+	switch canonicalEffortKey(effort) {
+	case "none":
+		return "None"
+	case "minimal":
+		return "Minimal"
 	case "low":
 		return "Low"
 	case "medium":
@@ -336,6 +383,10 @@ func effortLabelSuffix(effort string) string {
 		return "High"
 	case "xhigh":
 		return "XHigh"
+	case "max":
+		return "Max"
+	case "ultra":
+		return "Ultra"
 	default:
 		clean := strings.TrimSpace(effort)
 		if clean == "" {
@@ -345,6 +396,54 @@ func effortLabelSuffix(effort string) string {
 		runes[0] = unicode.ToUpper(runes[0])
 		return string(runes)
 	}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeFamilyKey(raw string) string {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range lower {
+		switch {
+		case r == '-' || r == '_' || r == '/' || unicode.IsSpace(r):
+			if b.Len() > 0 && !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.':
+			b.WriteRune(r)
+			lastSpace = false
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// stripGenerationTokens drops standalone 1-2 digit generation tokens (e.g. "4"
+// in "gemini 4 neon") while preserving decimal model versions like "5.5".
+func stripGenerationTokens(norm string) string {
+	parts := strings.Fields(norm)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if isAllDigits(p) && len(p) <= 2 {
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return norm
+	}
+	return strings.Join(out, " ")
 }
 
 func splitRoleValueParts(label string) (family, effort string) {
@@ -357,68 +456,151 @@ func splitRoleValueParts(label string) (family, effort string) {
 			}
 		}
 	}
+	if open := strings.LastIndex(trimmed, "("); open > 0 && strings.HasSuffix(trimmed, ")") {
+		inner := strings.TrimSpace(trimmed[open+1 : len(trimmed)-1])
+		fam := strings.TrimSpace(trimmed[:open])
+		if fam != "" && inner != "" {
+			return fam, canonicalEffortKey(inner)
+		}
+	}
 	return trimmed, ""
+}
+
+func roleOptionLabel(group string, eff reasoningEffortEntry) string {
+	if lbl := strings.TrimSpace(eff.nativeLabel); lbl != "" {
+		return lbl
+	}
+	return fmt.Sprintf("%s (%s)", group, effortLabelSuffix(eff.Effort))
+}
+
+func entryGroupName(entry modelEntry) string {
+	if g := strings.TrimSpace(entry.DisplayName); g != "" {
+		return g
+	}
+	return entry.Model
+}
+
+func preferredRoleValueForEntry(entry modelEntry) string {
+	group := entryGroupName(entry)
+	if len(entry.SupportedReasoningEfforts) == 0 {
+		return group
+	}
+	if def := canonicalEffortKey(entry.DefaultReasoningEffort); def != "" {
+		for _, eff := range entry.SupportedReasoningEfforts {
+			if canonicalEffortKey(eff.Effort) == def {
+				return roleOptionLabel(group, eff)
+			}
+		}
+	}
+	for _, eff := range entry.SupportedReasoningEfforts {
+		if canonicalEffortKey(eff.Effort) == "high" {
+			return roleOptionLabel(group, eff)
+		}
+	}
+	last := entry.SupportedReasoningEfforts[len(entry.SupportedReasoningEfforts)-1]
+	return roleOptionLabel(group, last)
 }
 
 func defaultRoleChoice(entries []modelEntry, preferredFamilies []string) string {
 	for _, pref := range preferredFamilies {
+		prefNorm := normalizeFamilyKey(pref)
+		prefStripped := stripGenerationTokens(prefNorm)
 		for _, entry := range entries {
-			if entry.Model != pref {
-				continue
+			if entry.Model == pref || normalizeFamilyKey(entry.Model) == prefNorm || normalizeFamilyKey(entry.DisplayName) == prefNorm {
+				return preferredRoleValueForEntry(entry)
 			}
-			for _, eff := range entry.SupportedReasoningEfforts {
-				if eff.Effort == "high" {
-					return fmt.Sprintf("%s (%s)", entry.DisplayName, effortLabelSuffix(eff.Effort))
-				}
+		}
+		for _, entry := range entries {
+			if stripGenerationTokens(normalizeFamilyKey(entry.Model)) == prefStripped ||
+				stripGenerationTokens(normalizeFamilyKey(entry.DisplayName)) == prefStripped {
+				return preferredRoleValueForEntry(entry)
 			}
-			if len(entry.SupportedReasoningEfforts) > 0 {
-				eff := entry.SupportedReasoningEfforts[len(entry.SupportedReasoningEfforts)-1]
-				return fmt.Sprintf("%s (%s)", entry.DisplayName, effortLabelSuffix(eff.Effort))
-			}
-			return entry.DisplayName
 		}
 	}
 	if len(entries) == 0 {
 		return ""
 	}
-	first := entries[0]
-	for _, eff := range first.SupportedReasoningEfforts {
-		if eff.Effort == "high" {
-			return fmt.Sprintf("%s (%s)", first.DisplayName, effortLabelSuffix(eff.Effort))
-		}
-	}
-	if len(first.SupportedReasoningEfforts) > 0 {
-		eff := first.SupportedReasoningEfforts[len(first.SupportedReasoningEfforts)-1]
-		return fmt.Sprintf("%s (%s)", first.DisplayName, effortLabelSuffix(eff.Effort))
-	}
-	return first.DisplayName
+	return preferredRoleValueForEntry(entries[0])
 }
 
-func buildRoleOption(id, name, saved, activeModel string, models []modelEntry, allowedFamilies []string) (acp.Option, bool) {
-	var eligible []modelEntry
-	for _, entry := range models {
-		if isOrchestratorModel(entry.Model) {
-			continue
-		}
-		if slices.Contains(allowedFamilies, entry.Model) {
-			eligible = append(eligible, entry)
+func matchEntryEffortLabel(entry modelEntry, effKey string) string {
+	group := entryGroupName(entry)
+	if effKey != "" {
+		for _, eff := range entry.SupportedReasoningEfforts {
+			if canonicalEffortKey(eff.Effort) == effKey {
+				return roleOptionLabel(group, eff)
+			}
 		}
 	}
-	if len(eligible) == 0 {
-		for _, entry := range models {
-			if !isOrchestratorModel(entry.Model) {
-				eligible = append(eligible, entry)
+	return preferredRoleValueForEntry(entry)
+}
+
+func resolveSavedRoleValue(saved string, eligible []modelEntry, values []acp.OptionValue, seen map[string]bool) string {
+	if saved == "" {
+		return ""
+	}
+	if seen[saved] {
+		return saved
+	}
+	for _, v := range values {
+		if strings.EqualFold(v.Value, saved) {
+			return v.Value
+		}
+	}
+	// Match raw native variant ID (e.g. "gemini-4-neon-xhigh") or synthetic "<model>-<effort>".
+	for _, entry := range eligible {
+		group := entryGroupName(entry)
+		for _, eff := range entry.SupportedReasoningEfforts {
+			if eff.nativeID != "" && strings.EqualFold(eff.nativeID, saved) {
+				return roleOptionLabel(group, eff)
 			}
+			if eff.Effort != "" && strings.EqualFold(entry.Model+"-"+eff.Effort, saved) {
+				return roleOptionLabel(group, eff)
+			}
+		}
+		if strings.EqualFold(entry.Model, saved) {
+			return preferredRoleValueForEntry(entry)
+		}
+	}
+	// Match normalized family + effort (exact normalized pass first so distinct live
+	// generations never collide, then generation-stripped alias pass so "Gemini 4 Neon"
+	// resolves cleanly to live "Gemini Neon").
+	savedFam, savedEff := splitRoleValueParts(saved)
+	savedEffKey := canonicalEffortKey(savedEff)
+	savedNorm := normalizeFamilyKey(savedFam)
+	if savedNorm != "" {
+		for _, entry := range eligible {
+			if normalizeFamilyKey(entry.DisplayName) == savedNorm || normalizeFamilyKey(entry.Model) == savedNorm {
+				return matchEntryEffortLabel(entry, savedEffKey)
+			}
+		}
+		savedStripped := stripGenerationTokens(savedNorm)
+		if savedStripped != "" {
+			for _, entry := range eligible {
+				if stripGenerationTokens(normalizeFamilyKey(entry.DisplayName)) == savedStripped ||
+					stripGenerationTokens(normalizeFamilyKey(entry.Model)) == savedStripped {
+					return matchEntryEffortLabel(entry, savedEffKey)
+				}
+			}
+		}
+	}
+	return saved
+}
+
+func buildRoleOption(id, name, saved, activeModel string, models []modelEntry) (acp.Option, bool) {
+	// Expose ALL live non-orchestrator models returned by `agy models` for both
+	// Planner and Executor without hardcoded allowlists.
+	var eligible []modelEntry
+	for _, entry := range models {
+		if !isOrchestratorModel(entry.Model) {
+			eligible = append(eligible, entry)
 		}
 	}
 
 	var values []acp.OptionValue
 	seen := map[string]bool{}
 	for _, entry := range eligible {
-		group := strings.TrimSpace(entry.DisplayName)
-		if group == "" {
-			group = entry.Model
-		}
+		group := entryGroupName(entry)
 		if len(entry.SupportedReasoningEfforts) == 0 {
 			if !seen[group] {
 				seen[group] = true
@@ -427,7 +609,7 @@ func buildRoleOption(id, name, saved, activeModel string, models []modelEntry, a
 			continue
 		}
 		for _, eff := range entry.SupportedReasoningEfforts {
-			label := fmt.Sprintf("%s (%s)", group, effortLabelSuffix(eff.Effort))
+			label := roleOptionLabel(group, eff)
 			if !seen[label] {
 				seen[label] = true
 				values = append(values, acp.OptionValue{Value: label, Name: label, Group: group, Description: eff.Effort})
@@ -435,17 +617,25 @@ func buildRoleOption(id, name, saved, activeModel string, models []modelEntry, a
 		}
 	}
 
-	current := cleanSettingsString(saved)
+	current := resolveSavedRoleValue(cleanSettingsString(saved), eligible, values, seen)
 	if current == "" {
-		preferred := executorRoleFamilies
+		preferred := defaultExecutorPreferences
 		if id == orchestratorPlannerOption {
-			switch {
-			case strings.Contains(activeModel, "neon"):
-				preferred = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5"}
-			case strings.Contains(activeModel, "argon"):
-				preferred = []string{"gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "claude-opus-5-5"}
-			default:
-				preferred = []string{"gemini-4-carbon", "gemini-4-neon", "gemini-4-argon", "claude-opus-5-5"}
+			preferred = defaultPlannerPreferences
+			if qual := extractQualifierTokens(activeModel); len(qual) > 0 {
+				var activePref []string
+				for _, entry := range eligible {
+					entryNorm := " " + normalizeFamilyKey(entry.Model) + " " + normalizeFamilyKey(entry.DisplayName) + " "
+					for _, q := range qual {
+						if strings.Contains(entryNorm, " "+q+" ") {
+							activePref = append(activePref, entry.Model)
+							break
+						}
+					}
+				}
+				if len(activePref) > 0 {
+					preferred = append(activePref, defaultPlannerPreferences...)
+				}
 			}
 		}
 		current = defaultRoleChoice(eligible, preferred)
@@ -471,10 +661,10 @@ func buildOrchestratorOptions(models []modelEntry, activeModel string, cfg agyOr
 		return nil
 	}
 	var out []acp.Option
-	if opt, ok := buildRoleOption(orchestratorPlannerOption, "Planner", cfg.Planner, activeModel, models, plannerRoleFamilies); ok {
+	if opt, ok := buildRoleOption(orchestratorPlannerOption, "Planner", cfg.Planner, activeModel, models); ok {
 		out = append(out, opt)
 	}
-	if opt, ok := buildRoleOption(orchestratorExecutorOption, "Executor", cfg.Executor, activeModel, models, executorRoleFamilies); ok {
+	if opt, ok := buildRoleOption(orchestratorExecutorOption, "Executor", cfg.Executor, activeModel, models); ok {
 		out = append(out, opt)
 	}
 	return out

@@ -217,6 +217,13 @@ type Router struct {
 	lastModels               []modelEntry
 	lastModelsWS             string
 	staleClients             map[*acp.Client]bool
+	binaryID                 binaryIdentity
+	hasBinaryID              bool
+	lastBinaryCheck          time.Time
+	binaryCheckInterval      time.Duration
+	binaryCheckIntervalSet   bool
+	binaryStaleClients       map[*acp.Client]bool
+	discoveryClientStale     bool
 }
 
 // SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
@@ -642,6 +649,7 @@ func emitEvent(emit func(string, json.RawMessage), method string, params any) {
 }
 
 func (r *Router) client(workspace string) (*acp.Client, error) {
+	r.checkBinaryUpdated()
 	for {
 		r.mu.Lock()
 		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
@@ -649,6 +657,14 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 			return nil, errors.New("Antigravity runtime is closed")
 		}
 		if c := r.clients[workspace]; c != nil {
+			if r.binaryStaleClients[c] && r.workspaceIdleLocked(workspace) {
+				retired := r.retireLocked(workspace, c)
+				r.mu.Unlock()
+				if retired {
+					c.Close()
+				}
+				continue
+			}
 			r.mu.Unlock()
 			return c, nil
 		}
@@ -769,6 +785,7 @@ func cloneReadiness(entry map[string]any) map[string]any {
 }
 
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
+	r.checkBinaryUpdated()
 	r.mu.Lock()
 	env := r.childEnvironment()
 	ttl := r.readinessTTL
@@ -951,6 +968,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 
 func (r *Router) retireLocked(workspace string, client *acp.Client) bool {
 	delete(r.staleClients, client)
+	delete(r.binaryStaleClients, client)
 	if r.clients[workspace] != client {
 		return false
 	}

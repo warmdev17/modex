@@ -452,7 +452,8 @@ func (r *Router) loadWithOptions(ctx context.Context, c *chat, recycleStale bool
 			r.mu.Unlock()
 			return nil, errors.New("session options are being updated")
 		}
-		if !c.loading && r.staleClients[client] && r.workspaceIdleLocked(c.Workspace) && (recycleStale || !c.loaded || !client.SessionLoaded(c.Native)) {
+		isStale := r.staleClients[client] || r.binaryStaleClients[client]
+		if !c.loading && isStale && r.workspaceIdleLocked(c.Workspace) && (recycleStale || r.binaryStaleClients[client] || !c.loaded || !client.SessionLoaded(c.Native)) {
 			retired := r.retireLocked(c.Workspace, client)
 			nativeID := c.Native
 			r.mu.Unlock()
@@ -489,7 +490,7 @@ func (r *Router) loadWithOptions(ctx context.Context, c *chat, recycleStale bool
 			}
 		}
 		if c.loaded && client.SessionLoaded(c.Native) {
-			staleNeedsRecycle := recycleStale && r.staleClients[client]
+			staleNeedsRecycle := (recycleStale && r.staleClients[client]) || r.binaryStaleClients[client]
 			if !r.workspaceIdleLocked(c.Workspace) || (!r.transcriptChangedExternallyLocked(c) && !staleNeedsRecycle) {
 				r.mu.Unlock()
 				return client, nil
