@@ -240,17 +240,11 @@ class SshTransport {
     ) {
         var stage = "config"
         var heartbeat: Thread? = null
-        val remoteError = object : java.io.OutputStream() {
-            private val bytes = ByteArrayOutputStream()
-            @Synchronized override fun write(value: Int) { if (bytes.size() < 4096) bytes.write(value) }
-            @Synchronized fun resetBuffer() { bytes.reset() }
-            @Synchronized fun text() = bytes.toString("UTF-8")
-        }
+        var lastAttachStderr = ""
         try {
             require(config.isValid()) { INVALID_CONNECTION }
             val targetPlatform = config.effectivePlatform()
             useWindowsSftp = targetPlatform == HostPlatform.WINDOWS
-            val command = remoteCommand(config.binary, config.state, journal.cursor, journal.instance, clientId, platform = targetPlatform)
             val jsch = JSch()
             jsch.setHostKeyRepository(object : HostKeyRepository {
                 override fun check(host: String?, key: ByteArray?): Int {
@@ -297,36 +291,84 @@ class SshTransport {
                 check(!closed)
                 stage = "attach"
                 fun launchAttach(execCmd: String): Triple<ChannelExec, java.io.BufferedInputStream, JSONObject> {
+                    val attemptErr = BoundedRemoteOutputStream(4096)
                     val exec = ssh.openChannel("exec") as ChannelExec
                     channel = exec
                     exec.setPty(false)
                     exec.setCommand(execCmd)
-                    exec.setErrStream(remoteError, true)
+                    exec.setErrStream(attemptErr, true)
                     val stream = exec.inputStream.buffered()
-                    check(!closed)
-                    exec.connect(15000)
-                    check(!closed)
-                    val firstFrame = readFrame(stream) ?: error("Supervisor closed before attach")
-                    return Triple(exec, stream, firstFrame)
+                    try {
+                        check(!closed)
+                        exec.connect(15000)
+                        check(!closed)
+                        val firstFrame = readFrame(stream) ?: run {
+                            val deadline = System.nanoTime() + 300_000_000L
+                            while (!exec.isClosed && !closed && System.nanoTime() < deadline) {
+                                Thread.sleep(10)
+                            }
+                            error("Supervisor closed before attach")
+                        }
+                        lastAttachStderr = ""
+                        return Triple(exec, stream, firstFrame)
+                    } catch (attemptFailure: Exception) {
+                        val capturedStderr = attemptErr.text()
+                        lastAttachStderr = capturedStderr
+                        throw AttachAttemptException(capturedStderr, attemptFailure)
+                    }
+                }
+                fun launchWithHubFallback(powerShellCallOperator: Boolean): Triple<ChannelExec, java.io.BufferedInputStream, JSONObject> {
+                    val hubCmd = remoteCommand(
+                        config.binary,
+                        config.state,
+                        journal.cursor,
+                        journal.instance,
+                        clientId,
+                        platform = targetPlatform,
+                        powerShellCallOperator = powerShellCallOperator,
+                        useHub = true,
+                    )
+                    return try {
+                        launchAttach(hubCmd)
+                    } catch (hubErr: Exception) {
+                        val hubStderr = (hubErr as? AttachAttemptException)?.stderr ?: lastAttachStderr
+                        if (!closed && shouldRetryLegacyAttach(hubStderr, hubErr.message.orEmpty())) {
+                            runCatching { channel?.disconnect() }
+                            channel = null
+                            val legacyCmd = remoteCommand(
+                                config.binary,
+                                config.state,
+                                journal.cursor,
+                                journal.instance,
+                                clientId,
+                                platform = targetPlatform,
+                                powerShellCallOperator = powerShellCallOperator,
+                                useHub = false,
+                            )
+                            launchAttach(legacyCmd)
+                        } else {
+                            throw hubErr
+                        }
+                    }
                 }
                 val (exec, input, first) = try {
-                    launchAttach(command)
+                    launchWithHubFallback(false)
                 } catch (firstErr: Exception) {
+                    val firstStderr = (firstErr as? AttachAttemptException)?.stderr ?: lastAttachStderr
                     val needsPsCallQuote = targetPlatform == HostPlatform.WINDOWS && windowsBinaryNeedsQuote(config.binary.trim())
-                    if (!closed && needsPsCallQuote) {
+                    if (!closed && needsPsCallQuote && shouldRetryWindowsPowerShellAttach(firstStderr)) {
                         runCatching { channel?.disconnect() }
                         channel = null
-                        remoteError.resetBuffer()
-                        val psCommand = remoteCommand(
-                            config.binary,
-                            config.state,
-                            journal.cursor,
-                            journal.instance,
-                            clientId,
-                            platform = targetPlatform,
-                            powerShellCallOperator = true,
-                        )
-                        launchAttach(psCommand)
+                        try {
+                            launchWithHubFallback(true)
+                        } catch (retryErr: Exception) {
+                            val retryStderr = (retryErr as? AttachAttemptException)?.stderr ?: lastAttachStderr
+                            if (shouldKeepFirstWindowsAttachError(firstStderr, retryStderr)) {
+                                lastAttachStderr = firstStderr
+                                throw firstErr
+                            }
+                            throw retryErr
+                        }
                     } else {
                         throw firstErr
                     }
@@ -366,7 +408,9 @@ class SshTransport {
         } catch (error: Exception) {
             if (shouldSuppressTransportError(closed, abortedByProbe)) return
             val effectiveStage = if (abortedByProbe) "stream" else stage
-            throw connectionFailure(effectiveStage, error, remoteError.text())
+            val cause = if (error is AttachAttemptException) (error.cause as? Exception ?: error) else error
+            val stderr = (error as? AttachAttemptException)?.stderr ?: lastAttachStderr
+            throw connectionFailure(effectiveStage, cause, stderr)
         }
     }
 
@@ -634,6 +678,11 @@ internal data class RemoteExecResult(
     val stdout: String,
     val stderr: String,
 )
+
+private class AttachAttemptException(
+    val stderr: String,
+    cause: Throwable,
+) : Exception(cause.message, cause)
 
 private class BoundedRemoteOutputStream(private val maxBytes: Int) : java.io.OutputStream() {
     private val bytes = ByteArrayOutputStream()

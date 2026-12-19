@@ -238,6 +238,40 @@ internal fun remoteReloadCommand(
     return "exec $executable ${action.flag} --state-dir $stateDirectory"
 }
 
+internal fun shouldRetryLegacyAttach(stderr: String, errorMessage: String = ""): Boolean {
+    val detail = (stderr + "\n" + errorMessage).lowercase()
+    if (
+        "not found" in detail ||
+        "no such file" in detail ||
+        "unknown command:" in detail ||
+        "is not recognized" in detail ||
+        "permission denied" in detail
+    ) {
+        return false
+    }
+    return "flag provided but not defined" in detail ||
+        ("unknown flag" in detail && ("hub" in detail || "client-kind" in detail))
+}
+
+internal fun shouldRetryWindowsPowerShellAttach(stderr: String): Boolean {
+    if (!shouldRetryWindowsPowerShellReload(exitCode = 1, stdout = "", stderr = stderr)) return false
+    val markers = listOf(
+        "another client is attached",
+        "too many clients attached",
+        "previous client did not disconnect in time",
+        "pending decisions exceed relay limit",
+        "replay gap:",
+        "cursor ahead of supervisor journal",
+    )
+    return markers.none { stderr.contains(it, ignoreCase = true) }
+}
+
+internal fun shouldKeepFirstWindowsAttachError(firstStderr: String, retryStderr: String): Boolean {
+    if (firstStderr.isBlank()) return false
+    return retryStderr.contains("was unexpected at this time", ignoreCase = true) ||
+        retryStderr.contains("not recognized as an internal or external command", ignoreCase = true)
+}
+
 fun remoteCommand(
     binary: String,
     state: String,
@@ -246,6 +280,7 @@ fun remoteCommand(
     clientId: String = "",
     platform: HostPlatform = HostPlatform.POSIX,
     powerShellCallOperator: Boolean = false,
+    useHub: Boolean = true,
 ): String {
     val resolvedPlatform = resolveRemotePlatform(binary, state, platform)
     validateRemoteCommandInputs(binary, state, resolvedPlatform)
@@ -253,12 +288,13 @@ fun remoteCommand(
     require(cursor >= 0 && (cursor == 0L || !instance.isNullOrBlank()))
     require(clientId.isEmpty() || validClientId(clientId))
     val executable = formatRemoteExecutable(binary, resolvedPlatform, powerShellCallOperator)
+    val hubFlags = if (useHub) " --hub --client-kind android" else ""
     if (resolvedPlatform == HostPlatform.WINDOWS) {
         require(instance.orEmpty().all { it.isLetterOrDigit() || it in "-_.:" })
         fun quoteWinArg(raw: String): String = "\"$raw\""
         return buildString {
             append(executable)
-            append(" --attach --heartbeat")
+            append(" --attach").append(hubFlags).append(" --heartbeat")
             if (state.isNotEmpty()) append(" --state-dir ").append(quoteWindowsDirArg(state))
             append(" --cursor ").append(cursor)
             if (!instance.isNullOrBlank()) append(" --instance ").append(quoteWinArg(instance))
@@ -267,7 +303,7 @@ fun remoteCommand(
     }
     val stateDirectory = if (state.isEmpty()) "\"\$HOME\"/.local/state/modex-phone" else quotePosixArg(state)
     val envPrefix = if (clientId.isEmpty()) "" else "env MODEX_CLIENT_ID=$clientId "
-    return "exec $envPrefix$executable --attach --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quotePosixArg(it)}" } ?: "")
+    return "exec $envPrefix$executable --attach$hubFlags --heartbeat --state-dir $stateDirectory --cursor $cursor" + (instance?.let { " --instance ${quotePosixArg(it)}" } ?: "")
 }
 
 class JournalState(instance: String? = null, cursor: Long = 0) {
@@ -276,27 +312,54 @@ class JournalState(instance: String? = null, cursor: Long = 0) {
         private set
     @Volatile var cursor = cursor
         private set
+    @Volatile var hubMode: Boolean = false
+        private set
+    @Volatile var lastHelloResynced: Boolean = false
+        private set
     internal var backendCapabilities = BackendCapabilities.LegacyCodex
         private set
     fun hello(frame: JSONObject) {
         require(frame.optBoolean("ready") && frame.optString("instance").isNotBlank()) { "Supervisor did not acknowledge attach" }
         val incoming = frame.getString("instance")
         require(instance == null || instance == incoming) { "Supervisor identity changed in the attach reply." }
-        val checkpoint = if (frame.optBoolean("resynced")) {
+        val isHub = frame.optBoolean("hub")
+        val resynced = frame.optBoolean("resynced")
+        val checkpoint = if (resynced && isHub) {
+            require(cursor == 0L) { "Checkpoint requires a fresh journal." }
+            val value = frame.opt("cursor")
+            require(value is Number && value.toString().toLongOrNull()?.let { it >= 0L } == true) { "Invalid journal checkpoint" }
+            value.toLong()
+        } else if (resynced) {
             require(instance == null && cursor == 0L) { "Checkpoint requires a fresh journal." }
             val value = frame.get("cursor")
-            require(value is Number && value.toString().toLongOrNull()?.let { it > 0 } == true) { "Invalid journal checkpoint" }
+            require(value is Number && value.toString().toLongOrNull()?.let { it > 0L } == true) { "Invalid journal checkpoint" }
             value.toLong()
         } else cursor
         instance = incoming
         cursor = checkpoint
+        hubMode = isHub
+        lastHelloResynced = resynced
         backendCapabilities = BackendCapabilities.fromReady(frame)
     }
     fun frame(frame: JSONObject, apply: (JSONObject) -> Unit = {}): JSONObject? {
+        if (hubMode && frame.has("id") && !frame.has("seq") && !frame.optBoolean("snapshot") && !frame.optBoolean("ephemeral")) {
+            val rawId = frame.opt("id")
+            require(rawId is Number && rawId.toString().toLongOrNull()?.let { it > 0L } == true) { "Invalid Hub response id" }
+            apply(frame)
+            return frame
+        }
         require(!frame.has("error")) { "Replay unavailable. Reset connection after reviewing session state." }
+        if (hubMode && frame.optBoolean("ephemeral")) return null
+        if (hubMode && frame.optBoolean("snapshot")) {
+            val message = frame.optJSONObject("message") ?: return null
+            apply(message)
+            return message
+        }
         val next = frame.getLong("seq")
         if (next <= cursor) return null
-        require(next == cursor + 1) { "Journal gap. Do not resend the previous prompt." }
+        if (!hubMode) {
+            require(next == cursor + 1) { "Journal gap. Do not resend the previous prompt." }
+        }
         val message = frame.optJSONObject("message")
         if (message == null) {
             cursor = next

@@ -325,14 +325,122 @@ class ProtocolTest {
     }
 
     @Test fun quotesRemotePaths() {
-        assertEquals("exec '/opt/host'\"'\"'s app' --attach --heartbeat --state-dir '/state $(id)' --cursor 0", remoteCommand("/opt/host's app", "/state $(id)", 0, null))
-        assertEquals("exec \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0", remoteCommand("", "", 0, null))
+        assertEquals(
+            "exec '/opt/host'\"'\"'s app' --attach --hub --client-kind android --heartbeat --state-dir '/state $(id)' --cursor 0",
+            remoteCommand("/opt/host's app", "/state $(id)", 0, null),
+        )
+        assertEquals(
+            "exec \"\$HOME\"/.local/bin/modex-host --attach --hub --client-kind android --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
+            remoteCommand("", "", 0, null),
+        )
+        assertEquals(
+            "exec \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
+            remoteCommand("", "", 0, null, useHub = false),
+        )
         val cid = generateClientId()
         assertTrue(validClientId(cid))
         assertEquals(
-            "exec env MODEX_CLIENT_ID=$cid \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
+            "exec env MODEX_CLIENT_ID=$cid \"\$HOME\"/.local/bin/modex-host --attach --hub --client-kind android --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
             remoteCommand("", "", 0, null, cid),
         )
+        assertEquals(
+            "exec env MODEX_CLIENT_ID=$cid \"\$HOME\"/.local/bin/modex-host --attach --heartbeat --state-dir \"\$HOME\"/.local/state/modex-phone --cursor 0",
+            remoteCommand("", "", 0, null, cid, useHub = false),
+        )
+    }
+
+    @Test fun retriesLegacyAttachOnlyForUndefinedHubFlags() {
+        assertTrue(shouldRetryLegacyAttach("flag provided but not defined: -hub"))
+        assertTrue(shouldRetryLegacyAttach("flag provided but not defined: -client-kind"))
+        assertTrue(shouldRetryLegacyAttach("", "unknown flag: --hub"))
+        assertTrue(shouldRetryLegacyAttach("Error: unknown flag --client-kind"))
+
+        assertFalse(shouldRetryLegacyAttach("fish: Unknown command: /tmp/missing\nexec /tmp/missing --attach --hub --client-kind android --cursor 0"))
+        assertFalse(shouldRetryLegacyAttach("sh: /tmp/missing: not found\nflag provided but not defined: -hub"))
+        assertFalse(shouldRetryLegacyAttach("No such file or directory: --hub"))
+        assertFalse(shouldRetryLegacyAttach("'modex-host.exe' is not recognized as an internal or external command"))
+        assertFalse(shouldRetryLegacyAttach("permission denied"))
+        assertFalse(shouldRetryLegacyAttach("modex-host: another client is attached"))
+        assertFalse(shouldRetryLegacyAttach("Supervisor closed before attach"))
+    }
+
+    @Test fun guardsWindowsPowerShellAttachRetryAgainstRealHostErrors() {
+        assertTrue(shouldRetryWindowsPowerShellAttach("Unexpected token '--attach' in expression or statement."))
+        assertTrue(shouldRetryWindowsPowerShellAttach(""))
+
+        for (realHostErr in listOf(
+            "modex-host: too many clients attached",
+            "modex-host: previous client did not disconnect in time",
+            "modex-host: pending decisions exceed relay limit",
+            "modex-host: supervisor is unavailable",
+            "modex-host: supervisor instance changed; do not reuse cursor",
+            "flag provided but not defined: -hub",
+            "unknown flag: --hub",
+            "another client is attached",
+            "too many clients attached",
+            "previous client did not disconnect in time",
+            "pending decisions exceed relay limit",
+            "replay gap: cursor older than retained events",
+            "cursor ahead of supervisor journal",
+        )) {
+            assertFalse(realHostErr, shouldRetryWindowsPowerShellAttach(realHostErr))
+        }
+
+        assertTrue(shouldKeepFirstWindowsAttachError("modex-host: too many clients attached", "& was unexpected at this time."))
+        assertTrue(shouldKeepFirstWindowsAttachError("modex-host: supervisor is unavailable", "'&' is not recognized as an internal or external command"))
+        assertFalse(shouldKeepFirstWindowsAttachError("", "& was unexpected at this time."))
+        assertFalse(shouldKeepFirstWindowsAttachError("Unexpected token '--attach'", "flag provided but not defined: -hub"))
+    }
+
+    @Test fun plansHubReconnectWithoutClobberingUncertainWriteWarning() {
+        val hubUncertain = planHubReconnect(
+            recovering = false,
+            hubMode = true,
+            resynced = false,
+            pendingMethods = listOf("turn/start", "threads/list"),
+            reconnectThread = "thr-1",
+        )
+        assertFalse(hubUncertain.clearDecisions)
+        assertTrue(hubUncertain.clearPending)
+        assertTrue(hubUncertain.uncertainWrite)
+        assertFalse(hubUncertain.uncertainOrchestrator)
+        assertEquals("", hubUncertain.resumeThread)
+
+        val hubResyncedReadOnly = planHubReconnect(
+            recovering = false,
+            hubMode = true,
+            resynced = true,
+            pendingMethods = listOf("threads/list"),
+            reconnectThread = "thr-1",
+        )
+        assertTrue(hubResyncedReadOnly.clearDecisions)
+        assertTrue(hubResyncedReadOnly.clearPending)
+        assertFalse(hubResyncedReadOnly.uncertainWrite)
+        assertFalse(hubResyncedReadOnly.uncertainOrchestrator)
+        assertEquals("thr-1", hubResyncedReadOnly.resumeThread)
+
+        val hubOrchUncertain = planHubReconnect(
+            recovering = false,
+            hubMode = true,
+            resynced = true,
+            pendingMethods = listOf("orchestrator/run/start"),
+            reconnectThread = "thr-1",
+        )
+        assertTrue(hubOrchUncertain.uncertainWrite)
+        assertTrue(hubOrchUncertain.uncertainOrchestrator)
+        assertEquals("", hubOrchUncertain.resumeThread)
+
+        val legacySameInstance = planHubReconnect(
+            recovering = false,
+            hubMode = false,
+            resynced = false,
+            pendingMethods = listOf("turn/start"),
+            reconnectThread = "thr-1",
+        )
+        assertFalse(legacySameInstance.clearDecisions)
+        assertFalse(legacySameInstance.clearPending)
+        assertFalse(legacySameInstance.uncertainWrite)
+        assertEquals("thr-1", legacySameInstance.resumeThread)
     }
     @Test fun rejectsInvalidPathAndCursor() {
         for (path in listOf("relative", "/host\ncmd")) {
@@ -483,11 +591,15 @@ class ProtocolTest {
     @Test fun buildsWindowsDualShellAttachCommandsAndRejectsInjection() {
         val cid = generateClientId()
         assertEquals(
-            "modex-host.exe --attach --heartbeat --cursor 0 --client-id $cid",
+            "modex-host.exe --attach --hub --client-kind android --heartbeat --cursor 0 --client-id $cid",
             remoteCommand("", "", 0, null, cid, platform = HostPlatform.WINDOWS),
         )
         assertEquals(
-            """C:\Users\dev\.local\bin\modex-host.exe --attach --heartbeat --state-dir "C:\Users\My Name\modex-phone" --cursor 42 --instance "inst-1" --client-id $cid""",
+            "modex-host.exe --attach --heartbeat --cursor 0 --client-id $cid",
+            remoteCommand("", "", 0, null, cid, platform = HostPlatform.WINDOWS, useHub = false),
+        )
+        assertEquals(
+            """C:\Users\dev\.local\bin\modex-host.exe --attach --hub --client-kind android --heartbeat --state-dir "C:\Users\My Name\modex-phone" --cursor 42 --instance "inst-1" --client-id $cid""",
             remoteCommand(
                 binary = """C:\Users\dev\.local\bin\modex-host.exe""",
                 state = """C:\Users\My Name\modex-phone\""",
@@ -498,7 +610,7 @@ class ProtocolTest {
             ),
         )
         assertEquals(
-            """modex-host.exe --attach --heartbeat --state-dir "C:\\" --cursor 1 --instance "inst.2:prod"""",
+            """modex-host.exe --attach --hub --client-kind android --heartbeat --state-dir "C:\\" --cursor 1 --instance "inst.2:prod"""",
             remoteCommand(
                 binary = "",
                 state = """C:\""",
@@ -508,7 +620,7 @@ class ProtocolTest {
             ),
         )
         assertEquals(
-            """"C:\ProgramFiles(x86)\Modex\modex-host.exe" --attach --heartbeat --state-dir "C:\Users\a(b)" --cursor 0""",
+            """"C:\ProgramFiles(x86)\Modex\modex-host.exe" --attach --hub --client-kind android --heartbeat --state-dir "C:\Users\a(b)" --cursor 0""",
             remoteCommand(
                 binary = """C:\ProgramFiles(x86)\Modex\modex-host.exe""",
                 state = """C:\Users\a(b)""",
@@ -518,13 +630,24 @@ class ProtocolTest {
             ),
         )
         assertEquals(
-            """"C:\Program Files\Modex\modex-host.exe" --attach --heartbeat --cursor 0""",
+            """"C:\Program Files\Modex\modex-host.exe" --attach --hub --client-kind android --heartbeat --cursor 0""",
             remoteCommand(
                 binary = """C:\Program Files\Modex\modex-host.exe""",
                 state = "",
                 cursor = 0,
                 instance = null,
                 platform = HostPlatform.WINDOWS,
+            ),
+        )
+        assertEquals(
+            """& "C:\ProgramFiles(x86)\Modex\modex-host.exe" --attach --hub --client-kind android --heartbeat --cursor 0""",
+            remoteCommand(
+                binary = """C:\ProgramFiles(x86)\Modex\modex-host.exe""",
+                state = "",
+                cursor = 0,
+                instance = null,
+                platform = HostPlatform.WINDOWS,
+                powerShellCallOperator = true,
             ),
         )
         assertEquals(
@@ -536,6 +659,7 @@ class ProtocolTest {
                 instance = null,
                 platform = HostPlatform.WINDOWS,
                 powerShellCallOperator = true,
+                useHub = false,
             ),
         )
         for (unsafe in listOf(
@@ -557,6 +681,96 @@ class ProtocolTest {
             assertThrows(IllegalArgumentException::class.java) {
                 remoteCommand("modex-host.exe", """C:\state""", 0, badInstance, platform = HostPlatform.WINDOWS)
             }
+        }
+    }
+
+    @Test fun hubJournalHandlesDirectRepliesSnapshotsEphemeralAndMonotonicSeq() {
+        val fresh = JournalState()
+        fresh.hello(JSONObject("""{"ready":true,"hub":true,"instance":"hub-1","resynced":true,"cursor":0}"""))
+        assertTrue(fresh.hubMode)
+        assertTrue(fresh.lastHelloResynced)
+        assertEquals("hub-1", fresh.instance)
+        assertEquals(0L, fresh.cursor)
+
+        val sameZero = JournalState("hub-1", 0L)
+        sameZero.hello(JSONObject("""{"ready":true,"hub":true,"instance":"hub-1","resynced":true,"cursor":0}"""))
+        assertTrue(sameZero.hubMode)
+        assertEquals(0L, sameZero.cursor)
+
+        val savedNonZero = JournalState("hub-1", 5L)
+        assertThrows(IllegalArgumentException::class.java) {
+            savedNonZero.hello(JSONObject("""{"ready":true,"hub":true,"instance":"hub-1","resynced":true,"cursor":12}"""))
+        }
+        assertEquals(5L, savedNonZero.cursor)
+        assertFalse(savedNonZero.hubMode)
+
+        for (bad in listOf("-1", "1.5", "\"0\"", "null", "9223372036854775808")) {
+            val j = JournalState()
+            assertThrows(IllegalArgumentException::class.java) {
+                j.hello(JSONObject("""{"ready":true,"hub":true,"instance":"hub-1","resynced":true,"cursor":$bad}"""))
+            }
+        }
+
+        val seen = mutableListOf<String>()
+        // Direct Hub RPC success reply bypasses seq and does not move cursor.
+        val okReply = JSONObject("""{"id":1,"result":{"ok":true}}""")
+        assertSame(okReply, fresh.frame(okReply) { seen += "ok:${it.getLong("id")}" })
+        assertEquals(0L, fresh.cursor)
+
+        // Direct Hub RPC error reply reaches apply instead of throwing "Replay unavailable".
+        val errReply = JSONObject("""{"id":2,"error":{"code":-32000,"message":"request_rejected"}}""")
+        assertSame(errReply, fresh.frame(errReply) { seen += "err:${it.getLong("id")}" })
+        assertEquals(0L, fresh.cursor)
+
+        for (badId in listOf("0", "-3", "1.5", "\"7\"", "null")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                fresh.frame(JSONObject("""{"id":$badId,"result":{}}""")) { seen += "bad" }
+            }
+        }
+
+        // Supervisor stream error still throws.
+        assertThrows(IllegalArgumentException::class.java) {
+            fresh.frame(JSONObject("""{"error":"replay gap: cursor older than retained events"}""")) { seen += "gap" }
+        }
+
+        // Ephemeral frames are dropped silently without touching cursor.
+        assertNull(fresh.frame(JSONObject("""{"ephemeral":true,"message":{"event":"term/output","params":{"data":"abc"}}}""")) { seen += "eph" })
+        assertEquals(0L, fresh.cursor)
+
+        // Snapshot frames invoke apply without touching cursor.
+        val snap = fresh.frame(JSONObject("""{"snapshot":true,"message":{"event":"decision/required","params":{"decision_id":"d1"}}}""")) {
+            seen += "snap:${it.getString("event")}"
+        }
+        assertNotNull(snap)
+        assertEquals(0L, fresh.cursor)
+
+        // Monotonic non-contiguous seq advances cursor only after apply succeeds; duplicates are skipped.
+        assertThrows(IllegalStateException::class.java) {
+            fresh.frame(JSONObject("""{"seq":2,"message":{"event":"turn/started"}}""")) { error("boom") }
+        }
+        assertEquals(0L, fresh.cursor)
+        assertNotNull(fresh.frame(JSONObject("""{"seq":2,"message":{"event":"turn/started"}}""")) {
+            assertEquals(0L, fresh.cursor)
+            seen += "ev:2"
+        })
+        assertEquals(2L, fresh.cursor)
+        assertNull(fresh.frame(JSONObject("""{"seq":2,"message":{"event":"dup"}}""")) { seen += "dup" })
+        assertNotNull(fresh.frame(JSONObject("""{"seq":5,"message":{"event":"turn/completed"}}""")) { seen += "ev:5" })
+        assertEquals(5L, fresh.cursor)
+        assertNull(fresh.frame(JSONObject().put("seq", 7).put("message", JSONObject.NULL)) { seen += "null" })
+        assertEquals(7L, fresh.cursor)
+
+        // Missing or corrupt seq fails closed in Hub mode as well.
+        assertThrows(org.json.JSONException::class.java) { fresh.frame(JSONObject("""{"message":{"event":"no-seq"}}""")) }
+        assertThrows(org.json.JSONException::class.java) { fresh.frame(JSONObject("""{"seq":"bad","message":{"event":"bad-seq"}}""")) }
+        assertEquals(listOf("ok:1", "err:2", "snap:decision/required", "ev:2", "ev:5"), seen)
+
+        // Legacy mode still strictly rejects non-contiguous seq.
+        val legacy = JournalState()
+        legacy.hello(JSONObject("""{"ready":true,"instance":"leg-1"}"""))
+        assertFalse(legacy.hubMode)
+        assertThrows(IllegalArgumentException::class.java) {
+            legacy.frame(JSONObject("""{"seq":2,"message":{"event":"gap"}}"""))
         }
     }
 }
