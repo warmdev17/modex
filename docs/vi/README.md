@@ -19,4 +19,5 @@ Bắt đầu từ phần giới thiệu sản phẩm và phạm vi hỗ trợ hi
 - [Thiết kế sản phẩm](../design.md)
 - [Phát triển mobile và phân phối APK](../mobile-development.md)
 - [Quy trình phát hành](../releasing.md)
+- [Nhật ký thay đổi](../../CHANGELOG.md)
 - [Protocol và hợp đồng lịch sử](../history-contract.md)

@@ -1,0 +1,129 @@
+# Changelog
+
+All notable changes to Modex are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and preview releases are published on [GitHub Releases](https://github.com/warmdev17/modex/releases) as `v0.1.0-dev.*` tags. Earlier development previews (`v0.1.0-dev.1` – `v0.1.0-dev.89`) are archived on GitHub Releases.
+
+## [Unreleased]
+
+## [v0.1.0-dev.105] - 2026-12-19
+
+### Changed
+- **Android multi-client Event Hub attach (#199):** Migrated Android SSH and Cloud Relay connections from legacy single-slot `--attach` to `--attach --hub --client-kind android` with automatic fallback to legacy `--attach` on pre-Hub hosts, eliminating `"Supervisor already has another client attached"` when multiple Android profiles (e.g., Direct SSH + Cloud Relay) or devices connect concurrently alongside TUI, CLI, and Desktop.
+
+### Fixed
+- **Android Hub framing & reconnect safety (#199):**
+  - Handle direct Hub RPC success/error replies ahead of the stream error guard, accept `resynced: true` with `cursor >= 0` (including fresh `cursor: 0`), apply `snapshot` decision envelopes without moving the cursor, drop `ephemeral` PTY frames from disk persistence, and allow monotonic non-contiguous `seq` in Hub mode (keeping legacy strict contiguous checks unchanged).
+  - Preserve uncertain-write warning banners on non-recovering Hub reconnects (`planHubReconnect`), guard Windows PowerShell `&` attach retries against clobbering real Hub/supervisor/journal errors, wait up to 300ms for SSH stderr flush, and isolate per-attempt stderr buffers.
+  - Classify Hub-specific attach errors (`too many clients attached`, `previous client did not disconnect in time`, `pending decisions exceed relay limit`).
+
+## [v0.1.0-dev.104] - 2026-12-19
+
+### Added
+- **Dynamic Antigravity catalog & hot-reload (#197):** Dynamically expose the full `agy 1.6.1+` model and reasoning-effort catalog across both Orchestrator Planner and Executor pickers, resolve legacy `settings.json` aliases in memory with generation-conflict guards, filter non-effort qualifiers (`preview`, `thinking`, `lite`), and hot-reload updated `agy` binaries cleanly with `binaryEpoch` cache fencing (no `turn/interrupt` stalls).
+
+## [v0.1.0-dev.103] - 2026-12-19
+
+### Added
+- **Synced `/snip` prompt snippets (#195):** Shared `~/.config/modex/snippets.json` store with `/api/snippets` REST CRUD, TUI `/snip` picker/editor, and Desktop/WebUI Composer autocomplete and multiline expansion (never auto-sends).
+- **Horizon TUI multi-host & workflow commands (#192, #193):** Added `/hosts` multi-host SSH/Cloud Relay switcher (`--host`, `/workspace`, remote SFTP `/attach`), `/checkpoints` with diff preview and undo, `Ctrl+F` transcript search, `Ctrl+G`/`/prompts` jump, and `/sessions` rename/delete.
+
+### Changed
+- **Desktop architecture cleanup (#194):** Split Desktop frontend state controllers and Settings tabs into modular packages under `desktop/src/state/` and `desktop/src/components/settings/`.
+- *(Follow-up docs refresh for `v0.1.0-dev.103` landed in #196; `v0.1.0-dev.104` docs refresh landed in #198.)*
+
+## [v0.1.0-dev.102] - 2026-12-18
+
+### Added
+- **Unified config & themes (#187):** Centralized `~/.config/modex/` (`config.json`, `tui.json`, `desktop.json`) and 19 dark/light themes + 9 custom accents across Android, TUI, and Desktop.
+- **Cross-platform OS & in-app notifications (#188):** Added `internal/notify` desktop/OSC notifications and in-app toast delivery across TUI and Desktop.
+- **Desktop Android parity & Settings (#189):** Added Android-style 3-column toggleable layout, 45 `ChatGlyph` icons, full Settings modal, and customizable keybindings with conflict guards.
+- **TUI glass overlays & `/resume` (#191):** Made overlays transparent, added `/sessions` skeleton loading, inline non-jumping Usage spinner, `/resume` for the last exited session, and focus resync / history backfill.
+
+### Fixed
+- **Concurrency & godfile hardening (#190):** Resolved Android ViewModel/transport races and Go hub/runtime concurrency issues while decomposing oversized files.
+
+## [v0.1.0-dev.101] - 2026-12-18
+
+### Added
+- **Wave 3 Engine/Gateway split (#181):** Decoupled the persistent `--engine` daemon (`internal/engineipc`) from the hot-swappable Gateway (`modex service reload --gateway`) so active turns and native CLI leases survive Gateway upgrades.
+- **Horizon Surface TUI (#183, #185):** Redesigned TUI with cached 0ms agent pill dock, Horizon Light Beam progress indicator, top-right transparent toasts, and bundled Desktop build fixes.
+- **First-Class Orchestrator on Desktop & CLI/TUI (#184):** Added dedicated Orchestrator conversations and pipeline views across Desktop/WebUI and CLI/TUI.
+
+### Fixed
+- **Synchronized turn timers (#182):** Aligned Desktop and TUI elapsed turn timers with Android.
+
+## [v0.1.0-dev.100] - 2026-12-17
+
+### Added
+- **Cross-OS Tauri v2 Desktop & embedded Web UI (#170, #171, #172, #173, #174, #176, #177, #178):** Shipped `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), embedded `modex ui`, cascading SVG model/effort pickers, shimmer skeletons, collapsible `Vibe`/`Tech` activity steps, Multi-Host Direct SSH/Relay (`internal/remotehub`), and Desktop Live Preview Studio.
+- **Multi-Client Event Hub, PTY Broker & Scriptable CLI (#162, #163, #164, #165, #169):** Added `Hub:true` event multiplexing, cross-platform persistent PTY broker (`creack/pty` + Win32 `ConPTY`), realtime `threads/updated` sync, Bubble Tea TUI with image paste/attachments, and `--json` CLI commands (`sessions`, `worktrees`, `workers`, `term`, `events`).
+- **Smooth adaptive streaming pacer (#179, #180):** Added adaptive token/Markdown streaming smoothing across Android, TUI, and Desktop (`v0.1.0-dev.99` tag included #179) plus Android slow-frame catch-up.
+
+### Fixed
+- **TUI UX, composer & session switching (#166, #167, #168):** Improved session switch speed, composer balance/cursor/Markdown rendering, modal layout, and mode guards.
+
+## [v0.1.0-dev.98] - 2026-12-16
+
+### Added
+- **Direct SSH QR pairing (#160):** Added `modex pair` terminal QR flow and Android CameraX/ZXing scanner registering locally generated Ed25519 public keys over ephemeral pinned TLS.
+
+## [v0.1.0-dev.97] - 2026-12-16
+
+### Added
+- **Android Host Doctor UI (#159):** Surfaced read-only `modex doctor` diagnostics directly inside the Android app.
+
+## [v0.1.0-dev.96] - 2026-12-16
+
+### Added
+- **Workspace Git panel (#158):** Added zero-token diff viewer, staging, branch checkout, stash, commit, and push controls in Android (plus ViewModel shell refactor in #157).
+
+## [v0.1.0-dev.95] - 2026-12-15
+
+### Added
+- **Self-update (#156):** Added `modex upgrade` for host binaries and in-app signed APK updates on Android.
+
+## [v0.1.0-dev.94] - 2026-12-15
+
+### Added
+- **Host storage cleanup (#155):** Added host storage inspection and `modex cleanup` controls across CLI and Android.
+
+## [v0.1.0-dev.93] - 2026-12-15
+
+### Fixed
+- **Supervisor drain deadlock (#153):** Fixed re-entrant drain-notification deadlock during reload, alongside CI workflow flake fixes and docs sync (#154).
+
+## [v0.1.0-dev.92] - 2026-12-15
+
+### Added
+- **Showcase site & release automation (#152):** Launched `modex.io.vn`, aggregate SHA-256 checksums, and automated multi-platform release packaging.
+- **One-line installers & `modex doctor` (#150):** Added `install.sh`, `install.ps1`, and read-only host/runtime diagnostics.
+- **Cloud Relay abuse hardening (#151):** Added bounded rate limits, stream/push quotas, non-blocking backpressure eviction, and 15m idle watchdog to `modex-cloud`.
+
+## [v0.1.0-dev.91] - 2026-12-15
+
+### Added
+- **Native Windows 10/11 host support (#147, #148):** Added Win32 NTFS DACL state protection, `LockFileEx` locking, `\ModexHost` Task Scheduler + Job Object reload, Windows OpenSSH / Cloud Relay, and Windows desktop packaging (WSL2 optional).
+- **Android Host Reload controls (#149):** Added drain telemetry, blocker breakdown, Reload/Cancel controls in Host settings, and a live draining banner in chat.
+
+## [v0.1.0-dev.90] - 2026-12-14
+
+### Added
+- **Zero-downtime host reload (#146):** Added `modex service reload` draining active work and replacing the supervisor in place via `execve`, plus automatic Android `cursor = 0` instance resync on supervisor swap.
+
+[Unreleased]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.105...HEAD
+[v0.1.0-dev.105]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.104...v0.1.0-dev.105
+[v0.1.0-dev.104]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.103...v0.1.0-dev.104
+[v0.1.0-dev.103]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.102...v0.1.0-dev.103
+[v0.1.0-dev.102]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.101...v0.1.0-dev.102
+[v0.1.0-dev.101]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.100...v0.1.0-dev.101
+[v0.1.0-dev.100]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.98...v0.1.0-dev.100
+[v0.1.0-dev.98]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.97...v0.1.0-dev.98
+[v0.1.0-dev.97]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.96...v0.1.0-dev.97
+[v0.1.0-dev.96]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.95...v0.1.0-dev.96
+[v0.1.0-dev.95]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.94...v0.1.0-dev.95
+[v0.1.0-dev.94]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.93...v0.1.0-dev.94
+[v0.1.0-dev.93]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.92...v0.1.0-dev.93
+[v0.1.0-dev.92]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.91...v0.1.0-dev.92
+[v0.1.0-dev.91]: https://github.com/warmdev17/modex/compare/v0.1.0-dev.90...v0.1.0-dev.91
+[v0.1.0-dev.90]: https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.90

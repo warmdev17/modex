@@ -19,4 +19,5 @@ Start here for the product and current support. Detailed implementation and oper
 - [Product design](design.md)
 - [Mobile development and APK delivery](mobile-development.md)
 - [Release process](releasing.md)
+- [Changelog](../CHANGELOG.md)
 - [Protocol and history contract](history-contract.md)
