@@ -191,6 +191,9 @@ func (r *Router) discoverThreadsSync(ctx context.Context, workspace string, all 
 			return nil
 		}
 	}
+	r.mu.Lock()
+	startEpoch := r.binaryEpoch
+	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
@@ -264,7 +267,7 @@ func (r *Router) discoverThreadsSync(ctx context.Context, workspace string, all 
 			if err := r.adoptDiscovered(ctx, staged); err != nil {
 				return err
 			}
-			r.markDiscoveryFresh(workspace, all, envKey)
+			r.markDiscoveryFresh(workspace, all, envKey, startEpoch)
 			keepWarm = true
 			return nil
 		}
@@ -340,18 +343,19 @@ func (r *Router) discoveryCacheHit(workspace string, all bool, envKey string) (s
 		return false, false, false
 	}
 	now := time.Now()
+	curEpoch := r.binaryEpoch
 	var newest time.Time
 	found := false
 	matchedAll := false
 	if !all {
-		if entry, exists := r.discoveryAt[discoveryCacheKey{workspace: workspace, all: false}]; exists && entry.envKey == envKey && now.Sub(entry.at) < r.discoveryTTL {
+		if entry, exists := r.discoveryAt[discoveryCacheKey{workspace: workspace, all: false}]; exists && entry.envKey == envKey && entry.epoch == curEpoch && now.Sub(entry.at) < r.discoveryTTL {
 			newest = entry.at
 			found = true
 		}
 	}
 	// An all-workspaces scan satisfies both global and single-workspace listings.
 	for k, entry := range r.discoveryAt {
-		if k.all && entry.envKey == envKey && now.Sub(entry.at) < r.discoveryTTL && (!found || entry.at.After(newest)) {
+		if k.all && entry.envKey == envKey && entry.epoch == curEpoch && now.Sub(entry.at) < r.discoveryTTL && (!found || entry.at.After(newest)) {
 			newest = entry.at
 			found = true
 			matchedAll = true
@@ -363,14 +367,14 @@ func (r *Router) discoveryCacheHit(workspace string, all bool, envKey string) (s
 	return now.Sub(newest) >= r.discoveryTTL/2, all || matchedAll, true
 }
 
-func (r *Router) markDiscoveryFresh(workspace string, all bool, envKey string) {
+func (r *Router) markDiscoveryFresh(workspace string, all bool, envKey string, startEpoch uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.discoveryTTL <= 0 {
+	if r.discoveryTTL <= 0 || r.binaryEpoch != startEpoch {
 		return
 	}
 	if r.discoveryAt == nil {
 		r.discoveryAt = make(map[discoveryCacheKey]discoveryCacheEntry)
 	}
-	r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}] = discoveryCacheEntry{at: time.Now(), envKey: envKey}
+	r.discoveryAt[discoveryCacheKey{workspace: workspace, all: all}] = discoveryCacheEntry{at: time.Now(), envKey: envKey, epoch: startEpoch}
 }

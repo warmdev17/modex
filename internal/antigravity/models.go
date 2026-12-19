@@ -102,6 +102,14 @@ func effortRank(effort string) int {
 	return 99
 }
 
+var nonEffortQualifiers = map[string]bool{
+	"preview": true, "beta": true, "alpha": true, "experimental": true, "exp": true,
+	"latest": true, "legacy": true, "stable": true, "deprecated": true,
+	"thinking": true, "reasoning": true, "instruct": true, "chat": true,
+	"vision": true, "code": true, "lite": true, "mini": true, "nano": true,
+	"flash": true, "pro": true, "turbo": true, "fast": true, "default": true, "base": true,
+}
+
 func splitModelVariant(id, label string) (baseID, displayName, effort string) {
 	trimmedLabel := strings.TrimSpace(label)
 	lowerLabel := strings.ToLower(trimmedLabel)
@@ -114,14 +122,15 @@ func splitModelVariant(id, label string) (baseID, displayName, effort string) {
 			}
 		}
 	}
-	// Generic fallback for unseen future effort tiers (e.g., `gemini-5-next-deep\tGemini Next (Deep)`).
+	// Generic fallback for unseen future effort tiers (e.g., `gemini-5-next-deep\tGemini Next (Deep)`),
+	// excluding non-effort release/modality qualifiers like `(Preview)` or `(Thinking)`.
 	if open := strings.LastIndex(trimmedLabel, "("); open > 0 && strings.HasSuffix(trimmedLabel, ")") {
 		inner := strings.TrimSpace(trimmedLabel[open+1 : len(trimmedLabel)-1])
 		prefixName := strings.TrimSpace(trimmedLabel[:open])
 		slug := normalizeEffortSlug(inner)
-		if prefixName != "" && slug != "" && strings.HasSuffix(id, "-"+slug) {
+		if prefixName != "" && slug != "" && !nonEffortQualifiers[slug] && strings.HasSuffix(id, "-"+slug) {
 			base := strings.TrimSuffix(id, "-"+slug)
-			if base != "" {
+			if base != "" && strings.TrimRight(base, "-") == base {
 				return base, prefixName, canonicalEffortKey(slug)
 			}
 		}
@@ -253,11 +262,20 @@ func (r *Router) SetModelsCacheTTL(ttl time.Duration) {
 
 // Models returns the host's Antigravity model catalog in Codex models/list shape.
 func (r *Router) Models(ctx context.Context, workspace string) (any, error) {
+	data, _, err := r.modelsWithEpoch(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"data": data, "next_cursor": nil}, nil
+}
+
+func (r *Router) modelsWithEpoch(ctx context.Context, workspace string) ([]modelEntry, uint64, error) {
 	r.checkBinaryUpdated()
 	r.mu.Lock()
 	ttl := r.modelsTTL
 	binary := r.binary
 	env := r.childEnvironment()
+	startEpoch := r.binaryEpoch
 	if workspace == "" {
 		workspace = r.workspace
 	}
@@ -265,18 +283,18 @@ func (r *Router) Models(ctx context.Context, workspace string) (any, error) {
 
 	ws, err := canonical(workspace)
 	if err != nil {
-		return nil, err
+		return nil, startEpoch, err
 	}
 
 	r.modelsMu.Lock()
 	defer r.modelsMu.Unlock()
-	if ttl > 0 && !r.modelsAt.IsZero() && r.modelsWorkspace == ws && time.Since(r.modelsAt) < ttl {
-		return map[string]any{"data": cloneModelEntries(r.modelsCached), "next_cursor": nil}, nil
+	if ttl > 0 && r.modelsEpoch == startEpoch && !r.modelsAt.IsZero() && r.modelsWorkspace == ws && time.Since(r.modelsAt) < ttl {
+		return cloneModelEntries(r.modelsCached), r.modelsEpoch, nil
 	}
 
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		return nil, errors.New("Install the agy CLI on the host")
+		return nil, startEpoch, errors.New("Install the agy CLI on the host")
 	}
 	mctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -290,14 +308,15 @@ func (r *Router) Models(ctx context.Context, workspace string) (any, error) {
 	cmd.Stdout = &limitedWriter{dst: &stdout, remaining: 128 * 1024}
 	cmd.Stderr = &limitedWriter{dst: &stderr, remaining: 4096}
 	if err := cmd.Run(); err != nil {
-		return nil, errors.New("Antigravity model discovery failed")
+		return nil, startEpoch, errors.New("Antigravity model discovery failed")
 	}
 
 	entries := parseModelsOutput(stdout.Bytes())
-	if ttl > 0 {
+	if ttl > 0 && r.currentBinaryEpoch() == startEpoch {
 		r.modelsCached = cloneModelEntries(entries)
 		r.modelsWorkspace = ws
 		r.modelsAt = time.Now()
+		r.modelsEpoch = startEpoch
 	}
-	return map[string]any{"data": entries, "next_cursor": nil}, nil
+	return entries, startEpoch, nil
 }

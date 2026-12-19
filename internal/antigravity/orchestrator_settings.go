@@ -84,7 +84,8 @@ func resolveNativeOrchestratorID(offered []acp.OptionValue, plannerLabel, fallba
 	if len(orchIDs) == 0 {
 		return ""
 	}
-	hintTokens := extractQualifierTokens(plannerLabel)
+	hintBase, _ := splitRoleValueParts(plannerLabel)
+	hintTokens := extractQualifierTokens(hintBase)
 	if len(hintTokens) > 0 {
 		hintSet := make(map[string]bool, len(hintTokens))
 		for _, tok := range hintTokens {
@@ -308,7 +309,11 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 	}
 
 	r.mu.Lock()
-	cached := cloneModelEntries(r.lastModels)
+	curEpoch := r.binaryEpoch
+	var cached []modelEntry
+	if r.lastModelsEpoch == curEpoch {
+		cached = cloneModelEntries(r.lastModels)
+	}
 	cachedWS := r.lastModelsWS
 	ttl := r.modelsTTL
 	closing := r.closing
@@ -317,7 +322,7 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 
 	if len(cached) > 0 && (cachedWS == "" || cachedWS == ws) {
 		if !closing && ttl > 0 && !refreshing && r.modelsMu.TryLock() {
-			expired := r.modelsAt.IsZero() || r.modelsWorkspace != ws || time.Since(r.modelsAt) >= ttl
+			expired := r.modelsEpoch != curEpoch || r.modelsAt.IsZero() || r.modelsWorkspace != ws || time.Since(r.modelsAt) >= ttl
 			r.modelsMu.Unlock()
 			if expired {
 				r.mu.Lock()
@@ -332,16 +337,15 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 							r.modelsRefreshing = false
 							r.mu.Unlock()
 						}()
-						res, err := r.Models(modelsCtx, ws)
+						list, fetchEpoch, err := r.modelsWithEpoch(modelsCtx, ws)
 						if err == nil {
-							if m, ok := res.(map[string]any); ok {
-								if list, ok := m["data"].([]modelEntry); ok {
-									r.mu.Lock()
-									r.lastModels = cloneModelEntries(list)
-									r.lastModelsWS = ws
-									r.mu.Unlock()
-								}
+							r.mu.Lock()
+							if r.binaryEpoch == fetchEpoch {
+								r.lastModels = cloneModelEntries(list)
+								r.lastModelsWS = ws
+								r.lastModelsEpoch = fetchEpoch
 							}
+							r.mu.Unlock()
 						}
 					}()
 				}
@@ -351,20 +355,22 @@ func (r *Router) ensureOrchestratorCatalog(ctx context.Context, workspace, activ
 		return cached, cfg
 	}
 
-	res, err := r.Models(ctx, workspace)
+	list, fetchEpoch, err := r.modelsWithEpoch(ctx, workspace)
 	if err == nil {
-		if m, ok := res.(map[string]any); ok {
-			if list, ok := m["data"].([]modelEntry); ok {
-				r.mu.Lock()
-				r.lastModels = cloneModelEntries(list)
-				r.lastModelsWS = ws
-				r.mu.Unlock()
-				return list, cfg
-			}
+		r.mu.Lock()
+		if r.binaryEpoch == fetchEpoch {
+			r.lastModels = cloneModelEntries(list)
+			r.lastModelsWS = ws
+			r.lastModelsEpoch = fetchEpoch
 		}
+		r.mu.Unlock()
+		return list, cfg
 	}
 	r.mu.Lock()
-	models := cloneModelEntries(r.lastModels)
+	var models []modelEntry
+	if r.lastModelsEpoch == r.binaryEpoch {
+		models = cloneModelEntries(r.lastModels)
+	}
 	r.mu.Unlock()
 	return models, cfg
 }
@@ -427,6 +433,15 @@ func normalizeFamilyKey(raw string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func hasGenerationToken(norm string) bool {
+	for _, p := range strings.Fields(norm) {
+		if isAllDigits(p) && len(p) <= 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // stripGenerationTokens drops standalone 1-2 digit generation tokens (e.g. "4"
@@ -575,10 +590,18 @@ func resolveSavedRoleValue(saved string, eligible []modelEntry, values []acp.Opt
 			}
 		}
 		savedStripped := stripGenerationTokens(savedNorm)
+		savedHasGen := hasGenerationToken(savedNorm)
 		if savedStripped != "" {
 			for _, entry := range eligible {
-				if stripGenerationTokens(normalizeFamilyKey(entry.DisplayName)) == savedStripped ||
-					stripGenerationTokens(normalizeFamilyKey(entry.Model)) == savedStripped {
+				dispNorm := normalizeFamilyKey(entry.DisplayName)
+				modelNorm := normalizeFamilyKey(entry.Model)
+				// Allow dropped-generation rename matching (e.g. "Gemini 4 Neon" <-> "Gemini Neon")
+				// only when at most one side specifies an explicit standalone generation digit;
+				// never silently rebind retired "Gemini 2 Pro" to live "Gemini 3 Pro".
+				if !(savedHasGen && hasGenerationToken(dispNorm)) && stripGenerationTokens(dispNorm) == savedStripped {
+					return matchEntryEffortLabel(entry, savedEffKey)
+				}
+				if !(savedHasGen && hasGenerationToken(modelNorm)) && stripGenerationTokens(modelNorm) == savedStripped {
 					return matchEntryEffortLabel(entry, savedEffKey)
 				}
 			}

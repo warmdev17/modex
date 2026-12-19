@@ -256,4 +256,28 @@ func TestParseModelsOutputSupportsAgy161TiersGenericSuffixAndSpaces(t *testing.T
 	if sp, ok := byID["gemini-5-space"]; !ok || sp.DisplayName != "Gemini Space" || len(sp.SupportedReasoningEfforts) != 1 || sp.SupportedReasoningEfforts[0].Effort != "high" {
 		t.Fatalf("expected double-space fallback parsed cleanly: %+v", sp)
 	}
+
+	// Wire JSON must omit unexported nativeID/nativeLabel fields.
+	wireBytes, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wireBytes), "nativeID") || strings.Contains(string(wireBytes), "nativeLabel") {
+		t.Fatalf("expected unexported metadata omitted from wire JSON: %s", wireBytes)
+	}
+
+	// Non-effort qualifiers must NOT be folded into fake reasoning efforts.
+	nonEff := parseModelsOutput([]byte(strings.Join([]string{
+		"gemini-4-pro-preview\tGemini 4 Pro (Preview)",
+		"claude-sonnet-4-thinking\tClaude Sonnet 4 (Thinking)",
+		"gemini-2-flash-lite\tGemini 2 Flash (Lite)",
+	}, "\n")))
+	if len(nonEff) != 3 {
+		t.Fatalf("expected 3 separate non-effort models, got %+v", nonEff)
+	}
+	for _, m := range nonEff {
+		if len(m.SupportedReasoningEfforts) != 0 {
+			t.Fatalf("expected no fake effort tier for %s, got %+v", m.Model, m.SupportedReasoningEfforts)
+		}
+	}
 }

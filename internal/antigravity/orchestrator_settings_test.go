@@ -624,6 +624,20 @@ func TestBuildOrchestratorOptionsExposesFullCatalogAndResolvesLegacyAliases(t *t
 	if opts[0].CurrentValue != "Gemini 4 Neon (High)" {
 		t.Fatalf("expected exact generation match, got %q", opts[0].CurrentValue)
 	}
+
+	// Retired explicit generation ("Gemini 2 Pro") must NOT silently rebind to different explicit live generation ("Gemini 3 Pro").
+	gen3Only := parseModelsOutput([]byte("gemini-3-pro-high\tGemini 3 Pro (High)\n"))
+	genOpts := buildOrchestratorOptions(gen3Only, canonicalOrchestratorModelID, agyOrchestratorConfig{Planner: "Gemini 2 Pro (High)"})
+	if genOpts[0].CurrentValue != "Gemini 2 Pro (High)" {
+		t.Fatalf("expected retired Gemini 2 Pro preserved as unmatched instead of rebinding to Gemini 3 Pro, got %q", genOpts[0].CurrentValue)
+	}
+
+	// Decimal minor versions ("Claude 4.5") must NOT collide with integer generation ("Claude 4").
+	claude45Only := parseModelsOutput([]byte("claude-4.5-high\tClaude 4.5 (High)\n"))
+	cOpts := buildOrchestratorOptions(claude45Only, canonicalOrchestratorModelID, agyOrchestratorConfig{Planner: "Claude 4 (High)"})
+	if cOpts[0].CurrentValue != "Claude 4 (High)" {
+		t.Fatalf("expected Claude 4 preserved instead of colliding with Claude 4.5, got %q", cOpts[0].CurrentValue)
+	}
 }
 
 func TestResolveNativeOrchestratorIDMatchesFuturePresetsDynamically(t *testing.T) {
@@ -637,6 +651,9 @@ func TestResolveNativeOrchestratorIDMatchesFuturePresetsDynamically(t *testing.T
 	}
 	if got := resolveNativeOrchestratorID(offered, "Gemini 4 Neon (XHigh)", "gemini-pro-orchestrator"); got != "gemini-pro-orchestrator-neon" {
 		t.Fatalf("neon preset got %q", got)
+	}
+	if got := resolveNativeOrchestratorID(offered, "Gemini 4 Neon (Deep)", "gemini-pro-orchestrator"); got != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("neon unseen-effort label got %q", got)
 	}
 	if got := resolveNativeOrchestratorID(offered, "Gemini Carbon (High)", "gemini-pro-orchestrator-neon"); got != "gemini-pro-orchestrator" {
 		t.Fatalf("carbon display-name preset got %q", got)

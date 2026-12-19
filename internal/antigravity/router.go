@@ -138,6 +138,7 @@ type discoveryCacheKey struct {
 type discoveryCacheEntry struct {
 	at     time.Time
 	envKey string
+	epoch  uint64
 }
 
 type readinessCacheKey struct {
@@ -148,6 +149,7 @@ type readinessCacheKey struct {
 type readinessCacheEntry struct {
 	at    time.Time
 	entry map[string]any
+	epoch uint64
 }
 
 type Router struct {
@@ -190,11 +192,13 @@ type Router struct {
 	skillsCached             []installedSkill
 	skillsWorkspace          string
 	skillsAt                 time.Time
+	skillsEpoch              uint64
 	modelsTTL                time.Duration
 	modelsMu                 sync.Mutex
 	modelsCached             []modelEntry
 	modelsWorkspace          string
 	modelsAt                 time.Time
+	modelsEpoch              uint64
 	modelsRefreshing         bool
 	modelsWG                 sync.WaitGroup
 	readinessTTL             time.Duration
@@ -216,9 +220,12 @@ type Router struct {
 	cachedOrchCfg            agyOrchestratorConfig
 	lastModels               []modelEntry
 	lastModelsWS             string
+	lastModelsEpoch          uint64
 	staleClients             map[*acp.Client]bool
+	binaryCheckMu            sync.Mutex
 	binaryID                 binaryIdentity
 	hasBinaryID              bool
+	binaryEpoch              uint64
 	lastBinaryCheck          time.Time
 	binaryCheckInterval      time.Duration
 	binaryCheckIntervalSet   bool
@@ -689,6 +696,7 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 		r.clientStarting[workspace] = waitCh
 		env := r.childEnvironment()
 		rCtx, binary := r.ctx, r.binary
+		startEpoch := r.binaryEpoch
 		r.mu.Unlock()
 
 		var clientAtom atomic.Pointer[acp.Client]
@@ -733,6 +741,12 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 			r.mu.Unlock()
 			c.Close()
 			return existing, nil
+		}
+		if r.binaryEpoch != startEpoch {
+			if r.binaryStaleClients == nil {
+				r.binaryStaleClients = map[*acp.Client]bool{}
+			}
+			r.binaryStaleClients[c] = true
 		}
 		r.clients[workspace] = c
 		r.mu.Unlock()
@@ -790,6 +804,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 	env := r.childEnvironment()
 	ttl := r.readinessTTL
 	defaultWS := r.workspace
+	startEpoch := r.binaryEpoch
 	r.mu.Unlock()
 	entry := map[string]any{
 		"id":    "antigravity",
@@ -825,7 +840,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			cacheKey = readinessCacheKey{workspace: ws, envKey: readinessEnvKey(env)}
 			cacheEnabled = true
 			r.readinessMu.Lock()
-			if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+			if cached, ok := r.readinessCache[cacheKey]; ok && cached.epoch == startEpoch && time.Since(cached.at) < ttl {
 				out := cloneReadiness(cached.entry)
 				r.readinessMu.Unlock()
 				return out
@@ -851,7 +866,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 				select {
 				case <-waitCh:
 					r.readinessMu.Lock()
-					if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+					if cached, ok := r.readinessCache[cacheKey]; ok && cached.epoch == startEpoch && time.Since(cached.at) < ttl {
 						out := cloneReadiness(cached.entry)
 						r.readinessMu.Unlock()
 						return out
@@ -908,14 +923,14 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		return entry
 	}
 	entry["ready"] = true
-	if cacheEnabled {
+	if cacheEnabled && r.currentBinaryEpoch() == startEpoch {
 		now := time.Now()
 		r.readinessMu.Lock()
 		if r.readinessCache == nil {
 			r.readinessCache = map[readinessCacheKey]readinessCacheEntry{}
 		}
 		for k, v := range r.readinessCache {
-			if now.Sub(v.at) >= ttl {
+			if v.epoch != startEpoch || now.Sub(v.at) >= ttl {
 				delete(r.readinessCache, k)
 			}
 		}
@@ -930,7 +945,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			}
 			delete(r.readinessCache, oldestKey)
 		}
-		r.readinessCache[cacheKey] = readinessCacheEntry{at: now, entry: cloneReadiness(entry)}
+		r.readinessCache[cacheKey] = readinessCacheEntry{at: now, entry: cloneReadiness(entry), epoch: startEpoch}
 		r.readinessMu.Unlock()
 	}
 	return entry

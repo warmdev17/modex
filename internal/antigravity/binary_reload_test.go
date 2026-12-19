@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ for line in sys.stdin:
     elif m == "session/new":
         resp = {"sessionId": "reload-sess-1", "configOptions": opts}
     elif m == "session/list":
-        resp = {"sessions": [{"sessionId": "reload-sess-1", "cwd": "` + filepath.Dir(startsLog) + `", "title": "Reload"}]}
+        resp = {"sessions": [{"sessionId": "reload-sess-1", "cwd": ` + quote(filepath.Dir(startsLog)) + `, "title": "Reload"}]}
     elif m == "session/load":
         resp = {"configOptions": opts}
     elif m == "session/set_config_option":
@@ -93,7 +94,7 @@ func TestBinaryReloadFlushesCacheAndRecyclesIdleOnlyWithoutKillingBusyTurn(t *te
 	}
 	id := startRes.(map[string]any)["thread"].(map[string]any)["id"].(string)
 
-	// Mark chat busy before replacing agy binary with v2 (renamed Neon + new Helium + extra padding for distinct size).
+	// Mark chat busy before replacing agy binary with v2 (renamed Neon + new Helium).
 	r.mu.Lock()
 	r.chats[id].active = "active-turn-1"
 	r.mu.Unlock()
@@ -137,5 +138,60 @@ func TestBinaryReloadFlushesCacheAndRecyclesIdleOnlyWithoutKillingBusyTurn(t *te
 	lines := strings.Fields(string(startsIdle))
 	if len(lines) != 2 || lines[0] != "v1" || lines[1] != "v2-upgraded" {
 		t.Fatalf("expected [v1 v2-upgraded] ACP starts after idle recycle, got %v", lines)
+	}
+
+	// Pending decision blocks binary recycle until resolved.
+	r.mu.Lock()
+	v2Client := r.clients[ws]
+	r.pending["dec-block"] = pending{thread: id, client: v2Client}
+	r.mu.Unlock()
+	writeFakeAgyBinary(t, bin, "v3-final", `gemini-4-neon-high\tGemini Neon (High)\ngemini-helium-high\tGemini Helium (High)\ngemini-5-nova-high\tGemini Nova (High)\ngemini-pro-orchestrator\tOrchestrator\n`, startsLog)
+	if _, err := r.client(ws); err != nil {
+		t.Fatalf("client() with pending decision failed: %v", err)
+	}
+	startsPending, _ := os.ReadFile(startsLog)
+	if len(strings.Fields(string(startsPending))) != 2 {
+		t.Fatalf("expected binary recycle deferred while pending decision exists, got %q", string(startsPending))
+	}
+	r.mu.Lock()
+	delete(r.pending, "dec-block")
+	r.mu.Unlock()
+
+	// Concurrent checkBinaryUpdated + Models calls across upgrade stay race-free and never roll binaryEpoch backward.
+	epochBefore := r.currentBinaryEpoch()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.checkBinaryUpdated()
+			_, _ = r.Models(context.Background(), ws)
+		}()
+	}
+	wg.Wait()
+	if r.currentBinaryEpoch() < epochBefore {
+		t.Fatalf("binaryEpoch rolled backward: before=%d after=%d", epochBefore, r.currentBinaryEpoch())
+	}
+	// Pre-upgrade readinessCache entries with old epoch are never served as hits.
+	r.SetReadinessCacheTTL(time.Minute)
+	r.mu.Lock()
+	envKey := readinessEnvKey(r.childEnvironment())
+	r.mu.Unlock()
+	r.readinessMu.Lock()
+	r.readinessCache = map[readinessCacheKey]readinessCacheEntry{
+		{workspace: ws, envKey: envKey}: {at: time.Now(), entry: map[string]any{"ready": false}, epoch: 0},
+	}
+	r.readinessMu.Unlock()
+	if rd := r.Readiness(context.Background(), ws); rd["ready"] != true {
+		t.Fatalf("expected stale epoch readinessCache bypassed and live v3 ready=true, got %+v", rd)
+	}
+	if _, err := r.client(ws); err != nil {
+		t.Fatalf("client() after decision resolved failed: %v", err)
+	}
+	startsFinal, _ := os.ReadFile(startsLog)
+	finalLines := strings.Fields(string(startsFinal))
+	// Note: r.Readiness starts a short probe ACP client, so startsLog ends with v3-final.
+	if len(finalLines) < 3 || finalLines[len(finalLines)-1] != "v3-final" || finalLines[0] != "v1" || finalLines[1] != "v2-upgraded" {
+		t.Fatalf("expected v3-final recycled after decision cleared, got %v", finalLines)
 	}
 }

@@ -66,18 +66,30 @@ func (r *Router) SetBinaryCheckInterval(d time.Duration) {
 	r.mu.Unlock()
 }
 
+func (r *Router) currentBinaryEpoch() uint64 {
+	r.mu.Lock()
+	ep := r.binaryEpoch
+	r.mu.Unlock()
+	return ep
+}
+
 // checkBinaryUpdated detects when the on-disk agy executable has been replaced or
 // modified (e.g. by upstream auto-update or `agy update`). When a change is detected,
-// all cached catalogs/readiness/discovery state are flushed and running ACP clients
-// are marked binary-stale so idle workspaces recycle automatically without killing
-// active turns.
+// r.binaryEpoch advances monotonically so all cached catalogs, skills, readiness,
+// and discovery entries self-invalidate without blocking on slow subprocess locks,
+// and running ACP clients are marked binary-stale so idle workspaces recycle
+// automatically without killing active turns.
 //
-// Lock ordering: filesystem resolution runs outside all locks; cache mutexes
-// (modelsMu, skillsMu, readinessMu) are always acquired sequentially after r.mu is released.
+// Lock ordering: binaryCheckMu serializes stat/compare outside r.mu and is never
+// acquired while holding r.mu. No cache mutexes (modelsMu, skillsMu, readinessMu)
+// are acquired here, preventing head-of-line blocking on turn/interrupt.
 func (r *Router) checkBinaryUpdated() bool {
 	if r == nil {
 		return false
 	}
+	r.binaryCheckMu.Lock()
+	defer r.binaryCheckMu.Unlock()
+
 	r.mu.Lock()
 	binary := r.binary
 	hasBaseline := r.hasBinaryID
@@ -115,8 +127,10 @@ func (r *Router) checkBinaryUpdated() bool {
 		return false
 	}
 	r.binaryID = nextID
+	r.binaryEpoch++
 	r.lastModels = nil
 	r.lastModelsWS = ""
+	r.lastModelsEpoch = 0
 	r.discoveryAt = nil
 	r.discoveryClientStale = true
 	if r.binaryStaleClients == nil {
@@ -128,22 +142,6 @@ func (r *Router) checkBinaryUpdated() bool {
 		}
 	}
 	r.mu.Unlock()
-
-	r.modelsMu.Lock()
-	r.modelsCached = nil
-	r.modelsWorkspace = ""
-	r.modelsAt = time.Time{}
-	r.modelsMu.Unlock()
-
-	r.skillsMu.Lock()
-	r.skillsCached = nil
-	r.skillsWorkspace = ""
-	r.skillsAt = time.Time{}
-	r.skillsMu.Unlock()
-
-	r.readinessMu.Lock()
-	r.readinessCache = nil
-	r.readinessMu.Unlock()
 
 	return true
 }
