@@ -7,7 +7,7 @@
 <p align="center">Hệ thống Zero-Trust điều khiển Codex, Claude Code, OpenCode và Antigravity chạy ngay trên máy bạn qua Android native, Bubble Tea TUI &amp; CLI xuất JSON, hoặc Modex Desktop (Tauri v2) / Web UI — đồng bộ trực tiếp qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.104"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.104-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.105"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.105-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -36,7 +36,7 @@ Thay vì căng mắt gõ lệnh qua terminal tí hon hay đứt mạch khi chuy�
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), và binary host dựng sẵn (`modex` đã nhúng `modex ui`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.104](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.104), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải file APK đã ký cho Android 8.0+ (`dev.modex`), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), và binary host dựng sẵn (`modex` đã nhúng `modex ui`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.105](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.105), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 
@@ -86,7 +86,7 @@ Xem [hướng dẫn cài đặt](docs/vi/install.md), [ghi chú kết nối Andr
 
 ```mermaid
 flowchart LR
-  A1["Ứng dụng Android (CHAT · ORCHESTRATOR · STUDIO)"] -->|"SSH trực tiếp hoặc Cloud Relay E2E (WSS + direct-tcpip)"| B["modex-host (Gateway + Engine bền bỉ · Multi-Client Hub · PTY Broker · Orchestrator · Checkpoints · Preview Tunnel)"]
+  A1["Ứng dụng Android (CHAT · ORCHESTRATOR · STUDIO)"] -->|"SSH trực tiếp hoặc Cloud Relay E2E (WSS + direct-tcpip) -> Multi-Client Hub"| B["modex-host (Gateway + Engine bền bỉ · Multi-Client Hub · PTY Broker · Orchestrator · Checkpoints · Preview Tunnel)"]
   A2["Modex Desktop & Web UI (modex-desktop · modex ui)"] -->|"Bridge HTTP/WS loopback & Remote Hub -> Multi-Client Hub"| B
   A3["Modex TUI & JSON CLI (modex)"] -->|"Socket Unix/Pipe cục bộ -> Multi-Client Hub"| B
   B --> C["Adapter Runtime cắm rút (Codex · Claude Code · OpenCode · Antigravity)"]
@@ -118,7 +118,7 @@ Modex hoàn toàn miễn phí và mã nguồn mở theo GNU AGPLv3, không chia 
 
 - [Kiến trúc](docs/vi/architecture.md) · [Hỗ trợ agent](docs/vi/agents.md) · [Modex Cloud Relay](docs/vi/modex-cloud-relay.md)
 - [Trạng thái hiện tại](docs/vi/status.md) · [Lộ trình](docs/vi/roadmap.md) · [Tất cả tài liệu](docs/vi/README.md)
-- [Cài đặt](docs/vi/install.md) · [Ghi chú thiết kế](docs/design.md) · [Quy trình phát hành](docs/releasing.md)
+- [Cài đặt](docs/vi/install.md) · [Ghi chú thiết kế](docs/design.md) · [Quy trình phát hành](docs/releasing.md) · [Nhật ký thay đổi](CHANGELOG.md)
 
 ## Giấy phép, bảo mật & đóng góp
 

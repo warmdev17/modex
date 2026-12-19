@@ -25,6 +25,11 @@ No production signing key, release tag or public release is created by this chan
    manually. Native binaries are not OS-code-signed/notarized; Windows ZIP
    archives ship both `modex.exe` and `modex-host.exe` (see
    [install guide](install.md) for Windows setup notes).
+6. Every published release must be accompanied by a docs/showcase refresh and a
+   `CHANGELOG.md` entry: add the dated release section under
+   [CHANGELOG.md](../CHANGELOG.md), bump `README.md`, `README.vi.md`, `docs/`,
+   `site/index.html`, and update `scripts/test_site.py` (which enforces release
+   tag consistency and the matching `CHANGELOG.md` heading in CI).
 
 APK versionName is the tag without `v`; versionCode is this workflow run number
 plus 1000. Keep this workflow identity/counter stable. The draft job checks every

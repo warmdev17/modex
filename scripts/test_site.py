@@ -100,6 +100,7 @@ class SiteIntegrityTests(unittest.TestCase):
         self.assertNotIn("v0.1.0-dev.93", html)
         self.assertNotIn("v0.1.0-dev.101", html)
         self.assertNotIn("v0.1.0-dev.103", html)
+        self.assertNotIn("v0.1.0-dev.104", html)
         self.assertIn("https://modex.io.vn/install.sh", html)
         self.assertIn("https://modex.io.vn/install.ps1", (SITE_DIR / "app.js").read_text(encoding="utf-8"))
         # w1.desc must advertise native Windows without requiring WSL2.
@@ -122,14 +123,19 @@ class SiteIntegrityTests(unittest.TestCase):
         )
 
     def test_release_tag_consistency_and_js_syntax(self):
+        current_release = "v0.1.0-dev.105"
         html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
         inspector = _SiteHTMLInspector()
         inspector.feed(html)
         self.assertGreaterEqual(len(inspector.release_vers), 3)
-        self.assertEqual(set(inspector.release_vers), {"v0.1.0-dev.104"})
-        expected_url = "https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.104"
+        self.assertEqual(set(inspector.release_vers), {current_release})
+        expected_url = f"https://github.com/warmdev17/modex/releases/tag/{current_release}"
         self.assertGreaterEqual(len(inspector.release_links), 2)
         self.assertEqual(set(inspector.release_links), {expected_url})
+
+        changelog = REPO_ROOT / "CHANGELOG.md"
+        self.assertTrue(changelog.is_file(), "CHANGELOG.md is missing at repo root")
+        self.assertIn(f"## [{current_release}]", changelog.read_text(encoding="utf-8"))
 
         node = shutil.which("node")
         if node is not None:
