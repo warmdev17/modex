@@ -6,7 +6,12 @@ import {
   resolveActiveThemeId,
   resolveThemeAndSyntax,
 } from '../theme/catalog';
-import { buildXtermTheme } from '../theme/applyTheme';
+import {
+  SELECTION_STYLE_ID,
+  applyThemeVariables,
+  buildXtermTheme,
+  resolveSelectionBackground,
+} from '../theme/applyTheme';
 
 describe('Modex Theme Catalog', () => {
   it('provides all 19 curated dark and light themes with readable accent contrast', () => {
@@ -43,5 +48,45 @@ describe('Modex Theme Catalog', () => {
     expect(xt.background).toBe(palette.crust);
     expect(xt.foreground).toBe(palette.text);
     expect(xt.cursor).toBe(palette.accent);
+  });
+
+  it('uses translucent accent selection colors without overriding foreground syntax colors', () => {
+    const dark = resolveThemeAndSyntax('catppuccin-mocha', 'theme');
+    const light = resolveThemeAndSyntax('catppuccin-latte', 'theme');
+    const pink = resolveThemeAndSyntax('catppuccin-mocha', 'pink');
+
+    expect(resolveSelectionBackground(dark.palette)).toBe('rgba(137, 180, 250, 0.32)');
+    expect(resolveSelectionBackground(light.palette)).toBe('rgba(30, 102, 245, 0.28)');
+    expect(resolveSelectionBackground(pink.palette)).toBe('rgba(244, 114, 182, 0.32)');
+    expect(buildXtermTheme(dark.palette, dark.syntax).selectionBackground).toBe(
+      resolveSelectionBackground(dark.palette),
+    );
+    expect(buildXtermTheme(light.palette, light.syntax).selectionBackground).toBe(
+      resolveSelectionBackground(light.palette),
+    );
+
+    try {
+      applyThemeVariables(dark.palette, dark.syntax);
+      expect(document.documentElement.style.getPropertyValue('--mx-selection-bg')).toBe(
+        'rgba(137, 180, 250, 0.32)',
+      );
+      let styles = document.querySelectorAll(`#${SELECTION_STYLE_ID}`);
+      expect(styles.length).toBe(1);
+      expect(styles[0].textContent).toContain('background-color: rgba(137, 180, 250, 0.32)');
+      expect(styles[0].textContent).not.toContain('var(');
+      expect(styles[0].textContent).not.toMatch(/(^|[\s;{])color\s*:/);
+
+      applyThemeVariables(pink.palette, pink.syntax);
+      expect(document.documentElement.style.getPropertyValue('--mx-selection-bg')).toBe(
+        'rgba(244, 114, 182, 0.32)',
+      );
+      styles = document.querySelectorAll(`#${SELECTION_STYLE_ID}`);
+      expect(styles.length).toBe(1);
+      expect(styles[0].textContent).toContain('background-color: rgba(244, 114, 182, 0.32)');
+      expect(styles[0].textContent).not.toContain('var(');
+      expect(styles[0].textContent).not.toMatch(/(^|[\s;{])color\s*:/);
+    } finally {
+      document.getElementById(SELECTION_STYLE_ID)?.remove();
+    }
   });
 });
