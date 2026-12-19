@@ -419,6 +419,7 @@ textarea:focus-visible,
 }
 
 .mx-session-row {
+  --mx-dot-cutout: var(--mx-mantle);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -433,9 +434,57 @@ textarea:focus-visible,
   background: var(--mx-hover);
 }
 
+.mx-project-children .mx-session-row {
+  --mx-dot-cutout: var(--mx-base);
+}
+
 .mx-session-row.active {
+  --mx-dot-cutout: var(--mx-surface);
   background: var(--mx-surface);
   border-color: var(--mx-hairline);
+}
+
+.mx-session-agent-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mx-session-running-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mx-accent);
+  box-shadow: 0 0 0 1.5px var(--mx-dot-cutout, var(--mx-mantle));
+  pointer-events: none;
+}
+
+.mx-session-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--mx-hairline);
+  border-top-color: var(--mx-accent);
+  animation: mx-spin 900ms linear infinite;
+  flex-shrink: 0;
+}
+
+.mx-project-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mx-session-spinner {
+    animation: none;
+  }
 }
 
 .mx-session-meta {

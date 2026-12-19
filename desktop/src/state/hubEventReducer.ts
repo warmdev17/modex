@@ -31,7 +31,25 @@ import type {
   ToolEvent,
 } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
-import { applyThreadsUpdatedToSessionList } from './storeHelpers';
+import {
+  addThreadId,
+  applyThreadsUpdatedToSessionList,
+  bumpThreadTurnEpoch,
+  removeThreadId,
+  removeThreadIds,
+} from './storeHelpers';
+
+const LIVE_TURN_ACTIVITY_EVENTS = new Set([
+  'turn/started',
+  'item/started',
+  'item/agentMessage/delta',
+  'item/reasoning/summaryTextDelta',
+  'item/reasoning/summaryPartAdded',
+  'item/commandExecution/outputDelta',
+  'item/fileChange/outputDelta',
+  'item/fileChange/patchUpdated',
+  'item/plan/delta',
+]);
 
 export interface HubEventDeps {
   activeThreadRef: React.MutableRefObject<string>;
@@ -45,10 +63,12 @@ export interface HubEventDeps {
   messagesRef: React.MutableRefObject<ChatMessage[]>;
   openGenRef: React.MutableRefObject<number>;
   knownDecisionThreadsRef: React.MutableRefObject<Map<string, string>>;
+  threadTurnEpochRef?: React.MutableRefObject<Map<string, number>>;
   notifDedupRef: React.MutableRefObject<NotificationDeduplicator>;
   pushToastRef: React.MutableRefObject<(text: string, isError?: boolean) => void>;
 
   setSessions: React.Dispatch<React.SetStateAction<SessionItem[]>>;
+  setRunningThreadIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setDecisions: React.Dispatch<React.SetStateAction<DecisionItem[]>>;
   setInAppNotifications: React.Dispatch<React.SetStateAction<InAppNotificationItem[]>>;
   setPendingPlan: React.Dispatch<React.SetStateAction<PendingPlanItem | null>>;
@@ -92,9 +112,11 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     messagesRef,
     openGenRef,
     knownDecisionThreadsRef,
+    threadTurnEpochRef,
     notifDedupRef,
     pushToastRef,
     setSessions,
+    setRunningThreadIds,
     setDecisions,
     setInAppNotifications,
     setPendingPlan,
@@ -131,6 +153,15 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     const upd = parseThreadsUpdated(p);
     if (!upd) return;
     setSessions((prev) => applyThreadsUpdatedToSessionList(prev, upd, showArchivedRef.current));
+    if ((upd.action === 'deleted' || upd.action === 'archived') && upd.threadId) {
+      threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, upd.threadId);
+      setRunningThreadIds((prev) => removeThreadId(prev, upd.threadId));
+    } else if (upd.action === 'project_deleted' && upd.deletedThreads.length > 0) {
+      if (threadTurnEpochRef) {
+        for (const tid of upd.deletedThreads) bumpThreadTurnEpoch(threadTurnEpochRef.current, tid);
+      }
+      setRunningThreadIds((prev) => removeThreadIds(prev, upd.deletedThreads));
+    }
     const curActive = activeThreadRef.current;
     const curLoading = loadingThreadRef.current;
     if (
@@ -225,6 +256,26 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
       }
     }
     return;
+  }
+
+  if (ev.event === 'thread/closed' && evThread) {
+    threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, evThread);
+    setRunningThreadIds((prev) => removeThreadId(prev, evThread));
+  }
+
+  if (!ev.snapshot && evThread && !isSubagentOrInternalEvent(evThread, p)) {
+    if (LIVE_TURN_ACTIVITY_EVENTS.has(ev.event)) {
+      if (ev.event === 'turn/started' && threadTurnEpochRef) {
+        bumpThreadTurnEpoch(threadTurnEpochRef.current, evThread);
+      }
+      setRunningThreadIds((prev) => addThreadId(prev, evThread));
+    } else if (ev.event === 'turn/completed') {
+      threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, evThread);
+      setRunningThreadIds((prev) => removeThreadId(prev, evThread));
+    } else if (ev.event === 'error' && p.willRetry === false) {
+      threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, evThread);
+      setRunningThreadIds((prev) => removeThreadId(prev, evThread));
+    }
   }
 
   if ((ev.event === 'turn/started' || ev.event === 'turn/completed') && evThread && !isSubagentOrInternalEvent(evThread, p)) {
@@ -581,6 +632,13 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
       break;
     }
     case 'error':
+      if (p.willRetry === false && (!evThread || !isSubagentOrInternalEvent(evThread, p))) {
+        pendingInterruptRef.current = false;
+        setActiveTurnId('');
+        setPendingTurn(false);
+        setStoppingTurn(false);
+        setTurnStartedAt(0);
+      }
       pushToastRef.current(sanitizeSingleLine(String(p.message ?? 'Runtime error')), true);
       break;
   }

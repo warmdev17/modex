@@ -185,6 +185,7 @@ export function App() {
       agents={store.agents}
       projects={store.projects}
       sessions={store.sessions}
+      runningThreadIds={store.runningThreadIds}
       orchestratorRuns={store.orchestratorRuns}
       orchestratorSupported={store.orchestratorSupported}
       loading={store.loadingCatalogue}
