@@ -206,3 +206,78 @@ for line in sys.stdin:
 		t.Fatalf("expected native preset resolved to neon from settings.json, got %q", storedModel)
 	}
 }
+
+func TestParseModelsOutputSupportsAgy161TiersGenericSuffixAndSpaces(t *testing.T) {
+	raw := strings.Join([]string{
+		"gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+		"gemini-4-neon-high\tGemini Neon (High)",
+		"gemini-4-neon-medium\tGemini Neon (Medium)",
+		"gemini-4-neon-low\tGemini Neon (Low)",
+		"gemini-helium-xhigh\tGemini Helium (Extra High)",
+		"gemini-helium-high\tGemini Helium (High)",
+		"gemini-helium-none\tGemini Helium (None)",
+		"gemini-helium-minimal\tGemini Helium (Minimal)",
+		"gemini-5-extra-extra\tGemini Extra (Extra)",
+		"gemini-5-extra-max\tGemini Extra (Max)",
+		"gemini-5-extra-ultra\tGemini Extra (Ultra)",
+		"gemini-5-next-deep\tGemini Next (Deep)",
+		"gemini-5-space-high   Gemini Space (High)",
+		"gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+		"gemini-pro-orchestrator\tOrchestrator (Carbon)",
+	}, "\n")
+	got := parseModelsOutput([]byte(raw))
+	byID := map[string]modelEntry{}
+	for _, e := range got {
+		byID[e.Model] = e
+	}
+	if neon, ok := byID["gemini-4-neon"]; !ok || neon.DisplayName != "Gemini Neon" || len(neon.SupportedReasoningEfforts) != 4 {
+		t.Fatalf("unexpected gemini-4-neon entry: %+v", neon)
+	} else if neon.SupportedReasoningEfforts[3].nativeID != "gemini-4-neon-xhigh" || neon.SupportedReasoningEfforts[3].nativeLabel != "Gemini Neon (XHigh)" {
+		t.Fatalf("expected verbatim native metadata preserved, got %+v", neon.SupportedReasoningEfforts[3])
+	}
+	if hel, ok := byID["gemini-helium"]; !ok || hel.DisplayName != "Gemini Helium" || len(hel.SupportedReasoningEfforts) != 4 {
+		t.Fatalf("unexpected gemini-helium entry: %+v", hel)
+	} else if hel.SupportedReasoningEfforts[0].Effort != "none" ||
+		hel.SupportedReasoningEfforts[1].Effort != "minimal" ||
+		hel.SupportedReasoningEfforts[2].Effort != "high" ||
+		hel.SupportedReasoningEfforts[3].Effort != "xhigh" ||
+		hel.SupportedReasoningEfforts[3].nativeLabel != "Gemini Helium (Extra High)" {
+		t.Fatalf("unexpected helium efforts order/labels: %+v", hel.SupportedReasoningEfforts)
+	}
+	if extra, ok := byID["gemini-5-extra"]; !ok || len(extra.SupportedReasoningEfforts) != 3 ||
+		extra.SupportedReasoningEfforts[0].Effort != "xhigh" ||
+		extra.SupportedReasoningEfforts[1].Effort != "max" ||
+		extra.SupportedReasoningEfforts[2].Effort != "ultra" {
+		t.Fatalf("unexpected extra/max/ultra grouping: %+v", extra)
+	}
+	if deep, ok := byID["gemini-5-next"]; !ok || len(deep.SupportedReasoningEfforts) != 1 || deep.SupportedReasoningEfforts[0].Effort != "deep" {
+		t.Fatalf("expected generic unseen effort suffix grouped under gemini-5-next: %+v", deep)
+	}
+	if sp, ok := byID["gemini-5-space"]; !ok || sp.DisplayName != "Gemini Space" || len(sp.SupportedReasoningEfforts) != 1 || sp.SupportedReasoningEfforts[0].Effort != "high" {
+		t.Fatalf("expected double-space fallback parsed cleanly: %+v", sp)
+	}
+
+	// Wire JSON must omit unexported nativeID/nativeLabel fields.
+	wireBytes, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wireBytes), "nativeID") || strings.Contains(string(wireBytes), "nativeLabel") {
+		t.Fatalf("expected unexported metadata omitted from wire JSON: %s", wireBytes)
+	}
+
+	// Non-effort qualifiers must NOT be folded into fake reasoning efforts.
+	nonEff := parseModelsOutput([]byte(strings.Join([]string{
+		"gemini-4-pro-preview\tGemini 4 Pro (Preview)",
+		"claude-sonnet-4-thinking\tClaude Sonnet 4 (Thinking)",
+		"gemini-2-flash-lite\tGemini 2 Flash (Lite)",
+	}, "\n")))
+	if len(nonEff) != 3 {
+		t.Fatalf("expected 3 separate non-effort models, got %+v", nonEff)
+	}
+	for _, m := range nonEff {
+		if len(m.SupportedReasoningEfforts) != 0 {
+			t.Fatalf("expected no fake effort tier for %s, got %+v", m.Model, m.SupportedReasoningEfforts)
+		}
+	}
+}

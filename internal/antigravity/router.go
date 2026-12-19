@@ -138,6 +138,7 @@ type discoveryCacheKey struct {
 type discoveryCacheEntry struct {
 	at     time.Time
 	envKey string
+	epoch  uint64
 }
 
 type readinessCacheKey struct {
@@ -148,6 +149,7 @@ type readinessCacheKey struct {
 type readinessCacheEntry struct {
 	at    time.Time
 	entry map[string]any
+	epoch uint64
 }
 
 type Router struct {
@@ -190,11 +192,13 @@ type Router struct {
 	skillsCached             []installedSkill
 	skillsWorkspace          string
 	skillsAt                 time.Time
+	skillsEpoch              uint64
 	modelsTTL                time.Duration
 	modelsMu                 sync.Mutex
 	modelsCached             []modelEntry
 	modelsWorkspace          string
 	modelsAt                 time.Time
+	modelsEpoch              uint64
 	modelsRefreshing         bool
 	modelsWG                 sync.WaitGroup
 	readinessTTL             time.Duration
@@ -216,7 +220,17 @@ type Router struct {
 	cachedOrchCfg            agyOrchestratorConfig
 	lastModels               []modelEntry
 	lastModelsWS             string
+	lastModelsEpoch          uint64
 	staleClients             map[*acp.Client]bool
+	binaryCheckMu            sync.Mutex
+	binaryID                 binaryIdentity
+	hasBinaryID              bool
+	binaryEpoch              uint64
+	lastBinaryCheck          time.Time
+	binaryCheckInterval      time.Duration
+	binaryCheckIntervalSet   bool
+	binaryStaleClients       map[*acp.Client]bool
+	discoveryClientStale     bool
 }
 
 // SetExecutionCoordinator attaches a shared cross-runtime execution coordinator.
@@ -642,6 +656,7 @@ func emitEvent(emit func(string, json.RawMessage), method string, params any) {
 }
 
 func (r *Router) client(workspace string) (*acp.Client, error) {
+	r.checkBinaryUpdated()
 	for {
 		r.mu.Lock()
 		if r.closing || (r.ctx != nil && r.ctx.Err() != nil) {
@@ -649,6 +664,14 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 			return nil, errors.New("Antigravity runtime is closed")
 		}
 		if c := r.clients[workspace]; c != nil {
+			if r.binaryStaleClients[c] && r.workspaceIdleLocked(workspace) {
+				retired := r.retireLocked(workspace, c)
+				r.mu.Unlock()
+				if retired {
+					c.Close()
+				}
+				continue
+			}
 			r.mu.Unlock()
 			return c, nil
 		}
@@ -673,6 +696,7 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 		r.clientStarting[workspace] = waitCh
 		env := r.childEnvironment()
 		rCtx, binary := r.ctx, r.binary
+		startEpoch := r.binaryEpoch
 		r.mu.Unlock()
 
 		var clientAtom atomic.Pointer[acp.Client]
@@ -717,6 +741,12 @@ func (r *Router) client(workspace string) (*acp.Client, error) {
 			r.mu.Unlock()
 			c.Close()
 			return existing, nil
+		}
+		if r.binaryEpoch != startEpoch {
+			if r.binaryStaleClients == nil {
+				r.binaryStaleClients = map[*acp.Client]bool{}
+			}
+			r.binaryStaleClients[c] = true
 		}
 		r.clients[workspace] = c
 		r.mu.Unlock()
@@ -769,10 +799,12 @@ func cloneReadiness(entry map[string]any) map[string]any {
 }
 
 func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any {
+	r.checkBinaryUpdated()
 	r.mu.Lock()
 	env := r.childEnvironment()
 	ttl := r.readinessTTL
 	defaultWS := r.workspace
+	startEpoch := r.binaryEpoch
 	r.mu.Unlock()
 	entry := map[string]any{
 		"id":    "antigravity",
@@ -808,7 +840,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			cacheKey = readinessCacheKey{workspace: ws, envKey: readinessEnvKey(env)}
 			cacheEnabled = true
 			r.readinessMu.Lock()
-			if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+			if cached, ok := r.readinessCache[cacheKey]; ok && cached.epoch == startEpoch && time.Since(cached.at) < ttl {
 				out := cloneReadiness(cached.entry)
 				r.readinessMu.Unlock()
 				return out
@@ -834,7 +866,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 				select {
 				case <-waitCh:
 					r.readinessMu.Lock()
-					if cached, ok := r.readinessCache[cacheKey]; ok && time.Since(cached.at) < ttl {
+					if cached, ok := r.readinessCache[cacheKey]; ok && cached.epoch == startEpoch && time.Since(cached.at) < ttl {
 						out := cloneReadiness(cached.entry)
 						r.readinessMu.Unlock()
 						return out
@@ -891,14 +923,14 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 		return entry
 	}
 	entry["ready"] = true
-	if cacheEnabled {
+	if cacheEnabled && r.currentBinaryEpoch() == startEpoch {
 		now := time.Now()
 		r.readinessMu.Lock()
 		if r.readinessCache == nil {
 			r.readinessCache = map[readinessCacheKey]readinessCacheEntry{}
 		}
 		for k, v := range r.readinessCache {
-			if now.Sub(v.at) >= ttl {
+			if v.epoch != startEpoch || now.Sub(v.at) >= ttl {
 				delete(r.readinessCache, k)
 			}
 		}
@@ -913,7 +945,7 @@ func (r *Router) Readiness(ctx context.Context, workspace string) map[string]any
 			}
 			delete(r.readinessCache, oldestKey)
 		}
-		r.readinessCache[cacheKey] = readinessCacheEntry{at: now, entry: cloneReadiness(entry)}
+		r.readinessCache[cacheKey] = readinessCacheEntry{at: now, entry: cloneReadiness(entry), epoch: startEpoch}
 		r.readinessMu.Unlock()
 	}
 	return entry
@@ -951,6 +983,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 
 func (r *Router) retireLocked(workspace string, client *acp.Client) bool {
 	delete(r.staleClients, client)
+	delete(r.binaryStaleClients, client)
 	if r.clients[workspace] != client {
 		return false
 	}

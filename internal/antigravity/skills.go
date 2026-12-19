@@ -147,10 +147,12 @@ func mergeCommandsAndSkills(acpCmds []acp.Command, acpAvailable bool, skills []i
 }
 
 func (r *Router) readInstalledSkills(ctx context.Context, workspace string) []installedSkill {
+	r.checkBinaryUpdated()
 	r.mu.Lock()
 	ttl := r.skillsTTL
 	binary := r.binary
 	env := r.childEnvironment()
+	startEpoch := r.binaryEpoch
 	if workspace == "" {
 		workspace = r.workspace
 	}
@@ -164,7 +166,7 @@ func (r *Router) readInstalledSkills(ctx context.Context, workspace string) []in
 	r.skillsMu.Lock()
 	defer r.skillsMu.Unlock()
 
-	if ttl > 0 && !r.skillsAt.IsZero() && r.skillsWorkspace == ws && time.Since(r.skillsAt) < ttl {
+	if ttl > 0 && r.skillsEpoch == startEpoch && !r.skillsAt.IsZero() && r.skillsWorkspace == ws && time.Since(r.skillsAt) < ttl {
 		return append([]installedSkill(nil), r.skillsCached...)
 	}
 
@@ -190,10 +192,11 @@ func (r *Router) readInstalledSkills(ctx context.Context, workspace string) []in
 	if len(skills) == 0 {
 		return nil
 	}
-	if ttl > 0 {
+	if ttl > 0 && r.currentBinaryEpoch() == startEpoch {
 		r.skillsCached = append([]installedSkill(nil), skills...)
 		r.skillsWorkspace = ws
 		r.skillsAt = time.Now()
+		r.skillsEpoch = startEpoch
 	}
 	return skills
 }

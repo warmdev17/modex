@@ -145,13 +145,13 @@ func TestDiscoveryCacheTTL(t *testing.T) {
 	defer r.Close()
 
 	// Default TTL is 0 (caching disabled unless configured).
-	r.markDiscoveryFresh(dir, true, "env")
+	r.markDiscoveryFresh(dir, true, "env", r.currentBinaryEpoch())
 	if _, _, ok := r.discoveryCacheHit(dir, true, "env"); ok {
 		t.Fatal("expected cache disabled when discoveryTTL == 0")
 	}
 
 	r.SetDiscoveryCacheTTL(time.Minute)
-	r.markDiscoveryFresh(dir, true, "env")
+	r.markDiscoveryFresh(dir, true, "env", r.currentBinaryEpoch())
 	if stale, refreshAll, ok := r.discoveryCacheHit(dir, true, "env"); !ok || stale || !refreshAll {
 		t.Fatalf("expected fresh all-workspace hit, got stale=%v refreshAll=%v ok=%v", stale, refreshAll, ok)
 	}

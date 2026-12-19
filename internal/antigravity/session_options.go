@@ -116,6 +116,7 @@ func (r *Router) handleOptions(ctx context.Context, c *chat, method string, para
 	if set && isOrchestratorRoleOption(id) {
 		return r.handleOrchestratorRoleSet(ctx, c, id, value)
 	}
+	r.checkBinaryUpdated()
 	client, err := r.loadWithOptions(ctx, c, false)
 	if err != nil {
 		return nil, true, err
