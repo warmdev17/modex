@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.107] - 2026-12-20
+
+### Added
+- **Browser-based Modex Cloud Relay login for Desktop and TUI (#208):** Added `mode: "client"` RFC 8628 device authorization flow in `internal/relayproto`, `internal/cloud`, and `internal/relayclient` (with `AutoApproveToken` and manual `confirm_client` interstitial confirmation), shared `0600` `CloudStore` + managed Ed25519 key lifecycle (`internal/remotehub/cloud_session.go`), `/api/cloud/*` bridge endpoints (`internal/webui/cloud.go`), Desktop `CloudAccountSection` in Settings, and TUI `/cloud` + `/hosts` login entry.
+- **TUI & Desktop 20+ language stateful syntax highlighting (#210):** Added linear `O(N)` multi-line tokenizers (`internal/tui/syntax.go` and upgraded `desktop/src/lib/syntax.ts`) covering Bash/Shell commands, flags, `$VAR`, strings, pipes, comments, Go, TS/JS, Python, Rust, Kotlin, Java, C/C++, C#, Swift, Ruby, PHP, PowerShell, SQL, JSON, YAML (preserving `#anchor`), TOML, HTML/XML, CSS, Dockerfile, Makefile, CMake, and Diff — supporting transparent foreground-only and opaque `pal.Crust` code blocks in TUI with tab expansion, plus plain-fence preservation.
+- **Desktop Files Explorer & unified Code/Image/Video viewer (#210):** Added Inspector **Files** tab (`FilesPanel.tsx`), Command Palette entry, syntax-highlighted Git diffs with quick file open, clickable video/code/text chat and composer attachment chips, and `FileViewerModal.tsx` (line numbers, wrap, copy, `.md`/`.svg` preview toggle, 2500-line plain cap, image zoom, native HTTP `Range` video player, binary fallback), backed by jailed `SFTPReadWorkspaceFile` and `hostGen`-pinned `/api/media/{ticket}` streaming (`internal/webui/files.go`, `internal/remotehub/sftp.go`) with loopback `img-src`/`media-src` CSP updates.
+
+### Changed
+- **Unified Rounded Terminal brand logo (#209):** Adopted the grid-aligned 24×24 **Rounded Terminal** Modex mark across `site/assets/icons/modex-mark.svg`, `README.md`, `README.vi.md`, Desktop `ModexMark` / `favicon.svg` / all 7 Tauri icons, and Android Adaptive Launcher icons (`ic_launcher_{background,foreground,monochrome}.xml` + legacy `mdpi`→`xxxhdpi` PNGs).
+
+### Fixed
+- **File viewer security & concurrency hardening (#210):** Enforced double-root containment (`allowedRoot` + `workspaceRoot`) against symlinked remote subdirectories and Windows drive roots, added `O_NOFOLLOW` + `os.SameFile` local TOCTOU guards, consolidated `hubSnapshot()` across host switches, added single-slot remote media caching for video Range seeks, sandboxed SVG media tickets (`default-src 'none'; sandbox`), kept `/api/attachment-preview` rejecting SVG (`415`), blocked arbitrary loopback `<img>` URLs inside Markdown rendering, and fenced stale `FilesPanel` requests.
+
 ## [v0.1.0-dev.106] - 2026-12-20
 
 ### Added
