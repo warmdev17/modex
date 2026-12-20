@@ -2,7 +2,7 @@
   <a href="README.md">English</a> · <strong><a href="README.vi.md">Tiếng Việt</a></strong> · <a href="https://modex.io.vn/">Trang giới thiệu</a>
 </p>
 
-<p align="center"><strong>Modex</strong></p>
+<p align="center"><img src="site/assets/icons/modex-mark.svg" width="64" height="64" alt="Modex"></p>
 <h1 align="center">Điều khiển coding agent xuyên điện thoại, terminal và desktop.</h1>
 <p align="center">Hệ thống Zero-Trust điều khiển Codex, Claude Code, OpenCode và Antigravity chạy ngay trên máy bạn qua Android native, Bubble Tea TUI &amp; CLI xuất JSON, hoặc Modex Desktop (Tauri v2) / Web UI — đồng bộ trực tiếp qua SSH hoặc Cloud Relay tự host.</p>
 

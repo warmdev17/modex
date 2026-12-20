@@ -4,10 +4,18 @@ export function ModexMark({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 28 28" fill="none" aria-hidden="true">
       <rect width="28" height="28" rx="8" fill="var(--mx-surface)" />
-      <path
-        d="M6.5 20V8h3.1l4.4 6.5L18.4 8h3.1v12h-2.8v-7.4l-4.2 6.1h-1l-4.2-6.1V20H6.5Z"
-        fill="var(--mx-accent)"
-      />
+      <g
+        transform="translate(2 2)"
+        stroke="var(--mx-accent)"
+        strokeWidth="2.55"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M4.3 5.2L7.5 8.4L4.3 11.6" />
+        <path d="M4.3 15.6V18.7" />
+        <path d="M8.9 18.7H15.1" />
+        <path d="M11.1 11.9L12.8 13.6L19.7 5.2V18.7" />
+      </g>
     </svg>
   );
 }

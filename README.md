@@ -2,7 +2,7 @@
   <strong><a href="README.md">English</a></strong> · <a href="README.vi.md">Tiếng Việt</a> · <a href="https://modex.io.vn/">Showcase Site</a>
 </p>
 
-<p align="center"><strong>Modex</strong></p>
+<p align="center"><img src="site/assets/icons/modex-mark.svg" width="64" height="64" alt="Modex"></p>
 <h1 align="center">Your coding agents, across phone, terminal, and desktop.</h1>
 <p align="center">A Zero-Trust cross-device cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine from native Android, a borderless Bubble Tea TUI &amp; scriptable JSON CLI, or Tauri v2 Desktop / Web UI — all synced live over SSH or self-hosted Cloud Relay.</p>
 
