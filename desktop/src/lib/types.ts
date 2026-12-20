@@ -1,5 +1,6 @@
 export type DetailLevel = 'vibe' | 'tech';
 export type InspectorTab = 'session' | 'files' | 'git' | 'checkpoints' | 'orch';
+export type EditorChoice = 'auto' | 'code' | 'cursor' | 'zed' | 'windsurf' | 'antigravity' | 'subl' | 'terminal' | 'system';
 
 export interface FilePreviewMeta {
   source: 'workspace' | 'attachment';
@@ -730,6 +731,7 @@ export interface DesktopClientConfig {
   terminal_font_size: number;
   chat_width: 'standard' | 'wide' | 'full';
   density: 'comfortable' | 'compact';
+  editor?: EditorChoice;
   sidebar_position: 'left' | 'right';
   sidebar_open: boolean;
   inspector_open: boolean;

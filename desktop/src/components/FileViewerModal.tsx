@@ -4,6 +4,7 @@ import {
   Check,
   Code2,
   Copy,
+  ExternalLink,
   Eye,
   File as FileIcon,
   FileCode2,
@@ -29,6 +30,7 @@ interface FileViewerModalProps {
   client: ModexWSClient | null;
   onClose: () => void;
   onInsertMention?: (relativePath: string) => void;
+  onOpenInEditor?: (relativePath: string, workspace?: string) => void;
 }
 
 function formatBytes(bytes?: number): string {
@@ -45,6 +47,7 @@ export function FileViewerModal({
   client,
   onClose,
   onInsertMention,
+  onOpenInEditor,
 }: FileViewerModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -317,6 +320,18 @@ export function FileViewerModal({
                   <Maximize2 size={13} />
                 </button>
               </div>
+            )}
+
+            {target.source === 'workspace' && onOpenInEditor && !loading && !error && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                style={{ height: 26, fontSize: 11.5 }}
+                onClick={() => onOpenInEditor(meta?.relative_path || target.path, target.workspace)}
+              >
+                <ExternalLink size={12} />
+                <span>{t.openInEditor}</span>
+              </button>
             )}
 
             {target.source === 'workspace' && onInsertMention && (

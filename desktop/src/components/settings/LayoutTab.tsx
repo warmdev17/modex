@@ -1,5 +1,6 @@
 import { ModexSelect } from '../ModexSelect';
 import type { Dict } from '../../i18n/strings';
+import type { EditorChoice } from '../../lib/types';
 import type { PersistedPrefs } from '../../state/prefs';
 import type {
   ChatWidthChoice,
@@ -213,6 +214,34 @@ export function LayoutTab({ t, effectivePrefs, onUpdatePrefs }: LayoutTabProps) 
                 }))
               }
             />
+          </div>
+
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{t.externalEditor}</span>
+              <span className="mx-sheet-row-desc">{t.externalEditorDesc}</span>
+            </div>
+            <div style={{ width: 170 }}>
+              <ModexSelect
+                compact
+                value={effectivePrefs.editor}
+                options={[
+                  { value: 'auto', label: t.editorAuto },
+                  { value: 'code', label: 'VS Code (code)' },
+                  { value: 'cursor', label: 'Cursor (cursor)' },
+                  { value: 'zed', label: 'Zed (zed)' },
+                  { value: 'windsurf', label: 'Windsurf' },
+                  { value: 'antigravity', label: 'Antigravity' },
+                  { value: 'subl', label: 'Sublime Text (subl)' },
+                  { value: 'terminal', label: t.editorTerminal },
+                  { value: 'system', label: t.editorSystem },
+                ]}
+                ariaLabel={t.externalEditor}
+                onChange={(val) =>
+                  onUpdatePrefs?.((prev) => ({ ...prev, editor: val as EditorChoice }))
+                }
+              />
+            </div>
           </div>
 
           <div className="mx-sheet-row">

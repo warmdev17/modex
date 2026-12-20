@@ -84,6 +84,18 @@ func (r *fakeRemoteHubTransport) UploadAttachment(_ context.Context, safeName st
 	return "/remote/state/attachments/" + safeName, int64(len(full)), nil
 }
 
+func (r *fakeRemoteHubTransport) ReadWorkspaceFile(_ context.Context, allowedRoot, workspaceRoot, reqPath string, maxBytes int64, allowTruncate bool) ([]byte, string, int64, bool, error) {
+	if strings.Contains(reqPath, "..") {
+		return nil, "", 0, false, remotehub.ErrForbiddenPath
+	}
+	content := []byte("package remote\nfunc Hello() {}\n")
+	if int64(len(content)) > maxBytes && allowTruncate {
+		return content[:maxBytes], workspaceRoot + "/" + reqPath, int64(len(content)), true, nil
+	}
+	_ = allowedRoot
+	return content, workspaceRoot + "/" + reqPath, int64(len(content)), false, nil
+}
+
 func driveTestCmd(m *Model, cmd tea.Cmd) {
 	if cmd == nil {
 		return

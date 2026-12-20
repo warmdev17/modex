@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os/exec"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
@@ -64,6 +66,8 @@ const (
 	OverlayWorkspacePicker
 	OverlaySnippetPicker
 	OverlaySnippetForm
+	OverlayFilePicker
+	OverlayFileViewer
 )
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
@@ -76,10 +80,11 @@ type HubTransport interface {
 	Close() error
 }
 
-// RemoteHubTransport exposes optional SSH/Relay attachment upload and transport metadata.
+// RemoteHubTransport exposes optional SSH/Relay attachment upload, workspace reads, and transport metadata.
 type RemoteHubTransport interface {
 	Transport() string
 	UploadAttachment(ctx context.Context, safeName string, head []byte, rest io.Reader, maxBytes int64) (string, int64, error)
+	ReadWorkspaceFile(ctx context.Context, allowedRoot, workspaceRoot, reqPath string, maxBytes int64, allowTruncate bool) ([]byte, string, int64, bool, error)
 }
 
 // HubDialer dials or reconnects a Hub session for the TUI.
@@ -106,6 +111,8 @@ type Options struct {
 	HostStore         *remotehub.Store
 	CloudStore        *remotehub.CloudStore
 	OpenBrowser       func(string) error
+	ExecEditor        func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+	OpenSystemFile    func(path string) (string, error)
 	RemoteDialer      RemoteHubDialer
 	RemoteTester      RemoteHubTester
 	ClipboardOut      io.Writer
@@ -248,6 +255,7 @@ type SlashItem struct {
 type FileEntry struct {
 	Name         string
 	RelativePath string
+	Size         int64
 }
 
 // RateLimitWindow describes a sliding quota window (e.g. 5h or 7d).

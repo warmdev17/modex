@@ -425,6 +425,9 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.overlay == OverlayCheckpointPreview {
 		return m.handleCheckpointPreviewKey(msg)
 	}
+	if m.overlay == OverlayFileViewer {
+		return m.handleFileViewerKey(msg)
+	}
 	if m.overlay == OverlayRenameSession {
 		return m.handleRenameSessionKey(msg)
 	}
@@ -456,6 +459,23 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	items := m.activeOverlayOptions()
+	if m.overlay == OverlayFilePicker && (msg.Type == tea.KeyCtrlE || msg.Type == tea.KeyTab || msg.Type == tea.KeyCtrlA) {
+		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+			return m, nil
+		}
+		chosen := items[m.ovSelected]
+		if !strings.HasPrefix(chosen.ID, "file:") {
+			return m, nil
+		}
+		rel := strings.TrimPrefix(chosen.ID, "file:")
+		if msg.Type == tea.KeyCtrlE {
+			return m, m.openFileInEditorCmd(m.activeFileWorkspace(), rel, false)
+		}
+		m.insertComposerMention(rel)
+		m.overlay = OverlayNone
+		m.setToast("Inserted @" + rel)
+		return m, nil
+	}
 	if m.overlay == OverlaySessionPicker && (msg.Type == tea.KeyCtrlR || msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete) {
 		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
 			return m, nil

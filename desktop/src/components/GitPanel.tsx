@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Check,
+  ExternalLink,
   Eye,
   GitBranch,
   Minus,
@@ -26,10 +27,11 @@ interface GitPanelProps {
   activeThreadId: string;
   workspace: string;
   onOpenFile?: (relPath: string, name: string) => void;
+  onOpenInEditor?: (relPath: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onToast }: GitPanelProps) {
+export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onOpenInEditor, onToast }: GitPanelProps) {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
@@ -419,6 +421,19 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onT
         </button>
       )}
 
+      {onOpenInEditor && f.status !== 'D' && (
+        <button
+          type="button"
+          className="mx-btn mx-btn-icon"
+          style={{ width: 22, height: 22 }}
+          title={t.openInEditor}
+          aria-label={`${t.openInEditor} ${f.path}`}
+          onClick={() => onOpenInEditor(f.path)}
+        >
+          <ExternalLink size={12} />
+        </button>
+      )}
+
       {!f.staged && (
         <button
           type="button"
@@ -560,6 +575,18 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onT
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all', flex: 1 }}>
               {selectedDiff.path}
             </div>
+            {onOpenInEditor && !selectedDiffDeleted && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                style={{ height: 22, fontSize: 11, padding: '0 6px', flexShrink: 0 }}
+                onClick={() => onOpenInEditor(selectedDiff.path)}
+                title={t.openInEditor}
+                aria-label={`${t.openInEditor} ${selectedDiff.path}`}
+              >
+                <ExternalLink size={11} />
+              </button>
+            )}
             {onOpenFile && !selectedDiffDeleted && (
               <button
                 type="button"

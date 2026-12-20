@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
 )
@@ -837,6 +838,74 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checkpointGen++
 		m.checkpointsLoading = true
 		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, curTID, curWS)
+
+	case fileListLoadedMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		m.filesLoading = false
+		if msg.err != nil {
+			m.filesErr = msg.err.Error()
+			return m, nil
+		}
+		m.filesErr = ""
+		m.fileEntries = msg.entries
+		m.filesTruncated = msg.truncated
+		if m.overlay == OverlayFilePicker {
+			opts := m.filePickerOptions()
+			if len(opts) == 0 {
+				m.ovSelected = 0
+			} else if m.ovSelected >= len(opts) {
+				m.ovSelected = len(opts) - 1
+			}
+		}
+		return m, nil
+
+	case fileViewerLoadedMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		m.fileViewerLoading = false
+		if msg.err != nil {
+			m.fileViewerPath = ""
+			m.fileViewerErr = msg.err.Error()
+			return m, nil
+		}
+		m.fileViewerErr = ""
+		m.fileViewerPath = msg.cleanPath
+		m.fileViewerRelPath = msg.relPath
+		m.fileViewerLang = msg.lang
+		m.fileViewerMime = msg.mime
+		m.fileViewerSize = msg.size
+		m.fileViewerTruncated = msg.truncated
+		m.fileViewerBinary = msg.binary
+		m.fileViewerLines = msg.lines
+		if !msg.binary && len(msg.lines) > 0 && len(msg.lines) <= 2500 {
+			m.fileViewerHighlighted = highlightCodeLines(msg.lines, msg.lang)
+		} else {
+			m.fileViewerHighlighted = nil
+		}
+		if m.fileViewerScroll > max(0, len(msg.lines)-1) {
+			m.fileViewerScroll = 0
+		}
+		return m, nil
+
+	case fileEditorDoneMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		if msg.err != nil {
+			name := hubclient.SanitizeTerminalText(firstNonEmpty(msg.editorName, "editor"))
+			errText := hubclient.SanitizeTerminalText(msg.err.Error())
+			return m, m.showNotice(name+" exited with error: "+errText, true)
+		}
+		name := hubclient.SanitizeTerminalText(firstNonEmpty(msg.editorName, "editor"))
+		rel := hubclient.SanitizeTerminalText(msg.relPath)
+		m.setToast("Closed " + name + " · " + rel)
+		if msg.reloadViewer && m.overlay == OverlayFileViewer && msg.workspace != "" && msg.relPath != "" {
+			return m, m.startFileViewer(msg.workspace, msg.relPath, m.fileViewerReturnPicker)
+		}
+		return m, nil
 
 	case sessionActionMsg:
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {

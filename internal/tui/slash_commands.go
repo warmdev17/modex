@@ -44,6 +44,12 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleSnipSlash(arg)
 		case "workspace", "ws":
 			return m.handleWorkspaceSlash(arg)
+		case "files", "file", "f":
+			return m.handleFilesSlash(arg)
+		case "view", "open":
+			return m.handleViewSlash(arg)
+		case "edit":
+			return m.handleEditSlash(arg)
 		case "resume":
 			return m, m.resumeLastSession()
 		case "rename":

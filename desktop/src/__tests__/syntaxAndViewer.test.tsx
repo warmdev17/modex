@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FilesPanel } from '../components/FilesPanel';
 import { FileViewerModal } from '../components/FileViewerModal';
+import { GitPanel } from '../components/GitPanel';
 import { MessageBubble } from '../components/MessageBubble';
 import { stringsFor } from '../i18n/strings';
 import { detectLanguageFromPath, isImageExtension, isVideoExtension, tokenizeCode } from '../lib/syntax';
@@ -69,12 +70,14 @@ describe('FileViewerModal', () => {
     } as unknown as ModexWSClient;
 
     const onClose = vi.fn();
+    const onOpenInEditor = vi.fn();
     render(
       <FileViewerModal
         t={EN}
         target={{ source: 'workspace', workspace: '/repo', path: 'README.md', name: 'README.md' }}
         client={client}
         onClose={onClose}
+        onOpenInEditor={onOpenInEditor}
       />,
     );
 
@@ -82,6 +85,9 @@ describe('FileViewerModal', () => {
       expect(screen.getByText('# Hello Modex')).toBeTruthy();
     });
     expect(screen.getByText(/Showing first 1\.0 MB/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: EN.openInEditor }));
+    expect(onOpenInEditor).toHaveBeenCalledWith('README.md', '/repo');
 
     fireEvent.click(screen.getByRole('button', { name: EN.fileViewerPreview }));
     await waitFor(() => {
@@ -128,19 +134,116 @@ describe('FileViewerModal', () => {
     });
   });
 
-  it('renders image zoom controls and binary fallback', async () => {
+  it('renders image zoom controls and hides Open in Editor on image-url, attachment, and error views', async () => {
     const onClose = vi.fn();
-    render(
+    const onOpenInEditor = vi.fn();
+    const { rerender } = render(
       <FileViewerModal
         t={EN}
         target={{ source: 'image-url', src: 'blob:demo', name: 'shot.png' }}
         client={null}
         onClose={onClose}
+        onOpenInEditor={onOpenInEditor}
       />,
     );
     expect(screen.getByRole('img', { name: 'shot.png' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: EN.openInEditor })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
     expect(screen.getByRole('button', { name: '125%' })).toBeTruthy();
+
+    rerender(
+      <FileViewerModal
+        t={EN}
+        target={{ source: 'attachment', path: '/att/a.txt', name: 'a.txt' }}
+        client={{
+          fetchAttachmentFileMeta: vi.fn().mockResolvedValue({
+            source: 'attachment',
+            kind: 'code',
+            name: 'a.txt',
+            path: '/att/a.txt',
+            size: 3,
+            mime: 'text/plain',
+            language: 'text',
+            content: 'abc',
+          }),
+          createMediaTicket: vi.fn(),
+        } as unknown as ModexWSClient}
+        onClose={onClose}
+        onOpenInEditor={onOpenInEditor}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('abc')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: EN.openInEditor })).toBeNull();
+
+    rerender(
+      <FileViewerModal
+        t={EN}
+        target={{ source: 'workspace', workspace: '/repo', path: 'missing.go', name: 'missing.go' }}
+        client={{
+          fetchWorkspaceFile: vi.fn().mockRejectedValue(new Error('not found')),
+          createMediaTicket: vi.fn(),
+        } as unknown as ModexWSClient}
+        onClose={onClose}
+        onOpenInEditor={onOpenInEditor}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('not found')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: EN.openInEditor })).toBeNull();
+  });
+});
+
+describe('GitPanel Open in Editor', () => {
+  it('omits Open in Editor for deleted files and adds aria-label on selected diff header button', async () => {
+    const client = {
+      call: vi.fn().mockImplementation(async (method: string) => {
+        if (method === 'git/status') {
+          return {
+            is_repo: true,
+            repo_root: '/repo',
+            branch: 'main',
+            staged_files: [],
+            unstaged_files: [
+              { path: 'src/kept.go', status: 'M', staged: false },
+              { path: 'src/gone.go', status: 'D', staged: false },
+            ],
+            total_files: 2,
+            stash_count: 0,
+          };
+        }
+        if (method === 'git/branches') {
+          return { branches: [{ name: 'main', current: true }] };
+        }
+        if (method === 'git/stashes') {
+          return { stashes: [] };
+        }
+        if (method === 'git/diff') {
+          return { diff: '@@ -1 +1 @@\n-old\n+new\n' };
+        }
+        return {};
+      }),
+    } as unknown as ModexWSClient;
+    const onOpenInEditor = vi.fn();
+    render(
+      <GitPanel
+        t={EN}
+        client={client}
+        workspace="/repo"
+        activeThreadId="t1"
+        onToast={vi.fn()}
+        onOpenInEditor={onOpenInEditor}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('src/kept.go')).toBeTruthy();
+      expect(screen.getByText('src/gone.go')).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: `${EN.openInEditor} src/gone.go` })).toBeNull();
+
+    fireEvent.click(screen.getByText('src/kept.go'));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: `${EN.openInEditor} src/kept.go` }).length).toBeGreaterThanOrEqual(2);
+    });
   });
 });
 
@@ -157,6 +260,7 @@ describe('FilesPanel and clickable MessageBubble attachments', () => {
     } as unknown as ModexWSClient;
     const onOpenFile = vi.fn();
     const onInsertMention = vi.fn();
+    const onOpenInEditor = vi.fn();
 
     render(
       <FilesPanel
@@ -165,6 +269,7 @@ describe('FilesPanel and clickable MessageBubble attachments', () => {
         workspace="/repo"
         onOpenFile={onOpenFile}
         onInsertMention={onInsertMention}
+        onOpenInEditor={onOpenInEditor}
       />,
     );
 
@@ -175,6 +280,9 @@ describe('FilesPanel and clickable MessageBubble attachments', () => {
 
     fireEvent.click(screen.getByText('media/clip.mp4'));
     expect(onOpenFile).toHaveBeenCalledWith('media/clip.mp4', 'clip.mp4');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Editor cmd/main.go' }));
+    expect(onOpenInEditor).toHaveBeenCalledWith('cmd/main.go');
 
     fireEvent.click(screen.getByRole('button', { name: 'Mention cmd/main.go' }));
     expect(onInsertMention).toHaveBeenCalledWith('cmd/main.go');

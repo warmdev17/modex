@@ -253,6 +253,26 @@ type Model struct {
 	hostTestingID       string
 	hostForm            *hostFormState
 	lastExitedByHost    map[string]*tuiLastSessionEntry
+
+	fileGen                uint64
+	filesLoading           bool
+	fileEntries            []FileEntry
+	filesTruncated         bool
+	filesErr               string
+	fileViewerLoading      bool
+	fileViewerPath         string
+	fileViewerRelPath      string
+	fileViewerWorkspace    string
+	fileViewerLang         string
+	fileViewerSize         int64
+	fileViewerTruncated    bool
+	fileViewerBinary       bool
+	fileViewerMime         string
+	fileViewerLines        []string
+	fileViewerHighlighted  [][]syntaxSpan
+	fileViewerScroll       int
+	fileViewerReturnPicker bool
+	fileViewerErr          string
 	snippets            []clientconfig.Snippet
 	snippetForm         *snippetFormState
 }

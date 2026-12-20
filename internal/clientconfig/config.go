@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/warmdev/modex/internal/editor"
 	"github.com/warmdev/modex/internal/theme"
 )
 
@@ -90,6 +91,7 @@ type DesktopConfig struct {
 	TerminalFontSize    int                `json:"terminal_font_size"`
 	ChatWidth           string             `json:"chat_width"`
 	Density             string             `json:"density"`
+	Editor              string             `json:"editor"`
 	SidebarPosition     string             `json:"sidebar_position"`
 	SidebarOpen         bool               `json:"sidebar_open"`
 	InspectorOpen       bool               `json:"inspector_open"`
@@ -201,6 +203,7 @@ func DefaultDesktopConfig() DesktopConfig {
 		TerminalFontSize:    13,
 		ChatWidth:           "wide",
 		Density:             "comfortable",
+		Editor:              editor.PresetAuto,
 		SidebarPosition:     "left",
 		SidebarOpen:         true,
 		InspectorOpen:       false,
@@ -337,6 +340,7 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 	} else {
 		c.Density = "comfortable"
 	}
+	c.Editor = editor.NormalizeEditorPreset(c.Editor)
 	if strings.EqualFold(strings.TrimSpace(c.SidebarPosition), "right") {
 		c.SidebarPosition = "right"
 	} else {

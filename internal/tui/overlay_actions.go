@@ -358,6 +358,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return m.workspacePickerOptions()
 	case OverlaySnippetPicker:
 		return m.snippetPickerOptions()
+	case OverlayFilePicker:
+		return m.filePickerOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -886,6 +888,20 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.checkpointGen++
 			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
 		}
+	case OverlayFilePicker:
+		switch {
+		case chosen.ID == "file-retry":
+			return m, m.openFilePickerOverlay(m.ovFilter)
+		case strings.HasPrefix(chosen.ID, "file:"):
+			rel := strings.TrimPrefix(chosen.ID, "file:")
+			ws := m.activeFileWorkspace()
+			if ws == "" {
+				return m, m.showNotice("Open a workspace first to view files", true)
+			}
+			m.ovFilter = prevFilter
+			m.ovSelected = prevSelected
+			return m, m.startFileViewer(ws, rel, true)
+		}
 	case OverlayPromptJump:
 		switch {
 		case chosen.ID == "jump-live":
@@ -1192,6 +1208,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "checkpoints":
 		return m, m.openCheckpointsOverlay()
+	case "browse_files":
+		return m, m.openFilePickerOverlay("")
 	case "find_in_chat":
 		m.openSearch("")
 		return m, nil

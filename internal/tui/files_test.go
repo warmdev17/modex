@@ -1,0 +1,277 @@
+package tui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/warmdev/modex/internal/remotehub"
+)
+
+func TestTUIFilePickerViewerAndEditorFlow(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "repo")
+	outsideDir := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(wsDir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mainPath := filepath.Join(wsDir, "src", "main.go")
+	if err := os.WriteFile(mainPath, []byte("package main\nfunc main() { println(\"hi\") }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outsideFile, filepath.Join(wsDir, "leak.txt"))
+
+	// Create fake $EDITOR on PATH.
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeEditor := filepath.Join(binDir, "myed")
+	if err := os.WriteFile(fakeEditor, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "myed")
+
+	var (
+		launchedCmd *exec.Cmd
+		clipBuf     bytes.Buffer
+	)
+	fakeHub := newFakeHubTransport("inst-files")
+	fakeHub.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "workspace/files" {
+			return json.Marshal(map[string]any{
+				"workspace": wsDir,
+				"files": []map[string]any{
+					{"name": "main.go", "relative_path": "src/main.go", "size": 43},
+				},
+				"truncated": false,
+			})
+		}
+		return json.RawMessage(`{}`), nil
+	}
+
+	m := NewModel(context.Background(), Options{
+		Workspace:    wsDir,
+		StateDir:     filepath.Join(base, "state"),
+		ClipboardOut: &clipBuf,
+		ExecEditor: func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd {
+			launchedCmd = cmd
+			return func() tea.Msg { return done(nil) }
+		},
+	})
+	m.hub = fakeHub
+	m.workspace = wsDir
+	m.width = 100
+	m.height = 30
+
+	// 1. /files opens OverlayFilePicker skeleton -> loads file list.
+	m.comp.SetText("/files")
+	_, cmd := m.submitComposer()
+	if m.overlay != OverlayFilePicker || !m.filesLoading {
+		t.Fatalf("expected OverlayFilePicker loading, got overlay=%v loading=%v", m.overlay, m.filesLoading)
+	}
+	driveTestCmd(m, cmd)
+	if m.filesLoading || len(m.fileEntries) != 1 || m.fileEntries[0].RelativePath != "src/main.go" {
+		t.Fatalf("unexpected file entries: loading=%v entries=%+v err=%q", m.filesLoading, m.fileEntries, m.filesErr)
+	}
+
+	// 2. Enter opens OverlayFileViewer with highlighted Go code.
+	_, enterCmd := m.handleOverlayKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayFileViewer || !m.fileViewerLoading {
+		t.Fatalf("expected OverlayFileViewer loading, got overlay=%v loading=%v", m.overlay, m.fileViewerLoading)
+	}
+	driveTestCmd(m, enterCmd)
+	rendered := renderFileViewerModalWithPalette(m, 100, 30, m.p().Accent, m.p())
+	plain := ansi.Strip(rendered)
+	if !strings.Contains(plain, "src/main.go") || !strings.Contains(plain, "package main") {
+		t.Fatalf("expected rendered viewer containing src/main.go and code, got:\n%s", plain)
+	}
+
+	// 3. Pressing 'y' copies via OSC 52.
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if !strings.Contains(clipBuf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 copy output, got %q", clipBuf.String())
+	}
+
+	// 4. Pressing 'e' launches $EDITOR with canonical path and reloads viewer.
+	_, editCmd := m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if editCmd == nil {
+		t.Fatal("expected editCmd to launch $EDITOR")
+	}
+	driveTestCmd(m, editCmd)
+	canonMain, _ := filepath.EvalSymlinks(mainPath)
+	if launchedCmd == nil || launchedCmd.Path != fakeEditor || launchedCmd.Args[len(launchedCmd.Args)-1] != canonMain {
+		t.Fatalf("expected fakeEditor with %s, got cmd=%v", canonMain, launchedCmd)
+	}
+
+	// 5. Esc returns to OverlayFilePicker.
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.overlay != OverlayFilePicker {
+		t.Fatalf("expected Esc to return to OverlayFilePicker, got %v", m.overlay)
+	}
+
+	// 6. Traversal and symlink escape blocked before spawning $EDITOR.
+	launchedCmd = nil
+	m.comp.SetText("/edit ../outside/secret.txt")
+	_, _ = m.submitComposer()
+	if launchedCmd != nil || !m.noticeIsErr {
+		t.Fatalf("expected traversal blocked with error notice, cmd=%v notice=%q err=%v", launchedCmd, m.noticeText, m.noticeIsErr)
+	}
+	m.comp.SetText("/edit leak.txt")
+	_, _ = m.submitComposer()
+	if launchedCmd != nil || !m.noticeIsErr {
+		t.Fatalf("expected symlink escape blocked with error notice, cmd=%v notice=%q err=%v", launchedCmd, m.noticeText, m.noticeIsErr)
+	}
+
+	// 7. Remote host supports read-only view and rejects local $EDITOR.
+	m.activeHostID = "remote-ssh"
+	m.hub = &fakeRemoteHubTransport{fakeHubTransport: fakeHub, transport: "direct"}
+	m.comp.SetText("/view remote.go")
+	_, remViewCmd := m.submitComposer()
+	driveTestCmd(m, remViewCmd)
+	if m.overlay != OverlayFileViewer || !strings.Contains(strings.Join(m.fileViewerLines, "\n"), "package remote") {
+		t.Fatalf("expected remote read-only view, overlay=%v lines=%v err=%q", m.overlay, m.fileViewerLines, m.fileViewerErr)
+	}
+	launchedCmd = nil
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if launchedCmd != nil || !m.noticeIsErr || !strings.Contains(m.noticeText, "read-only") {
+		t.Fatalf("expected remote edit rejected read-only, cmd=%v notice=%q", launchedCmd, m.noticeText)
+	}
+	_ = remotehub.LocalProfileID
+}
+
+func TestTUIFileViewerSafetyScrollAndWorkspaceReset(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var openedPath string
+	m := NewModel(context.Background(), Options{
+		Workspace: wsDir,
+		StateDir:  filepath.Join(base, "state"),
+		OpenSystemFile: func(p string) (string, error) {
+			openedPath = p
+			return "system", nil
+		},
+	})
+	m.workspace = wsDir
+	m.localWorkspace = wsDir
+	m.width = 80
+	m.height = 30
+
+	// 1. Pressing 'o' while loading or after failed /view never calls OpenSystemFile.
+	m.comp.SetText("/view ../outside.txt")
+	_, failCmd := m.submitComposer()
+	if m.fileViewerPath != "" {
+		t.Fatalf("expected fileViewerPath cleared while loading, got %q", m.fileViewerPath)
+	}
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if openedPath != "" {
+		t.Fatalf("expected 'o' blocked while loading, opened %q", openedPath)
+	}
+	driveTestCmd(m, failCmd)
+	if m.fileViewerErr == "" || m.fileViewerPath != "" {
+		t.Fatalf("expected error and empty path, got err=%q path=%q", m.fileViewerErr, m.fileViewerPath)
+	}
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	if openedPath != "" {
+		t.Fatalf("expected 'o' blocked after failed /view, opened %q", openedPath)
+	}
+
+	// 2. ANSI/OSC escape sequences are neutralized in viewer, err, mime, and overlayTitle, while 'y' copies raw.
+	var clipBuf bytes.Buffer
+	m.opts.ClipboardOut = &clipBuf
+	rawLine := "ok\x1b]52;c;QUFB\x07\x1b[31mred"
+	m.overlay = OverlayFileViewer
+	m.fileViewerLoading = false
+	m.fileViewerErr = "bad\x1b]52;c;QkJC\x07err"
+	m.fileViewerRelPath = "evil\x1b]52;c;Q0ND\x07.go"
+	m.fileViewerMime = "text/\x1b]52;c;RERE\x07plain"
+	m.fileViewerLines = []string{rawLine}
+	m.fileViewerHighlighted = [][]syntaxSpan{{{Text: rawLine, Kind: tokPlain}}}
+	if strings.Contains(m.overlayTitle(), "\x1b]52;") {
+		t.Fatalf("overlayTitle leaked escape sequence: %q", m.overlayTitle())
+	}
+	if strings.Contains(renderFileViewerModalWithPalette(m, 80, 30, m.p().Accent, m.p()), "\x1b]52;") {
+		t.Fatal("error viewer leaked escape sequence")
+	}
+	m.fileViewerErr = ""
+	m.fileViewerBinary = true
+	if strings.Contains(renderFileViewerModalWithPalette(m, 80, 30, m.p().Accent, m.p()), "\x1b]52;") {
+		t.Fatal("binary viewer mime leaked escape sequence")
+	}
+	m.fileViewerBinary = false
+	if strings.Contains(renderFileViewerModalWithPalette(m, 80, 30, m.p().Accent, m.p()), "\x1b]52;") {
+		t.Fatal("code viewer leaked escape sequence")
+	}
+	_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if !strings.Contains(clipBuf.String(), "\x1b]52;c;") {
+		t.Fatal("expected OSC 52 copy output on raw line")
+	}
+
+	// 3. Scroll bounds align across tall (h=50), short (h=12), and truncated views; long line shows ellipsis.
+	lines := make([]string, 60)
+	for i := range lines {
+		lines[i] = "line-" + string(rune('A'+(i%26)))
+	}
+	lines[59] = "LAST-LINE-" + strings.Repeat("x", 120)
+	m.fileViewerLines = lines
+	m.fileViewerHighlighted = nil
+	for _, tc := range []struct {
+		h         int
+		truncated bool
+	}{
+		{50, false},
+		{12, false},
+		{50, true},
+	} {
+		m.height = tc.h
+		m.fileViewerTruncated = tc.truncated
+		m.fileViewerScroll = 0
+		_, _ = m.handleFileViewerKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}})
+		plain := ansi.Strip(renderFileViewerModalWithPalette(m, 80, tc.h, m.p().Accent, m.p()))
+		if !strings.Contains(plain, "LAST-LINE-") || !strings.Contains(plain, "…") {
+			t.Fatalf("h=%d truncated=%v: expected last line and ellipsis, got:\n%s", tc.h, tc.truncated, plain)
+		}
+		if !strings.Contains(plain, "60/60") {
+			t.Fatalf("h=%d truncated=%v: expected header ending in 60/60, got:\n%s", tc.h, tc.truncated, plain)
+		}
+	}
+
+	// 4. Remote host with empty workspace never leaks localWorkspace.
+	m.activeHostID = "remote-ssh"
+	m.workspace = ""
+	m.repoWorkspace = ""
+	m.localWorkspace = wsDir
+	if got := m.activeFileWorkspace(); got != "" {
+		t.Fatalf("expected empty remote activeFileWorkspace, got %q", got)
+	}
+
+	// 5. applyWorkspaceChange bumps fileGen and clears stale browser/viewer state.
+	m.activeHostID = remotehub.LocalProfileID
+	m.fileEntries = []FileEntry{{Name: "a.go", RelativePath: "a.go"}}
+	m.fileViewerPath = filepath.Join(wsDir, "a.go")
+	prevGen := m.fileGen
+	m.applyWorkspaceChange(filepath.Join(base, "other"))
+	if m.fileGen <= prevGen || len(m.fileEntries) != 0 || m.fileViewerPath != "" {
+		t.Fatalf("expected file browser reset on workspace change, gen=%d->%d entries=%d path=%q",
+			prevGen, m.fileGen, len(m.fileEntries), m.fileViewerPath)
+	}
+}

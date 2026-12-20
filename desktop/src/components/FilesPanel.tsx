@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AtSign, File as FileIcon, FileCode2, Film, Image as ImageIcon, RefreshCw, Search } from 'lucide-react';
+import { AtSign, ExternalLink, File as FileIcon, FileCode2, Film, Image as ImageIcon, RefreshCw, Search } from 'lucide-react';
 import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { detectLanguageFromPath, isImageExtension, isVideoExtension } from '../lib/syntax';
@@ -12,6 +12,7 @@ interface FilesPanelProps {
   workspace: string;
   onOpenFile: (relPath: string, name: string) => void;
   onInsertMention?: (relPath: string) => void;
+  onOpenInEditor?: (relPath: string) => void;
 }
 
 function classifyFile(filePath: string): { icon: 'image' | 'video' | 'code' | 'file'; badge: string } {
@@ -28,6 +29,7 @@ export function FilesPanel({
   workspace,
   onOpenFile,
   onInsertMention,
+  onOpenInEditor,
 }: FilesPanelProps) {
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
@@ -177,6 +179,18 @@ export function FilesPanel({
                     <span className="mx-files-badge mono">{cls.badge}</span>
                   )}
                 </button>
+                {onOpenInEditor && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon mx-files-mention"
+                    style={{ width: 22, height: 22 }}
+                    onClick={() => onOpenInEditor(file.relativePath)}
+                    title={`${t.openInEditor}: ${file.relativePath}`}
+                    aria-label={`${t.openInEditor} ${file.relativePath}`}
+                  >
+                    <ExternalLink size={12} />
+                  </button>
+                )}
                 {onInsertMention && (
                   <button
                     type="button"

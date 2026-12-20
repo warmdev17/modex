@@ -96,6 +96,26 @@ export function App() {
     store.pushToast(`Inserted @${relPath}`);
   }, [store]);
 
+  const isLocalHost = store.activeHostId === 'local';
+
+  const handleOpenInEditor = useCallback((relPath: string, workspaceOverride?: string) => {
+    const ws = workspaceOverride || effectiveWorkspace;
+    if (!store.client || !ws || !isLocalHost) return;
+    void store.client
+      .openInEditor(ws, relPath, store.prefs.editor)
+      .then((res) => {
+        const name = relPath.split(/[\\/]/).pop() || relPath;
+        store.pushToast(
+          store.t.openedInEditor
+            .replace('{name}', name)
+            .replace('{editor}', res.editor || store.prefs.editor),
+        );
+      })
+      .catch((err) => {
+        store.pushToast(err instanceof Error ? err.message : 'Unable to open editor', true);
+      });
+  }, [store, effectiveWorkspace, isLocalHost]);
+
   useEffect(() => {
     setFileViewerTarget(null);
   }, [store.activeHostId]);
@@ -666,6 +686,7 @@ export function App() {
             onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
             onOpenFile={handleOpenWorkspaceFile}
             onInsertMention={handleInsertMention}
+            onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
             onGoalChanged={store.setGoal}
             onToast={store.pushToast}
           />
@@ -815,6 +836,7 @@ export function App() {
         client={store.client}
         onClose={() => setFileViewerTarget(null)}
         onInsertMention={handleInsertMention}
+        onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
       />
     </div>
   );
