@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
-import { roleColorVar, tokenizeCodeLine } from '../lib/syntax';
+import { roleColorVar, tokenizeCode } from '../lib/syntax';
 
 export const REMARK_PLUGINS = [remarkGfm];
 
@@ -18,7 +18,8 @@ export function CodeBlock({
   t: Dict;
 }) {
   const [copied, setCopied] = useState(false);
-  const lines = code.replace(/\n$/, '').split('\n');
+  const trimmed = code.replace(/\n$/, '');
+  const tokenizedLines = useMemo(() => tokenizeCode(trimmed, lang), [trimmed, lang]);
 
   const doCopy = () => {
     navigator.clipboard?.writeText(code).catch(() => undefined);
@@ -37,9 +38,9 @@ export function CodeBlock({
       </div>
       <pre>
         <code>
-          {lines.map((line, idx) => (
+          {tokenizedLines.map((tokens, idx) => (
             <div key={idx}>
-              {tokenizeCodeLine(line, lang).map((tok, tidx) => {
+              {tokens.map((tok, tidx) => {
                 const color = roleColorVar(tok.role);
                 return (
                   <span key={tidx} style={color ? { color } : undefined}>
@@ -47,7 +48,7 @@ export function CodeBlock({
                   </span>
                 );
               })}
-              {line.length === 0 ? '\n' : null}
+              {tokens.length === 0 || (tokens.length === 1 && tokens[0].text.length === 0) ? '\n' : null}
             </div>
           ))}
         </code>
@@ -96,6 +97,14 @@ export function useModexMarkdownComponents(
             {children}
           </a>
         );
+      },
+      img({ src, alt }) {
+        const raw = typeof src === 'string' ? src.trim() : '';
+        const safe = /^(https:|blob:|data:image\/(png|jpeg|jpg|gif|webp|bmp|avif);)/i.test(raw);
+        if (!safe) {
+          return <span className="mono" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{alt || '[image blocked]'}</span>;
+        }
+        return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 8 }} />;
       },
     }),
     [t, onOpenPreviewLink],

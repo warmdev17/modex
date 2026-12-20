@@ -268,6 +268,59 @@ func (c *sftpClient) realpath(p string) (string, error) {
 	return resolved, err
 }
 
+type sftpFileAttrs struct {
+	hasSize bool
+	size    int64
+	hasPerm bool
+	perm    uint32
+}
+
+func parseSFTPAttrs(buf []byte) (sftpFileAttrs, error) {
+	if len(buf) < 4 {
+		return sftpFileAttrs{}, errors.New("truncated sftp attrs")
+	}
+	flags := binary.BigEndian.Uint32(buf[:4])
+	rest := buf[4:]
+	var attrs sftpFileAttrs
+	if flags&sshAttrSize != 0 {
+		if len(rest) < 8 {
+			return sftpFileAttrs{}, errors.New("truncated sftp attrs size")
+		}
+		attrs.hasSize = true
+		attrs.size = int64(binary.BigEndian.Uint64(rest[:8]))
+		rest = rest[8:]
+	}
+	if flags&sshAttrUIDGID != 0 {
+		if len(rest) < 8 {
+			return sftpFileAttrs{}, errors.New("truncated sftp attrs uid/gid")
+		}
+		rest = rest[8:]
+	}
+	if flags&sshAttrPermissions != 0 {
+		if len(rest) < 4 {
+			return sftpFileAttrs{}, errors.New("truncated sftp attrs perms")
+		}
+		attrs.hasPerm = true
+		attrs.perm = binary.BigEndian.Uint32(rest[:4])
+	}
+	return attrs, nil
+}
+
+func (c *sftpClient) statFile(p string) (sftpFileAttrs, error) {
+	rTyp, body, err := c.roundTrip(sshFXPStat, appendString(nil, p))
+	if err != nil {
+		return sftpFileAttrs{}, err
+	}
+	if rTyp == sshFXPStatus {
+		_, msg := parseStatusError(body)
+		return sftpFileAttrs{}, errors.New(msg)
+	}
+	if rTyp != sshFXPAttrs {
+		return sftpFileAttrs{}, errors.New("unexpected sftp stat reply")
+	}
+	return parseSFTPAttrs(body)
+}
+
 func (c *sftpClient) exists(p string) bool {
 	rTyp, body, err := c.roundTrip(sshFXPStat, appendString(nil, p))
 	if err != nil {
@@ -539,10 +592,18 @@ func offsetInt64(u uint64) int64 {
 	return int64(u)
 }
 
+func isSFTPRootPath(p string) bool {
+	c := path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`))
+	trimmed := strings.TrimPrefix(c, "/")
+	return c == "" || c == "." || c == "/" ||
+		(len(trimmed) == 2 && trimmed[1] == ':') ||
+		(len(trimmed) == 3 && trimmed[1] == ':' && trimmed[2] == '/')
+}
+
 func pathWithinRoot(candidate, root, platform string) bool {
 	c := path.Clean(strings.ReplaceAll(candidate, `\`, `/`))
 	r := strings.TrimRight(path.Clean(strings.ReplaceAll(root, `\`, `/`)), "/")
-	if c == r || c == "" || r == "" {
+	if c == r || c == "" || r == "" || isSFTPRootPath(r) {
 		return false
 	}
 	if platform == PlatformWindows {
@@ -640,4 +701,160 @@ func SFTPReadFile(
 		}
 	}
 	return out.Bytes(), nil
+}
+
+// SFTPReadWorkspaceFile reads a bounded regular file strictly contained inside both
+// allowedRoot (the server-allowlisted project/thread root) and workspaceRoot.
+// When allowTruncate is true, files larger than maxBytes return the first maxBytes bytes with
+// truncated=true and the full file size. When false, oversized files return an error.
+func SFTPReadWorkspaceFile(
+	ctx context.Context,
+	client *ssh.Client,
+	allowedRoot string,
+	workspaceRoot string,
+	platform string,
+	reqPath string,
+	maxBytes int64,
+	allowTruncate bool,
+) ([]byte, string, int64, bool, error) {
+	if maxBytes <= 0 {
+		return nil, "", 0, false, errors.New("invalid maxBytes limit")
+	}
+	if strings.TrimSpace(allowedRoot) == "" || strings.TrimSpace(workspaceRoot) == "" || strings.TrimSpace(reqPath) == "" ||
+		strings.ContainsAny(allowedRoot, "\r\n\x00") ||
+		strings.ContainsAny(workspaceRoot, "\r\n\x00") ||
+		strings.ContainsAny(reqPath, "\r\n\x00") {
+		return nil, "", 0, false, ErrForbiddenPath
+	}
+	sc, err := openSFTP(ctx, client)
+	if err != nil {
+		return nil, "", 0, false, err
+	}
+	stopCancel := context.AfterFunc(ctx, sc.close)
+	defer stopCancel()
+	defer sc.close()
+
+	allowedResolved, err := sc.realpath(toSFTPPath(allowedRoot, platform))
+	if err != nil || allowedResolved == "" || isSFTPRootPath(allowedResolved) {
+		if ctx.Err() != nil {
+			return nil, "", 0, false, ctx.Err()
+		}
+		if err != nil {
+			return nil, "", 0, false, fmt.Errorf("workspace not found: %w", err)
+		}
+		return nil, "", 0, false, ErrForbiddenPath
+	}
+
+	rootResolved := allowedResolved
+	wsClean := strings.TrimRight(path.Clean(strings.ReplaceAll(workspaceRoot, `\`, `/`)), "/")
+	allowedClean := strings.TrimRight(path.Clean(strings.ReplaceAll(allowedRoot, `\`, `/`)), "/")
+	sameWS := wsClean == allowedClean || (platform == PlatformWindows && strings.EqualFold(wsClean, allowedClean))
+	if !sameWS {
+		wsReal, wsErr := sc.realpath(toSFTPPath(workspaceRoot, platform))
+		if wsErr != nil || wsReal == "" {
+			if ctx.Err() != nil {
+				return nil, "", 0, false, ctx.Err()
+			}
+			return nil, "", 0, false, fmt.Errorf("workspace not found: %w", wsErr)
+		}
+		if !pathWithinRoot(wsReal, allowedResolved, platform) {
+			return nil, "", 0, false, ErrForbiddenPath
+		}
+		rootResolved = wsReal
+	}
+
+	targetInput := strings.ReplaceAll(strings.TrimSpace(reqPath), `\`, `/`)
+	var targetSFTP string
+	isAbs := strings.HasPrefix(targetInput, "/") ||
+		(platform == PlatformWindows && len(targetInput) >= 3 && targetInput[1] == ':' && targetInput[2] == '/')
+	if isAbs {
+		targetSFTP = toSFTPPath(reqPath, platform)
+	} else {
+		targetSFTP = path.Clean(strings.TrimRight(rootResolved, "/") + "/" + targetInput)
+	}
+	resolvedTarget, err := sc.realpath(targetSFTP)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", 0, false, ctx.Err()
+		}
+		return nil, "", 0, false, fmt.Errorf("file not found: %w", err)
+	}
+	if !pathWithinRoot(resolvedTarget, rootResolved, platform) || !pathWithinRoot(resolvedTarget, allowedResolved, platform) {
+		return nil, "", 0, false, ErrForbiddenPath
+	}
+
+	attrs, err := sc.statFile(resolvedTarget)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", 0, false, ctx.Err()
+		}
+		return nil, "", 0, false, fmt.Errorf("stat file: %w", err)
+	}
+	// Require explicit regular-file mode bits when present, and reject non-regular entries.
+	if attrs.hasPerm {
+		fileType := attrs.perm & 0o170000
+		if fileType != 0o100000 {
+			return nil, "", 0, false, errors.New("not a regular file")
+		}
+	}
+	if !allowTruncate && attrs.hasSize && attrs.size > maxBytes {
+		return nil, "", attrs.size, false, errors.New("file exceeds preview limit")
+	}
+
+	handle, err := sc.open(resolvedTarget, sshFXFRead, 0)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", 0, false, ctx.Err()
+		}
+		return nil, "", 0, false, fmt.Errorf("open workspace file: %w", err)
+	}
+	defer sc.closeHandle(handle)
+
+	var out bytes.Buffer
+	var offset uint64
+	truncated := false
+	for {
+		if ctx.Err() != nil {
+			return nil, "", 0, false, ctx.Err()
+		}
+		remaining := maxBytes + 1 - int64(out.Len())
+		reqLen := uint32(sftpChunkBytes)
+		if remaining < int64(reqLen) {
+			reqLen = uint32(remaining)
+		}
+		if reqLen == 0 {
+			truncated = true
+			break
+		}
+		chunk, eof, err := sc.readChunk(handle, offset, reqLen)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, "", 0, false, ctx.Err()
+			}
+			return nil, "", 0, false, err
+		}
+		if len(chunk) > 0 {
+			if int64(out.Len()+len(chunk)) > maxBytes {
+				if !allowTruncate {
+					return nil, "", attrs.size, false, errors.New("file exceeds preview limit")
+				}
+				keep := int(maxBytes) - out.Len()
+				if keep > 0 {
+					_, _ = out.Write(chunk[:keep])
+				}
+				truncated = true
+				break
+			}
+			_, _ = out.Write(chunk)
+			offset += uint64(len(chunk))
+		}
+		if eof {
+			break
+		}
+	}
+	fileSize := int64(out.Len())
+	if attrs.hasSize && attrs.size >= fileSize {
+		fileSize = attrs.size
+	}
+	return out.Bytes(), fromSFTPPath(resolvedTarget, platform), fileSize, truncated, nil
 }

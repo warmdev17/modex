@@ -85,6 +85,12 @@ type tuiPalette struct {
 	CodeStr     lipgloss.Color
 	CodeFunc    lipgloss.Color
 	CodeType    lipgloss.Color
+	CodeNum     lipgloss.Color
+	CodeOp      lipgloss.Color
+	CodeAttr    lipgloss.Color
+	DiffAdd     lipgloss.Color
+	DiffDel     lipgloss.Color
+	DiffHunk    lipgloss.Color
 	Comment     lipgloss.Color
 	Keyword     lipgloss.Color
 	Transparent bool
@@ -116,6 +122,12 @@ func defaultTUIPalette() tuiPalette {
 		CodeStr:    colorGreen,
 		CodeFunc:   colorBlue,
 		CodeType:   colorYellow,
+		CodeNum:    colorPeach,
+		CodeOp:     colorSubtext,
+		CodeAttr:   colorYellow,
+		DiffAdd:    colorGreen,
+		DiffDel:    colorRed,
+		DiffHunk:   colorBlue,
 		Comment:    colorOverlay0,
 		Keyword:    colorMauve,
 	}
@@ -150,6 +162,12 @@ func paletteFromShared(cfg clientconfig.SharedConfig, systemDark bool) tuiPalett
 		CodeStr:    lipgloss.Color(s.String),
 		CodeFunc:   lipgloss.Color(s.Function),
 		CodeType:   lipgloss.Color(s.Type),
+		CodeNum:    lipgloss.Color(s.Number),
+		CodeOp:     lipgloss.Color(s.Operator),
+		CodeAttr:   lipgloss.Color(s.Annotation),
+		DiffAdd:    lipgloss.Color(s.DiffAdd),
+		DiffDel:    lipgloss.Color(s.DiffDel),
+		DiffHunk:   lipgloss.Color(s.DiffHunk),
 		Comment:    lipgloss.Color(s.Comment),
 		Keyword:    lipgloss.Color(s.Keyword),
 	}
@@ -290,10 +308,8 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 
 	headingStyle := lipgloss.NewStyle().Foreground(pal.Keyword).Bold(true)
 	codeHeaderStyle := lipgloss.NewStyle().Foreground(pal.Comment).Background(pal.Crust).Padding(0, 1)
-	codeLineStyle := lipgloss.NewStyle().Foreground(pal.Text).Background(pal.Crust)
 	codeBar := lipgloss.NewStyle().Foreground(pal.Surface1)
 	codeComment := lipgloss.NewStyle().Foreground(pal.Comment)
-	codeText := lipgloss.NewStyle().Foreground(pal.Text)
 	bulletStyle := lipgloss.NewStyle().Foreground(accent)
 	quoteBar := lipgloss.NewStyle().Foreground(pal.Surface1).Render("┃ ")
 	quoteText := lipgloss.NewStyle().Foreground(pal.Subtext)
@@ -304,33 +320,28 @@ func renderMarkdownWithPalette(raw string, width int, accent lipgloss.Color, pal
 	hrLine := lipgloss.NewStyle().Foreground(pal.Surface1).Render(strings.Repeat("─", hrW))
 
 	flushCode := func() {
+		tokenized := highlightCodeLines(codeBuf, codeLang)
 		if pal.Transparent {
 			if codeLang != "" {
 				out = append(out, codeBar.Render("╭─ ")+codeComment.Render(ansi.Truncate(codeLang, max(4, width-3), "…")))
 			}
 			innerWidth := max(4, width-2)
-			for _, cl := range codeBuf {
-				wrapped := ansi.Hardwrap(cl, innerWidth, true)
-				for _, part := range strings.Split(wrapped, "\n") {
-					out = append(out, codeBar.Render("│ ")+codeText.Render(part))
-				}
+			for _, spans := range tokenized {
+				out = append(out, renderHighlightedCodeLine(spans, pal, innerWidth, width, codeBar)...)
 			}
 			codeBuf = nil
 			codeLang = ""
 			return
 		}
 		if codeLang != "" {
-			out = append(out, codeHeaderStyle.Width(width).Render(codeLang))
+			out = append(out, codeHeaderStyle.Width(width).Render(ansi.Truncate(codeLang, max(4, width-2), "…")))
 		}
 		innerWidth := width - 2
-		if innerWidth < 8 {
-			innerWidth = 8
+		if innerWidth < 4 {
+			innerWidth = 4
 		}
-		for _, cl := range codeBuf {
-			wrapped := ansi.Hardwrap(cl, innerWidth, true)
-			for _, part := range strings.Split(wrapped, "\n") {
-				out = append(out, codeLineStyle.Width(width).Padding(0, 1).Render(part))
-			}
+		for _, spans := range tokenized {
+			out = append(out, renderHighlightedCodeLine(spans, pal, innerWidth, width, codeBar)...)
 		}
 		codeBuf = nil
 		codeLang = ""

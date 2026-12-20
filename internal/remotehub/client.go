@@ -816,6 +816,11 @@ func (c *RemoteHubClient) ReadAttachment(ctx context.Context, reqPath string, ma
 	return SFTPReadFile(ctx, c.sshClient, c.profile.StateDir, c.profile.EffectivePlatform(), reqPath, maxBytes)
 }
 
+// ReadWorkspaceFile reads a bounded regular file strictly contained inside both allowedRoot and workspaceRoot over SFTP.
+func (c *RemoteHubClient) ReadWorkspaceFile(ctx context.Context, allowedRoot, workspaceRoot, reqPath string, maxBytes int64, allowTruncate bool) ([]byte, string, int64, bool, error) {
+	return SFTPReadWorkspaceFile(ctx, c.sshClient, allowedRoot, workspaceRoot, c.profile.EffectivePlatform(), reqPath, maxBytes, allowTruncate)
+}
+
 // DialLoopback opens an encrypted SSH `direct-tcpip` stream to a loopback port on the remote host.
 func (c *RemoteHubClient) DialLoopback(ctx context.Context, host string, port int) (net.Conn, error) {
 	if port < 1 || port > 65535 {

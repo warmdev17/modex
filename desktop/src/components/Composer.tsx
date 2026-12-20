@@ -70,6 +70,7 @@ interface ComposerProps {
   onOpenSettings: () => void;
   onOpenSnippets?: () => void;
   onPreviewImage: (src: string, alt: string) => void;
+  onOpenAttachment?: (att: AttachmentItem) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -202,6 +203,7 @@ export function Composer({
   onOpenSettings,
   onOpenSnippets,
   onPreviewImage,
+  onOpenAttachment,
   onToast,
 }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -575,8 +577,19 @@ export function Composer({
                     onRemove={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
                   />
                 ) : (
-                  <span key={`${att.path}-${idx}`} className="mx-att-chip">
-                    <span>{att.name}</span>
+                  <span key={`${att.path}-${idx}`} className={`mx-att-chip ${onOpenAttachment && att.path ? 'clickable' : ''}`}>
+                    {onOpenAttachment && att.path ? (
+                      <button
+                        type="button"
+                        style={{ background: 'transparent', border: 'none', color: 'inherit', padding: 0, cursor: 'pointer', font: 'inherit' }}
+                        onClick={() => onOpenAttachment(att)}
+                        title={att.path || att.name}
+                      >
+                        {att.name}
+                      </button>
+                    ) : (
+                      <span>{att.name}</span>
+                    )}
                     <button
                       type="button"
                       className="mx-btn mx-btn-icon"

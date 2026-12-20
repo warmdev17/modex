@@ -7,6 +7,7 @@ import type {
   CloudHostLinkResponse,
   CloudLoginStatusResponse,
   CloudStatusResponse,
+  FilePreviewMeta,
   HostListResponse,
   HostProfile,
   HostSaveInput,
@@ -345,6 +346,33 @@ export class ModexWSClient {
     }
     const blob = await resp.blob();
     return URL.createObjectURL(blob);
+  }
+
+  async fetchWorkspaceFile(workspace: string, path: string, signal?: AbortSignal): Promise<FilePreviewMeta> {
+    const qs = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
+    return this.apiJson<FilePreviewMeta>(`/api/workspace/file?${qs}`, { signal });
+  }
+
+  async fetchAttachmentFileMeta(path: string, signal?: AbortSignal): Promise<FilePreviewMeta> {
+    return this.apiJson<FilePreviewMeta>(`/api/attachment-file?path=${encodeURIComponent(path)}`, { signal });
+  }
+
+  async createMediaTicket(
+    req: { source: 'workspace' | 'attachment'; workspace?: string; path: string },
+    signal?: AbortSignal,
+  ): Promise<{ ticket: string; url: string; mime: string; kind: 'image' | 'video'; size: number }> {
+    const data = await this.apiJson<{ ticket: string; url: string; mime: string; kind: 'image' | 'video'; size: number }>(
+      '/api/media-ticket',
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+        signal,
+      },
+    );
+    if (!data.url || !data.url.startsWith('/api/media/')) {
+      throw new Error('Invalid media ticket URL returned by bridge');
+    }
+    return { ...data, url: `${this.cfg.url}${data.url}` };
   }
 
   private async apiJson<T>(apiPath: string, init: RequestInit = {}): Promise<T> {

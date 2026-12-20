@@ -15,8 +15,9 @@ import { PreviewReturnBanners } from './components/PreviewReturnBanners';
 import { PreviewStudioPane } from './components/PreviewStudioPane';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
-import { ImageLightbox } from './components/ImageLightbox';
+import { FileViewerModal } from './components/FileViewerModal';
 import { ProjectModal } from './components/ProjectModal';
+import type { AttachmentItem, FileViewerTarget } from './lib/types';
 import { InAppNotificationBanner } from './components/InAppNotificationBanner';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
@@ -38,7 +39,7 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
-  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [fileViewerTarget, setFileViewerTarget] = useState<FileViewerTarget | null>(null);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef(store.messages);
   messagesRef.current = store.messages;
@@ -75,8 +76,29 @@ export function App() {
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
 
   const handlePreviewImage = useCallback((src: string, alt: string) => {
-    setLightbox({ src, alt });
+    setFileViewerTarget({ source: 'image-url', src, name: alt });
   }, []);
+
+  const handleOpenAttachment = useCallback((att: AttachmentItem) => {
+    if (!att.path) return;
+    setFileViewerTarget({ source: 'attachment', path: att.path, name: att.name });
+  }, []);
+
+  const handleOpenWorkspaceFile = useCallback((relPath: string, name: string) => {
+    if (!effectiveWorkspace) return;
+    setFileViewerTarget({ source: 'workspace', workspace: effectiveWorkspace, path: relPath, name });
+  }, [effectiveWorkspace]);
+
+  const handleInsertMention = useCallback((relPath: string) => {
+    const token = `@${relPath} `;
+    const cur = store.draftText;
+    store.setDraftText(cur && !cur.endsWith(' ') && !cur.endsWith('\n') ? `${cur} ${token}` : `${cur}${token}`);
+    store.pushToast(`Inserted @${relPath}`);
+  }, [store]);
+
+  useEffect(() => {
+    setFileViewerTarget(null);
+  }, [store.activeHostId]);
 
   const loadOlderRef = useRef(store.loadOlderHistory);
   loadOlderRef.current = store.loadOlderHistory;
@@ -143,7 +165,7 @@ export function App() {
     orchModalOpen,
     settingsOpen,
     takeoverConfirmOpen,
-    lightboxOpen: Boolean(lightbox),
+    lightboxOpen: Boolean(fileViewerTarget),
     activeOrchRunId: store.activeOrchRunId,
     activeTurnId: store.activeTurnId,
     pendingTurn: store.pendingTurn,
@@ -169,7 +191,7 @@ export function App() {
     orchModalOpen,
     settingsOpen,
     takeoverConfirmOpen,
-    lightbox,
+    fileViewerTarget,
     store.prefs.sidebarOpen,
     store.prefs.inspectorOpen,
     store.prefs.terminalOpen,
@@ -402,6 +424,7 @@ export function App() {
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
                     onPreviewImage={handlePreviewImage}
+                    onOpenAttachment={handleOpenAttachment}
                     onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
                   />
                 ) : (
@@ -515,6 +538,7 @@ export function App() {
                 onOpenSettings={() => openSettingsModal('appearance')}
                 onOpenSnippets={() => openSettingsModal('snippets')}
                 onPreviewImage={handlePreviewImage}
+                onOpenAttachment={handleOpenAttachment}
                 onToast={store.pushToast}
               />
             )}
@@ -640,6 +664,8 @@ export function App() {
             orchInitialSubTab={orchInspectorSubTab}
             orchSubTabNonce={orchInspectorNonce}
             onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
+            onOpenFile={handleOpenWorkspaceFile}
+            onInsertMention={handleInsertMention}
             onGoalChanged={store.setGoal}
             onToast={store.pushToast}
           />
@@ -670,6 +696,7 @@ export function App() {
           store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
         }}
         onTogglePreview={store.previewSupported ? () => previewCtrl.setPreviewOpen((v) => !v) : undefined}
+        onOpenFiles={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'files' }))}
         onToggleTerminal={toggleTerminal}
         onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
         onToggleThemeMode={() =>
@@ -782,11 +809,12 @@ export function App() {
       />
 
       <ToastBanner toasts={store.toasts} />
-      <ImageLightbox
-        open={Boolean(lightbox)}
-        src={lightbox?.src ?? ''}
-        alt={lightbox?.alt ?? ''}
-        onClose={() => setLightbox(null)}
+      <FileViewerModal
+        t={store.t}
+        target={fileViewerTarget}
+        client={store.client}
+        onClose={() => setFileViewerTarget(null)}
+        onInsertMention={handleInsertMention}
       />
     </div>
   );
