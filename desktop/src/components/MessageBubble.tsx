@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useState } from 'react';
+import { FileCode2, Film } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { splitStreamingMarkdown, useSmoothStreamingText } from '../lib/streamingPacer';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -14,6 +16,7 @@ interface MessageBubbleProps {
   detail: DetailLevel;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
+  onOpenAttachment?: (att: AttachmentItem) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
   onStreamingAdvance?: () => void;
 }
@@ -94,6 +97,7 @@ export const MessageBubble = memo(function MessageBubble({
   detail,
   client,
   onPreviewImage,
+  onOpenAttachment,
   onOpenPreviewLink,
   onStreamingAdvance,
 }: MessageBubbleProps) {
@@ -146,12 +150,38 @@ export const MessageBubble = memo(function MessageBubble({
         )}
         {fileAtts.length > 0 && (
           <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
-            {fileAtts.map((att, idx) => (
-              <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
+            {fileAtts.map((att, idx) => {
+              const targetName = att.name || att.path || 'Attachment';
+              const isVid = isVideoExtension(targetName);
+              const isCode = !isVid && detectLanguageFromPath(targetName) !== 'text';
+              const icon = isVid ? (
+                <Film size={13} style={{ color: 'var(--mx-warning)' }} />
+              ) : isCode ? (
+                <FileCode2 size={13} style={{ color: 'var(--mx-accent)' }} />
+              ) : (
                 <ChatGlyph name="file" size={13} style={{ color: 'var(--mx-accent)' }} />
-                <span>{att.name || 'Attachment'}</span>
-              </span>
-            ))}
+              );
+              if (onOpenAttachment && att.path) {
+                return (
+                  <button
+                    key={`${att.path}-${idx}`}
+                    type="button"
+                    className="mx-att-chip clickable"
+                    title={att.path || att.name}
+                    onClick={() => onOpenAttachment(att)}
+                  >
+                    {icon}
+                    <span>{att.name || 'Attachment'}</span>
+                  </button>
+                );
+              }
+              return (
+                <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
+                  {icon}
+                  <span>{att.name || 'Attachment'}</span>
+                </span>
+              );
+            })}
           </div>
         )}
         {msg.text && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.text}</div>}

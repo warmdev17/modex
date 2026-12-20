@@ -33,6 +33,7 @@ interface CommandPaletteProps {
   onSelectOrchestratorRun?: (runId: string) => void;
   onInsertSnippet?: (s: PromptSnippet) => void;
   onTogglePreview?: () => void;
+  onOpenFiles?: () => void;
   onToggleTerminal: () => void;
   onCycleMode?: () => void;
   onToggleThemeMode: () => void;
@@ -55,6 +56,7 @@ export function CommandPalette({
   onSelectOrchestratorRun,
   onInsertSnippet,
   onTogglePreview,
+  onOpenFiles,
   onToggleTerminal,
   onCycleMode,
   onToggleThemeMode,
@@ -77,6 +79,7 @@ export function CommandPalette({
       ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
       ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: formatKeySpecLabel(keybindings.toggle_mode), icon: 'mode' as const, run: onCycleMode }] : []),
       ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: formatKeySpecLabel(keybindings.toggle_preview), icon: 'preview' as const, run: onTogglePreview }] : []),
+      ...(onOpenFiles ? [{ id: 'act-files', label: `${t.inspector}: ${t.tabFiles}`, subtitle: t.filesSearchPlaceholder, icon: 'snippets' as const, run: onOpenFiles }] : []),
       { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: formatKeySpecLabel(keybindings.toggle_terminal), icon: 'term', run: onToggleTerminal },
       { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
       { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
@@ -130,7 +133,7 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter((a) => a.label.toLowerCase().includes(q) || (a.subtitle ?? '').toLowerCase().includes(q));
-  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onInsertSnippet, onNewChat, onNewOrchestratorRun, onNewProject, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, snippets, t]);
+  }, [agents, keybindings.toggle_mode, keybindings.toggle_preview, keybindings.toggle_terminal, onCycleMode, onInsertSnippet, onNewChat, onNewOrchestratorRun, onNewProject, onOpenFiles, onOpenSettings, onSelectOrchestratorRun, onSelectSession, onTogglePreview, onToggleTerminal, onToggleThemeMode, orchestratorRuns, query, sessions, snippets, t]);
 
   useEffect(() => {
     setSelected(0);

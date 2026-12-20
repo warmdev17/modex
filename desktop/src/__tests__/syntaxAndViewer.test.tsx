@@ -1,0 +1,209 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FilesPanel } from '../components/FilesPanel';
+import { FileViewerModal } from '../components/FileViewerModal';
+import { MessageBubble } from '../components/MessageBubble';
+import { stringsFor } from '../i18n/strings';
+import { detectLanguageFromPath, isImageExtension, isVideoExtension, tokenizeCode } from '../lib/syntax';
+import type { ModexWSClient } from '../lib/wsClient';
+
+const EN = stringsFor('en');
+
+afterEach(cleanup);
+
+describe('syntax tokenizer', () => {
+  it('highlights bash commands, strings, flags, numbers, operators, vars, and comments', () => {
+    const [line] = tokenizeCode('nmcli con up "SAIGON HOUSE" --wait 10 | grep $IFACE # reconnect', 'bash');
+    const roleOf = (text: string) => line.find((t) => t.text === text)?.role;
+    expect(roleOf('nmcli')).toBe('function');
+    expect(roleOf('"SAIGON HOUSE"')).toBe('string');
+    expect(roleOf('--wait')).toBe('annotation');
+    expect(roleOf('10')).toBe('number');
+    expect(roleOf('|')).toBe('operator');
+    expect(roleOf('grep')).toBe('function');
+    expect(roleOf('$IFACE')).toBe('type');
+    expect(roleOf('# reconnect')).toBe('comment');
+  });
+
+  it('tracks multi-line comments and raw strings across lines', () => {
+    const goLines = tokenizeCode('/* start\nstill comment */ func main() {\ns := `a\nb`\n}', 'go');
+    expect(goLines[1][0].role).toBe('comment');
+    expect(goLines[3][0].role).toBe('string');
+
+    const pyLines = tokenizeCode('doc = """one\ntwo"""\n@route', 'python');
+    expect(pyLines[1][0].role).toBe('string');
+    expect(pyLines[2][0].role).toBe('annotation');
+  });
+
+  it('detects languages and media extensions from file paths', () => {
+    expect(detectLanguageFromPath('cmd/modex/main.go')).toBe('go');
+    expect(detectLanguageFromPath('deploy/Dockerfile.prod')).toBe('dockerfile');
+    expect(detectLanguageFromPath('Makefile')).toBe('makefile');
+    expect(detectLanguageFromPath('src/app.tsx')).toBe('typescript');
+    expect(detectLanguageFromPath('config/settings.yaml')).toBe('yaml');
+    expect(isImageExtension('assets/logo.png')).toBe(true);
+    expect(isImageExtension('assets/icon.svg')).toBe(true);
+    expect(isVideoExtension('clips/demo.mp4')).toBe(true);
+    expect(isVideoExtension('clips/walkthrough.webm')).toBe(true);
+    expect(isVideoExtension('src/main.go')).toBe(false);
+  });
+});
+
+describe('FileViewerModal', () => {
+  it('renders syntax-highlighted code, wrap toggle, truncation notice, and markdown preview toggle', async () => {
+    const client = {
+      fetchWorkspaceFile: vi.fn().mockResolvedValue({
+        source: 'workspace',
+        kind: 'code',
+        name: 'README.md',
+        path: '/repo/README.md',
+        relative_path: 'README.md',
+        size: 2048000,
+        mime: 'text/plain; charset=utf-8',
+        language: 'markdown',
+        content: '# Hello Modex\n\nSome **bold** text',
+        truncated: true,
+        max_bytes: 1048576,
+      }),
+      createMediaTicket: vi.fn(),
+    } as unknown as ModexWSClient;
+
+    const onClose = vi.fn();
+    render(
+      <FileViewerModal
+        t={EN}
+        target={{ source: 'workspace', workspace: '/repo', path: 'README.md', name: 'README.md' }}
+        client={client}
+        onClose={onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('# Hello Modex')).toBeTruthy();
+    });
+    expect(screen.getByText(/Showing first 1\.0 MB/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: EN.fileViewerPreview }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Hello Modex' })).toBeTruthy();
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders HTML5 video stream from media ticket URL', async () => {
+    const client = {
+      fetchWorkspaceFile: vi.fn().mockResolvedValue({
+        source: 'workspace',
+        kind: 'video',
+        name: 'demo.mp4',
+        path: '/repo/demo.mp4',
+        relative_path: 'demo.mp4',
+        size: 12345,
+        mime: 'video/mp4',
+      }),
+      createMediaTicket: vi.fn().mockResolvedValue({
+        ticket: 'abc123',
+        url: 'http://127.0.0.1:9999/api/media/abc123',
+        mime: 'video/mp4',
+        kind: 'video',
+        size: 12345,
+      }),
+    } as unknown as ModexWSClient;
+
+    const { container } = render(
+      <FileViewerModal
+        t={EN}
+        target={{ source: 'workspace', workspace: '/repo', path: 'demo.mp4', name: 'demo.mp4' }}
+        client={client}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const video = container.querySelector('video');
+      expect(video).toBeTruthy();
+      expect(video?.getAttribute('src')).toBe('http://127.0.0.1:9999/api/media/abc123');
+    });
+  });
+
+  it('renders image zoom controls and binary fallback', async () => {
+    const onClose = vi.fn();
+    render(
+      <FileViewerModal
+        t={EN}
+        target={{ source: 'image-url', src: 'blob:demo', name: 'shot.png' }}
+        client={null}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByRole('img', { name: 'shot.png' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(screen.getByRole('button', { name: '125%' })).toBeTruthy();
+  });
+});
+
+describe('FilesPanel and clickable MessageBubble attachments', () => {
+  it('lists workspace files and triggers open and mention callbacks', async () => {
+    const client = {
+      call: vi.fn().mockResolvedValue({
+        files: [
+          { name: 'main.go', relative_path: 'cmd/main.go', size: 120 },
+          { name: 'clip.mp4', relative_path: 'media/clip.mp4', size: 4096 },
+        ],
+        truncated: false,
+      }),
+    } as unknown as ModexWSClient;
+    const onOpenFile = vi.fn();
+    const onInsertMention = vi.fn();
+
+    render(
+      <FilesPanel
+        t={EN}
+        client={client}
+        workspace="/repo"
+        onOpenFile={onOpenFile}
+        onInsertMention={onInsertMention}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('cmd/main.go')).toBeTruthy();
+      expect(screen.getByText('media/clip.mp4')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('media/clip.mp4'));
+    expect(onOpenFile).toHaveBeenCalledWith('media/clip.mp4', 'clip.mp4');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mention cmd/main.go' }));
+    expect(onInsertMention).toHaveBeenCalledWith('cmd/main.go');
+  });
+
+  it('opens video and code attachment chips in MessageBubble', () => {
+    const onOpenAttachment = vi.fn();
+    render(
+      <MessageBubble
+        t={EN}
+        msg={{
+          id: 'm1',
+          role: 'user',
+          text: 'Check these',
+          attachments: [
+            { path: '/att/demo.mp4', name: 'demo.mp4', kind: 'file' },
+            { path: '/att/run.sh', name: 'run.sh', kind: 'file' },
+          ],
+          tools: [],
+          createdAt: Date.now(),
+        }}
+        detail="vibe"
+        client={null}
+        onPreviewImage={vi.fn()}
+        onOpenAttachment={onOpenAttachment}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /demo\.mp4/i }));
+    expect(onOpenAttachment).toHaveBeenCalledWith({ path: '/att/demo.mp4', name: 'demo.mp4', kind: 'file' });
+  });
+});

@@ -1,4 +1,5 @@
 import { ChatGlyph } from './icons/ChatGlyph';
+import { FilesPanel } from './FilesPanel';
 import { SessionInspector } from './SessionInspector';
 import { GitPanel } from './GitPanel';
 import { CheckpointsPanel } from './CheckpointsPanel';
@@ -30,6 +31,8 @@ interface InspectorPaneProps {
   orchInitialSubTab?: 'runs' | 'roles';
   orchSubTabNonce?: number;
   onOpenOrchRun?: (runId: string) => void;
+  onOpenFile?: (relPath: string, name: string) => void;
+  onInsertMention?: (relPath: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -57,6 +60,8 @@ export function InspectorPane({
   orchInitialSubTab,
   orchSubTabNonce,
   onOpenOrchRun,
+  onOpenFile,
+  onInsertMention,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
@@ -72,6 +77,7 @@ export function InspectorPane({
           {(
             [
               ['session', t.tabSession],
+              ['files', t.tabFiles],
               ['git', t.tabGit],
               ['checkpoints', t.tabCheckpoints],
               ['orch', t.tabOrchestrator],
@@ -81,7 +87,7 @@ export function InspectorPane({
               key={id}
               type="button"
               className={`mx-seg-item ${tab === id ? 'active' : ''}`}
-              style={{ flex: 1, justifyContent: 'center', padding: '0 6px' }}
+              style={{ flex: 1, justifyContent: 'center', padding: '0 4px', fontSize: 11.5, whiteSpace: 'nowrap' }}
               onClick={() => onChangeTab(id)}
             >
               {label}
@@ -114,12 +120,22 @@ export function InspectorPane({
             onToast={onToast}
           />
         )}
+        {tab === 'files' && (
+          <FilesPanel
+            t={t}
+            client={client}
+            workspace={effectiveWorkspace}
+            onOpenFile={(relPath, name) => onOpenFile?.(relPath, name)}
+            onInsertMention={onInsertMention}
+          />
+        )}
         {tab === 'git' && (
           <GitPanel
             t={t}
             client={client}
             activeThreadId={activeThreadId}
             workspace={effectiveWorkspace}
+            onOpenFile={onOpenFile}
             onToast={onToast}
           />
         )}

@@ -92,6 +92,30 @@ func (f *fakeRemoteHubConn) ReadAttachment(_ context.Context, reqPath string, _ 
 	return b, nil
 }
 
+func (f *fakeRemoteHubConn) ReadWorkspaceFile(_ context.Context, _, workspaceRoot, reqPath string, maxBytes int64, allowTruncate bool) ([]byte, string, int64, bool, error) {
+	if strings.Contains(reqPath, "..") {
+		return nil, "", 0, false, remotehub.ErrForbiddenPath
+	}
+	key := strings.TrimRight(workspaceRoot, `/\`) + "/" + strings.TrimLeft(reqPath, `/\`)
+	f.mu.Lock()
+	b, ok := f.files[key]
+	if !ok {
+		b, ok = f.files[reqPath]
+	}
+	f.mu.Unlock()
+	if !ok {
+		return nil, "", 0, false, errors.New("not found")
+	}
+	total := int64(len(b))
+	if total > maxBytes {
+		if !allowTruncate {
+			return nil, "", total, false, errors.New("file exceeds preview limit")
+		}
+		return b[:maxBytes], key, total, true, nil
+	}
+	return b, key, total, false, nil
+}
+
 func (f *fakeRemoteHubConn) DialLoopback(_ context.Context, _ string, _ int) (net.Conn, error) {
 	return nil, errors.New("unused")
 }

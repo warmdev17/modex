@@ -48,6 +48,7 @@ type RemoteConn interface {
 	Transport() string
 	UploadAttachment(ctx context.Context, safeName string, head []byte, rest io.Reader, maxBytes int64) (string, int64, error)
 	ReadAttachment(ctx context.Context, reqPath string, maxBytes int64) ([]byte, error)
+	ReadWorkspaceFile(ctx context.Context, allowedRoot, workspaceRoot, reqPath string, maxBytes int64, allowTruncate bool) ([]byte, string, int64, bool, error)
 	DialLoopback(ctx context.Context, host string, port int) (net.Conn, error)
 }
 
@@ -120,6 +121,10 @@ type Server struct {
 
 	previewMu     sync.Mutex
 	activePreview *previewTunnel
+
+	mediaTicketMu    sync.Mutex
+	mediaTickets     map[string]mediaTicket
+	remoteMediaCache *cachedRemoteMedia
 
 	hubMu           sync.RWMutex
 	hub             HubConn
@@ -306,6 +311,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		activeHostID:    remotehub.LocalProfileID,
 		activeHostName:  "This computer",
 		activeTransport: "local",
+		mediaTickets:    make(map[string]mediaTicket),
 		wsClients:       make(map[*wsClient]struct{}),
 	}
 
@@ -332,6 +338,10 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
 	mux.HandleFunc("GET /api/attachment-preview", s.requireAuth(s.handleAttachmentPreview))
+	mux.HandleFunc("GET /api/attachment-file", s.requireAuth(s.handleAttachmentFileMeta))
+	mux.HandleFunc("GET /api/workspace/file", s.requireAuth(s.handleWorkspaceFile))
+	mux.HandleFunc("POST /api/media-ticket", s.requireAuth(s.handleCreateMediaTicket))
+	mux.HandleFunc("GET /api/media/{ticket}", s.handleServeMediaTicket)
 	mux.HandleFunc("/", s.handleAssets)
 
 	s.httpSrv = &http.Server{
@@ -402,6 +412,7 @@ func (s *Server) Close() {
 		s.notifyDisp.Close()
 	}
 	s.closeActivePreview()
+	s.clearMediaTickets()
 	_ = s.shutdownHTTP()
 	_ = s.listener.Close()
 
@@ -611,6 +622,12 @@ func (s *Server) currentHub() (HubConn, string) {
 	s.hubMu.RLock()
 	defer s.hubMu.RUnlock()
 	return s.hub, s.hubErr
+}
+
+func (s *Server) hubSnapshot() (gen uint64, hostID string, hc HubConn) {
+	s.hubMu.RLock()
+	defer s.hubMu.RUnlock()
+	return s.hostGen, s.activeHostID, s.hub
 }
 
 func (s *Server) dialTarget(

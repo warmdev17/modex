@@ -1079,9 +1079,9 @@ textarea:focus-visible,
 
 /* Right Inspector Pane */
 .mx-inspector {
-  width: 348px;
-  min-width: 300px;
-  max-width: 420px;
+  width: 368px;
+  min-width: 316px;
+  max-width: 440px;
   background: var(--mx-mantle);
   border-left: 1px solid var(--mx-hairline);
   display: flex;

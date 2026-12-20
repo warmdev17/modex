@@ -343,7 +343,7 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 		c.SidebarPosition = "left"
 	}
 	switch strings.ToLower(strings.TrimSpace(c.InspectorTab)) {
-	case "session", "git", "checkpoints", "orch":
+	case "session", "files", "git", "checkpoints", "orch":
 		c.InspectorTab = strings.ToLower(strings.TrimSpace(c.InspectorTab))
 	default:
 		c.InspectorTab = def.InspectorTab

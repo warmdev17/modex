@@ -57,6 +57,7 @@ func (s *Server) switchHostLocked(targetID string) (id, name, transport string, 
 	var oldHub HubConn
 	s.hubMu.Lock()
 	s.hostGen++
+	s.clearMediaTickets()
 	s.activeHostID = id
 	s.activeHostName = name
 	s.activeTransport = transport

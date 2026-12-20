@@ -84,7 +84,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
   const d = bundle.desktop;
   const themeMode: ThemeMode = s.theme_mode === 'light' || s.theme_mode === 'system' ? s.theme_mode : 'dark';
   const inspectorTab: InspectorTab =
-    d.inspector_tab === 'git' || d.inspector_tab === 'checkpoints' || d.inspector_tab === 'orch'
+    d.inspector_tab === 'files' || d.inspector_tab === 'git' || d.inspector_tab === 'checkpoints' || d.inspector_tab === 'orch'
       ? d.inspector_tab
       : 'session';
   return {
@@ -233,7 +233,10 @@ export function loadPrefs(): PersistedPrefs {
         sidebarPosition: normalizeSidebarPosition(p.sidebarPosition),
         sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : defDesktop.sidebarOpen,
         inspectorOpen: typeof p.inspectorOpen === 'boolean' ? p.inspectorOpen : defDesktop.inspectorOpen,
-        inspectorTab: p.inspectorTab === 'git' || p.inspectorTab === 'checkpoints' || p.inspectorTab === 'orch' ? p.inspectorTab : 'session',
+        inspectorTab:
+          p.inspectorTab === 'files' || p.inspectorTab === 'git' || p.inspectorTab === 'checkpoints' || p.inspectorTab === 'orch'
+            ? p.inspectorTab
+            : 'session',
         terminalOpen: typeof p.terminalOpen === 'boolean' ? p.terminalOpen : defDesktop.terminalOpen,
         transparentComposer: typeof p.transparentComposer === 'boolean' ? p.transparentComposer : defDesktop.transparentComposer,
         sendOnEnter: typeof p.sendOnEnter === 'boolean' ? p.sendOnEnter : defDesktop.sendOnEnter,

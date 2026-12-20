@@ -3,7 +3,7 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
-import type { ChatMessage, DetailLevel } from '../lib/types';
+import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ChatTranscriptProps {
@@ -16,6 +16,7 @@ interface ChatTranscriptProps {
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
+  onOpenAttachment?: (att: AttachmentItem) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
 }
 
@@ -29,6 +30,7 @@ export function ChatTranscript({
   client,
   onLoadOlder,
   onPreviewImage,
+  onOpenAttachment,
   onOpenPreviewLink,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -152,6 +154,7 @@ export function ChatTranscript({
                 detail={detail}
                 client={client}
                 onPreviewImage={onPreviewImage}
+                onOpenAttachment={onOpenAttachment}
                 onOpenPreviewLink={onOpenPreviewLink}
                 onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
               />

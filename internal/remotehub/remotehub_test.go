@@ -573,12 +573,21 @@ func serveFakeSFTP(rw io.ReadWriter, stateRoot string) {
 
 		case sshFXPStat:
 			p, _, _ := readString(rest)
-			if _, err := os.Stat(sftpWireToLocalPath(p)); err != nil {
+			info, err := os.Stat(sftpWireToLocalPath(p))
+			if err != nil {
 				sendStatus(id, 2, err.Error())
 			} else {
 				var b []byte
 				b = appendUint32(b, id)
-				b = appendUint32(b, 0)
+				b = appendUint32(b, sshAttrSize|sshAttrPermissions)
+				b = appendUint64(b, uint64(info.Size()))
+				perm := uint32(info.Mode().Perm())
+				if info.Mode().IsRegular() {
+					perm |= 0o100000
+				} else if info.IsDir() {
+					perm |= 0o040000
+				}
+				b = appendUint32(b, perm)
 				sendPkt(sshFXPAttrs, b)
 			}
 
@@ -771,6 +780,56 @@ func TestDirectSSHAttachSFTPLoopbackAndLegacyFallback(t *testing.T) {
 		}
 		if _, err := rc.ReadAttachment(ctx, escapeLink, 1024); !errors.Is(err, ErrForbiddenPath) {
 			t.Fatalf("expected ErrForbiddenPath for symlink escape, got %v", err)
+		}
+	})
+
+	t.Run("WorkspaceFileReadTruncateAndJail", func(t *testing.T) {
+		wsRoot := filepath.Join(homeRoot, "ws-repo")
+		if err := os.MkdirAll(filepath.Join(wsRoot, "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		codeFile := filepath.Join(wsRoot, "src", "main.go")
+		content := "package main\nfunc main() { println(\"hello world\") }\n"
+		if err := os.WriteFile(codeFile, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		data, canon, size, truncated, err := rc.ReadWorkspaceFile(ctx, wsRoot, wsRoot, "src/main.go", 1024, true)
+		if err != nil || string(data) != content || size != int64(len(content)) || truncated || !strings.HasSuffix(canon, "src/main.go") {
+			t.Fatalf("ReadWorkspaceFile valid: err=%v len=%d size=%d trunc=%v canon=%q", err, len(data), size, truncated, canon)
+		}
+		// Truncation when allowTruncate=true.
+		data, _, size, truncated, err = rc.ReadWorkspaceFile(ctx, wsRoot, wsRoot, "src/main.go", 12, true)
+		if err != nil || string(data) != content[:12] || size != int64(len(content)) || !truncated {
+			t.Fatalf("ReadWorkspaceFile truncate: err=%v data=%q size=%d trunc=%v", err, string(data), size, truncated)
+		}
+		// Strict size error when allowTruncate=false.
+		if _, _, _, _, err := rc.ReadWorkspaceFile(ctx, wsRoot, wsRoot, "src/main.go", 12, false); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("expected size limit error when allowTruncate=false, got %v", err)
+		}
+		// Traversal rejection.
+		if _, _, _, _, err := rc.ReadWorkspaceFile(ctx, wsRoot, wsRoot, "../secret.txt", 1024, true); !errors.Is(err, ErrForbiddenPath) {
+			t.Fatalf("expected ErrForbiddenPath on ../ traversal, got %v", err)
+		}
+		// Symlink escape rejection (both file symlink and symlinked subdir workspace).
+		outsideDir := filepath.Join(homeRoot, "outside-dir")
+		if err := os.MkdirAll(outsideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(outsideDir, "outside.txt")
+		if err := os.WriteFile(outside, []byte("nope"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		wsLink := filepath.Join(wsRoot, "escape.txt")
+		if err := os.Symlink(outside, wsLink); err == nil {
+			if _, _, _, _, err := rc.ReadWorkspaceFile(ctx, wsRoot, wsRoot, "escape.txt", 1024, true); !errors.Is(err, ErrForbiddenPath) {
+				t.Fatalf("expected ErrForbiddenPath on workspace symlink escape, got %v", err)
+			}
+		}
+		dirLink := filepath.Join(wsRoot, "link-dir")
+		if err := os.Symlink(outsideDir, dirLink); err == nil {
+			if _, _, _, _, err := rc.ReadWorkspaceFile(ctx, wsRoot, dirLink, "outside.txt", 1024, true); !errors.Is(err, ErrForbiddenPath) {
+				t.Fatalf("expected ErrForbiddenPath on symlinked subdir workspace escape, got %v", err)
+			}
 		}
 	})
 

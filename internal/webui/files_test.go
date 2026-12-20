@@ -1,0 +1,236 @@
+package webui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/warmdev/modex/internal/hoststate"
+	"github.com/warmdev/modex/internal/remotehub"
+	"github.com/warmdev/modex/internal/supervisor"
+)
+
+func newFilesTestServer(t *testing.T, wsDir string, stateDir string) *Server {
+	t.Helper()
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	fakeHub := newFakeHubConn("inst-files")
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		ConfigDir:  filepath.Join(t.TempDir(), "cfg"),
+		Workspace:  wsDir,
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return fakeHub, supervisor.Endpoint{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestWorkspaceFileAndMediaTicketFlows(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "repo")
+	outsideDir := filepath.Join(base, "outside")
+	stateDir := filepath.Join(base, "state")
+	if err := os.MkdirAll(filepath.Join(wsDir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "src", "hello.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// > 1 MiB code file for truncation test.
+	bigContent := strings.Repeat("var x = 1\n", 120000)
+	if err := os.WriteFile(filepath.Join(wsDir, "big.js"), []byte(bigContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Synthetic MP4 bytes (ISO BMFF ftyp header + filler).
+	mp4Bytes := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte("A"), 200)...)
+	if err := os.WriteFile(filepath.Join(wsDir, "demo.mp4"), mp4Bytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// SVG file (returned as code + svg_previewable, served sandboxed via media ticket).
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`)
+	if err := os.WriteFile(filepath.Join(wsDir, "icon.svg"), svgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Secret outside workspace + symlink escape inside workspace.
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outsideFile, filepath.Join(wsDir, "leak.txt"))
+
+	// Attachment code & video files.
+	attDir := filepath.Join(stateDir, "ui-attachments")
+	if err := hoststate.EnsurePrivateDir(attDir); err != nil {
+		t.Fatal(err)
+	}
+	attCodePath := filepath.Join(attDir, "notes.sh")
+	if err := os.WriteFile(attCodePath, []byte("echo hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newFilesTestServer(t, wsDir, stateDir)
+	info := srv.Startup()
+
+	// 1. Unauthenticated rejected.
+	resp, err := http.Get(info.URL + "/api/workspace/file?workspace=" + url.QueryEscape(wsDir) + "&path=src/hello.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauth, got %d", resp.StatusCode)
+	}
+
+	// 2. Valid code read.
+	resp = authedReq(t, http.MethodGet, info.URL+"/api/workspace/file?workspace="+url.QueryEscape(wsDir)+"&path=src/hello.go", info.Token, nil)
+	var codeOut filePreviewResponse
+	_ = json.NewDecoder(resp.Body).Decode(&codeOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || codeOut.Kind != "code" || codeOut.Language != "go" || !strings.Contains(codeOut.Content, "package main") || codeOut.Truncated {
+		t.Fatalf("unexpected code preview: status=%d out=%+v", resp.StatusCode, codeOut)
+	}
+
+	// 3. Large code file truncated cleanly at 1 MiB.
+	resp = authedReq(t, http.MethodGet, info.URL+"/api/workspace/file?workspace="+url.QueryEscape(wsDir)+"&path=big.js", info.Token, nil)
+	var bigOut filePreviewResponse
+	_ = json.NewDecoder(resp.Body).Decode(&bigOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bigOut.Truncated || len(bigOut.Content) != maxCodePreviewBytes || bigOut.Size != int64(len(bigContent)) {
+		t.Fatalf("unexpected truncated response: status=%d trunc=%v len=%d size=%d", resp.StatusCode, bigOut.Truncated, len(bigOut.Content), bigOut.Size)
+	}
+
+	// 4. Unauthorized workspace, traversal, and symlink escape -> 403.
+	for _, tc := range []struct {
+		name string
+		ws   string
+		path string
+	}{
+		{"outside-workspace", outsideDir, "secret.txt"},
+		{"traversal", wsDir, "../outside/secret.txt"},
+		{"symlink-escape", wsDir, "leak.txt"},
+	} {
+		r := authedReq(t, http.MethodGet, info.URL+"/api/workspace/file?workspace="+url.QueryEscape(tc.ws)+"&path="+url.QueryEscape(tc.path), info.Token, nil)
+		r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: expected 403, got %d", tc.name, r.StatusCode)
+		}
+	}
+
+	// 5. SVG meta returns code + svg_previewable; media ticket serves sandboxed CSP.
+	resp = authedReq(t, http.MethodGet, info.URL+"/api/workspace/file?workspace="+url.QueryEscape(wsDir)+"&path=icon.svg", info.Token, nil)
+	var svgMeta filePreviewResponse
+	_ = json.NewDecoder(resp.Body).Decode(&svgMeta)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || svgMeta.Kind != "code" || !svgMeta.SVGPreviewable {
+		t.Fatalf("unexpected SVG meta: status=%d out=%+v", resp.StatusCode, svgMeta)
+	}
+	resp = authedReq(t, http.MethodPost, info.URL+"/api/media-ticket", info.Token, map[string]string{
+		"source":    "workspace",
+		"workspace": wsDir,
+		"path":      "icon.svg",
+	})
+	var svgTicket struct {
+		URL string `json:"url"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&svgTicket)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || svgTicket.URL == "" {
+		t.Fatalf("svg media ticket failed: %d", resp.StatusCode)
+	}
+	resp, err = http.Get(info.URL + svgTicket.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected sandbox CSP on SVG media ticket, status=%d csp=%q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"))
+	}
+
+	// 6. Non-media code file rejected for media ticket (415).
+	resp = authedReq(t, http.MethodPost, info.URL+"/api/media-ticket", info.Token, map[string]string{
+		"source":    "workspace",
+		"workspace": wsDir,
+		"path":      "src/hello.go",
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for non-media ticket, got %d", resp.StatusCode)
+	}
+
+	// 7. Video MP4 ticket + HTTP Range 206 Partial Content.
+	resp = authedReq(t, http.MethodPost, info.URL+"/api/media-ticket", info.Token, map[string]string{
+		"source":    "workspace",
+		"workspace": wsDir,
+		"path":      "demo.mp4",
+	})
+	var vidTicket struct {
+		Ticket string `json:"ticket"`
+		URL    string `json:"url"`
+		MIME   string `json:"mime"`
+		Kind   string `json:"kind"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&vidTicket)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || vidTicket.Kind != "video" || vidTicket.MIME != "video/mp4" {
+		t.Fatalf("unexpected video ticket: status=%d out=%+v", resp.StatusCode, vidTicket)
+	}
+	rangeReq, _ := http.NewRequest(http.MethodGet, info.URL+vidTicket.URL, nil)
+	rangeReq.Header.Set("Range", "bytes=0-15")
+	resp, err = http.DefaultClient.Do(rangeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rangeBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || len(rangeBody) != 16 || !strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes 0-15/") {
+		t.Fatalf("expected 206 partial content (16B), got status=%d len=%d range=%q", resp.StatusCode, len(rangeBody), resp.Header.Get("Content-Range"))
+	}
+
+	// 8. HostGen bump invalidates existing media ticket.
+	srv.hubMu.Lock()
+	srv.hostGen++
+	srv.clearMediaTickets()
+	srv.hubMu.Unlock()
+	resp, err = http.Get(info.URL + vidTicket.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after hostGen bump, got %d", resp.StatusCode)
+	}
+
+	// 9. Attachment code metadata endpoint.
+	resp = authedReq(t, http.MethodGet, info.URL+"/api/attachment-file?path="+url.QueryEscape(attCodePath), info.Token, nil)
+	var attOut filePreviewResponse
+	_ = json.NewDecoder(resp.Body).Decode(&attOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || attOut.Kind != "code" || attOut.Language != "bash" || attOut.Content != "echo hi\n" {
+		t.Fatalf("unexpected attachment-file response: status=%d out=%+v", resp.StatusCode, attOut)
+	}
+	// Remote path traversal rejected even when local.
+	_ = remotehub.ErrForbiddenPath
+	resp = authedReq(t, http.MethodGet, info.URL+"/api/attachment-file?path="+url.QueryEscape(outsideFile), info.Token, nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for outside attachment path, got %d", resp.StatusCode)
+	}
+}

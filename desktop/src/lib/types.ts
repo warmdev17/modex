@@ -1,5 +1,25 @@
 export type DetailLevel = 'vibe' | 'tech';
-export type InspectorTab = 'session' | 'git' | 'checkpoints' | 'orch';
+export type InspectorTab = 'session' | 'files' | 'git' | 'checkpoints' | 'orch';
+
+export interface FilePreviewMeta {
+  source: 'workspace' | 'attachment';
+  kind: 'code' | 'image' | 'video' | 'binary';
+  name: string;
+  path: string;
+  relative_path?: string;
+  size: number;
+  mime: string;
+  language?: string;
+  content?: string;
+  truncated?: boolean;
+  max_bytes?: number;
+  svg_previewable?: boolean;
+}
+
+export type FileViewerTarget =
+  | { source: 'workspace'; workspace: string; path: string; name?: string }
+  | { source: 'attachment'; path: string; name?: string }
+  | { source: 'image-url'; src: string; name: string };
 
 export interface BridgeConfig {
   url: string;
@@ -202,6 +222,8 @@ export interface SlashCommand {
 export interface WorkspaceFile {
   name: string;
   relativePath: string;
+  path?: string;
+  size?: number;
 }
 
 export interface GitFileEntry {

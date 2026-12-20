@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Check,
+  Eye,
   GitBranch,
   Minus,
   Plus,
@@ -15,6 +16,7 @@ import { ModexSelect } from './ModexSelect';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { parseGitBranches, parseGitStashes, parseGitStatus } from '../lib/parsers';
+import { detectLanguageFromPath, roleColorVar, tokenizeCodeLine } from '../lib/syntax';
 import type { GitBranch as GitBranchItem, GitFileEntry, GitStashEntry, GitStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -23,10 +25,11 @@ interface GitPanelProps {
   client: ModexWSClient | null;
   activeThreadId: string;
   workspace: string;
+  onOpenFile?: (relPath: string, name: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitPanelProps) {
+export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onToast }: GitPanelProps) {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
@@ -43,6 +46,32 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
   const loadGenRef = useRef(0);
   const diffGenRef = useRef(0);
   const opGenRef = useRef(0);
+
+  const selectedDiffRows = useMemo(() => {
+    if (!selectedDiff) return [];
+    const diffLang = detectLanguageFromPath(selectedDiff.path);
+    return selectedDiff.text.split('\n').map((line) => {
+      const isAdd = line.startsWith('+') && !line.startsWith('+++');
+      const isDel = line.startsWith('-') && !line.startsWith('---');
+      const isHunk = line.startsWith('@@');
+      const isHeader = line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('+++') || line.startsWith('---');
+      const cls = isAdd ? 'add' : isDel ? 'del' : isHunk ? 'hunk' : '';
+      if (isHunk || isHeader || diffLang === 'text') {
+        return { cls, raw: line, prefix: '', tokens: null };
+      }
+      const prefix = isAdd || isDel || line.startsWith(' ') ? line[0] : '';
+      const codeBody = prefix ? line.slice(1) : line;
+      return { cls, raw: line, prefix, tokens: tokenizeCodeLine(codeBody, diffLang) };
+    });
+  }, [selectedDiff]);
+
+  const selectedDiffDeleted = Boolean(
+    selectedDiff &&
+      status &&
+      (selectedDiff.staged ? status.stagedFiles : status.unstagedFiles).some(
+        (f) => f.path === selectedDiff.path && f.status === 'D',
+      ),
+  );
   const mountedRef = useRef(true);
   const scopeRef = useRef({ threadId: activeThreadId, workspace });
   scopeRef.current = { threadId: activeThreadId, workspace };
@@ -377,6 +406,19 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         </span>
       </button>
 
+      {onOpenFile && f.status !== 'D' && (
+        <button
+          type="button"
+          className="mx-btn mx-btn-icon"
+          style={{ width: 22, height: 22 }}
+          title={t.gitViewFile}
+          aria-label={`${t.gitViewFile} ${f.path}`}
+          onClick={() => onOpenFile(f.path, f.path.split(/[\\/]/).pop() || f.path)}
+        >
+          <Eye size={12} />
+        </button>
+      )}
+
       {!f.staged && (
         <button
           type="button"
@@ -514,24 +556,42 @@ export function GitPanel({ t, client, activeThreadId, workspace, onToast }: GitP
         </div>
       ) : selectedDiff && (
         <div className="mx-card" style={{ padding: 8 }}>
-          <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all' }}>
-            {selectedDiff.path}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all', flex: 1 }}>
+              {selectedDiff.path}
+            </div>
+            {onOpenFile && !selectedDiffDeleted && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                style={{ height: 22, fontSize: 11, padding: '0 6px', flexShrink: 0 }}
+                onClick={() => onOpenFile(selectedDiff.path, selectedDiff.path.split(/[\\/]/).pop() || selectedDiff.path)}
+              >
+                <Eye size={11} />
+                <span>{t.gitViewFile}</span>
+              </button>
+            )}
           </div>
           <div className="mx-diff-box">
-            {selectedDiff.text.split('\n').map((line, i) => {
-              const cls = line.startsWith('+') && !line.startsWith('+++')
-                ? 'add'
-                : line.startsWith('-') && !line.startsWith('---')
-                  ? 'del'
-                  : line.startsWith('@@')
-                    ? 'hunk'
-                    : '';
-              return (
-                <div key={i} className={`mx-diff-line ${cls}`}>
-                  {line}
+            {selectedDiffRows.map((row, i) =>
+              row.tokens === null ? (
+                <div key={i} className={`mx-diff-line ${row.cls}`}>
+                  {row.raw}
                 </div>
-              );
-            })}
+              ) : (
+                <div key={i} className={`mx-diff-line ${row.cls}`}>
+                  {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
+                  {row.tokens.map((tok, tidx) => {
+                    const color = roleColorVar(tok.role);
+                    return (
+                      <span key={tidx} style={color ? { color } : undefined}>
+                        {tok.text}
+                      </span>
+                    );
+                  })}
+                </div>
+              ),
+            )}
           </div>
         </div>
       )}

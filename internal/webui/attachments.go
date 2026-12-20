@@ -214,15 +214,14 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	activeHostID, _, _ := s.activeHostSnapshot()
+	_, activeHostID, hc := s.hubSnapshot()
 	if activeHostID != "" && activeHostID != remotehub.LocalProfileID {
-		hc, _ := s.currentHub()
 		rc, isRemote := hc.(RemoteConn)
 		if hc == nil || !isRemote {
 			http.Error(w, "remote host is disconnected", http.StatusServiceUnavailable)
 			return
 		}
-		data, err := rc.ReadAttachment(r.Context(), reqPath, maxImageUploadBytes)
+		data, err := rc.ReadAttachment(r.Context(), reqPath, maxRemoteVideoPreviewBytes)
 		if err != nil {
 			if errors.Is(err, remotehub.ErrForbiddenPath) {
 				http.Error(w, "forbidden attachment path", http.StatusForbidden)
@@ -239,9 +238,13 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 		if len(head) > 512 {
 			head = head[:512]
 		}
-		detected := http.DetectContentType(head)
-		if _, ok := allowedImageExtForMIME(detected); !ok {
+		detected, kind := detectMediaMIME(head, reqPath)
+		if (kind != "image" && kind != "video") || detected == "image/svg+xml" {
 			http.Error(w, "unsupported preview media type", http.StatusUnsupportedMediaType)
+			return
+		}
+		if kind == "image" && int64(len(data)) > maxImagePreviewBytes {
+			http.Error(w, "attachment exceeds size limit", http.StatusRequestEntityTooLarge)
 			return
 		}
 		w.Header().Set("Content-Type", detected)
@@ -251,43 +254,17 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if !filepath.IsAbs(reqPath) {
-		http.Error(w, "invalid path", http.StatusBadRequest)
-		return
-	}
-	var cleanRoots []string
-	for _, rootDir := range s.allowedPreviewDirs() {
-		if cleanRoot, err := filepath.EvalSymlinks(rootDir); err == nil {
-			cleanRoots = append(cleanRoots, cleanRoot)
-		}
-	}
-	if len(cleanRoots) == 0 {
-		http.Error(w, "attachment not found", http.StatusNotFound)
-		return
-	}
-	f, err := hoststate.OpenRegularNoFollow(reqPath)
+	cleanTarget, f, info, err := s.openAllowedLocalAttachment(reqPath)
 	if err != nil {
+		if errors.Is(err, remotehub.ErrForbiddenPath) {
+			http.Error(w, "forbidden attachment path", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "attachment not found", http.StatusNotFound)
 		return
 	}
 	defer f.Close()
-
-	cleanTarget, err := filepath.EvalSymlinks(reqPath)
-	allowed := false
-	if err == nil {
-		for _, cleanRoot := range cleanRoots {
-			if isPathWithinDir(cleanRoot, cleanTarget) {
-				allowed = true
-				break
-			}
-		}
-	}
-	if !allowed {
-		http.Error(w, "forbidden attachment path", http.StatusForbidden)
-		return
-	}
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxImageUploadBytes {
+	if info.Size() > maxLocalVideoStreamBytes {
 		http.Error(w, "attachment unavailable", http.StatusNotFound)
 		return
 	}
@@ -295,9 +272,13 @@ func (s *Server) handleAttachmentPreview(w http.ResponseWriter, r *http.Request)
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
 	head = head[:n]
-	detected := http.DetectContentType(head)
-	if _, ok := allowedImageExtForMIME(detected); !ok {
+	detected, kind := detectMediaMIME(head, cleanTarget)
+	if (kind != "image" && kind != "video") || detected == "image/svg+xml" {
 		http.Error(w, "unsupported preview media type", http.StatusUnsupportedMediaType)
+		return
+	}
+	if kind == "image" && info.Size() > maxImagePreviewBytes {
+		http.Error(w, "attachment exceeds size limit", http.StatusRequestEntityTooLarge)
 		return
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {

@@ -622,6 +622,217 @@
   color: var(--mx-text);
 }
 
+/* Unified File / Code / Image / Video Viewer */
+.mx-file-viewer-card {
+  width: min(960px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-outline);
+  border-radius: 14px;
+  overflow: hidden;
+  color: var(--mx-text);
+}
+
+.mx-file-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--mx-crust);
+  border-bottom: 1px solid var(--mx-hairline);
+}
+
+.mx-file-viewer-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mx-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-file-viewer-notice {
+  padding: 6px 14px;
+  background: rgba(249, 226, 175, 0.12);
+  border-bottom: 1px solid var(--mx-hairline);
+  color: var(--mx-warning);
+  font-size: 12px;
+}
+
+.mx-file-viewer-body {
+  flex: 1;
+  min-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-code-viewer-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 0;
+  font-family: var(--mx-font-mono);
+  font-size: var(--mx-mono-size);
+  line-height: 1.56;
+}
+
+.mx-code-viewer-table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+}
+
+.mx-code-viewer-scroll.wrap .mx-code-viewer-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.mx-code-viewer-ln {
+  user-select: none;
+  text-align: right;
+  vertical-align: top;
+  padding: 0 12px 0 14px;
+  min-width: 44px;
+  width: 48px;
+  color: var(--mx-overlay);
+  font-size: 11.5px;
+}
+
+.mx-code-viewer-code {
+  padding: 0 16px 0 4px;
+  white-space: pre;
+  color: var(--mx-text);
+}
+
+.mx-code-viewer-scroll.wrap .mx-code-viewer-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mx-file-viewer-media-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 20px;
+  background: var(--mx-crust);
+}
+
+.mx-file-viewer-media-wrap.checker {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+
+.mx-video-player {
+  max-width: 100%;
+  max-height: 68vh;
+  border-radius: 10px;
+  border: 1px solid var(--mx-hairline);
+  background: #000;
+}
+
+.mx-file-viewer-md {
+  padding: 18px 24px;
+  overflow: auto;
+}
+
+.mx-file-viewer-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px;
+  text-align: center;
+}
+
+/* Inspector Files Explorer */
+.mx-files-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+}
+
+.mx-files-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 7px;
+  padding-right: 2px;
+}
+
+.mx-files-row:hover {
+  background: var(--mx-surface);
+}
+
+.mx-files-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 6px;
+  background: transparent;
+  border: none;
+  color: var(--mx-text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mx-files-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-files-badge {
+  font-size: 9.5px;
+  color: var(--mx-subtext);
+  padding: 1px 4px;
+  border-radius: 5px;
+  border: 1px solid var(--mx-hairline);
+  flex-shrink: 0;
+}
+
+.mx-files-mention {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+.mx-files-row:hover .mx-files-mention {
+  opacity: 1;
+}
+
+.mx-att-chip.clickable {
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.mx-att-chip.clickable:hover {
+  background: var(--mx-surface);
+  border-color: var(--mx-accent);
+}
+
 /* Markdown wide tables */
 .mx-markdown table {
   width: 100%;
