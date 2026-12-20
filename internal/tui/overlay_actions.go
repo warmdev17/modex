@@ -352,6 +352,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return m.promptJumpOptions()
 	case OverlayHostPicker:
 		return filterPickerOptions(m.hostPickerOptions(), m.ovFilter)
+	case OverlayCloud:
+		return m.cloudOverlayOptions()
 	case OverlayWorkspacePicker:
 		return m.workspacePickerOptions()
 	case OverlaySnippetPicker:
@@ -953,11 +955,16 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case OverlayHostPicker:
+		if chosen.ID == "__host_cloud__" {
+			return m, m.openCloudOverlay()
+		}
 		if chosen.ID == "__host_add__" {
 			m.openHostFormNew()
 			return m, nil
 		}
 		return m, m.switchHost(chosen.ID)
+	case OverlayCloud:
+		return m, m.handleCloudOverlaySelection(chosen)
 	case OverlayWorkspacePicker:
 		return m, m.applyWorkspaceChange(chosen.ID)
 	case OverlaySnippetPicker:
@@ -1150,6 +1157,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.openSessionPicker()
 	case "switch_host":
 		return m, m.openHostsOverlay()
+	case "cloud_account":
+		return m, m.openCloudOverlay()
 	case "resume_last":
 		return m, m.resumeLastSession()
 	case "rename_session":

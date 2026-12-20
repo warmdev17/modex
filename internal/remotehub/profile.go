@@ -5,6 +5,7 @@ package remotehub
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,7 @@ type HostProfile struct {
 	RelayTLSPin     string `json:"relay_tls_pin,omitempty"`
 	RelayHostID     string `json:"relay_host_id,omitempty"`
 	RelayToken      string `json:"relay_token,omitempty"`
+	CloudManaged    bool   `json:"cloud_managed,omitempty"`
 	UpdatedAt       int64  `json:"updated_at,omitempty"`
 }
 
@@ -93,6 +95,7 @@ type PublicProfile struct {
 	RelayTLSPin     string `json:"relay_tls_pin,omitempty"`
 	RelayHostID     string `json:"relay_host_id,omitempty"`
 	HasRelayToken   bool   `json:"has_relay_token"`
+	CloudManaged    bool   `json:"cloud_managed,omitempty"`
 	UpdatedAt       int64  `json:"updated_at,omitempty"`
 }
 
@@ -115,6 +118,7 @@ type SaveHostInput struct {
 	RelayTLSPin     string `json:"relay_tls_pin,omitempty"`
 	RelayHostID     string `json:"relay_host_id,omitempty"`
 	RelayToken      string `json:"relay_token,omitempty"`
+	CloudManaged    bool   `json:"cloud_managed,omitempty"`
 }
 
 // ParsedPairURI normalizes fields decoded from a modex://pair/v1?... URI.
@@ -175,8 +179,40 @@ func (p HostProfile) ToPublic() PublicProfile {
 		RelayTLSPin:     p.RelayTLSPin,
 		RelayHostID:     p.RelayHostID,
 		HasRelayToken:   strings.TrimSpace(p.RelayToken) != "",
+		CloudManaged:    p.CloudManaged,
 		UpdatedAt:       p.UpdatedAt,
 	}
+}
+
+// CloudProfileID returns a deterministic HostProfile ID for a Cloud Relay host ID.
+func CloudProfileID(relayHostID string) string {
+	raw := strings.TrimSpace(relayHostID)
+	var b strings.Builder
+	needsHash := raw == ""
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+			needsHash = true
+		}
+	}
+	slug := b.String()
+	const prefix = "cloud_"
+	if len(prefix)+len(slug) > 64 || needsHash {
+		sum := sha256.Sum256([]byte(raw))
+		h := hex.EncodeToString(sum[:6])
+		maxSlug := 64 - len(prefix) - 1 - len(h)
+		if len(slug) > maxSlug {
+			slug = slug[:maxSlug]
+		}
+		if slug == "" {
+			return prefix + h
+		}
+		return prefix + slug + "_" + h
+	}
+	return prefix + slug
 }
 
 // EffectivePlatform resolves posix vs windows from explicit platform or target paths.
@@ -449,6 +485,7 @@ func normalizeSaveInput(in SaveHostInput, existing *HostProfile) (HostProfile, [
 		RelayTLSPin:     relayPin,
 		RelayHostID:     relayHostID,
 		RelayToken:      relayToken,
+		CloudManaged:    in.CloudManaged || (existing != nil && existing.CloudManaged),
 		UpdatedAt:       time.Now().Unix(),
 	}
 	return p, keyBytes, nil
@@ -661,6 +698,85 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	_ = os.Remove(s.managedKeyPath(id))
+	return nil
+}
+
+// DeleteCloudManaged removes all Cloud-managed host profiles and their managed key files.
+func (s *Store) DeleteCloudManaged() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	list, err := s.loadAllLocked()
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]HostProfile, 0, len(list))
+	var removed []string
+	for _, item := range list {
+		if item.CloudManaged {
+			removed = append(removed, item.ID)
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	if err := s.saveAllLocked(filtered); err != nil {
+		return nil, err
+	}
+	for _, id := range removed {
+		_ = os.Remove(s.managedKeyPath(id))
+	}
+	return removed, nil
+}
+
+// SyncCloudManagedToken refreshes RelayToken/RelayTLSPin on Cloud-managed profiles
+// matching serverURL and removes Cloud-managed profiles pointing to a different server.
+func (s *Store) SyncCloudManagedToken(serverURL, tlsPin, token string) error {
+	normServer := NormalizeControlHTTPBase(serverURL)
+	cleanPin := strings.TrimSpace(tlsPin)
+	cleanToken := strings.TrimSpace(token)
+	if normServer == "" || cleanToken == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	list, err := s.loadAllLocked()
+	if err != nil {
+		return err
+	}
+	next := make([]HostProfile, 0, len(list))
+	var removed []string
+	changed := false
+	for _, item := range list {
+		if !item.CloudManaged {
+			next = append(next, item)
+			continue
+		}
+		if !strings.EqualFold(NormalizeControlHTTPBase(item.RelayURL), normServer) {
+			removed = append(removed, item.ID)
+			changed = true
+			continue
+		}
+		if item.RelayToken != cleanToken || item.RelayTLSPin != cleanPin {
+			item.RelayToken = cleanToken
+			item.RelayTLSPin = cleanPin
+			item.UpdatedAt = time.Now().Unix()
+			changed = true
+		}
+		next = append(next, item)
+	}
+	if !changed {
+		return nil
+	}
+	if err := s.saveAllLocked(next); err != nil {
+		return err
+	}
+	for _, id := range removed {
+		_ = os.Remove(s.managedKeyPath(id))
+	}
 	return nil
 }
 

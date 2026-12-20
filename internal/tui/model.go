@@ -15,6 +15,7 @@ import (
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/notify"
+	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/worker"
@@ -226,6 +227,16 @@ type Model struct {
 	lastAlertWorkspace string
 
 	hostStore           *remotehub.Store
+	cloudStore          *remotehub.CloudStore
+	openBrowser         func(string) error
+	cloudStatus         *remotehub.PublicCloudStatus
+	cloudLoading        bool
+	cloudPendingCode    string
+	cloudPendingURL     string
+	cloudPendingKind    string
+	cloudCancel         context.CancelFunc
+	cloudGen            uint64
+	cloudPollInterval   time.Duration
 	remoteDialer        RemoteHubDialer
 	remoteTester        RemoteHubTester
 	hostGen             uint64
@@ -330,6 +341,14 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	if hostStore == nil && strings.TrimSpace(opts.StateDir) != "" {
 		hostStore = remotehub.NewStore(opts.StateDir)
 	}
+	cloudStore := opts.CloudStore
+	if cloudStore == nil && strings.TrimSpace(opts.StateDir) != "" {
+		cloudStore = remotehub.NewCloudStore(opts.StateDir)
+	}
+	openBrowser := opts.OpenBrowser
+	if openBrowser == nil {
+		openBrowser = relayclient.OpenBrowser
+	}
 	remoteDialer := opts.RemoteDialer
 	if remoteDialer == nil {
 		remoteDialer = func(ctx context.Context, prof remotehub.HostProfile, instance string, dOpts supervisor.HubDialOptions) (HubTransport, error) {
@@ -370,6 +389,8 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		sessionsRefreshGen:   1,
 		spinnerGen:           1,
 		hostStore:            hostStore,
+		cloudStore:           cloudStore,
+		openBrowser:          openBrowser,
 		remoteDialer:         remoteDialer,
 		remoteTester:         remoteTester,
 		activeHostID:         remotehub.LocalProfileID,
@@ -485,6 +506,10 @@ func (m *Model) closeHub() {
 	if m.dialCancel != nil {
 		m.dialCancel()
 		m.dialCancel = nil
+	}
+	if m.cloudCancel != nil {
+		m.cloudCancel()
+		m.cloudCancel = nil
 	}
 	if m.notifDisp != nil {
 		m.notifDisp.Close()

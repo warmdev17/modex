@@ -530,6 +530,12 @@ func (m *Model) hostPickerOptions() []PickerOption {
 		})
 	}
 	opts = append(opts, PickerOption{
+		ID:       "__host_cloud__",
+		Title:    "Modex Cloud…",
+		Subtitle: "Sign in via browser, discover Cloud computers & link this host",
+		Badge:    "/cloud",
+	})
+	opts = append(opts, PickerOption{
 		ID:       "__host_add__",
 		Title:    "+ Add or Pair Remote Host…",
 		Subtitle: "Paste modex://pair/v1 URI or configure Direct SSH / Cloud Relay",

@@ -98,13 +98,16 @@ type AuthProvidersResponse struct {
 }
 
 type DeviceStartRequest struct {
-	HostName   string `json:"host_name"`
-	SSHUser    string `json:"ssh_user"`
-	SSHHostPin string `json:"ssh_host_pin"`
-	StateDir   string `json:"state_dir,omitempty"`
+	Mode        string `json:"mode,omitempty"`         // "" | "host" (default) | "client"
+	DeviceLabel string `json:"device_label,omitempty"` // used when mode == "client"
+	HostName    string `json:"host_name"`
+	SSHUser     string `json:"ssh_user"`
+	SSHHostPin  string `json:"ssh_host_pin"`
+	StateDir    string `json:"state_dir,omitempty"`
 }
 
 type DeviceStartResponse struct {
+	Mode            string `json:"mode,omitempty"`
 	DeviceCode      string `json:"device_code"`
 	UserCode        string `json:"user_code"`
 	VerificationURL string `json:"verification_url"`
@@ -113,11 +116,13 @@ type DeviceStartResponse struct {
 }
 
 type DevicePollResponse struct {
-	Status    string          `json:"status"` // "pending" | "approved" | "denied" | "expired"
-	HostID    string          `json:"host_id,omitempty"`
-	HostToken string          `json:"host_token,omitempty"`
-	HostName  string          `json:"host_name,omitempty"`
-	Account   *AccountProfile `json:"account,omitempty"`
+	Status      string          `json:"status"` // "pending" | "approved" | "denied" | "expired"
+	Mode        string          `json:"mode,omitempty"`
+	HostID      string          `json:"host_id,omitempty"`
+	HostToken   string          `json:"host_token,omitempty"`
+	HostName    string          `json:"host_name,omitempty"`
+	ClientToken string          `json:"client_token,omitempty"`
+	Account     *AccountProfile `json:"account,omitempty"`
 }
 
 type DialPOPCommand struct {

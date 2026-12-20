@@ -146,6 +146,18 @@ export function useHostsController({
   refreshHostsRef.current = refreshHosts;
   connectHostRef.current = connectHost;
 
+  const applyExternalHostSwitch = useCallback(
+    async (hostId: string, hostName: string, hostTransport: string) => {
+      hostSwitchSeqRef.current++;
+      setSwitchingHost(false);
+      if (activeHostRef.current !== hostId) {
+        resetForHostSwitchRef.current(hostId, hostName, hostTransport);
+      }
+      await refreshHosts();
+    },
+    [refreshHosts, resetForHostSwitchRef],
+  );
+
   return {
     hosts,
     activeHostId,
@@ -160,6 +172,7 @@ export function useHostsController({
     activeHostNameRef,
     refreshHosts,
     connectHost,
+    applyExternalHostSwitch,
     saveHost,
     deleteHost,
     testHost,

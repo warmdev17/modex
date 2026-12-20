@@ -12,6 +12,7 @@ import {
   Server,
   Trash2,
 } from 'lucide-react';
+import { CloudAccountSection } from './CloudAccountSection';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -23,14 +24,18 @@ import type {
   ParsedPairURI,
   RelayDiscoveredHost,
 } from '../lib/types';
+import type { ModexWSClient } from '../lib/wsClient';
 
 interface HostsSectionProps {
   t: Dict;
+  client?: ModexWSClient | null;
   hosts: HostProfile[];
   activeHostId: string;
   loading: boolean;
   switchingHost: boolean;
   onConnectHost: (id: string) => Promise<void>;
+  onCloudHostConnected?: (res: { host_id: string; host_name: string; host_transport: string }) => Promise<void> | void;
+  onCloudStateChanged?: (activeHostId?: string) => Promise<void> | void;
   onSaveHost: (input: HostSaveInput) => Promise<HostProfile>;
   onDeleteHost: (id: string) => Promise<{ ok: boolean; active_host_id: string }>;
   onTestHost: (id: string) => Promise<HostTestResult>;
@@ -132,11 +137,14 @@ function modeBadge(t: Dict, mode: string): string {
 
 export function HostsSection({
   t,
+  client,
   hosts,
   activeHostId,
   loading,
   switchingHost,
   onConnectHost,
+  onCloudHostConnected,
+  onCloudStateChanged,
   onSaveHost,
   onDeleteHost,
   onTestHost,
@@ -286,10 +294,28 @@ export function HostsSection({
     }
   };
 
+  const visibleHosts = client ? hosts.filter((h) => !h.cloud_managed) : hosts;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {client && !editing && (
+        <CloudAccountSection
+          t={t}
+          client={client}
+          hosts={hosts}
+          activeHostId={activeHostId}
+          switchingHost={switchingHost}
+          onCloudHostConnected={onCloudHostConnected}
+          onCloudStateChanged={onCloudStateChanged}
+          onSubDialogChange={onSubDialogChange}
+          onToast={onToast}
+        />
+      )}
+
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.hostsSubtitle}</p>
+        <p style={{ margin: 0, fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+          {client ? t.cloudManualHostsHeader : t.hostsSubtitle}
+        </p>
         {!editing && (
           <button
             type="button"
@@ -633,14 +659,14 @@ export function HostsSection({
             </button>
           </div>
         </form>
-      ) : loading && hosts.length === 0 ? (
+      ) : loading && visibleHosts.length === 0 ? (
         <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading hosts">
           <SkeletonLines widths={['58%', '84%', '70%']} height={12} gap={10} />
           <Skeleton width="35%" height={11} />
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {hosts.map((h) => {
+          {visibleHosts.map((h) => {
             const isActive = h.id === activeHostId;
             const res = testResults[h.id];
             const isTesting = testingId === h.id;

@@ -680,3 +680,197 @@ func TestClientIPLoopbackProxyTrustAndSpoofRejection(t *testing.T) {
 		t.Fatalf("direct peer must ignore spoofed proxy headers, got %q", got)
 	}
 }
+
+func TestDeviceAuthClientFlowBrowserAndPoll(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	store.SetLimits(StoreLimits{MaxHostsPerOwner: 1})
+	owner, err := store.RegisterAccount("clientflow@example.com", "password1234", "Client Owner")
+	if err != nil {
+		t.Fatalf("RegisterAccount: %v", err)
+	}
+	// Exhaust host limit to prove client sign-in never registers a host or hits host cap.
+	if _, err := store.RegisterHostWithSSH(owner.ID, "", "Existing Host", relayproto.HostKindRelay, "dev", relayproto.CertFingerprint([]byte("existing-host")), "/home/dev/.local/state/modex-phone"); err != nil {
+		t.Fatalf("RegisterHostWithSSH: %v", err)
+	}
+
+	srv := NewServer(store, Config{
+		Mode: "all",
+		Auth: AuthConfig{AllowRegistration: true},
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Invalid mode rejected with 400.
+	badResp, err := http.Post(ts.URL+"/v1/auth/device/start", "application/json", strings.NewReader(`{"mode":"admin"}`))
+	if err != nil {
+		t.Fatalf("post bad mode: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid mode, got %d", badResp.StatusCode)
+	}
+
+	// Start client device login.
+	startBody, _ := json.Marshal(relayproto.DeviceStartRequest{
+		Mode:        "client",
+		DeviceLabel: "Modex Desktop (arch)",
+	})
+	sresp, err := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(startBody))
+	if err != nil || sresp.StatusCode != http.StatusOK {
+		t.Fatalf("client device start failed: err=%v resp=%v", err, sresp)
+	}
+	var started relayproto.DeviceStartResponse
+	if err := json.NewDecoder(sresp.Body).Decode(&started); err != nil {
+		t.Fatalf("decode start: %v", err)
+	}
+	sresp.Body.Close()
+	if started.Mode != "client" || started.DeviceCode == "" || started.UserCode == "" {
+		t.Fatalf("unexpected client device start: %+v", started)
+	}
+
+	// Sign in via browser and load /auth/device?code=...
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	lresp, err := client.PostForm(ts.URL+"/login", url.Values{
+		"email":    {"clientflow@example.com"},
+		"password": {"password1234"},
+		"next":     {"/auth/device?code=" + started.UserCode},
+	})
+	if err != nil || lresp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("web login failed: err=%v resp=%v", err, lresp)
+	}
+	cookies := lresp.Cookies()
+	lresp.Body.Close()
+
+	dreq, _ := http.NewRequest(http.MethodGet, ts.URL+"/auth/device?code="+started.UserCode, nil)
+	for _, c := range cookies {
+		dreq.AddCookie(c)
+	}
+	dresp, err := client.Do(dreq)
+	if err != nil || dresp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /auth/device failed: err=%v resp=%v", err, dresp)
+	}
+	var htmlBuf bytes.Buffer
+	_, _ = htmlBuf.ReadFrom(dresp.Body)
+	dresp.Body.Close()
+	htmlStr := htmlBuf.String()
+	for _, want := range []string{"Sign in client", "Sign in to Modex Cloud", "Modex Desktop (arch)", "Approve sign-in"} {
+		if !strings.Contains(htmlStr, want) {
+			t.Fatalf("expected %q in client device page, got: %s", want, htmlStr)
+		}
+	}
+	marker := `name="csrf" value="`
+	idx := strings.Index(htmlStr, marker)
+	if idx < 0 {
+		t.Fatal("missing csrf token in device page")
+	}
+	csrf := htmlStr[idx+len(marker):]
+	csrf = csrf[:strings.IndexByte(csrf, '"')]
+
+	// Posting without confirm_client must show the client confirmation screen instead of minting a token.
+	unconfirmedForm := url.Values{"csrf": {csrf}, "code": {started.UserCode}, "action": {"approve"}}
+	ucReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/auth/device", strings.NewReader(unconfirmedForm.Encode()))
+	ucReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		ucReq.AddCookie(c)
+	}
+	ucResp, err := client.Do(ucReq)
+	if err != nil || ucResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /auth/device unconfirmed failed: err=%v resp=%v", err, ucResp)
+	}
+	var ucBuf bytes.Buffer
+	_, _ = ucBuf.ReadFrom(ucResp.Body)
+	ucResp.Body.Close()
+	if !strings.Contains(ucBuf.String(), `name="confirm_client" value="1"`) || strings.Contains(ucBuf.String(), "Client signed in to your Modex account.") {
+		t.Fatalf("expected client confirmation interstitial before approval, got: %s", ucBuf.String())
+	}
+
+	// Approve via browser form with confirm_client=1.
+	form := url.Values{"csrf": {csrf}, "code": {started.UserCode}, "action": {"approve"}, "confirm_client": {"1"}}
+	areq, _ := http.NewRequest(http.MethodPost, ts.URL+"/auth/device", strings.NewReader(form.Encode()))
+	areq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		areq.AddCookie(c)
+	}
+	aresp, err := client.Do(areq)
+	if err != nil || aresp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /auth/device approve failed: err=%v resp=%v", err, aresp)
+	}
+	var approveBuf bytes.Buffer
+	_, _ = approveBuf.ReadFrom(aresp.Body)
+	aresp.Body.Close()
+	if !strings.Contains(approveBuf.String(), "Client signed in to your Modex account.") {
+		t.Fatalf("expected client approval confirmation, got: %s", approveBuf.String())
+	}
+
+	// Poll returns ScopeClient token once, no host fields, and second poll is expired.
+	pollOnce := func() relayproto.DevicePollResponse {
+		pr, perr := http.Post(ts.URL+"/v1/auth/device/poll", "application/json", strings.NewReader(`{"device_code":`+mustQuote(started.DeviceCode)+`}`))
+		if perr != nil {
+			t.Fatalf("poll: %v", perr)
+		}
+		defer pr.Body.Close()
+		var out relayproto.DevicePollResponse
+		_ = json.NewDecoder(pr.Body).Decode(&out)
+		return out
+	}
+	first := pollOnce()
+	if first.Status != "approved" || first.Mode != "client" || first.ClientToken == "" || first.HostID != "" || first.HostToken != "" || first.Account == nil || first.Account.Email != "clientflow@example.com" {
+		t.Fatalf("unexpected first poll response: %+v", first)
+	}
+	if second := pollOnce(); second.Status != "expired" {
+		t.Fatalf("expected second poll expired (one-time delivery), got %+v", second)
+	}
+	if got := len(store.HostsForOwner(owner.ID)); got != 1 {
+		t.Fatalf("expected host count to stay 1, got %d", got)
+	}
+
+	// Minted token works on client endpoints (GET /v1/hosts, POST /v1/account/ssh-keys).
+	hreq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/hosts", nil)
+	hreq.Header.Set("Authorization", "Bearer "+first.ClientToken)
+	hresp, err := http.DefaultClient.Do(hreq)
+	if err != nil || hresp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/hosts with client token failed: err=%v resp=%v", err, hresp)
+	}
+	hresp.Body.Close()
+
+	// Minted token must be rejected on host-only endpoint.
+	hkReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/host/authorized-keys", nil)
+	hkReq.Header.Set("Authorization", "Bearer "+first.ClientToken)
+	hkResp, err := http.DefaultClient.Do(hkReq)
+	if err != nil {
+		t.Fatalf("GET /v1/host/authorized-keys: %v", err)
+	}
+	hkResp.Body.Close()
+	if hkResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on host-only endpoint with client token, got %d", hkResp.StatusCode)
+	}
+
+	// Denied client device flow returns denied.
+	denyStart, _ := json.Marshal(relayproto.DeviceStartRequest{Mode: "client", DeviceLabel: "Denied Laptop"})
+	dsr, err := http.Post(ts.URL+"/v1/auth/device/start", "application/json", bytes.NewReader(denyStart))
+	if err != nil || dsr.StatusCode != http.StatusOK {
+		t.Fatalf("deny start failed: %v %v", err, dsr)
+	}
+	var denyStarted relayproto.DeviceStartResponse
+	_ = json.NewDecoder(dsr.Body).Decode(&denyStarted)
+	dsr.Body.Close()
+	if err := srv.approveOrDenyDevice(owner.ID, denyStarted.UserCode, false); err != nil {
+		t.Fatalf("deny device: %v", err)
+	}
+	dpr, err := http.Post(ts.URL+"/v1/auth/device/poll", "application/json", strings.NewReader(`{"device_code":`+mustQuote(denyStarted.DeviceCode)+`}`))
+	if err != nil {
+		t.Fatalf("deny poll: %v", err)
+	}
+	var denyOut relayproto.DevicePollResponse
+	_ = json.NewDecoder(dpr.Body).Decode(&denyOut)
+	dpr.Body.Close()
+	if denyOut.Status != "denied" || denyOut.ClientToken != "" {
+		t.Fatalf("expected denied without token, got %+v", denyOut)
+	}
+}

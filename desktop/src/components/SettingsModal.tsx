@@ -52,6 +52,8 @@ interface SettingsModalProps {
   loadingHosts?: boolean;
   switchingHost?: boolean;
   onConnectHost?: (id: string) => Promise<void>;
+  onCloudHostConnected?: (res: { host_id: string; host_name: string; host_transport: string }) => Promise<void> | void;
+  onCloudStateChanged?: (activeHostId?: string) => Promise<void> | void;
   onSaveHost?: (input: HostSaveInput) => Promise<HostProfile>;
   onDeleteHost?: (id: string) => Promise<{ ok: boolean; active_host_id: string }>;
   onTestHost?: (id: string) => Promise<HostTestResult>;
@@ -100,6 +102,8 @@ export function SettingsModal({
   loadingHosts = false,
   switchingHost = false,
   onConnectHost,
+  onCloudHostConnected,
+  onCloudStateChanged,
   onSaveHost,
   onDeleteHost,
   onTestHost,
@@ -200,6 +204,7 @@ export function SettingsModal({
     if (tab !== 'shortcuts') {
       setCapturingAction(null);
     }
+    setAccountsSubDialogOpen(false);
   }, [tab]);
 
   const onRefreshSnippetsRef = useRef(onRefreshSnippets);
@@ -397,11 +402,14 @@ export function SettingsModal({
           ) : tab === 'hosts' ? (
             <HostsSection
               t={t}
+              client={client}
               hosts={hosts}
               activeHostId={activeHostId}
               loading={loadingHosts}
               switchingHost={switchingHost}
               onConnectHost={onConnectHost ?? (async () => undefined)}
+              onCloudHostConnected={onCloudHostConnected}
+              onCloudStateChanged={onCloudStateChanged}
               onSaveHost={onSaveHost ?? (async () => { throw new Error('Bridge unavailable'); })}
               onDeleteHost={onDeleteHost ?? (async () => ({ ok: false, active_host_id: activeHostId }))}
               onTestHost={onTestHost ?? (async () => ({ ok: false, latency_ms: 0, error: 'Bridge unavailable' }))}
