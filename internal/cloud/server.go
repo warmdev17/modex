@@ -310,9 +310,13 @@ func (s *Server) Stats() ServerStats {
 }
 
 func (s *Server) sweepExpired(now time.Time) {
+	var expiredTokenIDs []string
 	s.mu.Lock()
 	for k, v := range s.deviceAuths {
 		if now.After(v.ExpiresAt) {
+			if v.TokenID != "" {
+				expiredTokenIDs = append(expiredTokenIDs, v.TokenID)
+			}
 			delete(s.deviceAuths, k)
 		}
 	}
@@ -332,6 +336,9 @@ func (s *Server) sweepExpired(now time.Time) {
 		}
 	}
 	s.mu.Unlock()
+	for _, id := range expiredTokenIDs {
+		_ = s.store.RevokeToken(id)
+	}
 
 	s.sweepPushHistory(now)
 	s.limiter.Sweep(now)

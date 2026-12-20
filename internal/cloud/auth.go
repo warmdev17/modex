@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayproto"
@@ -52,6 +53,8 @@ var (
 type deviceAuthEntry struct {
 	DeviceCodeHash string
 	UserCode       string
+	Mode           string // "host" | "client"
+	DeviceLabel    string
 	HostName       string
 	SSHUser        string
 	SSHHostPin     string
@@ -60,7 +63,30 @@ type deviceAuthEntry struct {
 	OwnerID        string
 	HostID         string
 	HostToken      string
+	ClientToken    string
+	TokenID        string
 	ExpiresAt      time.Time
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) ||
+			r == 0x061C ||
+			r == 0x200E || r == 0x200F ||
+			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2066 && r <= 0x2069) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 type oauthStateEntry struct {
@@ -390,27 +416,58 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
-	hostName := strings.TrimSpace(req.HostName)
-	if hostName == "" {
-		hostName = "My computer"
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "host"
 	}
-	if len(hostName) > 80 {
-		hostName = hostName[:80]
-	}
-	sshUser := strings.TrimSpace(req.SSHUser)
-	if len(sshUser) > 64 || strings.ContainsAny(sshUser, " \t\r\n\x00") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ssh_user"})
+	if mode != "host" && mode != "client" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid device flow mode"})
 		return
 	}
-	sshPin := strings.TrimSpace(req.SSHHostPin)
-	if sshPin != "" && !relayproto.ValidTLSPin(sshPin) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ssh_host_pin"})
-		return
-	}
-	stateDir := strings.TrimSpace(req.StateDir)
-	if stateDir != "" && !isSafeStateDir(stateDir) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state_dir"})
-		return
+
+	var (
+		deviceLabel string
+		hostName    string
+		sshUser     string
+		sshPin      string
+		stateDir    string
+	)
+	if mode == "client" {
+		deviceLabel = strings.TrimSpace(req.DeviceLabel)
+		if deviceLabel == "" {
+			deviceLabel = strings.TrimSpace(req.HostName)
+		}
+		if deviceLabel == "" {
+			deviceLabel = "Modex Client"
+		}
+		if hasControlChar(deviceLabel) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid device_label"})
+			return
+		}
+		deviceLabel = truncateRunes(deviceLabel, 80)
+	} else {
+		hostName = strings.TrimSpace(req.HostName)
+		if hostName == "" {
+			hostName = "My computer"
+		}
+		if len(hostName) > 80 {
+			hostName = hostName[:80]
+		}
+		sshUser = strings.TrimSpace(req.SSHUser)
+		if len(sshUser) > 64 || strings.ContainsAny(sshUser, " \t\r\n\x00") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ssh_user"})
+			return
+		}
+		sshPin = strings.TrimSpace(req.SSHHostPin)
+		if sshPin != "" && !relayproto.ValidTLSPin(sshPin) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid ssh_host_pin"})
+			return
+		}
+		stateDir = strings.TrimSpace(req.StateDir)
+		if stateDir != "" && !isSafeStateDir(stateDir) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid state_dir"})
+			return
+		}
 	}
 
 	deviceCode, err := randomHex(24)
@@ -428,6 +485,8 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	entry := &deviceAuthEntry{
 		DeviceCodeHash: hashToken(deviceCode),
 		UserCode:       userCode,
+		Mode:           mode,
+		DeviceLabel:    deviceLabel,
 		HostName:       hostName,
 		SSHUser:        sshUser,
 		SSHHostPin:     sshPin,
@@ -437,21 +496,32 @@ func (s *Server) handleDeviceStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	var expiredTokenIDs []string
 	for k, v := range s.deviceAuths {
 		if now.After(v.ExpiresAt) {
+			if v.TokenID != "" {
+				expiredTokenIDs = append(expiredTokenIDs, v.TokenID)
+			}
 			delete(s.deviceAuths, k)
 		}
 	}
 	if _, dup := s.deviceAuths[userCode]; !dup && len(s.deviceAuths) >= maxDeviceAuthEntries {
 		s.mu.Unlock()
+		for _, id := range expiredTokenIDs {
+			_ = s.store.RevokeToken(id)
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many pending login requests; try again shortly"})
 		return
 	}
 	s.deviceAuths[userCode] = entry
 	s.mu.Unlock()
+	for _, id := range expiredTokenIDs {
+		_ = s.store.RevokeToken(id)
+	}
 
 	verifyURL := s.publicBaseURL(r) + "/auth/device?code=" + url.QueryEscape(userCode)
 	writeJSON(w, http.StatusOK, relayproto.DeviceStartResponse{
+		Mode:            mode,
 		DeviceCode:      deviceCode,
 		UserCode:        userCode,
 		VerificationURL: verifyURL,
@@ -480,11 +550,39 @@ func (s *Server) approveOrDenyDevice(ownerID, rawUserCode string, approve bool) 
 		s.mu.Unlock()
 		return nil
 	}
+	mode := entry.Mode
+	if mode == "" {
+		mode = "host"
+	}
+	deviceLabel := entry.DeviceLabel
 	hostName := entry.HostName
 	sshUser := entry.SSHUser
 	sshPin := entry.SSHHostPin
 	stateDir := entry.StateDir
 	s.mu.Unlock()
+
+	if mode == "client" {
+		label := strings.TrimSpace(deviceLabel)
+		if label == "" {
+			label = "Modex Client"
+		}
+		clientToken, tokRec, err := s.store.CreateToken(relayproto.ScopeClient, ownerID, "", label)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		if cur := s.deviceAuths[code]; cur == entry && cur.Status == "pending" && !time.Now().After(cur.ExpiresAt) {
+			cur.Status = "approved"
+			cur.OwnerID = ownerID
+			cur.ClientToken = clientToken
+			cur.TokenID = tokRec.ID
+			s.mu.Unlock()
+			return nil
+		}
+		s.mu.Unlock()
+		_ = s.store.RevokeToken(tokRec.ID)
+		return errors.New("verification code expired before approval completed")
+	}
 
 	// Reuse an existing host record if the same owner already registered a host with the exact same SSH host pin and user.
 	var host HostRecord
@@ -504,20 +602,23 @@ func (s *Server) approveOrDenyDevice(ownerID, rawUserCode string, approve bool) 
 			return err
 		}
 	}
-	hostToken, _, err := s.store.CreateToken(relayproto.ScopeHost, ownerID, host.ID, hostName)
+	hostToken, tokRec, err := s.store.CreateToken(relayproto.ScopeHost, ownerID, host.ID, hostName)
 	if err != nil {
 		return err
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if cur := s.deviceAuths[code]; cur == entry && cur.Status == "pending" && !time.Now().After(cur.ExpiresAt) {
 		cur.Status = "approved"
 		cur.OwnerID = ownerID
 		cur.HostID = host.ID
 		cur.HostToken = hostToken
+		cur.TokenID = tokRec.ID
+		s.mu.Unlock()
 		return nil
 	}
+	s.mu.Unlock()
+	_ = s.store.RevokeToken(tokRec.ID)
 	return errors.New("verification code expired before approval completed")
 }
 
@@ -583,10 +684,17 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if matched == nil || now.After(matched.ExpiresAt) {
+		var orphanTokID string
 		if matchedCode != "" {
+			if matched != nil {
+				orphanTokID = matched.TokenID
+			}
 			delete(s.deviceAuths, matchedCode)
 		}
 		s.mu.Unlock()
+		if orphanTokID != "" {
+			_ = s.store.RevokeToken(orphanTokID)
+		}
 		writeJSON(w, http.StatusOK, relayproto.DevicePollResponse{Status: "expired"})
 		return
 	}
@@ -601,14 +709,20 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, relayproto.DevicePollResponse{Status: "denied"})
 		return
 	case "approved":
+		mode := matched.Mode
+		if mode == "" {
+			mode = "host"
+		}
 		resp := relayproto.DevicePollResponse{
-			Status:    "approved",
-			HostID:    matched.HostID,
-			HostToken: matched.HostToken,
-			HostName:  matched.HostName,
+			Status:      "approved",
+			Mode:        mode,
+			HostID:      matched.HostID,
+			HostToken:   matched.HostToken,
+			HostName:    matched.HostName,
+			ClientToken: matched.ClientToken,
 		}
 		ownerID := matched.OwnerID
-		// One-time delivery of the minted host_token.
+		// One-time delivery of the minted token.
 		delete(s.deviceAuths, matchedCode)
 		s.mu.Unlock()
 		if profile, ok := s.store.AccountProfile(ownerID); ok {

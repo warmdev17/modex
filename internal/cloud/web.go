@@ -92,6 +92,7 @@ type webPageData struct {
 	GitHubEnabled            bool
 	CSRF                     string
 	UserCode                 string
+	IsClientDevice           bool
 	PendingHost              *deviceAuthEntry
 	Account                  *relayproto.AccountProfile
 	Hosts                    []relayproto.HostSummary
@@ -218,30 +219,36 @@ a{color:var(--blue);text-decoration:none}
 {{define "device"}}
 {{template "head" .}}
 <div class="wrap">
-  <div class="brand"><h1>Modex Cloud</h1><span class="badge">Authorize computer</span></div>
+  <div class="brand"><h1>Modex Cloud</h1><span class="badge">{{if .IsClientDevice}}Sign in client{{else}}Authorize computer{{end}}</span></div>
   <div class="card">
-    <h2>Link a computer</h2>
+    <h2>{{if .IsClientDevice}}Sign in to Modex Cloud{{else}}Link a computer{{end}}</h2>
     {{if .Error}}<div class="alert">{{.Error}}</div>{{end}}
     {{if .Success}}
       <div class="alert ok">{{.Success}}</div>
-      <p class="muted">You can return to your terminal now. Your computer will finish configuring itself automatically.</p>
+      <p class="muted">{{if .IsClientDevice}}You can return to Modex now.{{else}}You can return to your terminal now. Your computer will finish configuring itself automatically.{{end}}</p>
       <a class="btn secondary" href="/account">Open Account Dashboard</a>
     {{else}}
-      <p class="muted">Signed in as <strong>{{if .Account.Email}}{{.Account.Email}}{{else}}{{.Account.DisplayName}}{{end}}</strong>. Confirm the code shown in your terminal to link this computer.</p>
+      <p class="muted">Signed in as <strong>{{if .Account.Email}}{{.Account.Email}}{{else}}{{.Account.DisplayName}}{{end}}</strong>. {{if .IsClientDevice}}Confirm the code shown in Modex to authorize this client to access your linked computers.{{else}}Confirm the code shown in your terminal to link this computer.{{end}}</p>
       {{if .PendingHost}}
         <div class="card" style="background:var(--crust);margin-bottom:14px">
-          <div class="row"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
-          {{if .PendingHost.SSHUser}}<div class="mono" style="margin-top:6px">SSH user: {{.PendingHost.SSHUser}}</div>{{end}}
-          {{if .PendingHost.SSHHostPin}}<div class="mono" style="margin-top:4px">Host pin: {{.PendingHost.SSHHostPin}}</div>{{end}}
+          {{if .IsClientDevice}}
+            <div class="row"><strong>{{if .PendingHost.DeviceLabel}}{{.PendingHost.DeviceLabel}}{{else}}Modex Client{{end}}</strong><span class="badge">{{.UserCode}}</span></div>
+            <div class="mono" style="margin-top:6px">Client access: view linked computers &amp; manage device SSH keys</div>
+          {{else}}
+            <div class="row"><strong>{{.PendingHost.HostName}}</strong><span class="badge">{{.UserCode}}</span></div>
+            {{if .PendingHost.SSHUser}}<div class="mono" style="margin-top:6px">SSH user: {{.PendingHost.SSHUser}}</div>{{end}}
+            {{if .PendingHost.SSHHostPin}}<div class="mono" style="margin-top:4px">Host pin: {{.PendingHost.SSHHostPin}}</div>{{end}}
+          {{end}}
         </div>
       {{end}}
       <form method="post" action="/auth/device" class="stack">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
+        {{if and .PendingHost .IsClientDevice}}<input type="hidden" name="confirm_client" value="1">{{end}}
         <div>
           <label for="code">Device verification code</label>
           <input id="code" name="code" type="text" class="code-input" value="{{.UserCode}}" placeholder="ABCD-EFGH" required>
         </div>
-        <button type="submit" name="action" value="approve">Approve computer</button>
+        <button type="submit" name="action" value="approve">{{if .IsClientDevice}}Approve sign-in{{else}}Approve computer{{end}}</button>
         <button type="submit" name="action" value="deny" class="danger">Deny</button>
       </form>
     {{end}}
@@ -306,7 +313,7 @@ a{color:var(--blue);text-decoration:none}
   <div class="card">
     <h2>Authorized device keys ({{len .SSHKeys}})</h2>
     {{if not .SSHKeys}}
-      <p class="muted" style="margin-bottom:0">Sign in on Modex Android to register this phone's automatic Ed25519 key.</p>
+      <p class="muted" style="margin-bottom:0">Sign in on Modex Android, Desktop, or CLI to register this device's automatic Ed25519 key.</p>
     {{end}}
     {{range .SSHKeys}}
       <div class="item row">
@@ -507,12 +514,19 @@ func (s *Server) handleWebDevice(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodGet {
 		code := normalizeUserCode(r.URL.Query().Get("code"))
+		pending := lookupPending(code)
+		isClient := pending != nil && pending.Mode == "client"
+		title := "Authorize computer"
+		if isClient {
+			title = "Sign in client"
+		}
 		s.renderPage(w, http.StatusOK, "device", webPageData{
-			Title:       "Authorize computer",
-			CSRF:        sess.CSRFToken,
-			UserCode:    code,
-			PendingHost: lookupPending(code),
-			Account:     &profile,
+			Title:          title,
+			CSRF:           sess.CSRFToken,
+			UserCode:       code,
+			IsClientDevice: isClient,
+			PendingHost:    pending,
+			Account:        &profile,
 		})
 		return
 	}
@@ -539,7 +553,24 @@ func (s *Server) handleWebDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := normalizeUserCode(r.FormValue("code"))
+	pending := lookupPending(code)
+	isClient := pending != nil && pending.Mode == "client"
+	title := "Authorize computer"
+	if isClient {
+		title = "Sign in client"
+	}
 	approve := r.FormValue("action") != "deny"
+	if approve && isClient && r.FormValue("confirm_client") != "1" {
+		s.renderPage(w, http.StatusOK, "device", webPageData{
+			Title:          title,
+			CSRF:           sess.CSRFToken,
+			UserCode:       code,
+			IsClientDevice: true,
+			PendingHost:    pending,
+			Account:        &profile,
+		})
+		return
+	}
 	if err := s.approveOrDenyDevice(sess.OwnerID, code, approve); err != nil {
 		status := http.StatusBadRequest
 		errMsg := err.Error()
@@ -548,16 +579,19 @@ func (s *Server) handleWebDevice(w http.ResponseWriter, r *http.Request) {
 			errMsg = "Host limit reached for this account. Unlink an unused computer or self-host modex-cloud."
 		}
 		s.renderPage(w, status, "device", webPageData{
-			Title: "Authorize computer", CSRF: sess.CSRFToken, UserCode: code, PendingHost: lookupPending(code), Account: &profile, Error: errMsg,
+			Title: title, CSRF: sess.CSRFToken, UserCode: code, IsClientDevice: isClient, PendingHost: lookupPending(code), Account: &profile, Error: errMsg,
 		})
 		return
 	}
 	msg := "Computer approved and linked to your Modex account."
+	if isClient {
+		msg = "Client signed in to your Modex account."
+	}
 	if !approve {
 		msg = "Login request denied."
 	}
 	s.renderPage(w, http.StatusOK, "device", webPageData{
-		Title: "Authorize computer", CSRF: sess.CSRFToken, Account: &profile, Success: msg,
+		Title: title, CSRF: sess.CSRFToken, IsClientDevice: isClient, Account: &profile, Success: msg,
 	})
 }
 

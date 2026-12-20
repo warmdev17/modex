@@ -233,3 +233,101 @@ func TestLoginAndConfigureWarnsOnSSHKeySyncFailure(t *testing.T) {
 		t.Fatalf("expected SSH sync warning, got %v", res.Warnings)
 	}
 }
+
+func TestLoginAndConfigureAutoApproveToken(t *testing.T) {
+	store, err := cloud.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := store.RegisterAccount("autoapprove@example.com", "password1234", "Auto User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientToken, _, err := store.CreateToken(relayproto.ScopeClient, owner.ID, "", "desktop-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := cloud.NewServer(store, cloud.Config{
+		Mode: "all",
+		Auth: cloud.AuthConfig{AllowRegistration: true},
+	})
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	stateDir := t.TempDir()
+	relayCfgPath := filepath.Join(stateDir, "relay.json")
+	prompted := false
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res, err := LoginAndConfigure(ctx, LoginOptions{
+		ControlURL:       ts.URL,
+		HostName:         "AutoBox",
+		StateDir:         stateDir,
+		RelayConfig:      relayCfgPath,
+		NoBrowser:        false,
+		NoSyncSSHKeys:    true,
+		AutoApproveToken: clientToken,
+		PollInterval:     50 * time.Millisecond,
+		OnPrompt: func(relayproto.DeviceStartResponse) {
+			prompted = true
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoginAndConfigure auto-approve: %v", err)
+	}
+	if prompted {
+		t.Fatal("OnPrompt should not be called when AutoApproveToken succeeds")
+	}
+	loaded, err := LoadConfig(relayCfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.HostID != res.Config.HostID || loaded.HostToken != res.Config.HostToken || loaded.HostName != "AutoBox" {
+		t.Fatalf("saved relay config mismatch: %+v vs %+v", loaded, res.Config)
+	}
+
+	// Bad token fails fast with unauthorized error.
+	if _, err := LoginAndConfigure(ctx, LoginOptions{
+		ControlURL:       ts.URL,
+		HostName:         "FailBox",
+		StateDir:         stateDir,
+		RelayConfig:      filepath.Join(stateDir, "relay2.json"),
+		NoSyncSSHKeys:    true,
+		AutoApproveToken: "bad-token",
+	}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unauthorized") {
+		t.Fatalf("expected unauthorized error for bad AutoApproveToken, got %v", err)
+	}
+}
+
+func TestValidBrowserURL(t *testing.T) {
+	allowed := []string{
+		"https://relay.modex.io.vn/auth/device?code=ABCD-EFGH",
+		"http://127.0.0.1:8080/auth/device",
+		"http://localhost:3000/auth/device",
+		"http://[::1]:9000/auth/device",
+	}
+	for _, u := range allowed {
+		if !ValidBrowserURL(u) {
+			t.Fatalf("expected ValidBrowserURL(%q) == true", u)
+		}
+	}
+	rejected := []string{
+		"",
+		"javascript:alert(1)",
+		"data:text/html,hi",
+		"file:///etc/passwd",
+		"http://example.com/auth",
+		"http://127.0.0.1.evil.com/auth",
+		"http://localhost.evil.com/auth",
+		"http://localhost@evil.com/auth",
+		"https://user:pass@relay.modex.io.vn/auth",
+		"https://relay.modex.io.vn/auth\r\nfoo",
+	}
+	for _, u := range rejected {
+		if ValidBrowserURL(u) {
+			t.Fatalf("expected ValidBrowserURL(%q) == false", u)
+		}
+	}
+}

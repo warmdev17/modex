@@ -60,6 +60,7 @@ const (
 	OverlayKeys
 	OverlayHostPicker
 	OverlayHostForm
+	OverlayCloud
 	OverlayWorkspacePicker
 	OverlaySnippetPicker
 	OverlaySnippetForm
@@ -103,6 +104,8 @@ type Options struct {
 	DetailExplicit    bool
 	Dialer            HubDialer
 	HostStore         *remotehub.Store
+	CloudStore        *remotehub.CloudStore
+	OpenBrowser       func(string) error
 	RemoteDialer      RemoteHubDialer
 	RemoteTester      RemoteHubTester
 	ClipboardOut      io.Writer

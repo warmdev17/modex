@@ -1270,6 +1270,7 @@ export function useModexStore() {
     switchingHost: hostsCtrl.switchingHost,
     refreshHosts: hostsCtrl.refreshHosts,
     connectHost: hostsCtrl.connectHost,
+    applyExternalHostSwitch: hostsCtrl.applyExternalHostSwitch,
     saveHost: hostsCtrl.saveHost,
     deleteHost: hostsCtrl.deleteHost,
     testHost: hostsCtrl.testHost,
