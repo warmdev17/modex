@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/cloud"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
 )
@@ -81,7 +82,10 @@ func TestCloudStoreDeviceFlowKeySyncPrepareAndSignOut(t *testing.T) {
 		t.Fatalf("unexpected poll result: %+v", polled)
 	}
 
-	stateDir := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
 	hostStore := NewStore(stateDir)
 	cloudStore := NewCloudStore(stateDir)
 
@@ -210,7 +214,10 @@ func TestCloudStoreRejectsLegacyRelayAndHandlesExpiredSession(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	stateDir := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
 	hostStore := NewStore(stateDir)
 	cloudStore := NewCloudStore(stateDir)
 	if _, err := cloudStore.CompleteSignIn(context.Background(), ts.URL, "", tok, nil, "Modex Desktop", hostStore); err != nil {
@@ -250,7 +257,11 @@ func TestCloudProfileIDAndSyncToken(t *testing.T) {
 		t.Fatalf("invalid sanitized CloudProfileID: %q (len %d)", longID, len(longID))
 	}
 
-	hostStore := NewStore(t.TempDir())
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	hostStore := NewStore(stateDir)
 	pin := relayproto.CertFingerprint([]byte("sync-host"))
 	manual, err := hostStore.Upsert(SaveHostInput{
 		Name:            "Manual SSH",

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/warmdev/modex/internal/cloud"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/relayproto"
 	"github.com/warmdev/modex/internal/remotehub"
@@ -85,7 +86,10 @@ func TestWebUICloudEndpointsEndToEnd(t *testing.T) {
 	ts := httptest.NewServer(cSrv.Handler())
 	defer ts.Close()
 
-	stateDir := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
 	var (
 		mu         sync.Mutex
 		openedURLs []string
@@ -172,11 +176,15 @@ func TestWebUICloudEndpointsEndToEnd(t *testing.T) {
 		}
 		var out struct {
 			Status string `json:"status"`
+			Error  string `json:"error"`
 		}
 		_ = json.Unmarshal(b, &out)
 		if out.Status == "approved" {
 			approved = true
 			break
+		}
+		if out.Status == "error" || out.Status == "failed" || out.Status == "expired" {
+			t.Fatalf("device login entered terminal state %q: %s", out.Status, out.Error)
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
