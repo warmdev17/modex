@@ -200,6 +200,22 @@ export function App() {
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
+  const handleCloudHostConnected = useCallback(
+    (res: { host_id: string; host_name: string; host_transport: string }) =>
+      store.applyExternalHostSwitch(res.host_id, res.host_name, res.host_transport),
+    [store.applyExternalHostSwitch],
+  );
+  const handleCloudStateChanged = useCallback(
+    async (nextActiveId?: string) => {
+      if (nextActiveId === 'local') {
+        await store.applyExternalHostSwitch('local', 'This computer', 'local');
+        return;
+      }
+      await store.refreshHosts();
+    },
+    [store.applyExternalHostSwitch, store.refreshHosts],
+  );
+
   const sidebarEl = store.prefs.sidebarOpen ? (
     <Sidebar
       t={store.t}
@@ -723,6 +739,8 @@ export function App() {
         loadingHosts={store.loadingHosts}
         switchingHost={store.switchingHost}
         onConnectHost={store.connectHost}
+        onCloudHostConnected={handleCloudHostConnected}
+        onCloudStateChanged={handleCloudStateChanged}
         onSaveHost={store.saveHost}
         onDeleteHost={store.deleteHost}
         onTestHost={store.testHost}

@@ -78,7 +78,8 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderSnippetFormModalWithPalette(m, w, h, accent, pal))
 		}
 		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
-			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "")
+			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "") ||
+			(m.overlay == OverlayCloud && m.cloudLoading && m.cloudStatus == nil && m.cloudPendingCode == "")
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 	}
@@ -683,6 +684,18 @@ func (m *Model) overlayTitle() string {
 		return "TUI Keybindings · Enter rebind · Backspace reset"
 	case OverlayHostPicker:
 		return "Hosts · Enter connect · Ctrl+T test · Ctrl+A add · Ctrl+E edit · Ctrl+X del"
+	case OverlayCloud:
+		if m.cloudPendingCode != "" {
+			return "Modex Cloud · Open URL & Confirm Code · Esc cancel"
+		}
+		if m.cloudStatus != nil && m.cloudStatus.SignedIn {
+			who := "Signed in"
+			if m.cloudStatus.Account != nil {
+				who = firstNonEmpty(m.cloudStatus.Account.Email, m.cloudStatus.Account.DisplayName, who)
+			}
+			return "Modex Cloud · " + who
+		}
+		return "Modex Cloud · /cloud [status|login|link|refresh|logout]"
 	case OverlayHostForm:
 		return "Remote Host Profile"
 	case OverlayWorkspacePicker:

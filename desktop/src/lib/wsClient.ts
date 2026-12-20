@@ -3,6 +3,10 @@ import type {
   BridgeConfig,
   ClientConfigBundle,
   ClientConfigPatch,
+  CloudAuthProviders,
+  CloudHostLinkResponse,
+  CloudLoginStatusResponse,
+  CloudStatusResponse,
   FilePreviewMeta,
   HostListResponse,
   HostProfile,
@@ -441,6 +445,106 @@ export class ModexWSClient {
       body: JSON.stringify(req),
     });
     return Array.isArray(res.hosts) ? res.hosts : [];
+  }
+
+  getCloudStatus(opts?: { refresh?: boolean; server_url?: string; tls_pin?: string }): Promise<CloudStatusResponse> {
+    const params = new URLSearchParams();
+    if (opts?.refresh === false) params.set('refresh', '0');
+    if (opts?.server_url?.trim()) params.set('server_url', opts.server_url.trim());
+    if (opts?.tls_pin?.trim()) params.set('tls_pin', opts.tls_pin.trim());
+    const qs = params.toString();
+    return this.apiJson<CloudStatusResponse>(`/api/cloud/status${qs ? `?${qs}` : ''}`);
+  }
+
+  getCloudProviders(server_url?: string, tls_pin?: string): Promise<CloudAuthProviders> {
+    const params = new URLSearchParams();
+    if (server_url?.trim()) params.set('server_url', server_url.trim());
+    if (tls_pin?.trim()) params.set('tls_pin', tls_pin.trim());
+    const qs = params.toString();
+    return this.apiJson<CloudAuthProviders>(`/api/cloud/providers${qs ? `?${qs}` : ''}`);
+  }
+
+  startCloudLogin(req: {
+    server_url?: string;
+    tls_pin?: string;
+    device_label?: string;
+    open_browser?: boolean;
+  } = {}): Promise<CloudLoginStatusResponse> {
+    return this.apiJson<CloudLoginStatusResponse>('/api/cloud/login/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getCloudLoginStatus(): Promise<CloudLoginStatusResponse> {
+    return this.apiJson<CloudLoginStatusResponse>('/api/cloud/login/status');
+  }
+
+  cancelCloudLogin(): Promise<{ status: string }> {
+    return this.apiJson<{ status: string }>('/api/cloud/login/cancel', {
+      method: 'POST',
+    });
+  }
+
+  loginCloudPassword(req: {
+    server_url?: string;
+    tls_pin?: string;
+    email: string;
+    password: string;
+    device_label?: string;
+  }): Promise<CloudStatusResponse> {
+    return this.apiJson<CloudStatusResponse>('/api/cloud/login/password', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  logoutCloud(): Promise<{ ok: boolean; active_host_id: string }> {
+    return this.apiJson<{ ok: boolean; active_host_id: string }>('/api/cloud/logout', {
+      method: 'POST',
+    });
+  }
+
+  connectCloudHost(hostId: string): Promise<{ ok: boolean; host_id: string; host_name: string; host_transport: string; profile?: HostProfile }> {
+    return this.apiJson<{ ok: boolean; host_id: string; host_name: string; host_transport: string; profile?: HostProfile }>(
+      `/api/cloud/hosts/${encodeURIComponent(hostId)}/connect`,
+      { method: 'POST' },
+    );
+  }
+
+  testCloudHost(hostId: string): Promise<HostTestResult> {
+    return this.apiJson<HostTestResult>(`/api/cloud/hosts/${encodeURIComponent(hostId)}/test`, {
+      method: 'POST',
+    });
+  }
+
+  unlinkCloudHost(hostId: string): Promise<{ ok: boolean; active_host_id: string; hosts: RelayDiscoveredHost[] }> {
+    return this.apiJson<{ ok: boolean; active_host_id: string; hosts: RelayDiscoveredHost[] }>(
+      `/api/cloud/hosts/${encodeURIComponent(hostId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  startCloudHostLink(req: {
+    server_url?: string;
+    tls_pin?: string;
+    host_name?: string;
+    open_browser?: boolean;
+  } = {}): Promise<CloudHostLinkResponse> {
+    return this.apiJson<CloudHostLinkResponse>('/api/cloud/host-link/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getCloudHostLinkStatus(): Promise<CloudHostLinkResponse> {
+    return this.apiJson<CloudHostLinkResponse>('/api/cloud/host-link/status');
+  }
+
+  cancelCloudHostLink(): Promise<{ status: string }> {
+    return this.apiJson<{ status: string }>('/api/cloud/host-link/cancel', {
+      method: 'POST',
+    });
   }
 
   openPreview(req: { host?: string; port: number; path?: string }): Promise<PreviewTunnelSession> {

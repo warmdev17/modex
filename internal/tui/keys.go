@@ -436,6 +436,10 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Type == tea.KeyEsc || isPaletteToggle {
 		wasSettings := m.overlay == OverlaySettings
+		if m.overlay == OverlayCloud && (m.cloudPendingCode != "" || m.cloudPendingKind != "") {
+			m.cancelPendingCloud()
+			m.setToast("Cancelled Modex Cloud authorization")
+		}
 		m.revertThemePreview()
 		m.keyCaptureAction = ""
 		m.overlay = OverlayNone
@@ -495,7 +499,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		chosen := items[m.ovSelected]
-		if chosen.ID == "__host_add__" {
+		if chosen.ID == "__host_add__" || chosen.ID == "__host_cloud__" {
 			return m, nil
 		}
 		switch msg.Type {
@@ -506,6 +510,12 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if chosen.ID == "local" {
 				m.setToast("Local host cannot be edited")
 				return m, nil
+			}
+			for _, sh := range m.savedHosts {
+				if sh.ID == chosen.ID && sh.CloudManaged {
+					m.setToast("Cloud-synced hosts are managed in /cloud")
+					return m, nil
+				}
 			}
 			m.openHostFormEdit(chosen.ID)
 			return m, nil

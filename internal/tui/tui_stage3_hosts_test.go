@@ -204,7 +204,7 @@ func TestTUIHostsSwitchLifecycleAndSessionIsolation(t *testing.T) {
 		t.Fatalf("expected OverlayHostPicker, got %v", m.overlay)
 	}
 	hostOpts := m.activeOverlayOptions()
-	if len(hostOpts) != 3 || hostOpts[0].ID != remotehub.LocalProfileID || hostOpts[1].ID != savedRemote.ID || hostOpts[2].ID != "__host_add__" {
+	if len(hostOpts) != 4 || hostOpts[0].ID != remotehub.LocalProfileID || hostOpts[1].ID != savedRemote.ID || hostOpts[2].ID != "__host_cloud__" || hostOpts[3].ID != "__host_add__" {
 		t.Fatalf("unexpected /hosts options: %+v", hostOpts)
 	}
 	if m.ovSelected != 0 || !strings.Contains(hostOpts[0].Badge, "active") {

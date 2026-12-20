@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -23,16 +24,17 @@ import (
 )
 
 type LoginOptions struct {
-	ControlURL    string
-	TLSPin        string
-	HostName      string
-	TargetAddr    string
-	StateDir      string
-	RelayConfig   string
-	NoBrowser     bool
-	NoSyncSSHKeys bool
-	PollInterval  time.Duration
-	OnPrompt      func(started relayproto.DeviceStartResponse)
+	ControlURL       string
+	TLSPin           string
+	HostName         string
+	TargetAddr       string
+	StateDir         string
+	RelayConfig      string
+	NoBrowser        bool
+	NoSyncSSHKeys    bool
+	AutoApproveToken string
+	PollInterval     time.Duration
+	OnPrompt         func(started relayproto.DeviceStartResponse)
 }
 
 type LoginResult struct {
@@ -146,9 +148,55 @@ func CurrentSSHUsername() string {
 	return currentUsername()
 }
 
-// OpenBrowser best-effort opens rawURL in the user's desktop browser.
+// ErrAutoApproveUnauthorized indicates the supplied AutoApproveToken was rejected (401/403).
+var ErrAutoApproveUnauthorized = errors.New("Modex Cloud session expired or unauthorized; sign in again")
+
+// ValidBrowserURL reports whether rawURL is safe to open in a system browser or render
+// as a clickable hyperlink: https:// or loopback http:// (127.0.0.1, localhost, ::1)
+// with no embedded userinfo and no control characters.
+func ValidBrowserURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return false
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	hostname := strings.ToLower(strings.Trim(strings.TrimSpace(u.Hostname()), "[]"))
+	if hostname == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+		return hostname == "127.0.0.1" || hostname == "localhost" || hostname == "::1"
+	default:
+		return false
+	}
+}
+
+func sanitizeLoginText(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// OpenBrowser best-effort opens rawURL in the user's desktop browser and reaps the child process.
 func OpenBrowser(rawURL string) error {
-	if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://127.0.0.1") && !strings.HasPrefix(rawURL, "http://localhost") {
+	if !ValidBrowserURL(rawURL) {
 		return errors.New("refusing to open non-HTTPS URL")
 	}
 	var cmd *exec.Cmd
@@ -163,7 +211,13 @@ func OpenBrowser(rawURL string) error {
 		}
 		cmd = exec.Command("xdg-open", rawURL)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
 }
 
 func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, error) {
@@ -206,6 +260,7 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 	defer hc.CloseIdleConnections()
 
 	startBody, _ := json.Marshal(relayproto.DeviceStartRequest{
+		Mode:       "host",
 		HostName:   hostName,
 		SSHUser:    sshUser,
 		SSHHostPin: sshPin,
@@ -223,18 +278,44 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 	defer startResp.Body.Close()
 	if startResp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(startResp.Body, 4096))
-		return LoginResult{}, fmt.Errorf("device login start failed (HTTP %d): %s", startResp.StatusCode, strings.TrimSpace(string(msg)))
+		return LoginResult{}, fmt.Errorf("device login start failed (HTTP %d): %s", startResp.StatusCode, sanitizeLoginText(string(msg)))
 	}
 	var started relayproto.DeviceStartResponse
 	if err := json.NewDecoder(io.LimitReader(startResp.Body, 16*1024)).Decode(&started); err != nil || started.DeviceCode == "" {
 		return LoginResult{}, errors.New("invalid response from Modex Cloud")
 	}
-
-	if opts.OnPrompt != nil {
-		opts.OnPrompt(started)
+	if !ValidBrowserURL(started.VerificationURL) {
+		return LoginResult{}, errors.New("Modex Cloud returned an unsafe verification URL")
 	}
-	if !opts.NoBrowser {
-		_ = OpenBrowser(started.VerificationURL)
+
+	autoApproveToken := strings.TrimSpace(opts.AutoApproveToken)
+	if autoApproveToken != "" {
+		approveBody, _ := json.Marshal(map[string]string{"user_code": started.UserCode})
+		areq, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL+"/v1/auth/device/approve", bytes.NewReader(approveBody))
+		if err != nil {
+			return LoginResult{}, err
+		}
+		areq.Header.Set("Content-Type", "application/json")
+		areq.Header.Set("Authorization", "Bearer "+autoApproveToken)
+		aresp, err := hc.Do(areq)
+		if err != nil {
+			return LoginResult{}, fmt.Errorf("auto-approve device link: %w", err)
+		}
+		msg, _ := io.ReadAll(io.LimitReader(aresp.Body, 4096))
+		aresp.Body.Close()
+		if aresp.StatusCode == http.StatusUnauthorized || aresp.StatusCode == http.StatusForbidden {
+			return LoginResult{}, ErrAutoApproveUnauthorized
+		}
+		if aresp.StatusCode < 200 || aresp.StatusCode >= 300 {
+			return LoginResult{}, fmt.Errorf("auto-approve failed (HTTP %d): %s", aresp.StatusCode, sanitizeLoginText(string(msg)))
+		}
+	} else {
+		if opts.OnPrompt != nil {
+			opts.OnPrompt(started)
+		}
+		if !opts.NoBrowser {
+			_ = OpenBrowser(started.VerificationURL)
+		}
 	}
 
 	interval := opts.PollInterval
@@ -251,14 +332,19 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 	}
 
 	pollPayload, _ := json.Marshal(map[string]string{"device_code": started.DeviceCode})
+	firstPoll := autoApproveToken != ""
 	for {
 		if time.Now().After(deadline) {
 			return LoginResult{}, errors.New("login timed out; run modex-host --login again")
 		}
-		select {
-		case <-ctx.Done():
-			return LoginResult{}, ctx.Err()
-		case <-time.After(interval):
+		if firstPoll {
+			firstPoll = false
+		} else {
+			select {
+			case <-ctx.Done():
+				return LoginResult{}, ctx.Err()
+			case <-time.After(interval):
+			}
 		}
 		preq, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL+"/v1/auth/device/poll", bytes.NewReader(pollPayload))
 		if err != nil {
@@ -267,6 +353,15 @@ func LoginAndConfigure(ctx context.Context, opts LoginOptions) (LoginResult, err
 		preq.Header.Set("Content-Type", "application/json")
 		presp, err := hc.Do(preq)
 		if err != nil {
+			continue
+		}
+		if presp.StatusCode == http.StatusBadRequest || presp.StatusCode == http.StatusUnauthorized || presp.StatusCode == http.StatusForbidden || presp.StatusCode == http.StatusNotFound || presp.StatusCode == http.StatusGone {
+			msg, _ := io.ReadAll(io.LimitReader(presp.Body, 2048))
+			presp.Body.Close()
+			return LoginResult{}, fmt.Errorf("device login poll failed (HTTP %d): %s", presp.StatusCode, sanitizeLoginText(string(msg)))
+		}
+		if presp.StatusCode != http.StatusOK {
+			presp.Body.Close()
 			continue
 		}
 		var poll relayproto.DevicePollResponse

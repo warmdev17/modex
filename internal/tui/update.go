@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
 )
 
@@ -1178,6 +1181,173 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			m.setErrorToast(firstNonEmpty(msg.res.Error, "Host test failed"))
+		}
+		return m, nil
+
+	case cloudStatusMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		m.cloudLoading = false
+		st := msg.status
+		m.cloudStatus = &st
+		if st.SessionExpired {
+			_ = m.reloadSavedHosts()
+			m.setErrorToast(firstNonEmpty(st.HostsError, remotehub.ErrCloudUnauthorized.Error()))
+			if m.activeHostID != "" && m.activeHostID != remotehub.LocalProfileID && m.hostStore != nil {
+				if _, err := m.hostStore.Get(m.activeHostID); errors.Is(err, remotehub.ErrHostNotFound) {
+					return m, m.switchHost(remotehub.LocalProfileID)
+				}
+			}
+		} else if st.HostsError != "" {
+			m.setErrorToast(st.HostsError)
+		}
+		return m, nil
+
+	case cloudLoginPromptMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.cancelPendingCloud()
+			m.setErrorToast(msg.err.Error())
+			return m, nil
+		}
+		m.cloudLoading = true
+		m.cloudPendingKind = "login"
+		m.cloudPendingCode = msg.started.UserCode
+		m.cloudPendingURL = msg.started.VerificationURL
+		m.ovSelected = 0
+		if msg.browserOpened {
+			m.setToast("Opened browser · confirm code " + msg.started.UserCode)
+		} else {
+			m.setToast("Open URL in browser · code " + msg.started.UserCode)
+		}
+		return m, m.pollCloudClientLoginCmd(msg.gen, msg.serverURL, msg.deviceLabel, msg.started)
+
+	case cloudLoginDoneMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		m.cloudPendingCode = ""
+		m.cloudPendingURL = ""
+		m.cloudPendingKind = ""
+		m.cloudLoading = false
+		if m.cloudCancel != nil {
+			m.cloudCancel()
+			m.cloudCancel = nil
+		}
+		if msg.err != nil {
+			if !errors.Is(msg.err, context.Canceled) {
+				m.setErrorToast(msg.err.Error())
+			}
+			return m, nil
+		}
+		st := msg.status
+		m.cloudStatus = &st
+		_ = m.reloadSavedHosts()
+		m.ovSelected = 0
+		m.setToast("Signed in to Modex Cloud")
+		if m.activeHostID != "" && m.activeHostID != remotehub.LocalProfileID && m.hostStore != nil {
+			if _, err := m.hostStore.Get(m.activeHostID); errors.Is(err, remotehub.ErrHostNotFound) {
+				return m, m.switchHost(remotehub.LocalProfileID)
+			}
+		}
+		return m, nil
+
+	case cloudHostLinkPromptMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.cancelPendingCloud()
+			m.setErrorToast(msg.err.Error())
+			return m, nil
+		}
+		m.cloudLoading = true
+		m.cloudPendingKind = "link"
+		m.cloudPendingCode = msg.started.UserCode
+		m.cloudPendingURL = msg.started.VerificationURL
+		m.ovSelected = 0
+		if msg.browserOpened {
+			m.setToast("Opened browser · approve host code " + msg.started.UserCode)
+		} else {
+			m.setToast("Open URL in browser · host code " + msg.started.UserCode)
+		}
+		return m, m.pollCloudHostLinkCmd(msg)
+
+	case cloudHostLinkDoneMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		m.cloudPendingCode = ""
+		m.cloudPendingURL = ""
+		m.cloudPendingKind = ""
+		m.cloudLoading = false
+		if m.cloudCancel != nil {
+			m.cloudCancel()
+			m.cloudCancel = nil
+		}
+		if msg.err != nil {
+			if errors.Is(msg.err, relayclient.ErrAutoApproveUnauthorized) && msg.expectedToken != "" {
+				if cs := m.ensureCloudStore(); cs != nil {
+					cs.HandleExpiredIfTokenMatches(msg.expectedToken, m.hostStore)
+				}
+				_ = m.reloadSavedHosts()
+				m.cloudStatus = &remotehub.PublicCloudStatus{
+					DefaultServerURL: remotehub.DefaultCloudURL,
+					Hosts:            []remotehub.RelayHostInfo{},
+					SessionExpired:   true,
+				}
+				m.setErrorToast(remotehub.ErrCloudUnauthorized.Error())
+				if m.activeHostID != "" && m.activeHostID != remotehub.LocalProfileID && m.hostStore != nil {
+					if _, err := m.hostStore.Get(m.activeHostID); errors.Is(err, remotehub.ErrHostNotFound) {
+						return m, m.switchHost(remotehub.LocalProfileID)
+					}
+				}
+				return m, nil
+			}
+			if !errors.Is(msg.err, context.Canceled) {
+				m.setErrorToast(msg.err.Error())
+			}
+			return m, nil
+		}
+		prefix := "Linked this computer"
+		if msg.autoApproved {
+			prefix = "Linked this computer (auto-approved)"
+		}
+		if len(msg.warnings) > 0 {
+			m.setToast(prefix + ": " + firstNonEmpty(msg.hostName, msg.hostID) + " · " + msg.warnings[0])
+		} else {
+			m.setToast(prefix + ": " + firstNonEmpty(msg.hostName, msg.hostID))
+		}
+		return m, m.refreshCloudStatusCmd()
+
+	case cloudLogoutDoneMsg:
+		if msg.gen != 0 && msg.gen != m.cloudGen {
+			return m, nil
+		}
+		m.cloudLoading = false
+		if msg.err != nil {
+			m.setErrorToast(msg.err.Error())
+			return m, nil
+		}
+		var localRelay remotehub.LocalRelayLinkInfo
+		if cs := m.ensureCloudStore(); cs != nil {
+			localRelay = cs.InspectLocalRelay()
+		}
+		m.cloudStatus = &remotehub.PublicCloudStatus{
+			DefaultServerURL: remotehub.DefaultCloudURL,
+			Hosts:            []remotehub.RelayHostInfo{},
+			LocalRelay:       localRelay,
+		}
+		_ = m.reloadSavedHosts()
+		m.ovSelected = 0
+		m.setToast("Signed out of Modex Cloud")
+		for _, id := range msg.removed {
+			if id == m.activeHostID {
+				return m, m.switchHost(remotehub.LocalProfileID)
+			}
 		}
 		return m, nil
 

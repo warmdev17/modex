@@ -544,6 +544,7 @@ export interface HostProfile {
   relay_tls_pin?: string;
   relay_host_id?: string;
   has_relay_token: boolean;
+  cloud_managed?: boolean;
   updated_at?: number;
 }
 
@@ -770,4 +771,70 @@ export interface SnippetsResponse {
   version: number;
   snippets: PromptSnippet[];
   config_dir?: string;
+}
+
+export interface CloudAccountProfile {
+  owner_id: string;
+  email: string;
+  display_name: string;
+  hosts_count: number;
+  ssh_keys_count: number;
+  created_at?: string;
+}
+
+export interface LocalRelayLinkInfo {
+  linked: boolean;
+  control_url?: string;
+  host_id?: string;
+  host_name?: string;
+  ssh_user?: string;
+  ssh_host_pin?: string;
+  config_path?: string;
+}
+
+export interface CloudAuthProviders {
+  password: boolean;
+  password_registration: boolean;
+  google: boolean;
+  github: boolean;
+  registration_open: boolean;
+}
+
+export interface CloudStatusResponse {
+  signed_in: boolean;
+  default_server_url: string;
+  server_url?: string;
+  tls_pin?: string;
+  account?: CloudAccountProfile;
+  device_key_id?: string;
+  device_key_fingerprint?: string;
+  hosts: RelayDiscoveredHost[];
+  hosts_error?: string;
+  session_expired?: boolean;
+  providers?: CloudAuthProviders;
+  local_relay: LocalRelayLinkInfo;
+}
+
+export interface CloudLoginStatusResponse {
+  status: 'idle' | 'pending' | 'approved' | 'denied' | 'expired' | 'error' | 'cancelled';
+  server_url?: string;
+  user_code?: string;
+  verification_url?: string;
+  expires_in?: number;
+  browser_opened?: boolean;
+  error?: string;
+  cloud?: CloudStatusResponse;
+}
+
+export interface CloudHostLinkResponse {
+  status: 'idle' | 'pending' | 'approved' | 'denied' | 'expired' | 'error' | 'cancelled';
+  server_url?: string;
+  auto_approved?: boolean;
+  user_code?: string;
+  verification_url?: string;
+  expires_in?: number;
+  browser_opened?: boolean;
+  warnings?: string[];
+  error?: string;
+  local_relay: LocalRelayLinkInfo;
 }

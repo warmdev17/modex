@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -27,6 +26,7 @@ import (
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/notify"
+	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
@@ -74,6 +74,8 @@ type Config struct {
 	Stdin          io.Reader
 	Dialer           Dialer
 	HostStore        *remotehub.Store
+	CloudStore       *remotehub.CloudStore
+	OpenBrowser      func(string) error
 	RemoteDialer     RemoteDialer
 	RemoteTester     RemoteTester
 	NotifyDispatcher *notify.Dispatcher
@@ -112,12 +114,21 @@ type Server struct {
 	wg     sync.WaitGroup
 
 	hostStore    *remotehub.Store
+	cloudStore   *remotehub.CloudStore
+	openBrowser  func(string) error
 	cfgStore     *clientconfig.Store
 	notifyDisp   *notify.Dispatcher
 	remoteDialer RemoteDialer
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
 	hostOpMu     sync.Mutex
+
+	cloudOpMu         sync.Mutex
+	cloudLoginGen     uint64
+	pendingCloudLogin *pendingCloudLoginState
+	hostLinkGen       uint64
+	pendingHostLink   *pendingHostLinkState
+	cloudPollInterval time.Duration
 
 	previewMu     sync.Mutex
 	activePreview *previewTunnel
@@ -252,6 +263,14 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	if hostStore == nil {
 		hostStore = remotehub.NewStore(stateDir)
 	}
+	cloudStore := cfg.CloudStore
+	if cloudStore == nil {
+		cloudStore = remotehub.NewCloudStore(stateDir)
+	}
+	openBrowser := cfg.OpenBrowser
+	if openBrowser == nil {
+		openBrowser = relayclient.OpenBrowser
+	}
 	configDir := strings.TrimSpace(cfg.ConfigDir)
 	if configDir == "" {
 		configDir = clientconfig.DefaultDir()
@@ -303,6 +322,8 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		ctx:             ctx,
 		cancel:          cancel,
 		hostStore:       hostStore,
+		cloudStore:      cloudStore,
+		openBrowser:     openBrowser,
 		cfgStore:        cfgStore,
 		notifyDisp:      notifyDisp,
 		remoteDialer:    remoteDialer,
@@ -332,6 +353,19 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/hosts/{id}/connect", s.requireAuth(s.handleConnectHost))
 	mux.HandleFunc("POST /api/hosts/{id}/test", s.requireAuth(s.handleTestHost))
 	mux.HandleFunc("DELETE /api/hosts/{id}", s.requireAuth(s.handleDeleteHost))
+	mux.HandleFunc("GET /api/cloud/status", s.requireAuth(s.handleCloudStatus))
+	mux.HandleFunc("GET /api/cloud/providers", s.requireAuth(s.handleCloudProviders))
+	mux.HandleFunc("POST /api/cloud/login/start", s.requireAuth(s.handleCloudLoginStart))
+	mux.HandleFunc("GET /api/cloud/login/status", s.requireAuth(s.handleCloudLoginStatus))
+	mux.HandleFunc("POST /api/cloud/login/cancel", s.requireAuth(s.handleCloudLoginCancel))
+	mux.HandleFunc("POST /api/cloud/login/password", s.requireAuth(s.handleCloudLoginPassword))
+	mux.HandleFunc("POST /api/cloud/logout", s.requireAuth(s.handleCloudLogout))
+	mux.HandleFunc("POST /api/cloud/hosts/{hostId}/connect", s.requireAuth(s.handleCloudConnectHost))
+	mux.HandleFunc("POST /api/cloud/hosts/{hostId}/test", s.requireAuth(s.handleCloudTestHost))
+	mux.HandleFunc("DELETE /api/cloud/hosts/{hostId}", s.requireAuth(s.handleCloudUnlinkHost))
+	mux.HandleFunc("POST /api/cloud/host-link/start", s.requireAuth(s.handleCloudHostLinkStart))
+	mux.HandleFunc("GET /api/cloud/host-link/status", s.requireAuth(s.handleCloudHostLinkStatus))
+	mux.HandleFunc("POST /api/cloud/host-link/cancel", s.requireAuth(s.handleCloudHostLinkCancel))
 	mux.HandleFunc("POST /api/preview/open", s.requireAuth(s.handleOpenPreview))
 	mux.HandleFunc("POST /api/preview/close", s.requireAuth(s.handleClosePreview))
 	mux.HandleFunc("GET /api/preview/status", s.requireAuth(s.handlePreviewStatus))
@@ -408,6 +442,7 @@ func (s *Server) Serve() error {
 // Close shuts down the HTTP server, active WebSocket clients, and Hub connection.
 func (s *Server) Close() {
 	s.cancel()
+	s.cancelPendingCloudOps()
 	if s.notifyDisp != nil {
 		s.notifyDisp.Close()
 	}
@@ -872,20 +907,5 @@ func rawOrNull(raw json.RawMessage) json.RawMessage {
 
 // OpenBrowser opens targetURL in the user's default system browser.
 func OpenBrowser(targetURL string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", targetURL)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
-	default:
-		cmd = exec.Command("xdg-open", targetURL)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() {
-		_ = cmd.Wait()
-	}()
-	return nil
+	return relayclient.OpenBrowser(targetURL)
 }

@@ -743,6 +743,7 @@ func TestWebUIServerCloseLockFreeRunHubLoopBackoffAndOpenBrowserReap(t *testing.
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		t.Setenv("DISPLAY", ":99")
 		if err := OpenBrowser("http://127.0.0.1:12345"); err != nil {
 			t.Fatalf("OpenBrowser: %v", err)
 		}
