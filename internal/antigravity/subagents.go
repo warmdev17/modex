@@ -23,9 +23,17 @@ const (
 	maxParentTranscriptBytes  = 16 << 20
 	maxChildTranscriptBytes   = 8 << 20
 	maxTranscriptLineBytes    = 2 << 20
-	maxSubagentWatchDuration  = 15 * time.Minute
-	subagentStaleRunningAfter = 5 * time.Minute
+	maxSubagentWatchDuration     = 15 * time.Minute
+	subagentStaleRunningAfter    = 5 * time.Minute
+	defaultSubagentStartupGrace  = 30 * time.Second
 )
+
+type parentTranscriptScanCacheEntry struct {
+	path        string
+	size        int64
+	modTimeNano int64
+	subs        []discoveredSubagent
+}
 
 type subagentRef struct {
 	ID           string
@@ -87,6 +95,12 @@ func (r *Router) SetSubagentPollInterval(d time.Duration) {
 	r.mu.Unlock()
 }
 
+func (r *Router) SetSubagentStartupGrace(d time.Duration) {
+	r.mu.Lock()
+	r.subagentStartupGrace = d
+	r.mu.Unlock()
+}
+
 func (r *Router) effectiveBrainDirsLocked() []string {
 	if len(r.brainDirs) > 0 {
 		return r.brainDirs
@@ -99,6 +113,13 @@ func (r *Router) effectiveSubagentPollLocked() time.Duration {
 		return r.subagentPoll
 	}
 	return time.Second
+}
+
+func (r *Router) effectiveSubagentStartupGraceLocked() time.Duration {
+	if r.subagentStartupGrace > 0 {
+		return r.subagentStartupGrace
+	}
+	return defaultSubagentStartupGrace
 }
 
 func validSubagentUUID(s string) bool {
@@ -311,6 +332,45 @@ func firstChildPrompt(brainDir, childUUID string) string {
 func scanParentSubagents(brainDirs []string, parentNative string) ([]discoveredSubagent, string) {
 	subs, dir, _ := scanParentTranscript(brainDirs, parentNative)
 	return subs, dir
+}
+
+func (r *Router) scanParentSubagentsCached(brainDirs []string, parentNative string) ([]discoveredSubagent, string, bool) {
+	brainDir, path := findTranscript(brainDirs, parentNative)
+	if path == "" {
+		return nil, "", false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, brainDir, false
+	}
+	size := info.Size()
+	modNano := info.ModTime().UnixNano()
+
+	r.parentScanMu.Lock()
+	if cached, ok := r.parentScanCache[parentNative]; ok &&
+		cached.path == path && cached.size == size && cached.modTimeNano == modNano {
+		subs := append([]discoveredSubagent(nil), cached.subs...)
+		r.parentScanMu.Unlock()
+		return subs, brainDir, true
+	}
+	r.parentScanMu.Unlock()
+
+	subs, scannedDir, _ := scanParentTranscript(brainDirs, parentNative)
+	if scannedDir != "" {
+		brainDir = scannedDir
+	}
+	r.parentScanMu.Lock()
+	if r.parentScanCache == nil {
+		r.parentScanCache = make(map[string]parentTranscriptScanCacheEntry)
+	}
+	r.parentScanCache[parentNative] = parentTranscriptScanCacheEntry{
+		path:        path,
+		size:        size,
+		modTimeNano: modNano,
+		subs:        append([]discoveredSubagent(nil), subs...),
+	}
+	r.parentScanMu.Unlock()
+	return subs, brainDir, false
 }
 
 type transcriptTurnTiming struct {
@@ -587,16 +647,22 @@ func mapStepStatus(status string) string {
 }
 
 func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentActive bool) ([]message, string, bool) {
+	msgs, status, active, _ := readSubagentTranscriptState(brainDir, childUUID, parentReplied, parentActive)
+	return msgs, status, active
+}
+
+func readSubagentTranscriptState(brainDir, childUUID string, parentReplied, parentActive bool) ([]message, string, bool, bool) {
 	path, ok := transcriptPath(brainDir, childUUID)
 	if !ok {
-		return nil, "unknown", false
+		return nil, "unknown", false, true
 	}
 	steps, modTime, err := readTranscriptSteps(path, maxChildTranscriptBytes)
 	if err != nil {
+		missing := os.IsNotExist(err)
 		if parentReplied {
-			return nil, "completed", false
+			return nil, "completed", false, missing
 		}
-		return nil, "unknown", false
+		return nil, "unknown", false, missing
 	}
 	var msgs []message
 	const turnID = "subagent"
@@ -807,12 +873,12 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 
 	if len(steps) == 0 {
 		if parentReplied {
-			return msgs, "completed", false
+			return msgs, "completed", false, false
 		}
 		if parentActive || time.Since(modTime) < subagentStaleRunningAfter {
-			return msgs, "running", true
+			return msgs, "running", true, false
 		}
-		return msgs, "unknown", false
+		return msgs, "unknown", false, false
 	}
 	last := steps[len(steps)-1]
 	fresh := parentActive || time.Since(modTime) < subagentStaleRunningAfter
@@ -843,24 +909,24 @@ func readSubagentTranscript(brainDir, childUUID string, parentReplied, parentAct
 		trailingRunning = false
 	}
 	if lastTerminalError {
-		return msgs, "errored", false
+		return msgs, "errored", false, false
 	}
 	if trailingRunning {
-		return msgs, "running", true
+		return msgs, "running", true, false
 	}
 	if last.Type == "PLANNER_RESPONSE" && len(last.ToolCalls) == 0 && mapStepStatus(last.Status) != "inProgress" {
-		return msgs, "completed", false
+		return msgs, "completed", false, false
 	}
 	if last.Type == "SYSTEM_MESSAGE" && fresh {
-		return msgs, "running", true
+		return msgs, "running", true, false
 	}
 	if parentReplied {
-		return msgs, "completed", false
+		return msgs, "completed", false, false
 	}
 	if fresh {
-		return msgs, "running", true
+		return msgs, "running", true, false
 	}
-	return msgs, "unknown", false
+	return msgs, "unknown", false, false
 }
 
 func subagentEventItem(m message) map[string]any {
@@ -1101,8 +1167,11 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 	}
 	states := make([]subState, 0, len(subs))
 	for _, s := range subs {
-		_, st, act := readSubagentTranscript(s.BrainDir, s.Native, s.ParentReplied, parentActive)
-		if st == "unknown" && s.ParentReplied {
+		_, st, act, missing := readSubagentTranscriptState(s.BrainDir, s.Native, s.ParentReplied, parentActive)
+		if missing && !s.ParentReplied && parentActive {
+			st = "running"
+			act = true
+		} else if st == "unknown" && s.ParentReplied {
 			st = "completed"
 		}
 		states = append(states, subState{sub: s, status: st, active: act})
@@ -1371,7 +1440,9 @@ func (r *Router) ensureSubagentWatcherLocked(ref subagentRef) {
 }
 
 func (r *Router) watchSubagent(ref subagentRef, poll time.Duration) {
-	deadline := time.Now().Add(maxSubagentWatchDuration)
+	startedAt := time.Now()
+	everObservedTranscript := false
+	deadline := startedAt.Add(maxSubagentWatchDuration)
 	emitted := map[string]string{}
 	startedTurn := false
 	ticker := time.NewTicker(poll)
@@ -1394,10 +1465,11 @@ func (r *Router) watchSubagent(ref subagentRef, poll time.Duration) {
 			parentTurn = "subagent"
 		}
 		brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+		startupGrace := r.effectiveSubagentStartupGraceLocked()
 		r.mu.Unlock()
 
 		parentReplied := false
-		if subs, _ := scanParentSubagents(brainDirs, ref.ParentNative); len(subs) > 0 {
+		if subs, _, _ := r.scanParentSubagentsCached(brainDirs, ref.ParentNative); len(subs) > 0 {
 			for _, s := range subs {
 				if s.Native == ref.Native {
 					parentReplied = s.ParentReplied
@@ -1406,7 +1478,21 @@ func (r *Router) watchSubagent(ref subagentRef, poll time.Duration) {
 			}
 		}
 
-		msgs, status, active := readSubagentTranscript(ref.BrainDir, ref.Native, parentReplied, parentActive)
+		msgs, status, active, missing := readSubagentTranscriptState(ref.BrainDir, ref.Native, parentReplied, parentActive)
+		if !missing {
+			everObservedTranscript = true
+		}
+		if !active && !parentReplied && status == "unknown" && (missing || len(msgs) == 0) && !everObservedTranscript && time.Since(startedAt) < startupGrace {
+			if time.Now().After(deadline) {
+				return
+			}
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			continue
+		}
 		if emit != nil {
 			if active && !startedTurn {
 				startedTurn = true
@@ -1437,12 +1523,20 @@ func (r *Router) watchSubagent(ref subagentRef, poll time.Duration) {
 
 		if !active {
 			finalStatus := status
-			if finalStatus == "unknown" || finalStatus == "running" {
+			switch {
+			case parentReplied && status != "errored" && status != "interrupted":
+				finalStatus = "completed"
+			case status == "unknown" && !everObservedTranscript:
+				finalStatus = "unknown"
+			case status == "running":
 				finalStatus = "completed"
 			}
 			turnStatus := "completed"
-			if finalStatus == "errored" {
+			switch finalStatus {
+			case "errored":
 				turnStatus = "failed"
+			case "interrupted", "unknown":
+				turnStatus = finalStatus
 			}
 			r.mu.Lock()
 			cur := r.chats[ref.ParentID]
@@ -1550,6 +1644,41 @@ func (r *Router) handleSubagentRead(id string, p map[string]json.RawMessage, emi
 	if active {
 		subThread["status"] = map[string]any{"type": "active"}
 		r.mu.Lock()
+		if curParent := r.chats[ref.ParentID]; curParent != nil && !curParent.Deleted && !r.closing {
+			latestStatus := ""
+			for i := len(curParent.messages) - 1; i >= 0; i-- {
+				act := curParent.messages[i].Activity
+				if curParent.messages[i].Role != "agent_activity" || act == nil {
+					continue
+				}
+				foundTarget := false
+				for _, tgt := range act.Targets {
+					if tgt.ID == ref.ID {
+						latestStatus = tgt.Status
+						foundTarget = true
+						break
+					}
+				}
+				if foundTarget {
+					break
+				}
+			}
+			if latestStatus != "running" && latestStatus != "pendingInit" {
+				parentTurn := ref.ParentTurn
+				if parentTurn == "" {
+					parentTurn = curParent.active
+				}
+				if parentTurn == "" {
+					parentTurn = "subagent"
+				}
+				curParent.emitInvocation(parentTurn, "started", invocationTarget{
+					ID:       ref.ID,
+					Label:    ref.Role,
+					Status:   "running",
+					Openable: true,
+				})
+			}
+		}
 		r.ensureSubagentWatcherLocked(ref)
 		r.mu.Unlock()
 	}

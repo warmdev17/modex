@@ -129,8 +129,16 @@ func (c *chat) emitInvocation(turn, action string, target invocationTarget) {
 	if strings.HasPrefix(target.ID, subagentPrefix) {
 		target.Openable = true
 	}
-	id := target.ID + ":" + target.Status
-	item := invocationItem{ID: id, Type: "agentActivity", Action: action, Targets: []invocationTarget{target}}
+	baseID := target.ID + ":" + target.Status
+	id := baseID
+	for _, existing := range c.messages {
+		if existing.ID == id {
+			id = fmt.Sprintf("%s:%d", baseID, len(c.messages))
+			break
+		}
+	}
+	live := target.Status == "running" || target.Status == "pendingInit"
+	item := invocationItem{ID: id, Type: "agentActivity", Action: action, Targets: []invocationTarget{target}, Live: live}
 	c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: turn, Activity: &item})
 	if !c.loading {
 		event := "item/started"
