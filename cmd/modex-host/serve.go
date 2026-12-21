@@ -53,22 +53,43 @@ func serveHostWithIO(
 		absHome = absolute
 	}
 	env := accounts.EnvWithProfile(os.Environ(), "CODEX_HOME", absHome)
-	initialIdentity, _ := resolveBinaryIdentity(b.codex)
-	p, err := bridge.StartProcess(ctx, b.codex, []string{"app-server", "--listen", "stdio://"}, cwd, env)
-	if err != nil {
-		return err
-	}
-	p.SetListCacheTTL(60 * time.Second)
+	initialIdentity, hasCodex := resolveBinaryIdentity(b.codex)
+	isDefaultCodex := strings.TrimSpace(b.codex) == "" || strings.TrimSpace(b.codex) == "codex"
+	var p *bridge.Process
+	var err error
 	if socket != "" {
+		if !isDefaultCodex || hasCodex {
+			p, err = bridge.StartProcess(ctx, b.codex, []string{"app-server", "--listen", "stdio://"}, cwd, env)
+			if err != nil {
+				if !isDefaultCodex {
+					return err
+				}
+				p = nil
+			}
+		}
+		if p != nil {
+			p.SetListCacheTTL(60 * time.Second)
+		}
 		if err := checkPrivatePath(filepath.Dir(socket), true); err != nil {
-			p.Close()
+			if p != nil {
+				p.Close()
+			}
 			return err
 		}
 		coord := execution.NewCoordinator()
 		backend, err := newSharedBackendWithCoordinator(ctx, p, nil, coord)
 		if err != nil {
-			p.Close()
-			return err
+			if p != nil {
+				p.Close()
+			}
+			if !isDefaultCodex {
+				return err
+			}
+			p = nil
+			backend, err = newSharedBackendWithCoordinator(ctx, nil, nil, coord)
+			if err != nil {
+				return err
+			}
 		}
 		backend.codexBin = b.codex
 		backend.codexIdentity = initialIdentity
@@ -80,7 +101,9 @@ func serveHostWithIO(
 			return err
 		}
 		defer closeGateway()
-		p.WarmListCache(ctx)
+		if p != nil {
+			p.WarmListCache(ctx)
+		}
 		if onReady != nil {
 			if err := onReady(); err != nil {
 				return err
@@ -96,6 +119,11 @@ func serveHostWithIO(
 			DynamicExcludedPorts: dynamicExcludedPorts,
 		})
 	}
+	p, err = bridge.StartProcess(ctx, b.codex, []string{"app-server", "--listen", "stdio://"}, cwd, env)
+	if err != nil {
+		return err
+	}
+	p.SetListCacheTTL(60 * time.Second)
 	defer p.Close()
 	if onReady != nil {
 		if err := onReady(); err != nil {
