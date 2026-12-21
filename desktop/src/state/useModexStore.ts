@@ -47,8 +47,10 @@ import {
   defaultDesktopPrefsSlice,
   hasLegacyLocalStoragePrefs,
   loadPrefs,
+  normalizeDefaultAgent,
   normalizePositiveClamp,
   prefsToConfigPatch,
+  resolvePreferredHomeModel,
   shouldMigrateLegacyPrefs,
   syncInitialConfig,
   type PersistedPrefs,
@@ -324,6 +326,10 @@ export function useModexStore() {
   const messagesRef = useRef<ChatMessage[]>([]);
   const homeAgentRef = useRef('');
   const homeModelRef = useRef('');
+  const homeEffortRef = useRef('');
+  const modelsRef = useRef<ModelInfo[]>([]);
+  const userPickedHomeAgentRef = useRef(false);
+  const userPickedHomeModelRef = useRef(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -381,6 +387,8 @@ export function useModexStore() {
   messagesRef.current = messages;
   homeAgentRef.current = homeAgent;
   homeModelRef.current = homeModel;
+  homeEffortRef.current = homeEffort;
+  modelsRef.current = models;
   pushToastRef.current = pushToast;
 
   const resetForHostSwitchRef = useRef<(nextId: string, nextName: string, nextTransport: string) => void>(() => {});
@@ -470,6 +478,9 @@ export function useModexStore() {
             agentList = parseAgentsList(agRaw);
             setAgents(agentList);
             setHomeAgent((cur) => {
+              if (cur && userPickedHomeAgentRef.current && agentList.some((a) => a.id === cur && a.ready)) return cur;
+              const prefAgent = prefsRef.current.defaultAgent;
+              if (prefAgent && agentList.some((a) => a.id === prefAgent && a.ready)) return prefAgent;
               if (cur && agentList.some((a) => a.id === cur && a.ready)) return cur;
               return agentList.find((a) => a.ready)?.id ?? agentList[0]?.id ?? '';
             });
@@ -979,6 +990,8 @@ export function useModexStore() {
       setHomeProjectId('');
       setHomeModel('');
       setHomeEffort('');
+      userPickedHomeAgentRef.current = false;
+      userPickedHomeModelRef.current = false;
       setDrafts((prev) => {
         if (!('__home__' in prev)) return prev;
         const next = { ...prev };
@@ -1088,6 +1101,34 @@ export function useModexStore() {
             configHydratedRef.current = true;
             if (!migrated && !prefsDirtyBeforeHydrateRef.current) {
               setPrefs(diskPrefs);
+              if (!activeThreadRef.current) {
+                const prefAgent = diskPrefs.defaultAgent;
+                if (
+                  !userPickedHomeAgentRef.current &&
+                  prefAgent &&
+                  prefAgent !== homeAgentRef.current &&
+                  agentsRef.current.some((a) => a.id === prefAgent && a.ready)
+                ) {
+                  setHomeAgent(prefAgent);
+                  setModels([]);
+                  setHomeModel('');
+                  setHomeEffort('');
+                } else if (
+                  !userPickedHomeModelRef.current &&
+                  homeAgentRef.current &&
+                  modelsRef.current.length > 0
+                ) {
+                  const resolved = resolvePreferredHomeModel(
+                    modelsRef.current,
+                    diskPrefs.defaultModels[homeAgentRef.current],
+                    '',
+                    '',
+                    false,
+                  );
+                  setHomeModel(resolved.model);
+                  setHomeEffort(resolved.effort);
+                }
+              }
             }
             setConfigHydrated(true);
           })
@@ -1156,19 +1197,15 @@ export function useModexStore() {
         if (cancelled) return;
         const list = parseModelsList(res);
         setModels(list);
-        const curModel = homeModelRef.current;
-        const pickedId =
-          curModel && list.some((m) => m.id === curModel)
-            ? curModel
-            : (list.find((m) => m.isDefault)?.id ?? list[0]?.id ?? '');
-        setHomeModel(pickedId);
-        const pickedModel = list.find((m) => m.id === pickedId);
-        const effList = pickedModel?.supportedEfforts ?? [];
-        setHomeEffort((curEff) => {
-          if (effList.length === 0) return '';
-          if (curEff && effList.some((e) => e.value === curEff)) return curEff;
-          return pickedModel?.defaultEffort || effList[0]?.value || '';
-        });
+        const resolved = resolvePreferredHomeModel(
+          list,
+          prefsRef.current.defaultModels[homeAgent],
+          homeModelRef.current,
+          homeEffortRef.current,
+          userPickedHomeModelRef.current,
+        );
+        setHomeModel(resolved.model);
+        setHomeEffort(resolved.effort);
       })
       .catch(() => {
         if (cancelled) return;
@@ -1215,7 +1252,9 @@ export function useModexStore() {
 
   const selectHomeAgent = useCallback(
     (nextAgent: string) => {
+      userPickedHomeAgentRef.current = true;
       if (nextAgent === homeAgent) return;
+      userPickedHomeModelRef.current = false;
       setHomeAgent(nextAgent);
       setModels([]);
       setHomeModel('');
@@ -1228,6 +1267,7 @@ export function useModexStore() {
 
   const selectHomeModel = useCallback(
     (nextModel: string) => {
+      userPickedHomeModelRef.current = true;
       setHomeModel(nextModel);
       const modelObj = models.find((m) => m.id === nextModel);
       const supp = modelObj?.supportedEfforts ?? [];
@@ -1238,6 +1278,73 @@ export function useModexStore() {
       });
     },
     [models],
+  );
+
+  const selectHomeEffort = useCallback<React.Dispatch<React.SetStateAction<string>>>(
+    (next) => {
+      userPickedHomeModelRef.current = true;
+      setHomeEffort(next);
+    },
+    [],
+  );
+
+  const selectHomeModelAndEffort = useCallback((nextModel: string, nextEffort: string) => {
+    userPickedHomeModelRef.current = true;
+    setHomeModel(nextModel);
+    setHomeEffort(nextEffort);
+  }, []);
+
+  const setDefaultModelForAgent = useCallback(
+    (agentId: string, model: string, effort = '') => {
+      const cleanAgent = normalizeDefaultAgent(agentId);
+      const cleanModel = model.trim();
+      const cleanEffort = effort.trim();
+      if (!cleanAgent || !cleanModel) return;
+      setPrefsTracked((prev) => ({
+        ...prev,
+        defaultModels: {
+          ...prev.defaultModels,
+          [cleanAgent]: cleanEffort ? { model: cleanModel, effort: cleanEffort } : { model: cleanModel },
+        },
+      }));
+      const agLabel = agentsRef.current.find((a) => a.id === cleanAgent)?.label || cleanAgent;
+      const modelLabel = modelsRef.current.find((m) => m.id === cleanModel)?.displayName || cleanModel;
+      const fullLabel = cleanEffort ? `${modelLabel} · ${cleanEffort}` : modelLabel;
+      pushToastRef.current(
+        t.defaultModelSavedToast.replace('{agent}', agLabel).replace('{model}', fullLabel),
+      );
+    },
+    [setPrefsTracked, t.defaultModelSavedToast],
+  );
+
+  const clearDefaultModelForAgent = useCallback(
+    (agentId: string) => {
+      const cleanAgent = normalizeDefaultAgent(agentId);
+      if (!cleanAgent) return;
+      setPrefsTracked((prev) => {
+        if (!(cleanAgent in prev.defaultModels)) return prev;
+        const next = { ...prev.defaultModels };
+        delete next[cleanAgent];
+        return { ...prev, defaultModels: next };
+      });
+      const agLabel = agentsRef.current.find((a) => a.id === cleanAgent)?.label || cleanAgent;
+      pushToastRef.current(t.defaultModelClearedToast.replace('{agent}', agLabel));
+    },
+    [setPrefsTracked, t.defaultModelClearedToast],
+  );
+
+  const setDefaultAgent = useCallback(
+    (agentId: string) => {
+      const cleanAgent = normalizeDefaultAgent(agentId);
+      setPrefsTracked((prev) => ({ ...prev, defaultAgent: cleanAgent }));
+      if (!cleanAgent) {
+        pushToastRef.current(t.defaultAgentClearedToast);
+      } else {
+        const agLabel = agentsRef.current.find((a) => a.id === cleanAgent)?.label || cleanAgent;
+        pushToastRef.current(t.defaultAgentSavedToast.replace('{agent}', agLabel));
+      }
+    },
+    [setPrefsTracked, t.defaultAgentClearedToast, t.defaultAgentSavedToast],
   );
 
   const threadActions = useThreadSessionActions({
@@ -1256,6 +1363,7 @@ export function useModexStore() {
     homeEffort,
     homeMode,
     homePermissionMode,
+    defaultModels: prefs.defaultModels,
     activeThreadId,
     activeAgent,
     activeWorkspace,
@@ -1269,7 +1377,8 @@ export function useModexStore() {
     draftText,
     attachments,
     setHomeModel,
-    setHomeEffort,
+    setHomeEffort: selectHomeEffort,
+    selectHomeModelAndEffort,
     setHomeMode,
     setActiveThreadId,
     setActiveAgent,
@@ -1449,7 +1558,10 @@ export function useModexStore() {
     homeModel,
     setHomeModel: selectHomeModel,
     homeEffort,
-    setHomeEffort,
+    setHomeEffort: selectHomeEffort,
+    setDefaultModelForAgent,
+    clearDefaultModelForAgent,
+    setDefaultAgent,
     homeMode,
     setHomeMode,
     homePermissionMode,

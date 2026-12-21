@@ -65,6 +65,8 @@ function makePrefs(overrides: Partial<PersistedPrefs> = {}): PersistedPrefs {
     accentId: 'theme',
     lang: 'en',
     detail: 'vibe',
+    defaultAgent: '',
+    defaultModels: {},
     notifications: { ...DEFAULT_NOTIFICATION_PREFS },
     ...defaultDesktopPrefsSlice(),
     ...overrides,

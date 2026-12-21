@@ -12,10 +12,12 @@ import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/n
 import type {
   ClientConfigBundle,
   ClientConfigPatch,
+  DefaultModelChoice,
   DesktopKeybindings,
   DetailLevel,
   EditorChoice,
   InspectorTab,
+  ModelInfo,
   NotificationClientConfig,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -27,6 +29,8 @@ export interface PersistedPrefs {
   accentId: string;
   lang: Lang;
   detail: DetailLevel;
+  defaultAgent: string;
+  defaultModels: Record<string, DefaultModelChoice>;
   zoom: number;
   uiFont: UIFontChoice;
   uiFontSize: number;
@@ -98,6 +102,75 @@ export function normalizeSidebarPosition(val: unknown): SidebarPositionChoice {
   return s === 'right' ? 'right' : 'left';
 }
 
+const RUNTIME_KEY_RE = /^[a-z0-9._-]{1,32}$/;
+
+export function normalizeDefaultAgent(val: unknown): string {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return RUNTIME_KEY_RE.test(s) ? s : '';
+}
+
+function cleanConfigToken(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  const s = val.trim();
+  if (!s || s.length > maxLen || /[\r\n\0]/.test(s)) return '';
+  return s;
+}
+
+export function normalizeDefaultModels(val: unknown): Record<string, DefaultModelChoice> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return {};
+  const out: Record<string, DefaultModelChoice> = {};
+  const keys = Object.keys(val as Record<string, unknown>).sort();
+  for (const rawKey of keys) {
+    const key = normalizeDefaultAgent(rawKey);
+    if (!key || key in out) continue;
+    const entry = (val as Record<string, unknown>)[rawKey];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rawEntry = entry as Partial<DefaultModelChoice>;
+    const model = cleanConfigToken(rawEntry.model, 256);
+    if (!model) continue;
+    const effort = cleanConfigToken(rawEntry.effort, 64);
+    out[key] = effort ? { model, effort } : { model };
+    if (Object.keys(out).length >= 16) break;
+  }
+  return out;
+}
+
+export function resolvePreferredHomeModel(
+  models: ModelInfo[],
+  userDefault: DefaultModelChoice | undefined,
+  currentModel: string,
+  currentEffort: string,
+  userPickedModel: boolean,
+): { model: string; effort: string } {
+  if (models.length === 0) {
+    return { model: '', effort: '' };
+  }
+  let pickedId = '';
+  if (userPickedModel && currentModel && models.some((m) => m.id === currentModel)) {
+    pickedId = currentModel;
+  } else if (userDefault?.model && models.some((m) => m.id === userDefault.model)) {
+    pickedId = userDefault.model;
+  } else {
+    pickedId = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? '';
+  }
+  const pickedModel = models.find((m) => m.id === pickedId);
+  const effList = pickedModel?.supportedEfforts ?? [];
+  if (effList.length === 0) {
+    return { model: pickedId, effort: '' };
+  }
+  if (userPickedModel && currentEffort && effList.some((e) => e.value === currentEffort)) {
+    return { model: pickedId, effort: currentEffort };
+  }
+  if (
+    pickedId === userDefault?.model &&
+    userDefault?.effort &&
+    effList.some((e) => e.value === userDefault.effort)
+  ) {
+    return { model: pickedId, effort: userDefault.effort };
+  }
+  return { model: pickedId, effort: pickedModel?.defaultEffort || effList[0]?.value || '' };
+}
+
 export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
   const s = bundle.shared;
   const d = bundle.desktop;
@@ -113,6 +186,8 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     accentId: s.accent || 'theme',
     lang: s.lang === 'vi' ? 'vi' : 'en',
     detail: s.detail_mode === 'tech' ? 'tech' : 'vibe',
+    defaultAgent: normalizeDefaultAgent(s.default_agent),
+    defaultModels: normalizeDefaultModels(s.default_models),
     zoom: normalizePositiveClamp(d.zoom, 80, 150, 100),
     uiFont: normalizeUIFont(d.ui_font),
     uiFontSize: normalizePositiveClamp(d.ui_font_size, 12, 18, 14),
@@ -147,6 +222,8 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       accent: prefs.accentId,
       lang: prefs.lang,
       detail_mode: prefs.detail,
+      default_agent: normalizeDefaultAgent(prefs.defaultAgent),
+      default_models: normalizeDefaultModels(prefs.defaultModels),
       notifications: normalizeNotificationPrefs(prefs.notifications),
     },
     desktop: {
@@ -204,7 +281,15 @@ export function hasLegacyLocalStoragePrefs(): boolean {
 
 export function defaultDesktopPrefsSlice(): Omit<
   PersistedPrefs,
-  'themeMode' | 'darkThemeId' | 'lightThemeId' | 'accentId' | 'lang' | 'detail' | 'notifications'
+  | 'themeMode'
+  | 'darkThemeId'
+  | 'lightThemeId'
+  | 'accentId'
+  | 'lang'
+  | 'detail'
+  | 'defaultAgent'
+  | 'defaultModels'
+  | 'notifications'
 > {
   return {
     zoom: 100,
@@ -244,6 +329,8 @@ export function loadPrefs(): PersistedPrefs {
         accentId: typeof p.accentId === 'string' ? p.accentId : 'theme',
         lang: p.lang === 'vi' ? 'vi' : 'en',
         detail: p.detail === 'tech' ? 'tech' : 'vibe',
+        defaultAgent: normalizeDefaultAgent(p.defaultAgent),
+        defaultModels: normalizeDefaultModels(p.defaultModels),
         zoom: normalizePositiveClamp(p.zoom, 80, 150, defDesktop.zoom),
         uiFont: normalizeUIFont(p.uiFont),
         uiFontSize: normalizePositiveClamp(p.uiFontSize, 12, 18, defDesktop.uiFontSize),
@@ -281,6 +368,8 @@ export function loadPrefs(): PersistedPrefs {
     accentId: 'theme',
     lang: 'en',
     detail: 'vibe',
+    defaultAgent: '',
+    defaultModels: {},
     notifications: { ...DEFAULT_NOTIFICATION_PREFS },
     ...defDesktop,
   };

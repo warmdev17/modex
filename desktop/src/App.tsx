@@ -609,6 +609,8 @@ export function App() {
                     onManageHosts={() => openSettingsModal('hosts')}
                     onRefreshAgents={() => void store.refreshAll()}
                     refreshingAgents={store.loadingCatalogue}
+                    defaultAgent={store.prefs.defaultAgent}
+                    onSetDefaultAgent={store.setDefaultAgent}
                   />
                 )}
 
@@ -696,6 +698,10 @@ export function App() {
                 onChangeModel={(m) => store.changeModel(m)}
                 onChangeEffort={(ef) => store.changeEffort(ef)}
                 onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
+                userDefaultModel={store.prefs.defaultModels[effectiveAgent]?.model}
+                userDefaultEffort={store.prefs.defaultModels[effectiveAgent]?.effort}
+                onSetDefaultModel={(m, ef) => store.setDefaultModelForAgent(effectiveAgent, m, ef)}
+                onClearDefaultModel={() => store.clearDefaultModelForAgent(effectiveAgent)}
                 onChangeMode={(m) => void store.changeMode(m)}
                 onChangeOption={(id, val) => void store.changeOption(id, val)}
                 onLoadPermissions={() => void store.loadPermissionProfiles()}

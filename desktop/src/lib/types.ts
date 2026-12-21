@@ -698,6 +698,11 @@ export interface NotificationClientConfig {
   when_unfocused_only: boolean;
 }
 
+export interface DefaultModelChoice {
+  model: string;
+  effort?: string;
+}
+
 export interface SharedClientConfig {
   version: number;
   theme_mode: 'system' | 'dark' | 'light';
@@ -706,6 +711,8 @@ export interface SharedClientConfig {
   accent: string;
   lang: 'en' | 'vi';
   detail_mode: 'vibe' | 'tech';
+  default_agent?: string;
+  default_models?: Record<string, DefaultModelChoice>;
   notifications: NotificationClientConfig;
 }
 

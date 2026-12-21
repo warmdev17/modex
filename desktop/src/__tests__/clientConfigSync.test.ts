@@ -132,6 +132,8 @@ describe('Desktop Disk Config Sync', () => {
       accentId: 'cyan',
       lang: 'vi',
       detail: 'tech',
+      defaultAgent: '',
+      defaultModels: {},
       zoom: 135,
       uiFont: 'inter',
       uiFontSize: 16,
@@ -176,6 +178,8 @@ describe('Desktop Disk Config Sync', () => {
       accent: 'cyan',
       lang: 'vi',
       detail_mode: 'tech',
+      default_agent: '',
+      default_models: {},
       notifications: {
         in_app: false,
         os: true,

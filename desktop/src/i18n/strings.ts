@@ -375,6 +375,14 @@ const en = {
   noReadyAgentsTitle: 'No coding agent CLI is ready on this computer yet',
   noReadyAgentsDesc: 'Install and sign in to Codex, Claude Code, OpenCode, or Antigravity locally — or connect to a remote SSH / Cloud Relay host.',
   refreshAgents: 'Refresh agents',
+  setAsDefault: 'Set as default',
+  clearDefault: 'Clear default',
+  savedDefaultTag: 'default',
+  isDefaultForAgent: 'Default for {agent}',
+  defaultModelSavedToast: 'Default model for {agent}: {model}',
+  defaultModelClearedToast: 'Cleared default model for {agent}',
+  defaultAgentSavedToast: 'Default agent: {agent}',
+  defaultAgentClearedToast: 'Cleared default agent',
 };
 
 const vi: typeof en = {
@@ -752,6 +760,14 @@ const vi: typeof en = {
   noReadyAgentsTitle: 'Chưa có coding agent CLI nào sẵn sàng trên máy này',
   noReadyAgentsDesc: 'Cài và đăng nhập Codex, Claude Code, OpenCode hoặc Antigravity ngay trên máy — hoặc kết nối sang host từ xa qua SSH / Cloud Relay.',
   refreshAgents: 'Làm mới agent',
+  setAsDefault: 'Đặt làm mặc định',
+  clearDefault: 'Bỏ mặc định',
+  savedDefaultTag: 'mặc định',
+  isDefaultForAgent: 'Mặc định cho {agent}',
+  defaultModelSavedToast: 'Đã đặt mặc định cho {agent}: {model}',
+  defaultModelClearedToast: 'Đã bỏ mô hình mặc định cho {agent}',
+  defaultAgentSavedToast: 'Đã đặt tác nhân mặc định: {agent}',
+  defaultAgentClearedToast: 'Đã bỏ tác nhân mặc định',
 };
 
 export type Dict = typeof en;
