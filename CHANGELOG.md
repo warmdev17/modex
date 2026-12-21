@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.109] - 2026-12-21
+
+### Added
+- **Self-contained `modex-desktop` bundling `modex-desktop-host` (#215):** Cross-OS Desktop installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`) now bundle both `modex-bridge` and `modex-desktop-host` sidecars (keeping zero collision with `/usr/bin/modex` and `/usr/bin/modex-host`), automatically starting the built-in local host on first launch (`--auto-start-local-host`, `internal/webui/local_host.go`) without requiring terminal setup.
+- **Local host bootstrap API & recovery UI (#215):** Added authenticated `GET /api/local-host/status` and `POST /api/local-host/start`, single-flight async startup with `local_host_*` WS status fields (non-blocking when switching to remote SSH/Cloud Relay hosts), calm tonal starting banner, 1-click **Start local host** + **Switch host** + **Retry** actions (`App.tsx`), and a zero-ready-agents guidance card on `HomeLaunchView.tsx` (`localHostBootstrap.test.tsx`).
+- **Interactive Modex Desktop showcase (#215):** Added a `#desktop` nav link, interactive 3-column Modex Desktop cockpit (`This computer · Built-in Host` vs `VPS · Cloud Relay`, clickable `ProductCard.tsx#L42` jump, `File Viewer` / `Inspector` tabs, `Open in Editor` cue), 3-tab Workflow install switcher (`Modex Desktop` / `Linux / macOS` / `Windows 10 / 11`), and `#download` platform pills on `site/index.html`.
+
+### Changed
+- **Agent-neutral `modex-host` startup without default Codex CLI (#215):** Unified supervisor/engine startup now succeeds when the default `codex` executable is absent (lazily starting Codex once installed via `maybeReloadUpgradedBinary`), while keeping explicit `--codex <path>` failure checks and argv contracts unchanged (`shared_bridge.go`, `serve.go`).
+- **Desktop-first documentation (#215):** Updated bilingual `README.md`, `README.vi.md`, and `docs/{install,status,architecture}.md` (+ `docs/vi/`) Quick Start sections to lead with all-in-one Modex Desktop alongside headless host/CLI/Android setup.
+
 ## [v0.1.0-dev.108] - 2026-12-21
 
 ### Added
