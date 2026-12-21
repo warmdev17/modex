@@ -58,6 +58,7 @@
 
     syncHeroCockpit();
     syncStudio();
+    syncDesktopCockpit();
     syncTransport();
   }
 
@@ -340,15 +341,68 @@
     wfSteps.forEach((step) => wfObserver.observe(step));
   }
 
+  // ── Section 1.5: Modex Desktop Interactive Cockpit ──────────────────
+  let desktopHost = 'local';
+  let desktopTab = 'viewer';
+  const dtWorkspace = document.getElementById('dt-workspace');
+  const dtChip = document.getElementById('dt-transport-chip');
+  const dtEditorNote = document.getElementById('dt-editor-note');
+  function syncDesktopCockpit() {
+    if (dtWorkspace) {
+      dtWorkspace.textContent = desktopHost === 'relay' ? 'vps-prod:/srv/modex-store' : '~/work/modex-store';
+    }
+    if (dtChip) {
+      dtChip.textContent = desktopHost === 'relay' ? 'relay · e2e ssh' : 'local · auto-started';
+    }
+    document.querySelectorAll('[data-dt-host]').forEach((b) => {
+      const active = b.getAttribute('data-dt-host') === desktopHost;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    document.querySelectorAll('[data-dt-tab]').forEach((b) => {
+      const active = b.getAttribute('data-dt-tab') === desktopTab;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    document.querySelectorAll('[data-dt-panel]').forEach((p) => {
+      p.hidden = p.getAttribute('data-dt-panel') !== desktopTab;
+    });
+  }
+  document.querySelectorAll('[data-dt-host]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      desktopHost = btn.getAttribute('data-dt-host') === 'relay' ? 'relay' : 'local';
+      syncDesktopCockpit();
+    });
+  });
+  document.querySelectorAll('[data-dt-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      desktopTab = btn.getAttribute('data-dt-tab') === 'inspector' ? 'inspector' : 'viewer';
+      syncDesktopCockpit();
+    });
+  });
+  document.getElementById('dt-jump-file')?.addEventListener('click', () => {
+    desktopTab = 'viewer';
+    syncDesktopCockpit();
+  });
+  document.getElementById('dt-open-editor')?.addEventListener('click', () => {
+    if (!dtEditorNote) return;
+    dtEditorNote.hidden = false;
+    dtEditorNote.textContent = currentLang === 'vi'
+      ? 'Đã gọi external editor (VS Code / Cursor / Neovim) mà không qua shell.'
+      : 'Launched external editor (VS Code / Cursor / Neovim) safely without a shell.';
+    setTimeout(() => { dtEditorNote.hidden = true; }, 2600);
+  });
+
   // Install OS switcher & copy command inside Workflow State 0
   const INSTALL_CMDS = {
+    desktop: '1. Download Modex Desktop (.deb / .rpm / .dmg / -setup.exe)\n2. Open modex-desktop — built-in local host auto-starts\n3. Optional: switch to remote SSH / Cloud Relay in Settings -> Hosts',
     posix: 'curl -fsSL https://modex.io.vn/install.sh | sh\nmodex doctor\nmodex service install --workspace ~/work/app',
     windows: 'irm https://modex.io.vn/install.ps1 | iex\nmodex doctor\nmodex service install --workspace C:\\work\\app',
   };
   const copyBtn = document.getElementById('copy-install-cmd');
   const installCmd = document.getElementById('install-cmd');
   function syncInstallOS(osName) {
-    const key = osName === 'windows' ? 'windows' : 'posix';
+    const key = osName === 'windows' ? 'windows' : (osName === 'desktop' ? 'desktop' : 'posix');
     document.querySelectorAll('[data-install-os]').forEach((b) => {
       const on = b.getAttribute('data-install-os') === key;
       b.classList.toggle('is-active', on);

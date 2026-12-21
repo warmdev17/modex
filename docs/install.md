@@ -175,8 +175,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ## Modex TUI, Scriptable CLI & Cross-OS Desktop App
 
-- **Prebuilt Tauri v2 Desktop (`modex-desktop`):** Download from the same GitHub Release along with `checksums.txt`:
-  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, or portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Linux packages install `/usr/bin/modex-desktop` and its bundled `/usr/bin/modex-bridge` sidecar under package name `modex-desktop` so they never collide with `modex` / `modex-host`.
+- **Prebuilt Tauri v2 Desktop (`modex-desktop`):** Download from the same GitHub Release along with `checksums.txt`. Each installer is self-contained — it bundles both the loopback bridge (`modex-bridge`) and the built-in local host (`modex-desktop-host`), automatically starts the local host when `This computer` is offline (reusing any already-running `modex-host` service), boots agent-neutrally even if Codex is not installed, and switches to remote Direct SSH or Cloud Relay hosts anytime:
+  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, or portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Linux packages install `/usr/bin/modex-desktop`, `/usr/bin/modex-bridge`, and `/usr/bin/modex-desktop-host` under package name `modex-desktop` so they never collide with `modex` / `modex-host`.
   - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (unsigned/ad-hoc; not Apple notarized).
   - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (NSIS installer; not Authenticode signed).
 

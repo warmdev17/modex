@@ -1861,8 +1861,390 @@ button, input, a { font-family: inherit; }
   to { transform: translateY(3.5%); }
 }
 
+/* ── SECTION 1.5: STANDALONE MODEX DESKTOP SHOWCASE ───────────────── */
+[data-ui].desktop-cockpit {
+  border: 1px solid var(--surface1);
+  border-radius: var(--radius-card);
+  background: var(--crust);
+  overflow: hidden;
+}
+
+[data-ui] .dt-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--surface1);
+  background: var(--mantle);
+  flex-wrap: wrap;
+}
+
+[data-ui] .dt-topbar__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.875rem;
+  min-width: 0;
+}
+
+[data-ui] .dt-workspace {
+  color: var(--muted);
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-ui] .dt-host-switch {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+[data-ui] .dt-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--surface1);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--t-hover) ease, color var(--t-hover) ease, border-color var(--t-hover) ease;
+}
+
+[data-ui] .dt-host-pill.is-active {
+  background: var(--primary-container);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+[data-ui] .dt-grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1.15fr) minmax(0, 1fr);
+  min-height: 290px;
+}
+
+[data-ui] .dt-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-right: 1px solid var(--surface1);
+  background: var(--mantle);
+}
+
+[data-ui] .dt-side-head {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+[data-ui] .dt-proj-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+[data-ui] .dt-spin {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--surface1);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: dt-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes dt-spin { to { transform: rotate(360deg); } }
+
+[data-ui] .dt-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+[data-ui] .dt-session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+[data-ui] .dt-session.is-active {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+[data-ui] .dt-run-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+[data-ui] .dt-side-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--surface);
+}
+
+[data-ui] .dt-status-chip {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--surface1);
+  color: var(--green);
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+[data-ui] .dt-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-right: 1px solid var(--surface1);
+  background: var(--bg);
+}
+
+[data-ui] .dt-file-link {
+  padding: 1px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--primary-container);
+  color: var(--accent);
+  font-size: 0.8em;
+  cursor: pointer;
+}
+
+[data-ui] .dt-code {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--surface1);
+  background: var(--crust);
+  font-size: 0.76rem;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+[data-ui] .dt-tok-kw { color: var(--plan); }
+[data-ui] .dt-tok-str { color: var(--green); }
+
+[data-ui] .dt-composer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--surface1);
+  background: var(--mantle);
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+[data-ui] .dt-composer__badge {
+  color: var(--plan);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+[data-ui] .dt-viewer {
+  display: flex;
+  flex-direction: column;
+  background: var(--mantle);
+}
+
+[data-ui] .dt-viewer__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--surface1);
+}
+
+[data-ui] .dt-tab {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-ui] .dt-tab.is-active {
+  background: var(--surface);
+  border-color: var(--surface1);
+  color: var(--ink);
+}
+
+[data-ui] .dt-viewer__panel {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+}
+
+[data-ui] .dt-viewer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+[data-ui] .dt-viewer__path {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+[data-ui] .dt-open-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--primary-container);
+  color: var(--accent);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-ui] .dt-file-lines {
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface1);
+  background: var(--crust);
+  font-size: 0.74rem;
+  line-height: 1.6;
+  overflow-x: auto;
+  color: var(--ink);
+}
+
+[data-ui] .dt-file-lines > span { color: var(--overlay); margin-right: 10px; }
+[data-ui] .dt-line-hi {
+  display: inline-block;
+  width: 100%;
+  background: rgba(137, 180, 250, 0.16);
+  border-left: 2px solid var(--accent);
+  padding-left: 6px;
+  margin-left: -8px;
+}
+
+[data-ui] .dt-editor-note {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--green);
+}
+
+[data-ui] .dt-insp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+[data-ui] .dt-insp-card {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface1);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+[data-ui] .dt-insp-card strong { font-size: 0.82rem; color: var(--ink); }
+[data-ui] .dt-insp-card span { font-size: 0.75rem; color: var(--muted); }
+
+.desktop-highlights {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.desktop-hl {
+  padding: 18px 20px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--surface1);
+  background: var(--mantle);
+}
+
+.desktop-hl h3 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.desktop-hl p {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.cta__platforms {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.cta-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid var(--surface1);
+  background: var(--mantle);
+  color: var(--ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color var(--t-hover) ease, background-color var(--t-hover) ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cta-pill:hover {
+    border-color: var(--accent);
+    background: var(--primary-container);
+  }
+}
+
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
 /* ── Responsive: Tablet (<= 1024px) & Phone (<= 760px) ─────────────── */
 @media (max-width: 1024px) {
+  [data-ui] .dt-grid { grid-template-columns: minmax(0, 1fr); }
+  [data-ui] .dt-sidebar,
+  [data-ui] .dt-chat { border-right: 0; border-bottom: 1px solid var(--surface1); }
+  .desktop-highlights { grid-template-columns: minmax(0, 1fr); }
   .hero {
     min-height: 0;
     grid-template-columns: minmax(0, 1fr);

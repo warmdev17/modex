@@ -36,9 +36,17 @@ Instead of squinting at raw terminal panes on a tiny screen—or losing context 
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), and prebuilt host binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.108 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108), or browse the [interactive showcase page](https://modex.io.vn/).
+Download **Modex Desktop** (all-in-one installers with built-in local host for Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), the signed **Android APK** (`dev.modex`, Android 8.0 / API 26+), or prebuilt headless binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.108 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
+
+### Option 1 — Modex Desktop (All-in-One, zero terminal setup)
+
+Download and launch `modex-desktop` for Linux, macOS, or Windows 10/11. It bundles both the loopback bridge (`modex-bridge`) and built-in local host (`modex-desktop-host`), **automatically starts the local host on first launch** (reusing any running `modex-host` service), works agent-neutrally even when Codex is not installed, and lets you switch to remote Direct SSH or Cloud Relay hosts anytime inside **Settings → Hosts**.
+
+*(On a fresh machine, make sure at least one agent CLI — `codex`, `claude`, `opencode`, or `agy` — is installed and signed in locally, or connect to a remote host that already has them ready.)*
+
+### Option 2 — Headless Host, Android & Terminal (`modex` TUI)
 
 Install the prebuilt host binaries in one command on Linux, macOS, or native Windows 10/11 (WSL2 optional), verify your setup, and start the supervisor service:
 

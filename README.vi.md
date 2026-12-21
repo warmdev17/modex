@@ -36,9 +36,17 @@ Thay vì căng mắt gõ lệnh qua terminal tí hon hay đứt mạch khi chuy�
 
 ## Tải xuống
 
-Tải file APK đã ký cho Android 8.0+ (`dev.modex`), bộ cài `modex-desktop` đa hệ điều hành (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), và binary host dựng sẵn (`modex`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.108](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải bộ cài **Modex Desktop** độc lập (tích hợp sẵn local host cho Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), **APK Android đã ký** (`dev.modex`, Android 8.0+), hoặc binary host/CLI (`modex`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.108](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
+
+### Cách 1 — Modex Desktop (Tải một lần, mở là chạy)
+
+Tải và mở thẳng `modex-desktop` trên Linux, macOS hoặc Windows 10/11. Bộ cài đã gói kèm cả sidecar cầu nối (`modex-bridge`) lẫn local host tích hợp (`modex-desktop-host`), **tự động khởi chạy host cục bộ ngay lần đầu mở app** (hoặc nối thẳng vào dịch vụ `modex-host` đang chạy sẵn), hoạt động trung lập kể cả khi máy chưa cài Codex, và chuyển nhanh sang VPS/máy bàn qua **Settings → Hosts**.
+
+*(Nếu dùng ngay trên máy local, chỉ cần có ít nhất 1 agent CLI — `codex`, `claude`, `opencode` hoặc `agy` — đã đăng nhập; hoặc chuyển thẳng sang host từ xa đã có sẵn.)*
+
+### Cách 2 — Host chạy nền, Android & Terminal (`modex` TUI)
 
 Cài nhanh bộ thực thi host chỉ với một dòng lệnh trên Linux, macOS hoặc Windows 10/11 native (WSL2 là tùy chọn), kiểm tra môi trường rồi khởi chạy dịch vụ supervisor:
 

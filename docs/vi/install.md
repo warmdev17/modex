@@ -61,8 +61,8 @@ Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.108`, `-Prefix 
 
 ## Modex TUI, CLI Script Hóa & Ứng dụng Desktop đa nền tảng
 
-- **Ứng dụng Tauri v2 Desktop (`modex-desktop`):** Tải bộ cài cùng tệp `checksums.txt` trong cùng GitHub Release:
-  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, hoặc bản portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Gói Linux cài `/usr/bin/modex-desktop` và sidecar `/usr/bin/modex-bridge` dưới tên gói `modex-desktop`, hoàn toàn không xung đột với `modex` / `modex-host`.
+- **Ứng dụng Tauri v2 Desktop (`modex-desktop`):** Tải bộ cài cùng tệp `checksums.txt` trong cùng GitHub Release. Mỗi bộ cài đã tự cấp đầy đủ cả sidecar cầu nối (`modex-bridge`) lẫn local host tích hợp (`modex-desktop-host`), tự động khởi chạy host cục bộ khi `This computer` ngoại tuyến (hoặc dùng lại dịch vụ `modex-host` đang chạy sẵn), khởi động trung lập kể cả khi chưa cài Codex, và chuyển mượt sang host từ xa qua Direct SSH / Cloud Relay:
+  - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, hoặc bản portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Gói Linux cài `/usr/bin/modex-desktop`, `/usr/bin/modex-bridge` và `/usr/bin/modex-desktop-host` dưới tên gói `modex-desktop`, hoàn toàn không xung đột với `modex` / `modex-host`.
   - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (ký ad-hoc / chưa công chứng Apple).
   - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (trình cài NSIS, chưa ký Authenticode).
 
