@@ -412,3 +412,60 @@ func readTailLinesFromFileWithErr(path string, maxLines int) ([]string, string, 
 	lines, err := readTailLinesFromFile(path, maxLines)
 	return lines, "local-host.log", err
 }
+
+func TestLocalHostManualStopPreventsImmediateAutoRestart(t *testing.T) {
+	var starts, stops atomic.Int32
+	var live atomic.Bool
+	live.Store(true)
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr:         "127.0.0.1:0",
+		StateDir:           t.TempDir(),
+		ConfigDir:          t.TempDir(),
+		Workspace:          t.TempDir(),
+		AutoStartLocalHost: true,
+		LocalHostStarter: func(context.Context, string, string) error {
+			starts.Add(1)
+			live.Store(true)
+			return nil
+		},
+		LocalHostStopper: func(context.Context, string) error {
+			stops.Add(1)
+			live.Store(false)
+			return nil
+		},
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			if !live.Load() {
+				return nil, supervisor.Endpoint{}, errors.New("offline")
+			}
+			return newFakeHubConn("inst-running"), supervisor.Endpoint{Instance: "inst-running"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close()
+
+	waitForCondition(t, 3*time.Second, func() bool {
+		return srv.infoSnapshot()["hub_connected"] == true
+	}, "expected hub connected before manual stop")
+
+	info := srv.Startup()
+	req, _ := http.NewRequest(http.MethodPost, info.URL+"/api/local-host/stop", nil)
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || stops.Load() != 1 {
+		t.Fatalf("expected manual stop 200 and 1 stop call, got code=%d stops=%d", resp.StatusCode, stops.Load())
+	}
+
+	// Wake runHubLoop and verify manual stop suppressed automatic restart.
+	srv.wakeHubLoop()
+	time.Sleep(600 * time.Millisecond)
+	if got := starts.Load(); got != 0 {
+		t.Fatalf("expected manual stop to suppress auto-restart, got %d starter calls", got)
+	}
+}

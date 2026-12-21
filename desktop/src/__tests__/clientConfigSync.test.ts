@@ -115,6 +115,7 @@ describe('Desktop Disk Config Sync', () => {
         show_topbar_usage: false,
         show_topbar_path: false,
         show_composer_hints: false,
+        close_to_tray: true,
         expanded_projects: ['p1', 'p2'],
         keybindings: {
           ...makeBundle().desktop.keybindings,
@@ -153,7 +154,7 @@ describe('Desktop Disk Config Sync', () => {
       showTopbarUsage: false,
       showTopbarPath: false,
       showComposerHints: false,
-      closeToTray: false,
+      closeToTray: true,
       expandedProjects: ['p1', 'p2'],
       notifications: {
         in_app: false,
@@ -211,6 +212,7 @@ describe('Desktop Disk Config Sync', () => {
       show_topbar_usage: false,
       show_topbar_path: false,
       show_composer_hints: false,
+      close_to_tray: true,
       expanded_projects: ['p1', 'p2'],
       keybindings: {
         ...makeBundle().desktop.keybindings,

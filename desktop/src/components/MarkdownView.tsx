@@ -8,7 +8,7 @@ import { parseFileLinkHref, type ParsedFileLink } from '../lib/fileLinks';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCode } from '../lib/syntax';
-import { openExternalUrl } from '../lib/tauriNative';
+import { isExternalHttpUrl, openExternalUrl } from '../lib/tauriNative';
 
 export const REMARK_PLUGINS = [remarkGfm];
 
@@ -128,7 +128,7 @@ export function useModexMarkdownComponents(
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => {
-              if (isTauriRuntime() && rawHref) {
+              if (isTauriRuntime() && rawHref && isExternalHttpUrl(rawHref)) {
                 e.preventDefault();
                 void openExternalUrl(rawHref);
               }

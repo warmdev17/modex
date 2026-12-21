@@ -487,6 +487,7 @@ func (s *Server) stopLocalHostSync(ctx context.Context) error {
 		stopper = defaultLocalHostStopper
 	}
 	s.localHostStopping = true
+	s.localHostAutoAttempted = true
 	s.localHostLastErr = ""
 	s.localHostMu.Unlock()
 

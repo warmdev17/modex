@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openExternalUrl, parseNotificationOpenUri } from '../lib/tauriNative';
+import { isExternalHttpUrl, openExternalUrl, parseNotificationOpenUri } from '../lib/tauriNative';
 
 describe('tauriNative helpers', () => {
   afterEach(() => {
@@ -8,6 +8,12 @@ describe('tauriNative helpers', () => {
 
   it('allows only http/https URLs in openExternalUrl web fallback', async () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    expect(isExternalHttpUrl('https://modex.io.vn/docs')).toBe(true);
+    expect(isExternalHttpUrl('http://127.0.0.1:3000/test')).toBe(true);
+    expect(isExternalHttpUrl('#section-heading')).toBe(false);
+    expect(isExternalHttpUrl('/relative/path')).toBe(false);
+    expect(isExternalHttpUrl('javascript:alert(1)')).toBe(false);
 
     expect(await openExternalUrl('https://modex.io.vn/docs')).toBe(true);
     expect(openSpy).toHaveBeenCalledWith('https://modex.io.vn/docs', '_blank', 'noopener,noreferrer');

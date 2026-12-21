@@ -35,17 +35,20 @@ export async function pickNativeFile(opts?: {
   return typeof selected === 'string' && selected.trim() ? selected : null;
 }
 
-export async function openExternalUrl(rawUrl: string): Promise<boolean> {
-  let parsed: URL;
+export function isExternalHttpUrl(rawUrl: string): boolean {
   try {
-    parsed = new URL(rawUrl);
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+}
+
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  if (!isExternalHttpUrl(rawUrl)) {
     return false;
   }
-  const safe = parsed.toString();
+  const safe = new URL(rawUrl).toString();
   if (isTauriRuntime()) {
     await openUrl(safe);
     return true;

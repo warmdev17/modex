@@ -783,6 +783,7 @@ export interface DesktopClientConfig {
   show_topbar_usage: boolean;
   show_topbar_path: boolean;
   show_composer_hints: boolean;
+  close_to_tray?: boolean;
   expanded_projects: string[];
   keybindings: DesktopKeybindings;
 }
