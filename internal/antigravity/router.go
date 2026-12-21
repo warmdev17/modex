@@ -212,6 +212,9 @@ type Router struct {
 	subagentWatching         map[string]bool
 	subagentWG               sync.WaitGroup
 	subagentPoll             time.Duration
+	subagentStartupGrace     time.Duration
+	parentScanMu             sync.Mutex
+	parentScanCache          map[string]parentTranscriptScanCacheEntry
 	goalWG                   sync.WaitGroup
 	turnWG                   sync.WaitGroup
 	coordinator              *execution.Coordinator

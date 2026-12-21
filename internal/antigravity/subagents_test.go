@@ -759,3 +759,278 @@ func TestExtractTranscriptTurnTimingsMissingTimestampAndSpoofedPlannerContent(t 
 		t.Fatalf("u2 duration = %v, want 25000", c.messages[2].DurationMs)
 	}
 }
+
+func TestWatchSubagentWaitsForDelayedChildTranscriptBeforeRunningAndCompleting(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "44444444-4444-4444-8444-444444444444"
+	childNative := "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
+	subID := subagentPrefix + childNative
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>audit</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Delayed Auditor\"","Prompt":"\"Audit code\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(10 * time.Millisecond)
+	r.SetSubagentStartupGrace(2 * time.Second)
+
+	c := &chat{
+		record: record{ID: "agy:delayed", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-d", TurnID: "turn-1", Status: "in_progress", Subagent: true, Role: "Delayed Auditor",
+	})
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-d", TurnID: "turn-1", Status: "completed", Subagent: true, Role: "Delayed Auditor",
+	})
+	r.mu.Unlock()
+
+	waitFor := func(desc string, pred func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if pred() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("timed out waiting for %s; events=%v", desc, events)
+	}
+	hasEvent := func(substrs ...string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range events {
+			ok := true
+			for _, s := range substrs {
+				if !strings.Contains(e, s) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	waitFor("initial live running activity", func() bool {
+		return hasEvent("item/started:", `"id":"`+subID+`"`, `"status":"running"`, `"live":true`)
+	})
+	// Wait past several poll ticks while child transcript does not exist yet.
+	time.Sleep(60 * time.Millisecond)
+	if hasEvent("item/completed:", `"id":"`+subID+`"`, `"status":"completed"`) {
+		t.Fatalf("premature completed emitted before child transcript existed: %v", events)
+	}
+
+	// Now create the child transcript in running state.
+	childPath := writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T09:40:37Z sender=` + parentNative + ` priority=MESSAGE_PRIORITY_HIGH content=Audit code\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Scanning files"}`,
+	})
+	waitFor("streamed child userMessage", func() bool {
+		return hasEvent("item/completed:", `"threadId":"`+subID+`"`, `"type":"userMessage"`, "Audit code")
+	})
+
+	// Finish child transcript.
+	doneLines := []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T09:40:37Z sender=` + parentNative + ` priority=MESSAGE_PRIORITY_HIGH content=Audit code\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"All clear"}`,
+	}
+	if err := os.WriteFile(childPath, []byte(strings.Join(doneLines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("final completed activity", func() bool {
+		return hasEvent("item/completed:", `"threadId":"agy:delayed"`, `"id":"`+subID+`"`, `"status":"completed"`)
+	})
+}
+
+func TestWatchSubagentMissingTranscriptExpiresAsUnknownNotCompleted(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "55555555-5555-4555-8555-555555555555"
+	childNative := "bbbbbbbb-cccc-4ddd-8eee-222222222222"
+	subID := subagentPrefix + childNative
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>ghost</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Ghost\"","Prompt":"\"Never starts\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(10 * time.Millisecond)
+	r.SetSubagentStartupGrace(60 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:ghost", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	ref := subagentRef{
+		ID:           subID,
+		Native:       childNative,
+		ParentID:     c.ID,
+		ParentNative: parentNative,
+		ParentTurn:   "turn-1",
+		Workspace:    root,
+		Role:         "Ghost",
+		BrainDir:     brain,
+	}
+	r.watchSubagent(ref, 10*time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(events, "\n")
+	if strings.Contains(joined, `"status":"completed"`) {
+		t.Fatalf("unobserved missing subagent must not complete as completed: %s", joined)
+	}
+	if !strings.Contains(joined, `"status":"unknown"`) {
+		t.Fatalf("expected unknown final status for missing subagent, got: %s", joined)
+	}
+}
+
+func TestHandleSubagentReadSelfHealsParentActivityToRunning(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "66666666-6666-4666-8666-666666666666"
+	childNative := "cccccccc-dddd-4eee-8fff-333333333333"
+	subID := subagentPrefix + childNative
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>heal</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Healable\"","Prompt":"\"Keep running\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T09:40:37Z sender=` + parentNative + ` priority=MESSAGE_PRIORITY_HIGH content=Keep running\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Working"}`,
+	})
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(25 * time.Millisecond)
+
+	staleItem := invocationItem{
+		ID:      subID + ":completed",
+		Type:    "agentActivity",
+		Action:  "completed",
+		Targets: []invocationTarget{{ID: subID, Label: "Healable", Status: "completed", Openable: true}},
+	}
+	c := &chat{
+		record: record{ID: "agy:heal", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+		messages: []message{
+			{ID: subID + ":running", Role: "agent_activity", Turn: "turn-1", Activity: &invocationItem{
+				ID:      subID + ":running",
+				Type:    "agentActivity",
+				Action:  "started",
+				Targets: []invocationTarget{{ID: subID, Label: "Healable", Status: "running", Openable: true}},
+				Live:    true,
+			}},
+			{ID: staleItem.ID, Role: "agent_activity", Turn: "turn-1", Activity: &staleItem},
+		},
+	}
+	r.chats[c.ID] = c
+	r.mu.Lock()
+	r.registerSubagentLocked(c, discoveredSubagent{Native: childNative, Role: "Healable", BrainDir: brain}, "turn-1")
+	r.mu.Unlock()
+
+	if _, _, err := r.handleSubagentRead(subID, map[string]json.RawMessage{
+		"workspace":     json.RawMessage(strconv.Quote(root)),
+		"include_turns": json.RawMessage("true"),
+	}, emit); err != nil {
+		t.Fatalf("handleSubagentRead failed: %v", err)
+	}
+
+	r.mu.Lock()
+	last := c.messages[len(c.messages)-1]
+	r.mu.Unlock()
+	if last.Role != "agent_activity" || last.Activity == nil || !last.Activity.Live || last.Activity.Targets[0].Status != "running" {
+		t.Fatalf("expected parent activity self-healed to live running, got %+v", last)
+	}
+	if last.ID == subID+":running" {
+		t.Fatalf("expected disambiguated item ID on self-heal so clients accept transition, got %q", last.ID)
+	}
+}
+
+func TestParentTranscriptScanCacheReusesUnchangedFile(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "77777777-7777-4777-8777-777777777777"
+	childNative := "dddddddd-eeee-4fff-8000-444444444444"
+	parentPath := writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>cache</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Cached\"","Prompt":"\"Work\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+
+	subs1, _, hit1 := r.scanParentSubagentsCached([]string{brain}, parentNative)
+	if hit1 || len(subs1) != 1 || subs1[0].ParentReplied {
+		t.Fatalf("first scan miss expected with 1 unreplied sub, got hit=%v subs=%+v", hit1, subs1)
+	}
+	subs2, _, hit2 := r.scanParentSubagentsCached([]string{brain}, parentNative)
+	if !hit2 || len(subs2) != 1 || subs2[0].ParentReplied {
+		t.Fatalf("second scan cache hit expected, got hit=%v subs=%+v", hit2, subs2)
+	}
+
+	replyLine := `{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-21T09:42:00Z sender=` + childNative + ` content=done\n</SYSTEM_MESSAGE>"}` + "\n"
+	f, err := os.OpenFile(parentPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(replyLine); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	subs3, _, hit3 := r.scanParentSubagentsCached([]string{brain}, parentNative)
+	if hit3 || len(subs3) != 1 || !subs3[0].ParentReplied {
+		t.Fatalf("expected cache invalidation after append with ParentReplied=true, got hit=%v subs=%+v", hit3, subs3)
+	}
+}
