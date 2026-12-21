@@ -118,7 +118,9 @@ type Options struct {
 	ClipboardOut      io.Writer
 	ClipboardPaste    func(ctx context.Context, stateDir, workspace string) ([]AttachmentItem, string, error)
 	NotifyDispatcher  *notify.Dispatcher
-	InTmux            bool
+	AutoStartLocalHost bool
+	LocalHostStarter   func(ctx context.Context, workspace, stateDir string) error
+	InTmux             bool
 }
 
 // RemoteProjectItem describes a workspace project discovered on the active host.
@@ -358,6 +360,16 @@ type hubDisconnectedMsg struct {
 type reconnectTickMsg struct {
 	hostGen uint64
 	dialGen uint64
+}
+
+type localHostStartedMsg struct {
+	hostGen uint64
+	err     error
+}
+
+type webOpenDoneMsg struct {
+	url string
+	err error
 }
 
 type spinnerTickMsg struct {

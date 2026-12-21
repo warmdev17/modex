@@ -31,9 +31,13 @@ type Model struct {
 	clientID             string
 	hub                  HubTransport
 	instance             string
-	connected            bool
-	connErr              string
-	backoff              time.Duration
+	connected              bool
+	connErr                string
+	localHostStarting      bool
+	localHostAutoAttempted bool
+	localHostErr           string
+	localHostStarter       func(ctx context.Context, workspace, stateDir string) error
+	backoff                time.Duration
 	cursor               uint64
 	openGen              uint64
 	bootstrapGen         uint64
@@ -414,6 +418,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		hostStore:            hostStore,
 		cloudStore:           cloudStore,
 		openBrowser:          openBrowser,
+		localHostStarter:     opts.LocalHostStarter,
 		remoteDialer:         remoteDialer,
 		remoteTester:         remoteTester,
 		activeHostID:         remotehub.LocalProfileID,

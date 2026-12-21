@@ -146,3 +146,55 @@ func TestParseRegistrationRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderAgentNeutralWithoutCodex(t *testing.T) {
+	c := Config{
+		Binary:    "/usr/local/bin/modex-host",
+		Workspace: "/work/app",
+		State:     "/state/modex",
+		Path:      "/usr/bin:/bin",
+	}
+	unit, err := Render("linux", c)
+	if err != nil {
+		t.Fatalf("render linux without codex: %v", err)
+	}
+	if !strings.Contains(unit, "Description=Modex host") {
+		t.Fatalf("expected agent-neutral description in unit:\n%s", unit)
+	}
+	if strings.Contains(unit, "--codex") {
+		t.Fatalf("did not expect --codex when empty:\n%s", unit)
+	}
+	info, err := ParseRegistration("linux", unit)
+	if err != nil || info.Binary != c.Binary || info.State != c.State {
+		t.Fatalf("linux round-trip without codex failed: info=%+v err=%v", info, err)
+	}
+
+	plist, err := Render("darwin", c)
+	if err != nil {
+		t.Fatalf("render darwin without codex: %v", err)
+	}
+	if strings.Contains(plist, "--codex") {
+		t.Fatalf("did not expect --codex in darwin plist when empty:\n%s", plist)
+	}
+	dInfo, err := ParseRegistration("darwin", plist)
+	if err != nil || dInfo.Binary != c.Binary || dInfo.State != c.State {
+		t.Fatalf("darwin round-trip without codex failed: info=%+v err=%v", dInfo, err)
+	}
+
+	wc := Config{
+		Binary:    `C:\Program Files\Modex\modex-host.exe`,
+		Workspace: `D:\Work\app`,
+		State:     `C:\Users\alice\.local\state\modex`,
+	}
+	xmlDoc, err := Render("windows", wc)
+	if err != nil {
+		t.Fatalf("render windows without codex: %v", err)
+	}
+	if strings.Contains(xmlDoc, "--codex") {
+		t.Fatalf("did not expect --codex in windows XML when empty:\n%s", xmlDoc)
+	}
+	wInfo, err := ParseRegistration("windows", xmlDoc)
+	if err != nil || wInfo.Binary != wc.Binary || wInfo.State != wc.State {
+		t.Fatalf("windows round-trip without codex failed: info=%+v err=%v", wInfo, err)
+	}
+}

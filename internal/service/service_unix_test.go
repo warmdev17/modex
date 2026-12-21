@@ -246,3 +246,43 @@ printf '{"ok":true}\n'
 		t.Fatal("accepted symlink registration")
 	}
 }
+
+func TestInstallSucceedsWithoutCodexOnPathAndRejectsMissingExplicitCodex(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	config := filepath.Join(root, "config", "host.service")
+	binary := filepath.Join(root, "modex-host")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	emptyBin := filepath.Join(root, "empty-bin")
+	if err := os.Mkdir(emptyBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", emptyBin)
+	t.Setenv("CODEX_HOME", "")
+
+	var out bytes.Buffer
+	if err := install([]string{"--workspace", root, "--state-dir", state, "--host-binary", binary}, root, config, &out); err != nil {
+		t.Fatalf("agent-neutral install without codex failed: %v", err)
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "--codex") {
+		t.Fatalf("expected --codex omitted when codex absent from PATH:\n%s", string(data))
+	}
+	if strings.Contains(out.String(), "Codex and sshd") {
+		t.Fatalf("expected agent-neutral install hint, got: %s", out.String())
+	}
+
+	if err := install([]string{
+		"--workspace", root,
+		"--state-dir", filepath.Join(root, "state2"),
+		"--host-binary", binary,
+		"--codex", filepath.Join(root, "missing-codex"),
+	}, root, filepath.Join(root, "config2", "host.service"), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected explicit missing --codex to fail")
+	}
+}

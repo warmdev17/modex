@@ -38,6 +38,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, m.openSessionPicker()
 		case "hosts", "host":
 			return m.handleHostsSlash(arg)
+		case "start-host":
+			return m, m.startLocalHostManual()
 		case "cloud":
 			return m.handleCloudSlash(arg)
 		case "snip", "snippets", "snippet":

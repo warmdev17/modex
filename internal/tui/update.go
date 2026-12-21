@@ -18,12 +18,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		changed := m.hasWindowSize && (msg.Width != m.width || msg.Height != m.height)
-		resync := m.focusResyncPending
 		m.hasWindowSize = true
 		m.focusResyncPending = false
 		m.width = msg.Width
 		m.height = msg.Height
-		if changed || resync {
+		if changed {
 			return m, tea.ClearScreen
 		}
 		return m, nil
@@ -117,6 +116,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.connected = false
 			if m.isRemoteHost() {
 				m.connErr = m.activeHostName + ": " + msg.err.Error()
+			} else if m.localHostStarting {
+				m.connErr = "Starting local modex-host…"
 			} else {
 				m.connErr = msg.err.Error()
 			}
@@ -137,7 +138,15 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			hostGen := m.hostGen
 			dialGen := m.dialGen
-			return m, tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })
+			cmds := []tea.Cmd{tea.Tick(wait, func(time.Time) tea.Msg { return reconnectTickMsg{hostGen: hostGen, dialGen: dialGen} })}
+			if !m.isRemoteHost() && m.opts.AutoStartLocalHost && !m.localHostAutoAttempted && !m.localHostStarting {
+				m.localHostAutoAttempted = true
+				m.localHostStarting = true
+				m.localHostErr = ""
+				m.connErr = "Starting local modex-host…"
+				cmds = append(cmds, m.startLocalHostCmd())
+			}
+			return m, tea.Batch(cmds...)
 		}
 		wasConnected := m.connected
 		if m.hub != nil {
@@ -193,6 +202,32 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingBootstrapOpen = true
 		}
 		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), m.loadAgentsFastCmd(), m.bootstrapCmd())
+
+	case localHostStartedMsg:
+		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
+			return m, nil
+		}
+		m.localHostStarting = false
+		if msg.err != nil {
+			m.localHostErr = msg.err.Error()
+			m.connErr = "Local modex-host offline (/host start): " + msg.err.Error()
+			return m, m.showNotice("Failed to start local modex-host: "+msg.err.Error(), true)
+		}
+		m.localHostErr = ""
+		m.backoff = 250 * time.Millisecond
+		m.connErr = "Connecting to local modex-host…"
+		m.setToast("Local modex-host started")
+		if m.connected || m.quitting {
+			return m, nil
+		}
+		return m, m.dialHubCmd()
+
+	case webOpenDoneMsg:
+		if msg.err != nil {
+			return m, m.showNotice("Failed to open link: "+msg.err.Error(), true)
+		}
+		m.setToast("Opened " + msg.url)
+		return m, nil
 
 	case reconnectTickMsg:
 		if (msg.hostGen != 0 && msg.hostGen != m.hostGen) || (msg.dialGen != 0 && msg.dialGen != m.dialGen) {
@@ -1531,6 +1566,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if hits := m.linkHitRows[msg.Y]; len(hits) > 0 {
 						for _, h := range hits {
 							if relX >= h.colStart && relX < h.colEnd {
+								if h.link.WebURL != "" {
+									return m, m.openWebURLCmd(h.link.WebURL)
+								}
 								ws := m.resolveFileLinkWorkspace(h.link)
 								if ws == "" {
 									return m, m.showNotice("Open a workspace first to view files", true)

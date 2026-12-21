@@ -24,6 +24,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "go_home", Title: "Launch / Home screen", Description: "Return to welcome screen and agent switcher", Shortcut: "/home"},
 		{ID: "switch_session", Title: "Switch conversation", Description: "Open, rename (Ctrl+R) or delete (Ctrl+X) threads", Shortcut: "/sessions"},
 		{ID: "switch_host", Title: "Switch host (Local / SSH / Relay)", Description: "Connect, test, pair or manage remote modex-host targets", Shortcut: "/hosts"},
+		{ID: "start_local_host", Title: "Start local modex-host", Description: "Launch the local background modex-host service", Shortcut: "/host start"},
 		{ID: "cloud_account", Title: "Modex Cloud account & relay", Description: "Sign in via browser, discover Cloud computers & link this host", Shortcut: "/cloud"},
 		{ID: "snippets", Title: "Prompt snippets (/snip)", Description: "Insert, search, create or edit synced prompt templates", Shortcut: "/snip"},
 		{ID: "resume_last", Title: "Resume last session", Description: "Reopen the most recent exited conversation or run", Shortcut: "/resume"},

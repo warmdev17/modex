@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -1319,6 +1321,99 @@ func splitQuotedArgs(raw string) ([]string, error) {
 	return args, nil
 }
 
+func (m *Model) startLocalHostManual() tea.Cmd {
+	if m.isRemoteHost() {
+		return m.showNotice("Switch to the local host (/hosts) before running /host start", true)
+	}
+	if m.connected {
+		m.setToast("Local modex-host is already connected")
+		return nil
+	}
+	if m.localHostStarting {
+		m.setToast("Local modex-host is already starting…")
+		return nil
+	}
+	m.localHostStarting = true
+	m.localHostErr = ""
+	m.connErr = "Starting local modex-host…"
+	m.setToast("Starting local modex-host…")
+	return m.startLocalHostCmd()
+}
+
+func (m *Model) startLocalHostCmd() tea.Cmd {
+	starter := m.localHostStarter
+	if starter == nil {
+		starter = defaultStartLocalHost
+	}
+	ctx := m.ctx
+	ws := firstNonEmpty(m.localWorkspace, m.workspace)
+	stateDir := m.opts.StateDir
+	hostGen := m.hostGen
+	return func() tea.Msg {
+		runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		err := starter(runCtx, ws, stateDir)
+		return localHostStartedMsg{hostGen: hostGen, err: err}
+	}
+}
+
+func defaultStartLocalHost(ctx context.Context, workspace, stateDir string) error {
+	hostName := "modex-host"
+	if runtime.GOOS == "windows" {
+		hostName += ".exe"
+	}
+	var binPath string
+	if envBin := strings.TrimSpace(os.Getenv("MODEX_HOST_BINARY")); envBin != "" {
+		if info, err := os.Stat(envBin); err == nil && !info.IsDir() {
+			binPath = envBin
+		}
+	}
+	if binPath == "" {
+		if exe, err := os.Executable(); err == nil {
+			if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil {
+				exe = resolved
+			}
+			cand := filepath.Join(filepath.Dir(exe), hostName)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				binPath = cand
+			}
+		}
+	}
+	if binPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cand := filepath.Join(home, ".local", "bin", hostName)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				binPath = cand
+			}
+		}
+	}
+	if binPath == "" {
+		if looked, err := exec.LookPath(hostName); err == nil {
+			binPath = looked
+		}
+	}
+	if binPath == "" {
+		return errors.New("modex-host binary not found")
+	}
+	args := []string{"--background", "--state-dir", stateDir}
+	if strings.TrimSpace(workspace) != "" {
+		args = append(args, "--workspace", workspace)
+	}
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			if len(msg) > 512 {
+				msg = msg[:512]
+			}
+			return errors.New(msg)
+		}
+		return err
+	}
+	return nil
+}
+
 func (m *Model) handleHostsSlash(arg string) (tea.Model, tea.Cmd) {
 	fields, qerr := splitQuotedArgs(strings.TrimSpace(arg))
 	if qerr != nil {
@@ -1329,6 +1424,8 @@ func (m *Model) handleHostsSlash(arg string) (tea.Model, tea.Cmd) {
 	}
 	sub := strings.ToLower(fields[0])
 	switch sub {
+	case "start":
+		return m, m.startLocalHostManual()
 	case "test":
 		target := ""
 		if len(fields) > 1 {

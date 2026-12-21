@@ -24,7 +24,11 @@ func (m *Model) activeFloatingToast() (string, toastTone) {
 		return m.toast, inferToastTone(m.toast)
 	}
 	if !m.connected && m.connErr != "" {
-		return m.connErr, toastToneWarn
+		msg := m.connErr
+		if !m.isRemoteHost() && !m.localHostStarting && !strings.Contains(msg, "/host start") {
+			msg += " (/host start)"
+		}
+		return msg, toastToneWarn
 	}
 	return "", toastToneSuccess
 }
