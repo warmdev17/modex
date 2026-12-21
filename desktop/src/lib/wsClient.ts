@@ -7,6 +7,7 @@ import type {
   CloudHostLinkResponse,
   CloudLoginStatusResponse,
   CloudStatusResponse,
+  EditorChoice,
   FilePreviewMeta,
   HostListResponse,
   HostProfile,
@@ -351,6 +352,13 @@ export class ModexWSClient {
   async fetchWorkspaceFile(workspace: string, path: string, signal?: AbortSignal): Promise<FilePreviewMeta> {
     const qs = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
     return this.apiJson<FilePreviewMeta>(`/api/workspace/file?${qs}`, { signal });
+  }
+
+  openInEditor(workspace: string, path: string, editor?: EditorChoice): Promise<{ ok: boolean; editor: string; path: string }> {
+    return this.apiJson<{ ok: boolean; editor: string; path: string }>('/api/workspace/open-editor', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, path, editor }),
+    });
   }
 
   async fetchAttachmentFileMeta(path: string, signal?: AbortSignal): Promise<FilePreviewMeta> {

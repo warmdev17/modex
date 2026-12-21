@@ -106,7 +106,6 @@ Usage:
 
 TUI & Sessions:
   modex tui [flags]            Open Borderless Bubble Tea TUI (--workspace, --thread, --agent, --detail vibe|tech, --native)
-  modex ui [flags]             Launch local Modex Web/Desktop cockpit bridge (--listen, --workspace, --no-open)
   modex cli [flags]            Direct runtime/native CLI launcher (supports Claude --native and Codex --remote)
   modex agents [list|check]    Inspect installed agent runtimes and Zero-Trust readiness (--json)
   modex sessions <subcmd>      Manage chats: list, start, read, send (--attach --steer --wait), interrupt, status (alias: threads)

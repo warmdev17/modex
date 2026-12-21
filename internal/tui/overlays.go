@@ -30,6 +30,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "rename_session", Title: "Rename conversation", Description: "Rename the active thread on host & synced clients", Shortcut: "/rename"},
 		{ID: "delete_session", Title: "Delete conversation", Description: "Delete the active thread (confirms first)", Shortcut: "/delete"},
 		{ID: "checkpoints", Title: "Checkpoints & undo", Description: "List, preview diff, restore or undo workspace snapshots", Shortcut: "/checkpoints"},
+		{ID: "browse_files", Title: "Browse workspace files", Description: "View code with syntax highlighting or open in $EDITOR", Shortcut: "/files"},
 		{ID: "find_in_chat", Title: "Find in conversation", Description: "Search transcript messages live in this thread", Shortcut: "Ctrl+F"},
 		{ID: "jump_prompt", Title: "Jump to user prompt", Description: "Jump to a loaded prompt or earlier host prompt anchor", Shortcut: "Ctrl+G"},
 		{ID: "switch_model", Title: "Switch model", Description: "Select runtime model for this session", Shortcut: "/model"},

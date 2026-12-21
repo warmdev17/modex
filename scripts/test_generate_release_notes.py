@@ -42,7 +42,7 @@ class GenerateReleaseNotesTests(unittest.TestCase):
             self.assertIn("https://modex.io.vn/install.ps1", body)
             self.assertIn("modex-cloud_0.1.0-dev.92_linux_{amd64,arm64}.tar.gz", body)
             self.assertIn("`versionCode 148`", body)
-            self.assertIn("### Desktop App & Web UI", body)
+            self.assertIn("### Desktop App & CLI", body)
             self.assertIn("modex-desktop_0.1.0-dev.92_linux_amd64.deb", body)
             self.assertIn("modex-desktop_0.1.0-dev.92_darwin_arm64.dmg", body)
             self.assertIn("modex-desktop_0.1.0-dev.92_windows_amd64-setup.exe", body)

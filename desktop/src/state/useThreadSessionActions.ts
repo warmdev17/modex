@@ -475,8 +475,9 @@ export function useThreadSessionActions({
     ],
   );
 
-  const sendPrompt = useCallback(async () => {
-    const trimmed = draftText.trim();
+  const sendPrompt = useCallback(async (overrideText?: string) => {
+    const raw = overrideText !== undefined ? overrideText : draftText;
+    const trimmed = raw.trim();
     if (!trimmed && attachments.length === 0) return;
     await sendTurnPayload({
       text: trimmed,

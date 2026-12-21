@@ -1,8 +1,10 @@
 import { memo, useMemo, useState } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { FileCode2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
+import { parseFileLinkHref, type ParsedFileLink } from '../lib/fileLinks';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCode } from '../lib/syntax';
 
@@ -60,6 +62,7 @@ export function CodeBlock({
 export function useModexMarkdownComponents(
   t: Dict,
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void,
+  onOpenFileLink?: (link: ParsedFileLink) => void,
 ): Components {
   return useMemo<Components>(
     () => ({
@@ -92,6 +95,26 @@ export function useModexMarkdownComponents(
             </a>
           );
         }
+        const fileLink = rawHref && onOpenFileLink ? parseFileLinkHref(rawHref) : null;
+        if (fileLink && onOpenFileLink) {
+          const lineHint = fileLink.lineStart
+            ? `:${fileLink.lineStart}${fileLink.lineEnd && fileLink.lineEnd !== fileLink.lineStart ? `-${fileLink.lineEnd}` : ''}`
+            : '';
+          return (
+            <a
+              href={rawHref}
+              className="mx-file-link"
+              title={`${fileLink.path}${lineHint}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenFileLink(fileLink);
+              }}
+            >
+              <FileCode2 size={12} aria-hidden="true" />
+              <span>{children}</span>
+            </a>
+          );
+        }
         return (
           <a href={rawHref || undefined} target="_blank" rel="noreferrer">
             {children}
@@ -107,8 +130,16 @@ export function useModexMarkdownComponents(
         return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 8 }} />;
       },
     }),
-    [t, onOpenPreviewLink],
+    [t, onOpenPreviewLink, onOpenFileLink],
   );
+}
+
+export function modexMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (/^file:\/\/(?:\/|localhost\/)/i.test(trimmed) && !/[\r\n\0]/.test(trimmed)) {
+    return trimmed;
+  }
+  return defaultUrlTransform(url);
 }
 
 export const MarkdownChunk = memo(function MarkdownChunk({
@@ -119,7 +150,7 @@ export const MarkdownChunk = memo(function MarkdownChunk({
   components: Components;
 }) {
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={modexMarkdownUrlTransform}>
       {content}
     </ReactMarkdown>
   );
@@ -129,16 +160,18 @@ export const MarkdownText = memo(function MarkdownText({
   text,
   t,
   onOpenPreviewLink,
+  onOpenFileLink,
   className = 'mx-markdown',
   style,
 }: {
   text: string;
   t: Dict;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
   className?: string;
   style?: React.CSSProperties;
 }) {
-  const components = useModexMarkdownComponents(t, onOpenPreviewLink);
+  const components = useModexMarkdownComponents(t, onOpenPreviewLink, onOpenFileLink);
   if (!text) return null;
   return (
     <div className={className} style={style}>

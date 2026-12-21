@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/warmdev/modex/internal/hubclient"
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
 )
@@ -838,6 +839,78 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checkpointsLoading = true
 		return m, m.loadCheckpointsCmd(m.openGen, m.checkpointGen, curTID, curWS)
 
+	case fileListLoadedMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		m.filesLoading = false
+		if msg.err != nil {
+			m.filesErr = msg.err.Error()
+			return m, nil
+		}
+		m.filesErr = ""
+		m.fileEntries = msg.entries
+		m.filesTruncated = msg.truncated
+		if m.overlay == OverlayFilePicker {
+			opts := m.filePickerOptions()
+			if len(opts) == 0 {
+				m.ovSelected = 0
+			} else if m.ovSelected >= len(opts) {
+				m.ovSelected = len(opts) - 1
+			}
+		}
+		return m, nil
+
+	case fileViewerLoadedMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		m.fileViewerLoading = false
+		if msg.err != nil {
+			m.fileViewerPath = ""
+			m.fileViewerErr = msg.err.Error()
+			return m, nil
+		}
+		m.fileViewerErr = ""
+		m.fileViewerPath = msg.cleanPath
+		m.fileViewerRelPath = msg.relPath
+		m.fileViewerLang = msg.lang
+		m.fileViewerMime = msg.mime
+		m.fileViewerSize = msg.size
+		m.fileViewerTruncated = msg.truncated
+		m.fileViewerBinary = msg.binary
+		m.fileViewerLines = msg.lines
+		if !msg.binary && len(msg.lines) > 0 && len(msg.lines) <= 2500 {
+			m.fileViewerHighlighted = highlightCodeLines(msg.lines, msg.lang)
+		} else {
+			m.fileViewerHighlighted = nil
+		}
+		if m.fileViewerLineStart > 0 && len(msg.lines) > 0 {
+			viewH := fileViewerVisibleCodeRows(m.height, msg.truncated)
+			maxScroll := max(0, len(msg.lines)-viewH)
+			m.fileViewerScroll = max(0, min(m.fileViewerLineStart-3, maxScroll))
+		} else if m.fileViewerScroll > max(0, len(msg.lines)-1) {
+			m.fileViewerScroll = 0
+		}
+		return m, nil
+
+	case fileEditorDoneMsg:
+		if msg.gen != m.fileGen {
+			return m, nil
+		}
+		if msg.err != nil {
+			name := hubclient.SanitizeTerminalText(firstNonEmpty(msg.editorName, "editor"))
+			errText := hubclient.SanitizeTerminalText(msg.err.Error())
+			return m, m.showNotice(name+" exited with error: "+errText, true)
+		}
+		name := hubclient.SanitizeTerminalText(firstNonEmpty(msg.editorName, "editor"))
+		rel := hubclient.SanitizeTerminalText(msg.relPath)
+		m.setToast("Closed " + name + " · " + rel)
+		if msg.reloadViewer && m.overlay == OverlayFileViewer && msg.workspace != "" && msg.relPath != "" {
+			return m, m.startFileViewer(msg.workspace, msg.relPath, m.fileViewerReturnPicker)
+		}
+		return m, nil
+
 	case sessionActionMsg:
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
@@ -1412,27 +1485,68 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), cmd)
 
 	case tea.MouseMsg:
-		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
-			m.scrollOffset += 3
-			if cmd := m.maybeLoadOlderHistory(); cmd != nil {
-				return m, cmd
+		if (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action != tea.MouseActionRelease {
+			up := msg.Button == tea.MouseButtonWheelUp
+			if m.overlay == OverlayFileViewer {
+				viewH := fileViewerVisibleCodeRows(m.height, m.fileViewerTruncated)
+				maxScroll := max(0, len(m.fileViewerLines)-viewH)
+				if up {
+					m.fileViewerScroll = max(0, m.fileViewerScroll-3)
+				} else {
+					m.fileViewerScroll = min(maxScroll, m.fileViewerScroll+3)
+				}
+				return m, nil
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
-			m.scrollOffset -= 3
-			if m.scrollOffset < 0 {
-				m.scrollOffset = 0
+			if m.overlay != OverlayNone {
+				if items := m.activeOverlayOptions(); len(items) > 0 {
+					if up && m.ovSelected > 0 {
+						m.ovSelected--
+					} else if !up && m.ovSelected < len(items)-1 {
+						m.ovSelected++
+					}
+					if m.overlay == OverlayTheme || m.overlay == OverlayAccent {
+						m.previewSelectedThemeOrAccent()
+					}
+				}
+				return m, nil
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && ((m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "") {
+			if up {
+				m.scrollOffset += 3
+				if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+					return m, cmd
+				}
+			} else {
+				m.scrollOffset = max(0, m.scrollOffset-3)
+			}
+			return m, nil
+		}
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && (m.threadID != "" || m.activeOrchRunID != "") {
 			mainStart := m.lastSideW
 			if m.isSidebarRight() {
 				mainStart = 0
 			}
 			if msg.X >= mainStart && msg.X < mainStart+m.lastMainW {
-				if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
-					if m.activeOrchRunID != "" {
-						m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
-					} else {
-						m.expandedSteps[key] = !m.expandedSteps[key]
+				if m.threadID != "" {
+					relX := msg.X - mainStart - 2
+					if hits := m.linkHitRows[msg.Y]; len(hits) > 0 {
+						for _, h := range hits {
+							if relX >= h.colStart && relX < h.colEnd {
+								ws := m.resolveFileLinkWorkspace(h.link)
+								if ws == "" {
+									return m, m.showNotice("Open a workspace first to view files", true)
+								}
+								return m, m.startFileViewerAtLine(ws, h.link.Path, h.link.LineStart, h.link.LineEnd, false)
+							}
+						}
+					}
+				}
+				if (m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "" {
+					if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
+						if m.activeOrchRunID != "" {
+							m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
+						} else {
+							m.expandedSteps[key] = !m.expandedSteps[key]
+						}
 					}
 				}
 			}
@@ -1465,6 +1579,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.txCache.reset()
 	clear(m.expandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false

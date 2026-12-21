@@ -76,6 +76,7 @@ type Config struct {
 	HostStore        *remotehub.Store
 	CloudStore       *remotehub.CloudStore
 	OpenBrowser      func(string) error
+	OpenEditor       func(pref, path string) (string, error)
 	RemoteDialer     RemoteDialer
 	RemoteTester     RemoteTester
 	NotifyDispatcher *notify.Dispatcher
@@ -116,6 +117,7 @@ type Server struct {
 	hostStore    *remotehub.Store
 	cloudStore   *remotehub.CloudStore
 	openBrowser  func(string) error
+	openEditor   func(pref, path string) (string, error)
 	cfgStore     *clientconfig.Store
 	notifyDisp   *notify.Dispatcher
 	remoteDialer RemoteDialer
@@ -324,6 +326,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		hostStore:       hostStore,
 		cloudStore:      cloudStore,
 		openBrowser:     openBrowser,
+		openEditor:      resolveOpenEditorFunc(cfg.OpenEditor),
 		cfgStore:        cfgStore,
 		notifyDisp:      notifyDisp,
 		remoteDialer:    remoteDialer,
@@ -374,6 +377,7 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/attachment-preview", s.requireAuth(s.handleAttachmentPreview))
 	mux.HandleFunc("GET /api/attachment-file", s.requireAuth(s.handleAttachmentFileMeta))
 	mux.HandleFunc("GET /api/workspace/file", s.requireAuth(s.handleWorkspaceFile))
+	mux.HandleFunc("POST /api/workspace/open-editor", s.requireAuth(s.handleOpenWorkspaceInEditor))
 	mux.HandleFunc("POST /api/media-ticket", s.requireAuth(s.handleCreateMediaTicket))
 	mux.HandleFunc("GET /api/media/{ticket}", s.handleServeMediaTicket)
 	mux.HandleFunc("/", s.handleAssets)

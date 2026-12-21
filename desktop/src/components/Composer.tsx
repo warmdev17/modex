@@ -55,7 +55,7 @@ interface ComposerProps {
   modeShortcut?: string;
   onChangeDraft: (next: string) => void;
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
-  onSend: () => void;
+  onSend: (textOverride?: string) => void;
   onInterrupt: () => void;
   onChangeModel: (model: string) => unknown;
   onChangeEffort: (effort: string) => unknown;
@@ -214,6 +214,80 @@ export function Composer({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
+  const [localDraft, setLocalDraft] = useState(draftText);
+  const latestDraftRef = useRef(draftText);
+  const lastSyncedRef = useRef(draftText);
+  const isComposingRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const lastHeightRef = useRef<number>(0);
+
+  const commitDraftNow = (next: string) => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    latestDraftRef.current = next;
+    lastSyncedRef.current = next;
+    setLocalDraft(next);
+    onChangeDraft(next);
+  };
+
+  const scheduleDraftSync = (next: string) => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      lastSyncedRef.current = next;
+      onChangeDraft(next);
+    }, 120);
+  };
+
+  const flushPendingDraft = () => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+      lastSyncedRef.current = latestDraftRef.current;
+      onChangeDraft(latestDraftRef.current);
+    }
+  };
+
+  // Sync external draft updates (thread switch, @mention insert, send clear, rollback)
+  // without clobbering active IME composition. Include activeThreadId so switching
+  // between two threads whose saved drafts are both '' still clears localDraft.
+  const prevThreadIdRef = useRef(activeThreadId);
+  useEffect(() => {
+    const threadChanged = activeThreadId !== prevThreadIdRef.current;
+    prevThreadIdRef.current = activeThreadId;
+    if (threadChanged) {
+      isComposingRef.current = false;
+    }
+    if (!threadChanged && draftText === lastSyncedRef.current) return;
+    if (!threadChanged && isComposingRef.current) {
+      lastSyncedRef.current = draftText;
+      return;
+    }
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    lastSyncedRef.current = draftText;
+    latestDraftRef.current = draftText;
+    setLocalDraft(draftText);
+  }, [activeThreadId, draftText]);
+
+  // Flush any debounced draft into the outgoing thread's handler on switch/unmount.
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+        lastSyncedRef.current = latestDraftRef.current;
+        onChangeDraft(latestDraftRef.current);
+      }
+    };
+  }, [onChangeDraft]);
 
   const isBusy = Boolean(activeTurnId) || pendingTurn;
   const isPlan = activeMode === 'plan';
@@ -289,17 +363,34 @@ export function Composer({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(200, Math.max(44, el.scrollHeight))}px`;
-  }, [draftText]);
+    if (resizeRafRef.current !== null) {
+      window.cancelAnimationFrame(resizeRafRef.current);
+    }
+    resizeRafRef.current = window.requestAnimationFrame(() => {
+      resizeRafRef.current = null;
+      if (!localDraft && lastHeightRef.current === 44) return;
+      el.style.height = 'auto';
+      const nextH = Math.min(200, Math.max(44, el.scrollHeight));
+      if (nextH !== lastHeightRef.current) {
+        lastHeightRef.current = nextH;
+      }
+      el.style.height = `${nextH}px`;
+    });
+    return () => {
+      if (resizeRafRef.current !== null) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+    };
+  }, [localDraft]);
 
   // Detect active /snip <slug-query>, /command, or @file query at end of prompt.
   // Stop matching /snip autocomplete once whitespace separates <slug> from <args>,
   // so Enter delegates `/snip <slug> <args>` to applyLocalSlashCommand locally.
-  const snipMatch = !isBusy ? /(?:^|\s)(\/snip(?:s|pets?)?\s+([^\s\n]*))$/.exec(draftText) : null;
-  const inSnipCommandWithArgs = /^\s*\/snip(?:s|pets?)?\s+\S/i.test(draftText);
-  const slashMatch = !isBusy && !snipMatch && !inSnipCommandWithArgs ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(draftText) : null;
-  const atMatch = !slashMatch && !snipMatch ? /(?:^|\s)@([^\s@]*)$/.exec(draftText) : null;
+  const snipMatch = !isBusy ? /(?:^|\s)(\/snip(?:s|pets?)?\s+([^\s\n]*))$/.exec(localDraft) : null;
+  const inSnipCommandWithArgs = /^\s*\/snip(?:s|pets?)?\s+\S/i.test(localDraft);
+  const slashMatch = !isBusy && !snipMatch && !inSnipCommandWithArgs ? /(?:^|\s)\/([a-zA-Z0-9_-]*)$/.exec(localDraft) : null;
+  const atMatch = !slashMatch && !snipMatch ? /(?:^|\s)@([^\s@]*)$/.exec(localDraft) : null;
 
   useEffect(() => {
     if (!atMatch || !client || !workspace) {
@@ -444,7 +535,7 @@ export function Composer({
         const slug = normalizeSnippetName(rawSlug);
         const found = slug ? snippets.find((s) => s.name === slug) : undefined;
         if (found) {
-          onChangeDraft(expandSnippet(found.body, expandArg));
+          commitDraftNow(expandSnippet(found.body, expandArg));
           onToast(`${t.snippetInsertedToast}: /${found.name}`);
           window.requestAnimationFrame(() => textareaRef.current?.focus());
           return 'consumed_keep';
@@ -462,25 +553,25 @@ export function Composer({
 
   const applyOption = (opt: AutocompleteOption) => {
     if (opt.isSnippet && opt.replaceSpanLength !== undefined) {
-      const start = Math.max(0, draftText.length - opt.replaceSpanLength);
-      onChangeDraft(`${draftText.slice(0, start)}${opt.insertText}`);
+      const start = Math.max(0, localDraft.length - opt.replaceSpanLength);
+      commitDraftNow(`${localDraft.slice(0, start)}${opt.insertText}`);
       onToast(`${t.snippetInsertedToast}: /${opt.snippetName ?? ''}`);
       textareaRef.current?.focus();
       return;
     }
-    if (opt.runImmediately && draftText.trim().startsWith('/')) {
+    if (opt.runImmediately && localDraft.trim().startsWith('/')) {
       const status = applyLocalSlashCommand(opt.insertText);
       if (status === 'consumed_clear') {
-        onChangeDraft('');
+        commitDraftNow('');
       }
       return;
     }
     if (slashMatch) {
-      const start = draftText.length - slashMatch[1].length - 1;
-      onChangeDraft(`${draftText.slice(0, start)}${opt.insertText}`);
+      const start = localDraft.length - slashMatch[1].length - 1;
+      commitDraftNow(`${localDraft.slice(0, start)}${opt.insertText}`);
     } else if (atMatch) {
-      const start = draftText.length - atMatch[1].length - 1;
-      onChangeDraft(`${draftText.slice(0, start)}${opt.insertText}`);
+      const start = localDraft.length - atMatch[1].length - 1;
+      commitDraftNow(`${localDraft.slice(0, start)}${opt.insertText}`);
     }
     textareaRef.current?.focus();
   };
@@ -505,20 +596,22 @@ export function Composer({
 
   const submitOrLocal = () => {
     if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
-    if (draftText.trim().startsWith('/')) {
-      const res = applyLocalSlashCommand(draftText);
+    const current = latestDraftRef.current;
+    if (current.trim().startsWith('/')) {
+      const res = applyLocalSlashCommand(current);
       if (res === 'consumed_clear') {
-        onChangeDraft('');
+        commitDraftNow('');
         return;
       }
       if (res === 'consumed_keep') {
         return;
       }
     }
-    onSend();
+    flushPendingDraft();
+    onSend(current);
   };
 
-  const rect = textareaRef.current?.getBoundingClientRect();
+  const rect = popupOptions.length > 0 ? textareaRef.current?.getBoundingClientRect() : null;
 
   return (
     <div
@@ -609,7 +702,7 @@ export function Composer({
             ref={textareaRef}
             rows={2}
             className="mx-composer-textarea"
-            value={draftText}
+            value={localDraft}
             placeholder={
               isBusy && canSteer
                 ? t.steerPlaceholder
@@ -617,7 +710,33 @@ export function Composer({
                   ? t.startPromptPlaceholder
                   : t.startPromptCtrlEnterPlaceholder || t.startPromptPlaceholder
             }
-            onChange={(e) => onChangeDraft(e.target.value)}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+              if (syncTimerRef.current !== null) {
+                window.clearTimeout(syncTimerRef.current);
+                syncTimerRef.current = null;
+              }
+            }}
+            onCompositionEnd={(e) => {
+              isComposingRef.current = false;
+              const next = e.currentTarget.value;
+              latestDraftRef.current = next;
+              setLocalDraft(next);
+              scheduleDraftSync(next);
+            }}
+            onChange={(e) => {
+              const next = e.target.value;
+              latestDraftRef.current = next;
+              setLocalDraft(next);
+              if (!isComposingRef.current) {
+                scheduleDraftSync(next);
+              }
+            }}
+            onBlur={() => {
+              if (!isComposingRef.current) {
+                flushPendingDraft();
+              }
+            }}
             onPaste={(e) => {
               const items = Array.from(e.clipboardData?.files ?? []);
               if (items.length > 0) {
@@ -626,6 +745,7 @@ export function Composer({
               }
             }}
             onKeyDown={(e) => {
+              const composing = isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
               if (popupOptions.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
@@ -638,8 +758,9 @@ export function Composer({
                   return;
                 }
                 if (
-                  e.key === 'Tab' ||
-                  (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing)
+                  !composing &&
+                  (e.key === 'Tab' ||
+                    (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey))
                 ) {
                   e.preventDefault();
                   applyOption(popupOptions[selIndex] ?? popupOptions[0]);
@@ -647,13 +768,13 @@ export function Composer({
                 }
               }
 
-              if (e.key === 'Backspace' && draftText === '' && attachments.length > 0) {
+              if (!composing && e.key === 'Backspace' && localDraft === '' && attachments.length > 0) {
                 e.preventDefault();
                 onChangeAttachments((prev) => prev.slice(0, -1));
                 return;
               }
 
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (e.key === 'Enter' && !composing) {
                 if (sendOnEnter) {
                   if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
                     e.preventDefault();
@@ -806,7 +927,7 @@ export function Composer({
               <button
                 type="button"
                 className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                disabled={(!draftText.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
+                disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
                 onClick={submitOrLocal}
                 title={t.send}
                 aria-label={t.send}

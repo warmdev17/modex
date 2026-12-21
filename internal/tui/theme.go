@@ -631,10 +631,17 @@ func renderInlineMarkdownWithPalette(s string, accent, baseFg lipgloss.Color, bo
 			}
 		}
 
-		// 3. Markdown link [label](url) -> styled underlined label without raw URL noise.
+		// 3. Markdown link [label](url) -> styled underlined label with OSC 8 hyperlink when safe.
 		if s[i] == '[' {
-			if label, consumed, ok := parseMarkdownLink(s[i:]); ok {
-				b.WriteString(linkStyle.Render(label))
+			if label, rawURL, consumed, ok := parseMarkdownLinkWithURL(s[i:]); ok {
+				rendered := linkStyle.Render(label)
+				safeURL := hubclient.SanitizeTerminalText(strings.TrimSpace(rawURL))
+				lowerURL := strings.ToLower(safeURL)
+				if (strings.HasPrefix(lowerURL, "file://") || strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://")) &&
+					!strings.ContainsAny(safeURL, "\r\n\t\x1b\x07") {
+					rendered = "\x1b]8;;" + safeURL + "\x1b\\" + rendered + "\x1b]8;;\x1b\\"
+				}
+				b.WriteString(rendered)
 				i += consumed
 				continue
 			}
@@ -708,20 +715,25 @@ func findClosingSingleStar(s string) int {
 }
 
 func parseMarkdownLink(s string) (label string, consumed int, ok bool) {
+	label, _, consumed, ok = parseMarkdownLinkWithURL(s)
+	return label, consumed, ok
+}
+
+func parseMarkdownLinkWithURL(s string) (label, rawURL string, consumed int, ok bool) {
 	if len(s) < 5 || s[0] != '[' {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	closeBracket := strings.IndexByte(s[1:], ']')
 	if closeBracket <= 0 {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	rawLabel := s[1 : 1+closeBracket]
 	if strings.ContainsAny(rawLabel, "[\r\n") {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	openParen := 1 + closeBracket + 1
 	if openParen >= len(s) || s[openParen] != '(' {
-		return "", 0, false
+		return "", "", 0, false
 	}
 	rest := s[openParen+1:]
 	depth := 1
@@ -736,20 +748,21 @@ func parseMarkdownLink(s string) (label string, consumed int, ok bool) {
 				closeIdx = i
 			}
 		case ' ', '\t', '\n', '\r':
-			return "", 0, false
+			return "", "", 0, false
 		}
 		if closeIdx >= 0 {
 			break
 		}
 	}
 	if closeIdx <= 0 {
-		return "", 0, false
+		return "", "", 0, false
 	}
+	rawURL = rest[:closeIdx]
 	cleanLabel := strings.TrimSpace(strings.ReplaceAll(rawLabel, "`", ""))
 	if cleanLabel == "" {
-		cleanLabel = rest[:closeIdx]
+		cleanLabel = rawURL
 	}
-	return cleanLabel, openParen + 1 + closeIdx + 1, true
+	return cleanLabel, rawURL, openParen + 1 + closeIdx + 1, true
 }
 
 func clampLines(lines []string, offsetFromBottom, height int) ([]string, int) {

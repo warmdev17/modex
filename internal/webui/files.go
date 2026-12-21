@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/warmdev/modex/internal/editor"
 	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/remotehub"
 )
@@ -1005,4 +1006,85 @@ func (s *Server) handleServeMediaTicket(w http.ResponseWriter, r *http.Request) 
 
 	setMediaHeaders(detected)
 	http.ServeContent(w, r, filepath.Base(cleanPath), info.ModTime(), f)
+}
+
+func resolveOpenEditorFunc(override func(pref, path string) (string, error)) func(pref, path string) (string, error) {
+	if override != nil {
+		return override
+	}
+	return func(pref, filePath string) (string, error) {
+		cmd, label, err := editor.ResolveDesktopEditor(pref, filePath)
+		if err != nil {
+			return "", err
+		}
+		if err := editor.LaunchDetached(cmd); err != nil {
+			return "", err
+		}
+		return label, nil
+	}
+}
+
+func (s *Server) handleOpenWorkspaceInEditor(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Workspace string `json:"workspace"`
+		Path      string `json:"path"`
+		Editor    string `json:"editor"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&body); err != nil {
+		http.Error(w, "invalid json body", http.StatusBadRequest)
+		return
+	}
+	rawWS := strings.TrimSpace(body.Workspace)
+	reqPath := strings.TrimSpace(body.Path)
+	if rawWS == "" || reqPath == "" {
+		http.Error(w, "missing workspace or path parameter", http.StatusBadRequest)
+		return
+	}
+
+	_, activeHostID, hc := s.hubSnapshot()
+	if activeHostID != "" && activeHostID != remotehub.LocalProfileID {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Open in editor is only available on the local host",
+		})
+		return
+	}
+	wsRoot, _, err := s.validateAllowedWorkspace(r.Context(), hc, rawWS, false)
+	if err != nil {
+		http.Error(w, "forbidden workspace", http.StatusForbidden)
+		return
+	}
+	cleanPath, _, f, _, err := resolveLocalWorkspaceFile(wsRoot, reqPath)
+	if err != nil {
+		if errors.Is(err, remotehub.ErrForbiddenPath) {
+			http.Error(w, "forbidden file path", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	_ = f.Close()
+
+	pref, ok := editor.ParseEditorPreset(body.Editor)
+	if !ok || strings.TrimSpace(body.Editor) == "" {
+		if s.cfgStore != nil {
+			pref = editor.NormalizeEditorPreset(s.cfgStore.LoadDesktop().Editor)
+		} else {
+			pref = editor.PresetAuto
+		}
+	}
+	if pref == "" {
+		pref = editor.PresetAuto
+	}
+	label, err := s.openEditor(pref, cleanPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"editor": label,
+		"path":   cleanPath,
+	})
 }

@@ -68,6 +68,9 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlayCheckpointPreview {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderCheckpointPreviewModalWithPalette(m, w, h, accent, pal))
 		}
+		if m.overlay == OverlayFileViewer {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderFileViewerModalWithPalette(m, w, h, accent, pal))
+		}
 		if m.overlay == OverlayRenameSession {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderRenameSessionModalWithPalette(m, w, h, accent, pal))
 		}
@@ -79,6 +82,7 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		}
 		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
 			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "") ||
+			(m.overlay == OverlayFilePicker && m.filesLoading && len(m.fileEntries) == 0 && m.filesErr == "" && strings.TrimSpace(m.ovFilter) == "") ||
 			(m.overlay == OverlayCloud && m.cloudLoading && m.cloudStatus == nil && m.cloudPendingCode == "")
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -292,6 +296,7 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	}
 	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
 	m.lastBodyH = bodyH
@@ -299,6 +304,11 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	for visIdx, k := range m.txCache.visStepKeys {
 		if k != "" {
 			m.stepHitRows[headerH+visIdx] = k
+		}
+	}
+	for visIdx, hits := range m.txCache.visLineLinks {
+		if len(hits) > 0 {
+			m.linkHitRows[headerH+visIdx] = hits
 		}
 	}
 	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)
@@ -704,6 +714,13 @@ func (m *Model) overlayTitle() string {
 		return "Snippets · Enter insert · Ctrl+A add · Ctrl+E edit · Ctrl+X del"
 	case OverlaySnippetForm:
 		return "Prompt Snippet"
+	case OverlayFilePicker:
+		if m.isRemoteHost() {
+			return "Files · Enter view (read-only) · Tab @mention"
+		}
+		return "Files · Enter view · Ctrl+E $EDITOR · Tab @mention"
+	case OverlayFileViewer:
+		return hubclient.SanitizeTerminalText(firstNonEmpty(m.fileViewerRelPath, "File Viewer"))
 	case OverlaySettings:
 		if strings.TrimSpace(m.opts.ConfigPath) != "" {
 			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)

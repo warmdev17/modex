@@ -234,3 +234,167 @@ func TestWorkspaceFileAndMediaTicketFlows(t *testing.T) {
 		t.Fatalf("expected 403 for outside attachment path, got %d", resp.StatusCode)
 	}
 }
+
+func TestOpenWorkspaceInEditorFlows(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "repo")
+	outsideDir := filepath.Join(base, "outside")
+	stateDir := filepath.Join(base, "state")
+	if err := os.MkdirAll(filepath.Join(wsDir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := hoststate.EnsurePrivateDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(wsDir, "src", "main.go")
+	if err := os.WriteFile(target, []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outsideFile, filepath.Join(wsDir, "escape.txt"))
+
+	var gotPref, gotPath string
+	fakeHub := newFakeHubConn("inst-ed")
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		ConfigDir:  filepath.Join(base, "cfg"),
+		Workspace:  wsDir,
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return fakeHub, supervisor.Endpoint{}, nil
+		},
+		OpenEditor: func(pref, path string) (string, error) {
+			gotPref = pref
+			gotPath = path
+			return "cursor", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close()
+	info := srv.Startup()
+
+	// 1. Unauthenticated -> 401.
+	body, _ := json.Marshal(map[string]string{"workspace": wsDir, "path": "src/main.go"})
+	resp, err := http.Post(info.URL+"/api/workspace/open-editor", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+
+	// 2. Outside workspace, traversal, symlink escape -> 403.
+	for _, tc := range []struct{ name, ws, p string }{
+		{"outside-ws", outsideDir, "secret.txt"},
+		{"traversal", wsDir, "../outside/secret.txt"},
+		{"symlink", wsDir, "escape.txt"},
+	} {
+		r := authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, map[string]string{
+			"workspace": tc.ws,
+			"path":      tc.p,
+		})
+		r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: expected 403, got %d", tc.name, r.StatusCode)
+		}
+	}
+
+	// 3. Valid local open -> 200 with canonical path + preset.
+	r := authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, map[string]string{
+		"workspace": wsDir,
+		"path":      "src/main.go",
+		"editor":    "cursor",
+	})
+	var out struct {
+		OK     bool   `json:"ok"`
+		Editor string `json:"editor"`
+		Path   string `json:"path"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&out)
+	r.Body.Close()
+	canonTarget, _ := filepath.EvalSymlinks(target)
+	if r.StatusCode != http.StatusOK || !out.OK || out.Editor != "cursor" || gotPref != "cursor" || gotPath != canonTarget {
+		t.Fatalf("unexpected open-editor response: status=%d out=%+v got=(%q,%q)", r.StatusCode, out, gotPref, gotPath)
+	}
+
+	// 4. Remote active host -> 400.
+	srv.hubMu.Lock()
+	srv.activeHostID = "remote-1"
+	srv.hubMu.Unlock()
+	r = authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, map[string]string{
+		"workspace": wsDir,
+		"path":      "src/main.go",
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for remote host, got %d", r.StatusCode)
+	}
+
+	// Restore local host for fallback and error-path tests.
+	srv.hubMu.Lock()
+	srv.activeHostID = ""
+	srv.hubMu.Unlock()
+	if srv.cfgStore != nil {
+		d := srv.cfgStore.LoadDesktop()
+		d.Editor = "zed"
+		if _, err := srv.cfgStore.SaveDesktop(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 5. Omitted and invalid body.Editor fall back to persisted DesktopConfig.Editor.
+	for _, tc := range []struct {
+		name string
+		body map[string]string
+	}{
+		{"omitted", map[string]string{"workspace": wsDir, "path": "src/main.go"}},
+		{"invalid", map[string]string{"workspace": wsDir, "path": "src/main.go", "editor": "rm -rf /"}},
+	} {
+		gotPref = ""
+		r = authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, tc.body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK || gotPref != "zed" {
+			t.Fatalf("%s: expected 200 with persisted pref zed, got status=%d pref=%q", tc.name, r.StatusCode, gotPref)
+		}
+	}
+
+	// 6. Malformed JSON -> 400, missing path -> 400, nonexistent file -> 404.
+	req, _ := http.NewRequest(http.MethodPost, info.URL+"/api/workspace/open-editor", strings.NewReader("{bad json"))
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+	req.Header.Set("Content-Type", "application/json")
+	r, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON, got %d", r.StatusCode)
+	}
+
+	r = authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, map[string]string{
+		"workspace": wsDir,
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing path, got %d", r.StatusCode)
+	}
+
+	r = authedReq(t, http.MethodPost, info.URL+"/api/workspace/open-editor", info.Token, map[string]string{
+		"workspace": wsDir,
+		"path":      "src/does-not-exist.go",
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent file, got %d", r.StatusCode)
+	}
+}

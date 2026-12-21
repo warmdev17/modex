@@ -14,6 +14,7 @@ import type {
   ClientConfigPatch,
   DesktopKeybindings,
   DetailLevel,
+  EditorChoice,
   InspectorTab,
   NotificationClientConfig,
 } from '../lib/types';
@@ -34,6 +35,7 @@ export interface PersistedPrefs {
   terminalFontSize: number;
   chatWidth: ChatWidthChoice;
   density: DensityChoice;
+  editor: EditorChoice;
   sidebarPosition: SidebarPositionChoice;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -74,6 +76,23 @@ export function normalizeDensity(val: unknown): DensityChoice {
   return s === 'compact' ? 'compact' : 'comfortable';
 }
 
+export function normalizeEditor(val: unknown): EditorChoice {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  if (
+    s === 'code' ||
+    s === 'cursor' ||
+    s === 'zed' ||
+    s === 'windsurf' ||
+    s === 'antigravity' ||
+    s === 'subl' ||
+    s === 'terminal' ||
+    s === 'system'
+  ) {
+    return s;
+  }
+  return 'auto';
+}
+
 export function normalizeSidebarPosition(val: unknown): SidebarPositionChoice {
   const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
   return s === 'right' ? 'right' : 'left';
@@ -102,6 +121,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     terminalFontSize: normalizePositiveClamp(d.terminal_font_size, 10, 20, 13),
     chatWidth: normalizeChatWidth(d.chat_width),
     density: normalizeDensity(d.density),
+    editor: normalizeEditor(d.editor),
     sidebarPosition: normalizeSidebarPosition(d.sidebar_position),
     sidebarOpen: typeof d.sidebar_open === 'boolean' ? d.sidebar_open : true,
     inspectorOpen: typeof d.inspector_open === 'boolean' ? d.inspector_open : false,
@@ -138,6 +158,7 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       terminal_font_size: normalizePositiveClamp(prefs.terminalFontSize, 10, 20, 13),
       chat_width: normalizeChatWidth(prefs.chatWidth),
       density: normalizeDensity(prefs.density),
+      editor: normalizeEditor(prefs.editor),
       sidebar_position: normalizeSidebarPosition(prefs.sidebarPosition),
       sidebar_open: prefs.sidebarOpen,
       inspector_open: prefs.inspectorOpen,
@@ -194,6 +215,7 @@ export function defaultDesktopPrefsSlice(): Omit<
     terminalFontSize: 13,
     chatWidth: 'wide',
     density: 'comfortable',
+    editor: 'auto',
     sidebarPosition: 'left',
     sidebarOpen: true,
     inspectorOpen: false,
@@ -230,6 +252,7 @@ export function loadPrefs(): PersistedPrefs {
         terminalFontSize: normalizePositiveClamp(p.terminalFontSize, 10, 20, defDesktop.terminalFontSize),
         chatWidth: normalizeChatWidth(p.chatWidth),
         density: normalizeDensity(p.density),
+        editor: normalizeEditor(p.editor),
         sidebarPosition: normalizeSidebarPosition(p.sidebarPosition),
         sidebarOpen: typeof p.sidebarOpen === 'boolean' ? p.sidebarOpen : defDesktop.sidebarOpen,
         inspectorOpen: typeof p.inspectorOpen === 'boolean' ? p.inspectorOpen : defDesktop.inspectorOpen,

@@ -305,6 +305,7 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	m.orchOpenGen++
 	m.checkpointGen++
 	m.checkpointRestoreGen++
+	m.resetFileBrowserState()
 
 	m.activeHostID = nextID
 	m.activeHostName = nextName
@@ -376,6 +377,7 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	clear(m.localDeletingThreads)
 	clear(m.expandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	clear(m.orchExpandedSteps)
 
 	m.models = nil
@@ -1465,6 +1467,7 @@ func (m *Model) applyWorkspaceChange(rawPath string) tea.Cmd {
 	if !isRemote {
 		m.localWorkspace = next
 	}
+	m.resetFileBrowserState()
 	m.overlay = OverlayNone
 	m.ovFilter = ""
 	m.ovSelected = 0

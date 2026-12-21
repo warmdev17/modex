@@ -33,6 +33,7 @@ interface InspectorPaneProps {
   onOpenOrchRun?: (runId: string) => void;
   onOpenFile?: (relPath: string, name: string) => void;
   onInsertMention?: (relPath: string) => void;
+  onOpenInEditor?: (relPath: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -62,6 +63,7 @@ export function InspectorPane({
   onOpenOrchRun,
   onOpenFile,
   onInsertMention,
+  onOpenInEditor,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
@@ -127,6 +129,7 @@ export function InspectorPane({
             workspace={effectiveWorkspace}
             onOpenFile={(relPath, name) => onOpenFile?.(relPath, name)}
             onInsertMention={onInsertMention}
+            onOpenInEditor={onOpenInEditor}
           />
         )}
         {tab === 'git' && (
@@ -136,6 +139,7 @@ export function InspectorPane({
             activeThreadId={activeThreadId}
             workspace={effectiveWorkspace}
             onOpenFile={onOpenFile}
+            onOpenInEditor={onOpenInEditor}
             onToast={onToast}
           />
         )}

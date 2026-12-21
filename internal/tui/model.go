@@ -253,6 +253,29 @@ type Model struct {
 	hostTestingID       string
 	hostForm            *hostFormState
 	lastExitedByHost    map[string]*tuiLastSessionEntry
+
+	fileGen                uint64
+	filesLoading           bool
+	fileEntries            []FileEntry
+	filesTruncated         bool
+	filesErr               string
+	fileViewerLoading      bool
+	fileViewerPath         string
+	fileViewerRelPath      string
+	fileViewerWorkspace    string
+	fileViewerLang         string
+	fileViewerSize         int64
+	fileViewerTruncated    bool
+	fileViewerBinary       bool
+	fileViewerMime         string
+	fileViewerLines        []string
+	fileViewerHighlighted  [][]syntaxSpan
+	fileViewerScroll       int
+	fileViewerLineStart    int
+	fileViewerLineEnd      int
+	fileViewerReturnPicker bool
+	fileViewerErr          string
+	linkHitRows            map[int][]transcriptLinkHit
 	snippets            []clientconfig.Snippet
 	snippetForm         *snippetFormState
 }
@@ -429,6 +452,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		usageCache:           make(map[string]*SessionUsage),
 		expandedSteps:        make(map[string]bool),
 		stepHitRows:          make(map[int]string),
+		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
 	}
@@ -1211,6 +1235,7 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	clear(m.knownDecs)
 	clear(m.expandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.scrollOffset = 0
 	ag := m.homeLaunchAgent()
 	if ag.ID != "" {
@@ -1630,6 +1655,7 @@ func (m *Model) openOrchRun(runID string) tea.Cmd {
 	}
 	clear(m.orchExpandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.syncVisibleDecisions()
 	cmds := []tea.Cmd{m.loadOrchRunCmd(cleanID, m.orchOpenGen)}
 	if c := m.ensureSpinnerCmd(); c != nil {

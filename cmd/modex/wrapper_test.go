@@ -146,15 +146,18 @@ func TestWrapperRoutingTUIAndCLISubcommands(t *testing.T) {
 		}
 	}
 
-	// 5. modex ui --help and non-loopback validation work through runArgs.
+	// 5. Public 'modex ui' is removed; hidden internal '__desktop-bridge' handles Tauri bridge.
+	if err := runArgs(ctx, []string{"ui"}, deps); err == nil {
+		t.Fatal("expected removed 'modex ui' command to fail")
+	}
 	out.Reset()
-	if err := runArgs(ctx, []string{"ui", "--help"}, deps); err != nil {
-		t.Fatalf("modex ui --help failed: %v", err)
+	if err := runArgs(ctx, []string{"__desktop-bridge", "--help"}, deps); err != nil {
+		t.Fatalf("modex __desktop-bridge --help failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "-headless") || !strings.Contains(out.String(), "-exit-on-stdin-eof") {
-		t.Fatalf("expected modex ui help text, got %q", out.String())
+	if !strings.Contains(out.String(), "-exit-on-stdin-eof") || strings.Contains(out.String(), "-no-open") {
+		t.Fatalf("unexpected __desktop-bridge help text, got %q", out.String())
 	}
-	if err := runArgs(ctx, []string{"ui", "--listen", "0.0.0.0:9999"}, deps); err == nil {
+	if err := runArgs(ctx, []string{"__desktop-bridge", "--listen", "0.0.0.0:9999"}, deps); err == nil {
 		t.Fatal("expected non-loopback --listen rejected")
 	}
 }
