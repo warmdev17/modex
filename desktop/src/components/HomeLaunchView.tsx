@@ -167,23 +167,32 @@ export function HomeLaunchView({
                 >
                   <AgentIcon agent={ag.id} size={22} />
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13.5 }}>{ag.label}</span>
-                      <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 13.5,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {ag.label}
+                      </span>
+                      <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} style={{ flexShrink: 0 }} />
                       {defaultAgent && ag.id === defaultAgent && (
                         <span
-                          className="mono"
+                          title={t.savedDefaultTag}
+                          aria-label={t.savedDefaultTag}
                           style={{
-                            fontSize: 9.5,
-                            padding: '1px 5px',
-                            borderRadius: 6,
-                            background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
-                            border: '1px solid color-mix(in srgb, var(--mx-accent) 45%, transparent)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
                             color: 'var(--mx-accent)',
                             marginLeft: 'auto',
+                            flexShrink: 0,
                           }}
                         >
-                          {t.savedDefaultTag}
+                          <Star size={12} fill="currentColor" />
                         </span>
                       )}
                     </div>
