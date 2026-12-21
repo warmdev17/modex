@@ -64,6 +64,8 @@ interface SettingsModalProps {
     relay_tls_pin?: string;
     relay_token?: string;
   }) => Promise<RelayDiscoveredHost[]>;
+  incomingPairUri?: string;
+  onConsumeIncomingPairUri?: () => void;
   themeMode: ThemeMode;
   darkThemeId: string;
   lightThemeId: string;
@@ -109,6 +111,8 @@ export function SettingsModal({
   onTestHost,
   onParsePairUri,
   onDiscoverRelayHosts,
+  incomingPairUri,
+  onConsumeIncomingPairUri,
   themeMode,
   darkThemeId,
   lightThemeId,
@@ -270,7 +274,7 @@ export function SettingsModal({
   ]);
 
   useEffect(() => {
-    if (!open || confirmResetDesktop || accountsSubDialogOpen || hostDiag.confirmCleanup || hostDiag.confirmUpdateApply || capturingAction) return;
+    if (!open || confirmResetDesktop || accountsSubDialogOpen || hostDiag.confirmCleanup || hostDiag.confirmUpdateApply || hostDiag.confirmLocalHostAction !== null || capturingAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -280,7 +284,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [accountsSubDialogOpen, capturingAction, confirmResetDesktop, hostDiag.confirmCleanup, hostDiag.confirmUpdateApply, onClose, open]);
+  }, [accountsSubDialogOpen, capturingAction, confirmResetDesktop, hostDiag.confirmCleanup, hostDiag.confirmLocalHostAction, hostDiag.confirmUpdateApply, onClose, open]);
 
   if (!open) return null;
 
@@ -417,11 +421,13 @@ export function SettingsModal({
               onTestHost={onTestHost ?? (async () => ({ ok: false, latency_ms: 0, error: 'Bridge unavailable' }))}
               onParsePairUri={onParsePairUri ?? (async () => { throw new Error('Bridge unavailable'); })}
               onDiscoverRelayHosts={onDiscoverRelayHosts ?? (async () => [])}
+              incomingPairUri={incomingPairUri}
+              onConsumeIncomingPairUri={onConsumeIncomingPairUri}
               onSubDialogChange={setAccountsSubDialogOpen}
               onToast={onToast}
             />
           ) : (
-            <HostDiagnosticsTab t={t} client={client} diag={hostDiag} />
+            <HostDiagnosticsTab t={t} client={client} activeHostId={activeHostId} diag={hostDiag} />
           )}
         </div>
       </div>

@@ -153,6 +153,7 @@ describe('Desktop Disk Config Sync', () => {
       showTopbarUsage: false,
       showTopbarPath: false,
       showComposerHints: false,
+      closeToTray: false,
       expandedProjects: ['p1', 'p2'],
       notifications: {
         in_app: false,

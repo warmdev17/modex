@@ -5,8 +5,10 @@ import { FileCode2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { parseFileLinkHref, type ParsedFileLink } from '../lib/fileLinks';
+import { isTauriRuntime } from '../lib/bridgeConfig';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCode } from '../lib/syntax';
+import { openExternalUrl } from '../lib/tauriNative';
 
 export const REMARK_PLUGINS = [remarkGfm];
 
@@ -121,7 +123,17 @@ export function useModexMarkdownComponents(
           );
         }
         return (
-          <a href={rawHref || undefined} target="_blank" rel="noreferrer">
+          <a
+            href={rawHref || undefined}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if (isTauriRuntime() && rawHref) {
+                e.preventDefault();
+                void openExternalUrl(rawHref);
+              }
+            }}
+          >
             {children}
           </a>
         );

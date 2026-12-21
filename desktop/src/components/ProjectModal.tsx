@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { FolderPlus, X } from 'lucide-react';
+import { FolderOpen, FolderPlus, X } from 'lucide-react';
 import type { Dict } from '../i18n/strings';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { pickNativeDirectory } from '../lib/tauriNative';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ProjectModalProps {
@@ -120,13 +122,40 @@ export function ProjectModal({
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
             <span style={{ color: 'var(--mx-subtext)', fontWeight: 500 }}>{t.projectPath}</span>
-            <input
-              type="text"
-              className="mx-input mono"
-              value={workspace}
-              onChange={(e) => setWorkspace(e.target.value)}
-              placeholder="/home/user/Workspace/project"
-            />
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                className="mx-input mono"
+                style={{ flex: 1, minWidth: 0 }}
+                value={workspace}
+                onChange={(e) => setWorkspace(e.target.value)}
+                placeholder="/home/user/Workspace/project"
+              />
+              {isTauriRuntime() && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  title={t.browseFolder}
+                  aria-label={t.browseFolder}
+                  style={{ width: 34, height: 34, flexShrink: 0 }}
+                  onClick={() => {
+                    void pickNativeDirectory({
+                      title: t.browseFolder,
+                      defaultPath: workspace || defaultWorkspace,
+                    }).then((picked) => {
+                      if (!picked) return;
+                      setWorkspace(picked);
+                      if (!createDir && !name.trim()) {
+                        const base = picked.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+                        if (base) setName(base);
+                      }
+                    });
+                  }}
+                >
+                  <FolderOpen size={14} />
+                </button>
+              )}
+            </div>
           </label>
 
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { parseHostUpdateApplyResult, parseHostUpdateCheck } from '../../lib/parsers';
-import type { HostUpdateApplyResult, HostUpdateCheck } from '../../lib/types';
-import type { ModexWSClient } from '../../lib/wsClient';
+import type { HostUpdateApplyResult, HostUpdateCheck, LocalHostLogsResponse } from '../../lib/types';
+import type { LocalHostStatus, ModexWSClient } from '../../lib/wsClient';
 import {
   fmtBytes,
   type CleanupReport,
@@ -36,6 +36,72 @@ export function useHostDiagnostics({
   const [confirmUpdateApply, setConfirmUpdateApply] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [applyResult, setApplyResult] = useState<HostUpdateApplyResult | null>(null);
+  const [localHostStatus, setLocalHostStatus] = useState<LocalHostStatus | null>(null);
+  const [loadingLocalHost, setLoadingLocalHost] = useState(false);
+  const [localHostBusy, setLocalHostBusy] = useState<'start' | 'stop' | 'restart' | ''>('');
+  const [confirmLocalHostAction, setConfirmLocalHostAction] = useState<'stop' | 'restart' | null>(null);
+  const [localHostLogs, setLocalHostLogs] = useState<LocalHostLogsResponse | null>(null);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+
+  const loadLocalHostStatus = useCallback(async () => {
+    if (!client || activeHostId !== 'local') return;
+    setLoadingLocalHost(true);
+    try {
+      const st = await client.getLocalHostStatus();
+      setLocalHostStatus(st);
+    } catch {
+      // Ignore transient status fetch failures
+    } finally {
+      setLoadingLocalHost(false);
+    }
+  }, [activeHostId, client]);
+
+  const loadLocalHostLogs = useCallback(async () => {
+    if (!client || activeHostId !== 'local') return;
+    setLoadingLogs(true);
+    try {
+      const res = await client.getLocalHostLogs(120);
+      setLocalHostLogs(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed loading local host logs', true);
+    } finally {
+      setLoadingLogs(false);
+    }
+  }, [activeHostId, client, onToast]);
+
+  const toggleLogs = useCallback(() => {
+    setLogsOpen((prev) => {
+      const next = !prev;
+      if (next) void loadLocalHostLogs();
+      return next;
+    });
+  }, [loadLocalHostLogs]);
+
+  const runLocalHostAction = useCallback(
+    async (action: 'start' | 'stop' | 'restart') => {
+      if (!client || activeHostId !== 'local' || localHostBusy) return;
+      setLocalHostBusy(action);
+      try {
+        if (action === 'start') {
+          const res = await client.startLocalHost();
+          setLocalHostStatus(res.status);
+        } else if (action === 'stop') {
+          const res = await client.stopLocalHost();
+          setLocalHostStatus(res.status);
+        } else {
+          const res = await client.restartLocalHost();
+          setLocalHostStatus(res.status);
+        }
+        setConfirmLocalHostAction(null);
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : `Local host ${action} failed`, true);
+      } finally {
+        setLocalHostBusy('');
+      }
+    },
+    [activeHostId, client, localHostBusy, onToast],
+  );
 
   const loadStorage = useCallback(async () => {
     if (!client) return;
@@ -63,12 +129,20 @@ export function useHostDiagnostics({
     setConfirmUpdateApply(false);
     setApplyingUpdate(false);
     setApplyResult(null);
+    setLocalHostStatus(null);
+    setLoadingLocalHost(false);
+    setLocalHostBusy('');
+    setConfirmLocalHostAction(null);
+    setLocalHostLogs(null);
+    setLogsOpen(false);
+    setLoadingLogs(false);
   }, [activeHostId]);
 
   useEffect(() => {
     if (!open) {
       setConfirmCleanup(false);
       setConfirmUpdateApply(false);
+      setConfirmLocalHostAction(null);
     }
   }, [open]);
 
@@ -76,7 +150,10 @@ export function useHostDiagnostics({
     if (open && active && !storage) {
       void loadStorage();
     }
-  }, [active, loadStorage, open, storage]);
+    if (open && active && activeHostId === 'local' && !localHostStatus) {
+      void loadLocalHostStatus();
+    }
+  }, [active, activeHostId, loadLocalHostStatus, loadStorage, localHostStatus, open, storage]);
 
   const runDoctor = useCallback(async () => {
     if (!client) return;
@@ -162,6 +239,18 @@ export function useHostDiagnostics({
     setConfirmUpdateApply,
     applyingUpdate,
     applyResult,
+    localHostStatus,
+    loadingLocalHost,
+    localHostBusy,
+    confirmLocalHostAction,
+    setConfirmLocalHostAction,
+    localHostLogs,
+    logsOpen,
+    loadingLogs,
+    loadLocalHostStatus,
+    loadLocalHostLogs,
+    toggleLogs,
+    runLocalHostAction,
     loadStorage,
     runDoctor,
     runCleanup,

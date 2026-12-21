@@ -13,6 +13,8 @@ import type {
   HostProfile,
   HostSaveInput,
   HostTestResult,
+  LocalHostLogsResponse,
+  PairSessionStatus,
   ParsedPairURI,
   PreviewTunnelSession,
   PromptSnippet,
@@ -42,7 +44,14 @@ export interface HubStatusMsg {
 export interface LocalHostStatus {
   available: boolean;
   binary_kind?: string;
+  binary_path?: string;
+  running?: boolean;
+  pid?: number;
+  instance?: string;
+  workspace?: string;
+  state_dir?: string;
   starting: boolean;
+  stopping?: boolean;
   auto_attempted?: boolean;
   last_error?: string;
 }
@@ -472,8 +481,53 @@ export class ModexWSClient {
     return Array.isArray(res.hosts) ? res.hosts : [];
   }
 
+  getLocalHostStatus(): Promise<LocalHostStatus> {
+    return this.apiJson<LocalHostStatus>('/api/local-host/status');
+  }
+
   startLocalHost(): Promise<{ started: boolean; status: LocalHostStatus }> {
     return this.apiJson<{ started: boolean; status: LocalHostStatus }>('/api/local-host/start', {
+      method: 'POST',
+    });
+  }
+
+  stopLocalHost(): Promise<{ stopped: boolean; status: LocalHostStatus }> {
+    return this.apiJson<{ stopped: boolean; status: LocalHostStatus }>('/api/local-host/stop', {
+      method: 'POST',
+    });
+  }
+
+  restartLocalHost(): Promise<{ restarted: boolean; status: LocalHostStatus }> {
+    return this.apiJson<{ restarted: boolean; status: LocalHostStatus }>('/api/local-host/restart', {
+      method: 'POST',
+    });
+  }
+
+  getLocalHostLogs(lines = 120): Promise<LocalHostLogsResponse> {
+    return this.apiJson<LocalHostLogsResponse>(`/api/local-host/logs?lines=${encodeURIComponent(String(lines))}`);
+  }
+
+  startPhonePair(req: {
+    host?: string;
+    port?: number;
+    user?: string;
+    name?: string;
+    ssh_pin?: string;
+    ttl_seconds?: number;
+    no_exchange?: boolean;
+  } = {}): Promise<PairSessionStatus> {
+    return this.apiJson<PairSessionStatus>('/api/pair/start', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  getPhonePairStatus(): Promise<PairSessionStatus> {
+    return this.apiJson<PairSessionStatus>('/api/pair/status');
+  }
+
+  cancelPhonePair(): Promise<PairSessionStatus> {
+    return this.apiJson<PairSessionStatus>('/api/pair/cancel', {
       method: 'POST',
     });
   }

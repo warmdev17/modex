@@ -1,4 +1,6 @@
-import { RefreshCw, Shield, Star } from 'lucide-react';
+import { FolderOpen, RefreshCw, Shield, Star } from 'lucide-react';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { pickNativeDirectory } from '../lib/tauriNative';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect } from './ModexSelect';
@@ -94,15 +96,36 @@ export function HomeLaunchView({
               placement="down"
               onChange={onSelectProject}
             />
-            <input
-              type="text"
-              className="mx-input mono"
-              style={{ fontSize: 12.5 }}
-              value={homeWorkspace || defaultWorkspace}
-              onChange={(e) => onChangeWorkspace(e.target.value)}
-              placeholder={defaultWorkspace || '/path/to/workspace'}
-              aria-label={t.projectPath}
-            />
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                className="mx-input mono"
+                style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}
+                value={homeWorkspace || defaultWorkspace}
+                onChange={(e) => onChangeWorkspace(e.target.value)}
+                placeholder={defaultWorkspace || '/path/to/workspace'}
+                aria-label={t.projectPath}
+              />
+              {isTauriRuntime() && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  title={t.browseFolder}
+                  aria-label={t.browseFolder}
+                  style={{ width: 34, height: 34, flexShrink: 0 }}
+                  onClick={() => {
+                    void pickNativeDirectory({
+                      title: t.browseFolder,
+                      defaultPath: homeWorkspace || defaultWorkspace,
+                    }).then((picked) => {
+                      if (picked) onChangeWorkspace(picked);
+                    });
+                  }}
+                >
+                  <FolderOpen size={14} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

@@ -50,6 +50,7 @@ export interface PersistedPrefs {
   showTopbarUsage: boolean;
   showTopbarPath: boolean;
   showComposerHints: boolean;
+  closeToTray: boolean;
   expandedProjects: string[];
   notifications: NotificationClientConfig;
   keybindings: DesktopKeybindings;
@@ -207,6 +208,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     showTopbarUsage: typeof d.show_topbar_usage === 'boolean' ? d.show_topbar_usage : true,
     showTopbarPath: typeof d.show_topbar_path === 'boolean' ? d.show_topbar_path : true,
     showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
+    closeToTray: false,
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
     notifications: normalizeNotificationPrefs(s.notifications),
     keybindings: normalizeDesktopKeybindings(d.keybindings),
@@ -311,6 +313,7 @@ export function defaultDesktopPrefsSlice(): Omit<
     showTopbarUsage: true,
     showTopbarPath: true,
     showComposerHints: true,
+    closeToTray: false,
     expandedProjects: [],
     keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
   };
@@ -353,6 +356,7 @@ export function loadPrefs(): PersistedPrefs {
         showTopbarUsage: typeof p.showTopbarUsage === 'boolean' ? p.showTopbarUsage : defDesktop.showTopbarUsage,
         showTopbarPath: typeof p.showTopbarPath === 'boolean' ? p.showTopbarPath : defDesktop.showTopbarPath,
         showComposerHints: typeof p.showComposerHints === 'boolean' ? p.showComposerHints : defDesktop.showComposerHints,
+        closeToTray: typeof p.closeToTray === 'boolean' ? p.closeToTray : defDesktop.closeToTray,
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
         notifications: normalizeNotificationPrefs(p.notifications),
         keybindings: normalizeDesktopKeybindings(p.keybindings),

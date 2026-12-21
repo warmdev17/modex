@@ -16,6 +16,8 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { openExternalUrl } from '../lib/tauriNative';
 import type {
   CloudHostLinkResponse,
   CloudLoginStatusResponse,
@@ -630,6 +632,13 @@ export function CloudAccountSection({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="mx-btn mx-btn-sm mx-btn-outlined"
+                      onClick={(e) => {
+                        const url = safeBrowserUrl(pendingLogin.verification_url);
+                        if (isTauriRuntime() && url) {
+                          e.preventDefault();
+                          void openExternalUrl(url);
+                        }
+                      }}
                     >
                       <ExternalLink size={11} />
                       <span>{t.cloudOpenBrowser}</span>
@@ -936,6 +945,13 @@ export function CloudAccountSection({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mx-btn mx-btn-sm mx-btn-outlined"
+                  onClick={(e) => {
+                    const url = safeBrowserUrl(pendingLink.verification_url);
+                    if (isTauriRuntime() && url) {
+                      e.preventDefault();
+                      void openExternalUrl(url);
+                    }
+                  }}
                 >
                   <ExternalLink size={11} />
                   <span>{t.cloudOpenBrowser}</span>

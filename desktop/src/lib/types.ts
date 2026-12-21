@@ -599,6 +599,40 @@ export interface ParsedPairURI {
   token?: string;
 }
 
+export interface LocalHostLogsResponse {
+  lines: string[];
+  source: string;
+  state_dir?: string;
+  error?: string;
+}
+
+export interface PairSessionResult {
+  authorized_keys_path?: string;
+  key_fingerprint?: string;
+  device_name?: string;
+  remote_addr?: string;
+  warnings?: string[];
+}
+
+export interface PairSessionStatus {
+  status: 'idle' | 'waiting' | 'prefill' | 'paired' | 'expired' | 'aborted' | 'cancelled' | 'error';
+  mode?: string;
+  uri?: string;
+  qr_svg?: string;
+  listen_addr?: string;
+  expires_at?: string;
+  payload?: {
+    host?: string;
+    ssh_port?: number;
+    ssh_user?: string;
+    ssh_pin?: string;
+    platform?: HostPlatform;
+    display_name?: string;
+  };
+  result?: PairSessionResult;
+  error?: string;
+}
+
 export interface RelayDiscoveredHost {
   host_id: string;
   name: string;

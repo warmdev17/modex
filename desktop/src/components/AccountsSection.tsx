@@ -9,6 +9,8 @@ import {
   parseLoginStartResult,
 } from '../lib/parsers';
 import type { Dict } from '../i18n/strings';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { openExternalUrl } from '../lib/tauriNative';
 import type {
   AccountLoginSession,
   AccountOption,
@@ -332,8 +334,14 @@ export function AccountsSection({
                 <a
                   href={activeLogin.verificationUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--mx-accent)' }}
+                  onClick={(e) => {
+                    if (isTauriRuntime() && activeLogin.verificationUrl) {
+                      e.preventDefault();
+                      void openExternalUrl(activeLogin.verificationUrl);
+                    }
+                  }}
                 >
                   <ExternalLink size={13} />
                   <span style={{ wordBreak: 'break-all' }}>{activeLogin.verificationUrl}</span>

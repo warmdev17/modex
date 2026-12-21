@@ -1,0 +1,132 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { isTauriRuntime } from './bridgeConfig';
+import type { NotificationClickPayload } from './notifications';
+
+const DEEP_LINK_EVENT = 'modex://deep-link';
+
+export async function pickNativeDirectory(opts?: {
+  title?: string;
+  defaultPath?: string;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: true,
+    multiple: false,
+    title: opts?.title,
+    defaultPath: opts?.defaultPath || undefined,
+  });
+  return typeof selected === 'string' && selected.trim() ? selected : null;
+}
+
+export async function pickNativeFile(opts?: {
+  title?: string;
+  defaultPath?: string;
+}): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: false,
+    multiple: false,
+    title: opts?.title,
+    defaultPath: opts?.defaultPath || undefined,
+  });
+  return typeof selected === 'string' && selected.trim() ? selected : null;
+}
+
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const safe = parsed.toString();
+  if (isTauriRuntime()) {
+    await openUrl(safe);
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(safe, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
+}
+
+export async function setTauriCloseToTray(enabled: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('set_close_to_tray', { enabled });
+  } catch {
+    // Ignore on platforms/builds without tray support
+  }
+}
+
+export function subscribeDeepLinks(handler: (uri: string) => void): () => void {
+  if (!isTauriRuntime()) return () => {};
+  let disposed = false;
+  const seen = new Set<string>();
+  const dispatch = (raw: unknown) => {
+    if (disposed || typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || !/^modex:\/\//i.test(trimmed)) return;
+    if (seen.has(trimmed)) return;
+    seen.add(trimmed);
+    handler(trimmed);
+    window.setTimeout(() => seen.delete(trimmed), 2_000);
+  };
+
+  let unlisten: (() => void) | null = null;
+  void listen<string>(DEEP_LINK_EVENT, (ev) => {
+    dispatch(ev.payload);
+  })
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => undefined);
+
+  void invoke<string[]>('take_pending_deep_links')
+    .then((pending) => {
+      if (!Array.isArray(pending)) return;
+      for (const uri of pending) {
+        dispatch(uri);
+      }
+    })
+    .catch(() => undefined);
+
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+}
+
+export function parseNotificationOpenUri(rawUri: string): NotificationClickPayload | null {
+  const trimmed = rawUri.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (!/^modex:\/\/open\?/i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const host_id = parsed.searchParams.get('host')?.trim() || undefined;
+  const thread_id = parsed.searchParams.get('thread')?.trim() || undefined;
+  const orch_run_id = parsed.searchParams.get('orch_run')?.trim() || undefined;
+  const decision_id = parsed.searchParams.get('decision')?.trim() || undefined;
+  if (!host_id && !thread_id && !orch_run_id && !decision_id) {
+    return null;
+  }
+  return { host_id, thread_id, orch_run_id, decision_id };
+}
