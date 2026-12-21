@@ -210,15 +210,20 @@ jobs:
           pnpm --dir desktop build
           mkdir -p .modex/ci/out
           BRIDGE_BIN=".modex/ci/modex-bridge${BRIDGE_EXT}"
+          HOST_BIN=".modex/ci/modex-desktop-host${BRIDGE_EXT}"
           CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath \
             -ldflags "-s -w -X github.com/warmdev/modex/internal/version.Version=$RELEASE_VER -X github.com/warmdev/modex/internal/version.Commit=$GIT_COMMIT" \
             -o "$BRIDGE_BIN" ./cmd/modex
+          CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath \
+            -ldflags "-s -w -X github.com/warmdev/modex/internal/version.Version=$RELEASE_VER -X github.com/warmdev/modex/internal/version.Commit=$GIT_COMMIT" \
+            -o "$HOST_BIN" ./cmd/modex-host
           cargo test --manifest-path desktop/src-tauri/Cargo.toml
           TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }' | tr -d '\r')
           "$PYTHON_BIN" scripts/prepare_tauri_release.py stage-sidecar \
             --version "$RELEASE_VER" \
             --triple "$TRIPLE" \
             --bridge-bin "$BRIDGE_BIN" \
+            --host-bin "$HOST_BIN" \
             --tauri-dir desktop/src-tauri \
             --config-out .modex/ci/tauri-overlay.json
           pnpm --dir desktop tauri build --ci --config ../.modex/ci/tauri-overlay.json --bundles "$TAURI_BUNDLES"
@@ -226,6 +231,7 @@ jobs:
             --bundle-dir desktop/src-tauri/target/release/bundle \
             --binary-dir desktop/src-tauri/target/release \
             --bridge-bin "$BRIDGE_BIN" \
+            --host-bin "$HOST_BIN" \
             --os "$TARGET_OS" \
             --arch "$TARGET_ARCH" \
             --version "$RELEASE_VER" \

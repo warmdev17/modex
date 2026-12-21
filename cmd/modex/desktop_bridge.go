@@ -23,6 +23,7 @@ func runDesktopBridge(ctx context.Context, args []string, deps wrapperDeps) erro
 	workspace := fs.String("workspace", cwd, "Default workspace directory")
 	devOrigin := fs.String("dev-origin", "", "Optional loopback Vite dev origin (e.g. http://127.0.0.1:5173)")
 	clientKind := fs.String("client-kind", "desktop", "Hub client kind (desktop or web)")
+	autoStartLocalHost := fs.Bool("auto-start-local-host", false, "Automatically start the local modex-host supervisor if offline")
 	exitOnStdinEOF := fs.Bool("exit-on-stdin-eof", false, "Shut down cleanly when stdin reaches EOF")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -47,8 +48,9 @@ func runDesktopBridge(ctx context.Context, args []string, deps wrapperDeps) erro
 		StateDir:       resolvedState,
 		Workspace:      strings.TrimSpace(*workspace),
 		DevOrigin:      strings.TrimSpace(*devOrigin),
-		ClientKind:     strings.TrimSpace(*clientKind),
-		ExitOnStdinEOF: *exitOnStdinEOF,
+		ClientKind:         strings.TrimSpace(*clientKind),
+		AutoStartLocalHost: *autoStartLocalHost,
+		ExitOnStdinEOF:     *exitOnStdinEOF,
 	})
 	if err != nil {
 		return err

@@ -77,9 +77,11 @@ type Config struct {
 	CloudStore       *remotehub.CloudStore
 	OpenBrowser      func(string) error
 	OpenEditor       func(pref, path string) (string, error)
-	RemoteDialer     RemoteDialer
-	RemoteTester     RemoteTester
-	NotifyDispatcher *notify.Dispatcher
+	RemoteDialer       RemoteDialer
+	RemoteTester       RemoteTester
+	NotifyDispatcher   *notify.Dispatcher
+	AutoStartLocalHost bool
+	LocalHostStarter   LocalHostStarter
 }
 
 // StartupInfo captures resolved URLs and bearer token for headless/UI callers.
@@ -124,6 +126,14 @@ type Server struct {
 	remoteTester RemoteTester
 	hostWakeCh   chan struct{}
 	hostOpMu     sync.Mutex
+
+	localHostMu            sync.Mutex
+	autoStartLocalHost     bool
+	localHostStarter       LocalHostStarter
+	localHostBinKind       string
+	localHostStarting      bool
+	localHostAutoAttempted bool
+	localHostLastErr       string
 
 	cloudOpMu         sync.Mutex
 	cloudLoginGen     uint64
@@ -303,31 +313,43 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		}
 	}
 
+	localHostStarter := cfg.LocalHostStarter
+	localHostBinKind := ""
+	if localHostStarter != nil {
+		localHostBinKind = "custom"
+	} else if binPath, kind := resolveLocalHostBinary(); binPath != "" {
+		localHostStarter = defaultLocalHostStarter(binPath)
+		localHostBinKind = kind
+	}
+
 	ctx, cancel := context.WithCancel(parent)
 	s := &Server{
-		cfg:             cfg,
-		token:           token,
-		clientID:        hubclient.NewClientID(),
-		clientKind:      clientKind,
-		stateDir:        stateDir,
-		workspace:       workspace,
-		hostname:        hostname,
-		versionStr:      version.String("modex"),
-		assetsDir:       assetsDir,
-		assetsFS:        assetsFS,
-		devOrigin:       devOrigin,
-		listener:        ln,
-		boundAddr:       boundAddr,
-		boundPort:       boundPort,
-		boundPortInt:    boundPortInt,
-		allowedOrigins:  allowedOrigins,
-		ctx:             ctx,
-		cancel:          cancel,
-		hostStore:       hostStore,
-		cloudStore:      cloudStore,
-		openBrowser:     openBrowser,
-		openEditor:      resolveOpenEditorFunc(cfg.OpenEditor),
-		cfgStore:        cfgStore,
+		cfg:                cfg,
+		token:              token,
+		clientID:           hubclient.NewClientID(),
+		clientKind:         clientKind,
+		stateDir:           stateDir,
+		workspace:          workspace,
+		hostname:           hostname,
+		versionStr:         version.String("modex"),
+		assetsDir:          assetsDir,
+		assetsFS:           assetsFS,
+		devOrigin:          devOrigin,
+		listener:           ln,
+		boundAddr:          boundAddr,
+		boundPort:          boundPort,
+		boundPortInt:       boundPortInt,
+		allowedOrigins:     allowedOrigins,
+		ctx:                ctx,
+		cancel:             cancel,
+		hostStore:          hostStore,
+		cloudStore:         cloudStore,
+		openBrowser:        openBrowser,
+		openEditor:         resolveOpenEditorFunc(cfg.OpenEditor),
+		cfgStore:           cfgStore,
+		autoStartLocalHost: cfg.AutoStartLocalHost,
+		localHostStarter:   localHostStarter,
+		localHostBinKind:   localHostBinKind,
 		notifyDisp:      notifyDisp,
 		remoteDialer:    remoteDialer,
 		remoteTester:    remoteTester,
@@ -342,6 +364,8 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
+	mux.HandleFunc("GET /api/local-host/status", s.requireAuth(s.handleLocalHostStatus))
+	mux.HandleFunc("POST /api/local-host/start", s.requireAuth(s.handleStartLocalHost))
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
 	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
 	mux.HandleFunc("POST /api/config/reset", s.requireAuth(s.handleResetConfig))
@@ -633,17 +657,21 @@ func (s *Server) infoSnapshotLocked() map[string]any {
 	hostID := s.activeHostID
 	hostName := s.activeHostName
 	hostTransport := s.activeTransport
+	lh := s.localHostStatusSnapshot()
 	return map[string]any{
-		"hostname":       s.hostname,
-		"workspace":      s.workspace,
-		"version":        s.versionStr,
-		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
-		"hub_connected":  connected,
-		"hub_error":      hubErr,
-		"ready":          ready,
-		"host_id":        hostID,
-		"host_name":      hostName,
-		"host_transport": hostTransport,
+		"hostname":             s.hostname,
+		"workspace":            s.workspace,
+		"version":              s.versionStr,
+		"platform":             runtime.GOOS + "/" + runtime.GOARCH,
+		"hub_connected":        connected,
+		"hub_error":            hubErr,
+		"ready":                ready,
+		"host_id":              hostID,
+		"host_name":            hostName,
+		"host_transport":       hostTransport,
+		"local_host_available": lh.Available,
+		"local_host_starting":  lh.Starting,
+		"local_host_error":     lh.LastError,
 	}
 }
 
@@ -759,9 +787,11 @@ func (s *Server) runHubLoop() {
 		}
 
 		if err != nil {
+			isLocal := hostID == "" || hostID == remotehub.LocalProfileID
+			lh := s.localHostStatusSnapshot()
 			s.hub = nil
 			s.hubErr = err.Error()
-			s.broadcastWS(mustMarshalJSON(map[string]any{
+			payload := map[string]any{
 				"type":           "hub_status",
 				"connected":      false,
 				"reconnecting":   true,
@@ -769,8 +799,17 @@ func (s *Server) runHubLoop() {
 				"host_id":        hostID,
 				"host_name":      hostName,
 				"host_transport": hostTransport,
-			}), false)
+			}
+			if isLocal {
+				payload["local_host_available"] = lh.Available
+				payload["local_host_starting"] = lh.Starting
+				payload["local_host_error"] = lh.LastError
+			}
+			s.broadcastWS(mustMarshalJSON(payload), false)
 			s.hubMu.Unlock()
+			if isLocal {
+				s.startLocalHostAsync(false)
+			}
 
 			timer := time.NewTimer(backoff)
 			select {
@@ -792,6 +831,11 @@ func (s *Server) runHubLoop() {
 		ready := hc.Ready()
 		connectedAt := time.Now()
 		instanceChanged := prevInst != "" && ready.Instance != "" && prevInst != ready.Instance
+		isLocalConnected := hostID == "" || hostID == remotehub.LocalProfileID
+		if isLocalConnected {
+			s.clearLocalHostError()
+		}
+		lhConnected := s.localHostStatusSnapshot()
 		s.hub = hc
 		s.hubReady = ready
 		s.hubErr = ""
@@ -805,7 +849,7 @@ func (s *Server) runHubLoop() {
 		if ready.Cursor > s.lastCursor || instanceChanged {
 			s.lastCursor = ready.Cursor
 		}
-		s.broadcastWS(mustMarshalJSON(map[string]any{
+		connPayload := map[string]any{
 			"type":             "hub_status",
 			"connected":        true,
 			"reconnecting":     false,
@@ -815,7 +859,13 @@ func (s *Server) runHubLoop() {
 			"host_id":          hostID,
 			"host_name":        hostName,
 			"host_transport":   hostTransport,
-		}), false)
+		}
+		if isLocalConnected {
+			connPayload["local_host_available"] = lhConnected.Available
+			connPayload["local_host_starting"] = lhConnected.Starting
+			connPayload["local_host_error"] = lhConnected.LastError
+		}
+		s.broadcastWS(mustMarshalJSON(connPayload), false)
 		s.hubMu.Unlock()
 
 	readEvents:

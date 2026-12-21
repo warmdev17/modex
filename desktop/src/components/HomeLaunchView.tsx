@@ -12,6 +12,7 @@ interface HomeLaunchViewProps {
   agents: AgentInfo[];
   projects: ProjectItem[];
   loading?: boolean;
+  connected?: boolean;
   homeAgent: string;
   homeWorkspace: string;
   homeProjectId: string;
@@ -22,6 +23,7 @@ interface HomeLaunchViewProps {
   onChangeWorkspace: (ws: string) => void;
   onSelectPermissionMode: (permMode: string) => void;
   onNewProject: () => void;
+  onManageHosts?: () => void;
 }
 
 export function HomeLaunchView({
@@ -29,6 +31,7 @@ export function HomeLaunchView({
   agents,
   projects,
   loading = false,
+  connected = false,
   homeAgent,
   homeWorkspace,
   homeProjectId,
@@ -39,6 +42,7 @@ export function HomeLaunchView({
   onChangeWorkspace,
   onSelectPermissionMode,
   onNewProject,
+  onManageHosts,
 }: HomeLaunchViewProps) {
   const selectedAgentInfo = agents.find((a) => a.id === homeAgent);
   const supportsPermissions = selectedAgentInfo?.capabilities.includes('permission_profiles') ?? false;
@@ -147,6 +151,30 @@ export function HomeLaunchView({
               );
             })}
           </div>
+          {connected && !loading && agents.length > 0 && agents.every((a) => !a.ready) && (
+            <div
+              className="mx-card"
+              style={{
+                marginTop: 10,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '10px 14px',
+              }}
+              role="status"
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-text)' }}>{t.noReadyAgentsTitle}</div>
+                <div style={{ fontSize: 12, color: 'var(--mx-subtext)', marginTop: 2 }}>{t.noReadyAgentsDesc}</div>
+              </div>
+              {onManageHosts && (
+                <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" style={{ flexShrink: 0 }} onClick={onManageHosts}>
+                  <span>{t.manageHosts}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {supportsPermissions && (

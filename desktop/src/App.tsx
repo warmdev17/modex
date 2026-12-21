@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldAlert, WifiOff } from 'lucide-react';
+import { Loader2, ShieldAlert, WifiOff } from 'lucide-react';
 import { ChatGlyph } from './components/icons/ChatGlyph';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -400,29 +400,73 @@ export function App() {
         >
           <div className="mx-chat-stage">
             {showOfflineBanner && (
-              <div
-                style={{
-                  padding: '7px 14px',
-                  background: 'var(--mx-error-container)',
-                  borderBottom: '1px solid var(--mx-danger)',
-                  color: 'var(--mx-danger)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  fontSize: 12.5,
-                }}
-                role="status"
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <WifiOff size={14} />
-                  <span>{store.bridgeError || store.hubStatus.error || store.t.hostOfflineBanner}</span>
-                </span>
-                <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
-                  <ChatGlyph name="refresh" size={12} />
-                  <span>Retry</span>
-                </button>
-              </div>
+              store.activeHostId === 'local' &&
+              !store.bridgeError &&
+              (store.hubStatus.local_host_starting || store.startingLocalHost) ? (
+                <div
+                  style={{
+                    padding: '7px 14px',
+                    background: 'var(--mx-mantle)',
+                    borderBottom: '1px solid var(--mx-accent)',
+                    color: 'var(--mx-text)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    fontSize: 12.5,
+                  }}
+                  role="status"
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Loader2 size={14} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
+                    <span>{store.t.localHostStarting}</span>
+                  </span>
+                  <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={() => openSettingsModal('hosts')}>
+                    <span>{store.t.switchHost}</span>
+                  </button>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: '7px 14px',
+                    background: 'var(--mx-error-container)',
+                    borderBottom: '1px solid var(--mx-danger)',
+                    color: 'var(--mx-danger)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    fontSize: 12.5,
+                  }}
+                  role="status"
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <WifiOff size={14} style={{ flexShrink: 0 }} />
+                    <span>
+                      {store.bridgeError || store.hubStatus.local_host_error || store.hubStatus.error || store.t.hostOfflineBanner}
+                    </span>
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {store.activeHostId === 'local' && store.hubStatus.local_host_available && !store.bridgeError && (
+                      <button
+                        type="button"
+                        className="mx-btn mx-btn-sm mx-btn-primary"
+                        disabled={store.startingLocalHost}
+                        onClick={() => void store.startLocalHost()}
+                      >
+                        <span>{store.startingLocalHost ? store.t.startingLocalHost : store.t.startLocalHost}</span>
+                      </button>
+                    )}
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={() => openSettingsModal('hosts')}>
+                      <span>{store.t.switchHost}</span>
+                    </button>
+                    <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
+                      <ChatGlyph name="refresh" size={12} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                </div>
+              )
             )}
 
             {store.takeoverPrompt && (
@@ -538,6 +582,7 @@ export function App() {
                     agents={store.agents}
                     projects={store.projects}
                     loading={store.loadingCatalogue}
+                    connected={store.hubStatus.connected}
                     homeAgent={store.homeAgent}
                     homeWorkspace={store.homeWorkspace}
                     homeProjectId={store.homeProjectId}
@@ -548,6 +593,7 @@ export function App() {
                     onChangeWorkspace={store.setHomeWorkspace}
                     onSelectPermissionMode={store.setHomePermissionMode}
                     onNewProject={() => setProjectModalOpen(true)}
+                    onManageHosts={() => openSettingsModal('hosts')}
                   />
                 )}
 

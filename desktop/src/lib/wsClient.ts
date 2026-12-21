@@ -34,6 +34,17 @@ export interface HubStatusMsg {
   host_id?: string;
   host_name?: string;
   host_transport?: string;
+  local_host_available?: boolean;
+  local_host_starting?: boolean;
+  local_host_error?: string;
+}
+
+export interface LocalHostStatus {
+  available: boolean;
+  binary_kind?: string;
+  starting: boolean;
+  auto_attempted?: boolean;
+  last_error?: string;
 }
 
 export interface HostSwitchedMsg {
@@ -147,6 +158,9 @@ export class ModexWSClient {
           host_id: typeof frame.host_id === 'string' ? frame.host_id : undefined,
           host_name: typeof frame.host_name === 'string' ? frame.host_name : undefined,
           host_transport: typeof frame.host_transport === 'string' ? frame.host_transport : undefined,
+          local_host_available: typeof frame.local_host_available === 'boolean' ? frame.local_host_available : undefined,
+          local_host_starting: typeof frame.local_host_starting === 'boolean' ? frame.local_host_starting : undefined,
+          local_host_error: typeof frame.local_host_error === 'string' ? frame.local_host_error : undefined,
         });
         return;
       }
@@ -184,6 +198,9 @@ export class ModexWSClient {
           host_id: typeof frame.host_id === 'string' ? frame.host_id : undefined,
           host_name: typeof frame.host_name === 'string' ? frame.host_name : undefined,
           host_transport: typeof frame.host_transport === 'string' ? frame.host_transport : undefined,
+          local_host_available: typeof frame.local_host_available === 'boolean' ? frame.local_host_available : undefined,
+          local_host_starting: typeof frame.local_host_starting === 'boolean' ? frame.local_host_starting : undefined,
+          local_host_error: typeof frame.local_host_error === 'string' ? frame.local_host_error : undefined,
         });
         return;
       }
@@ -453,6 +470,12 @@ export class ModexWSClient {
       body: JSON.stringify(req),
     });
     return Array.isArray(res.hosts) ? res.hosts : [];
+  }
+
+  startLocalHost(): Promise<{ started: boolean; status: LocalHostStatus }> {
+    return this.apiJson<{ started: boolean; status: LocalHostStatus }>('/api/local-host/start', {
+      method: 'POST',
+    });
   }
 
   getCloudStatus(opts?: { refresh?: boolean; server_url?: string; tls_pin?: string }): Promise<CloudStatusResponse> {

@@ -45,21 +45,21 @@ def verify(
             parts = line.split()
             if parts:
                 deb_paths.add(_normalize_pkg_path(parts[-1]))
-        if "/usr/bin/modex-desktop" not in deb_paths or "/usr/bin/modex-bridge" not in deb_paths:
-            raise ValueError(f"DEB missing /usr/bin/modex-desktop or /usr/bin/modex-bridge: {sorted(deb_paths)}")
+        if "/usr/bin/modex-desktop" not in deb_paths or "/usr/bin/modex-bridge" not in deb_paths or "/usr/bin/modex-desktop-host" not in deb_paths:
+            raise ValueError(f"DEB missing /usr/bin/modex-desktop, /usr/bin/modex-bridge, or /usr/bin/modex-desktop-host: {sorted(deb_paths)}")
         if "/usr/bin/modex" in deb_paths or "/usr/bin/modex-host" in deb_paths:
             raise ValueError("DEB must not ship /usr/bin/modex or /usr/bin/modex-host")
 
         rpm_listing = subprocess.check_output(["bsdtar", "-tf", str(rpm_path)], text=True)
         rpm_paths = {_normalize_pkg_path(line) for line in rpm_listing.splitlines() if line.strip()}
-        if "/usr/bin/modex-desktop" not in rpm_paths or "/usr/bin/modex-bridge" not in rpm_paths:
-            raise ValueError(f"RPM missing /usr/bin/modex-desktop or /usr/bin/modex-bridge: {sorted(rpm_paths)}")
+        if "/usr/bin/modex-desktop" not in rpm_paths or "/usr/bin/modex-bridge" not in rpm_paths or "/usr/bin/modex-desktop-host" not in rpm_paths:
+            raise ValueError(f"RPM missing /usr/bin/modex-desktop, /usr/bin/modex-bridge, or /usr/bin/modex-desktop-host: {sorted(rpm_paths)}")
         if "/usr/bin/modex" in rpm_paths or "/usr/bin/modex-host" in rpm_paths:
             raise ValueError("RPM must not ship /usr/bin/modex or /usr/bin/modex-host")
 
         with tarfile.open(tar_path, "r:gz") as tar:
             members = {m.name: m for m in tar.getmembers()}
-            for bin_name in ("modex-desktop", "modex-bridge"):
+            for bin_name in ("modex-desktop", "modex-bridge", "modex-desktop-host"):
                 m = members.get(bin_name)
                 if m is None or not m.isfile() or (m.mode & 0o111) == 0:
                     raise ValueError(f"Linux tarball missing executable {bin_name}")

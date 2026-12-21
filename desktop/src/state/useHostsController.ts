@@ -21,6 +21,7 @@ export function useHostsController({
   const [activeHostTransport, setActiveHostTransport] = useState<string>('local');
   const [loadingHosts, setLoadingHosts] = useState<boolean>(false);
   const [switchingHost, setSwitchingHost] = useState<boolean>(false);
+  const [startingLocalHost, setStartingLocalHost] = useState<boolean>(false);
 
   const hostSwitchSeqRef = useRef(0);
   const activeHostRef = useRef('local');
@@ -141,6 +142,19 @@ export function useHostsController({
     clientRef.current?.reconnectNow();
   }, [clientRef, pushToast]);
 
+  const startLocalHost = useCallback(async () => {
+    const c = clientRef.current;
+    if (!c) return;
+    setStartingLocalHost(true);
+    try {
+      await c.startLocalHost();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Failed starting local host', true);
+    } finally {
+      setStartingLocalHost(false);
+    }
+  }, [clientRef, pushToast]);
+
   const refreshHostsRef = useRef(refreshHosts);
   const connectHostRef = useRef(connectHost);
   refreshHostsRef.current = refreshHosts;
@@ -165,6 +179,7 @@ export function useHostsController({
     activeHostTransport,
     loadingHosts,
     switchingHost,
+    startingLocalHost,
     setActiveHostId,
     setActiveHostName,
     setActiveHostTransport,
@@ -178,6 +193,7 @@ export function useHostsController({
     testHost,
     parsePairUri,
     discoverRelayHosts,
+    startLocalHost,
     retryHostConnection,
     refreshHostsRef,
     connectHostRef,
