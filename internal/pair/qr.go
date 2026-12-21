@@ -2,6 +2,7 @@ package pair
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"rsc.io/qr"
@@ -36,6 +37,49 @@ func RenderTerminal(text string, opts RenderOptions) (string, error) {
 		return renderASCII(code, qz), nil
 	}
 	return renderHalfBlock(code, qz, !opts.NoColor), nil
+}
+
+// RenderSVG encodes text into a crisp, self-contained SVG QR code with a white
+// quiet zone and a single dark path. No user text is interpolated into markup.
+func RenderSVG(text string, quietZone int) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("QR payload cannot be empty")
+	}
+	code, err := qr.Encode(text, qr.L)
+	if err != nil {
+		return "", fmt.Errorf("encode QR code: %w", err)
+	}
+	qz := quietZone
+	if qz <= 0 {
+		qz = 2
+	}
+	if qz > 8 {
+		qz = 8
+	}
+	total := code.Size + qz*2
+	var path strings.Builder
+	for y := 0; y < code.Size; y++ {
+		for x := 0; x < code.Size; x++ {
+			if code.Black(x, y) {
+				path.WriteByte('M')
+				path.WriteString(strconv.Itoa(x + qz))
+				path.WriteByte(' ')
+				path.WriteString(strconv.Itoa(y + qz))
+				path.WriteString("h1v1h-1z")
+			}
+		}
+	}
+	totalStr := strconv.Itoa(total)
+	var svg strings.Builder
+	svg.Grow(path.Len() + 180)
+	svg.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 `)
+	svg.WriteString(totalStr)
+	svg.WriteByte(' ')
+	svg.WriteString(totalStr)
+	svg.WriteString(`" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path fill="#000000" d="`)
+	svg.WriteString(path.String())
+	svg.WriteString(`"/></svg>`)
+	return svg.String(), nil
 }
 
 func renderASCII(code *qr.Code, qz int) string {

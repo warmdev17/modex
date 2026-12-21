@@ -82,6 +82,9 @@ type Config struct {
 	NotifyDispatcher   *notify.Dispatcher
 	AutoStartLocalHost bool
 	LocalHostStarter   LocalHostStarter
+	LocalHostStopper   LocalHostStopper
+	LocalHostLogReader LocalHostLogReader
+	PairDeps           *PairDeps
 }
 
 // StartupInfo captures resolved URLs and bearer token for headless/UI callers.
@@ -130,10 +133,18 @@ type Server struct {
 	localHostMu            sync.Mutex
 	autoStartLocalHost     bool
 	localHostStarter       LocalHostStarter
+	localHostStopper       LocalHostStopper
+	localHostLogReader     LocalHostLogReader
 	localHostBinKind       string
+	localHostBinPath       string
 	localHostStarting      bool
+	localHostStopping      bool
 	localHostAutoAttempted bool
 	localHostLastErr       string
+
+	pairMu      sync.Mutex
+	pairGen     uint64
+	pairSession *activePairSession
 
 	cloudOpMu         sync.Mutex
 	cloudLoginGen     uint64
@@ -315,11 +326,13 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 
 	localHostStarter := cfg.LocalHostStarter
 	localHostBinKind := ""
+	localHostBinPath := ""
 	if localHostStarter != nil {
 		localHostBinKind = "custom"
 	} else if binPath, kind := resolveLocalHostBinary(); binPath != "" {
 		localHostStarter = defaultLocalHostStarter(binPath)
 		localHostBinKind = kind
+		localHostBinPath = binPath
 	}
 
 	ctx, cancel := context.WithCancel(parent)
@@ -349,7 +362,10 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 		cfgStore:           cfgStore,
 		autoStartLocalHost: cfg.AutoStartLocalHost,
 		localHostStarter:   localHostStarter,
+		localHostStopper:   cfg.LocalHostStopper,
+		localHostLogReader: cfg.LocalHostLogReader,
 		localHostBinKind:   localHostBinKind,
+		localHostBinPath:   localHostBinPath,
 		notifyDisp:      notifyDisp,
 		remoteDialer:    remoteDialer,
 		remoteTester:    remoteTester,
@@ -366,6 +382,12 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
 	mux.HandleFunc("GET /api/local-host/status", s.requireAuth(s.handleLocalHostStatus))
 	mux.HandleFunc("POST /api/local-host/start", s.requireAuth(s.handleStartLocalHost))
+	mux.HandleFunc("POST /api/local-host/stop", s.requireAuth(s.handleStopLocalHost))
+	mux.HandleFunc("POST /api/local-host/restart", s.requireAuth(s.handleRestartLocalHost))
+	mux.HandleFunc("GET /api/local-host/logs", s.requireAuth(s.handleLocalHostLogs))
+	mux.HandleFunc("POST /api/pair/start", s.requireAuth(s.handlePairStart))
+	mux.HandleFunc("GET /api/pair/status", s.requireAuth(s.handlePairStatus))
+	mux.HandleFunc("POST /api/pair/cancel", s.requireAuth(s.handlePairCancel))
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
 	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
 	mux.HandleFunc("POST /api/config/reset", s.requireAuth(s.handleResetConfig))
@@ -470,6 +492,7 @@ func (s *Server) Serve() error {
 // Close shuts down the HTTP server, active WebSocket clients, and Hub connection.
 func (s *Server) Close() {
 	s.cancel()
+	s.cancelActivePair()
 	s.cancelPendingCloudOps()
 	if s.notifyDisp != nil {
 		s.notifyDisp.Close()
@@ -657,7 +680,8 @@ func (s *Server) infoSnapshotLocked() map[string]any {
 	hostID := s.activeHostID
 	hostName := s.activeHostName
 	hostTransport := s.activeTransport
-	lh := s.localHostStatusSnapshot()
+	isLocal := hostID == "" || hostID == remotehub.LocalProfileID
+	lh := s.localHostStatusLockedHub(isLocal, connected)
 	return map[string]any{
 		"hostname":             s.hostname,
 		"workspace":            s.workspace,
@@ -788,7 +812,7 @@ func (s *Server) runHubLoop() {
 
 		if err != nil {
 			isLocal := hostID == "" || hostID == remotehub.LocalProfileID
-			lh := s.localHostStatusSnapshot()
+			lh := s.localHostStatusLockedHub(isLocal, false)
 			s.hub = nil
 			s.hubErr = err.Error()
 			payload := map[string]any{
@@ -835,7 +859,7 @@ func (s *Server) runHubLoop() {
 		if isLocalConnected {
 			s.clearLocalHostError()
 		}
-		lhConnected := s.localHostStatusSnapshot()
+		lhConnected := s.localHostStatusLockedHub(isLocalConnected, true)
 		s.hub = hc
 		s.hubReady = ready
 		s.hubErr = ""

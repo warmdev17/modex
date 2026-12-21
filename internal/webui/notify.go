@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/warmdev/modex/internal/notify"
 )
@@ -71,12 +72,33 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	activationURI := ""
+	if s.clientKind == "desktop" {
+		q := url.Values{}
+		if hostID != "" {
+			q.Set("host", hostID)
+		}
+		if threadID != "" {
+			q.Set("thread", threadID)
+		}
+		if orchRunID != "" {
+			q.Set("orch_run", orchRunID)
+		}
+		if decisionID != "" {
+			q.Set("decision", decisionID)
+		}
+		if encoded := q.Encode(); encoded != "" {
+			activationURI = notify.SanitizeActivationURI("modex://open?" + encoded)
+		}
+	}
+
 	notifyReq := notify.Request{
-		Title:   title,
-		Body:    body,
-		Tag:     notify.SanitizeTag(req.Tag),
-		Urgency: req.Urgency,
-		Sound:   req.Sound,
+		Title:         title,
+		Body:          body,
+		Tag:           notify.SanitizeTag(req.Tag),
+		Urgency:       req.Urgency,
+		Sound:         req.Sound,
+		ActivationURI: activationURI,
 		OnClick: func() {
 			if s.ctx.Err() != nil {
 				return

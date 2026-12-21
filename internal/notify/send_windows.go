@@ -6,8 +6,11 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
+
+const createNoWindowFlag = 0x08000000
 
 func findPowerShellBinary() string {
 	for _, name := range []string{"powershell.exe", "pwsh.exe", "pwsh"} {
@@ -35,7 +38,12 @@ $ErrorActionPreference = 'Stop'
 $title = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_TITLE)
 $body  = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_BODY)
 $audio = if ($env:MODEX_NOTIFY_SOUND -eq '1') { '' } else { "<audio silent='true'/>" }
-$xmlStr = "<toast><visual><binding template='ToastText02'><text id='1'>$title</text><text id='2'>$body</text></binding></visual>$audio</toast>"
+$toastOpen = '<toast>'
+if ($env:MODEX_NOTIFY_LAUNCH_URI -and (Test-Path 'Registry::HKEY_CLASSES_ROOT\modex')) {
+    $launchUri = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_LAUNCH_URI)
+    $toastOpen = "<toast launch='$launchUri' activationType='protocol'>"
+}
+$xmlStr = "$toastOpen<visual><binding template='ToastText02'><text id='1'>$title</text><text id='2'>$body</text></binding></visual>$audio</toast>"
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml($xmlStr)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
@@ -53,6 +61,7 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	if req.Sound {
 		soundVal = "1"
 	}
+	launchURI := SanitizeActivationURI(req.ActivationURI)
 	cmd := exec.CommandContext(
 		callCtx,
 		bin,
@@ -61,11 +70,16 @@ func sendOSNotification(ctx context.Context, req Request) error {
 		"-WindowStyle", "Hidden",
 		"-Command", windowsToastScript,
 	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindowFlag,
+	}
 	cmd.Env = append(
 		os.Environ(),
 		"MODEX_NOTIFY_TITLE="+req.Title,
 		"MODEX_NOTIFY_BODY="+req.Body,
 		"MODEX_NOTIFY_SOUND="+soundVal,
+		"MODEX_NOTIFY_LAUNCH_URI="+launchURI,
 	)
 	return cmd.Run()
 }

@@ -1,12 +1,14 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,4 +266,149 @@ func TestLocalHostSkipsWhenRemoteActiveAndSafeWorkspaceFallback(t *testing.T) {
 		t.Fatalf("expected safe workspace fallback away from root %q, got %q", rootPath, gotWS)
 	}
 	_ = remotehub.LocalProfileID
+}
+
+func TestLocalHostEnrichedStatusStopRestartAndLogs(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Write a private endpoint.json with PID & secret token (token must never leak).
+	epRaw := []byte(`{"address":"127.0.0.1:45555","token":"super-secret-ep-token","instance":"inst-xyz","workspace":"/tmp/ws","pid":4242}`)
+	if err := os.WriteFile(filepath.Join(stateDir, "endpoint.json"), epRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Write local-host.log containing ANSI codes and secrets.
+	logPath := filepath.Join(stateDir, "local-host.log")
+	logData := "\x1b[32mboot ok\x1b[0m\nAuthorization: Bearer secret123.abc\ntoken=my-secret-value\nready\n"
+	if err := os.WriteFile(logPath, []byte(logData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var starts, stops atomic.Int32
+	srv, err := NewServer(context.Background(), Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		ConfigDir:  t.TempDir(),
+		Workspace:  t.TempDir(),
+		LocalHostStarter: func(context.Context, string, string) error {
+			starts.Add(1)
+			return nil
+		},
+		LocalHostStopper: func(_ context.Context, dir string) error {
+			stops.Add(1)
+			_ = os.Remove(filepath.Join(dir, "endpoint.json"))
+			return nil
+		},
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return nil, supervisor.Endpoint{}, errors.New("offline")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close()
+
+	info := srv.Startup()
+	authedReq := func(method, path string) *http.Response {
+		t.Helper()
+		req, rerr := http.NewRequest(method, info.URL+path, nil)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		req.Header.Set("Authorization", "Bearer "+info.Token)
+		resp, cerr := http.DefaultClient.Do(req)
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		return resp
+	}
+
+	// 1. Enriched status returns PID/instance/workspace and NEVER leaks token.
+	resp := authedReq(http.MethodGet, "/api/local-host/status")
+	var rawStatus bytes.Buffer
+	_, _ = rawStatus.ReadFrom(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on status, got %d", resp.StatusCode)
+	}
+	if strings.Contains(rawStatus.String(), "super-secret-ep-token") {
+		t.Fatalf("status endpoint leaked supervisor token: %s", rawStatus.String())
+	}
+	var st LocalHostStatus
+	if err := json.Unmarshal(rawStatus.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Running || st.PID != 4242 || st.Instance != "inst-xyz" || st.Workspace != "/tmp/ws" {
+		t.Fatalf("unexpected enriched local host status: %+v", st)
+	}
+
+	// 2. Logs endpoint reads local-host.log, strips ANSI, and redacts secrets.
+	resp = authedReq(http.MethodGet, "/api/local-host/logs?lines=20")
+	var logsResp struct {
+		Lines  []string `json:"lines"`
+		Source string   `json:"source"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&logsResp); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || logsResp.Source != "local-host.log" {
+		t.Fatalf("unexpected logs response: code=%d %+v", resp.StatusCode, logsResp)
+	}
+	joined := strings.Join(logsResp.Lines, "\n")
+	if strings.Contains(joined, "secret123") || strings.Contains(joined, "my-secret-value") || strings.Contains(joined, "\x1b") {
+		t.Fatalf("logs endpoint failed sanitization/redaction: %q", joined)
+	}
+	if !strings.Contains(joined, "boot ok") || !strings.Contains(joined, "[REDACTED]") {
+		t.Fatalf("expected redacted lines in logs, got %q", joined)
+	}
+
+	// 3. Symlinked local-host.log is rejected safely.
+	secretTarget := filepath.Join(t.TempDir(), "secret.txt")
+	_ = os.WriteFile(secretTarget, []byte("do not read"), 0o600)
+	_ = os.Remove(logPath)
+	if err := os.Symlink(secretTarget, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readTailLinesFromFileWithErr(logPath, 20); err == nil {
+		t.Fatal("expected symlink log file rejection")
+	}
+
+	// 4. Restart stops running host then triggers starter.
+	resp = authedReq(http.MethodPost, "/api/local-host/restart")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on restart, got %d", resp.StatusCode)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return stops.Load() == 1 && starts.Load() == 1
+	}, "expected restart to stop then start local host")
+
+	// 5. Stop succeeds and rejects remote host with 409.
+	if err := os.WriteFile(filepath.Join(stateDir, "endpoint.json"), epRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp = authedReq(http.MethodPost, "/api/local-host/stop")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || stops.Load() != 2 {
+		t.Fatalf("expected stop to invoke stopper (code=%d stops=%d)", resp.StatusCode, stops.Load())
+	}
+
+	srv.hubMu.Lock()
+	srv.activeHostID = "remote-vps"
+	srv.hubMu.Unlock()
+	for _, ep := range []string{"/api/local-host/stop", "/api/local-host/restart"} {
+		resp = authedReq(http.MethodPost, ep)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 for %s when remote active, got %d", ep, resp.StatusCode)
+		}
+	}
+}
+
+func readTailLinesFromFileWithErr(path string, maxLines int) ([]string, string, error) {
+	lines, err := readTailLinesFromFile(path, maxLines)
+	return lines, "local-host.log", err
 }

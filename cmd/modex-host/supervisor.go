@@ -172,6 +172,7 @@ func superviseHost(cwd string, b backendSpec, dir string) error {
 		Token:        randomID(),
 		Instance:     gatewayID,
 		Workspace:    cwd,
+		PID:          os.Getpid(),
 		NativeSocket: engineEP.NativeSocket,
 		CLIRelay:     b.kind == "codex",
 	}
@@ -977,6 +978,32 @@ func waitEngineShutdown(dir string, ep engineipc.Endpoint, child *exec.Cmd, chil
 	}
 }
 
+const maxLocalHostLogFileBytes = 512 * 1024
+
+func openLocalHostLogFile(dir string) (*os.File, error) {
+	if err := checkPrivatePath(dir, true); err != nil {
+		return nil, err
+	}
+	logPath := filepath.Join(dir, "local-host.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Lstat(logPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, errors.New("local-host.log must be a regular non-symlink file")
+		}
+		if info.Size() > maxLocalHostLogFileBytes {
+			flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	f, err := os.OpenFile(logPath, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(logPath, 0o600)
+	return f, nil
+}
+
 func startBackground(cwd string, b backendSpec, dir string) error {
 	// Probe ownership with the same crash-safe protocol as the child.
 	release, err := claimSupervisorState(dir)
@@ -999,8 +1026,14 @@ func startBackground(cwd string, b backendSpec, dir string) error {
 	}
 	defer null.Close()
 	child.Stdin = null
-	child.Stdout = null
-	child.Stderr = null
+	if logFile, logErr := openLocalHostLogFile(dir); logErr == nil {
+		defer logFile.Close()
+		child.Stdout = logFile
+		child.Stderr = logFile
+	} else {
+		child.Stdout = null
+		child.Stderr = null
+	}
 	detachSupervisor(child)
 	if err = child.Start(); err != nil {
 		return errors.New("cannot start detached supervisor")
