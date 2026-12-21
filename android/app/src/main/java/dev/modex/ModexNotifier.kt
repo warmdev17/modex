@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
 internal const val MAX_TRACKED_ACTIVE_ALERTS = 256
+internal const val TURN_DEDUP_WINDOW_MS = 15_000L
 internal const val LEGACY_TURN_UPDATES_CHANNEL_ID = "modex_turn_updates"
 internal const val TURN_UPDATES_CHANNEL_ID = "modex_turn_updates_v2"
 internal const val CONNECTION_NOTIFICATION_GROUP = "modex_connection_service"
@@ -117,10 +118,10 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
         if (!item.isTest) {
             items.removeAll { existing ->
                 !existing.isTest &&
-                    existing.hostKey == item.hostKey &&
                     existing.threadId == item.threadId &&
                     existing.kind == item.kind &&
-                    existing.decisionId == item.decisionId
+                    existing.decisionId == item.decisionId &&
+                    (existing.hostKey == item.hostKey || item.threadId.isNotBlank())
             }
         }
         items.addLast(item)
@@ -135,18 +136,19 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
         return current
     }
 
-    fun dismissForThread(hostKey: String, threadId: String): InAppNotification? {
+    fun dismissForThread(hostKey: String, threadId: String, anyHostAlias: Boolean = false): InAppNotification? {
         if (threadId.isBlank()) return current
         items.removeAll {
-            !it.isTest && it.hostKey == hostKey &&
+            !it.isTest &&
+                (anyHostAlias || it.hostKey == hostKey) &&
                 (it.threadId == threadId || (it.trackingThreadId.isNotBlank() && it.trackingThreadId == threadId))
         }
         return current
     }
 
-    fun dismissForDecision(hostKey: String, decisionId: String): InAppNotification? {
+    fun dismissForDecision(hostKey: String, decisionId: String, anyHostAlias: Boolean = false): InAppNotification? {
         if (decisionId.isBlank()) return current
-        items.removeAll { !it.isTest && it.hostKey == hostKey && it.decisionId == decisionId }
+        items.removeAll { !it.isTest && (anyHostAlias || it.hostKey == hostKey) && it.decisionId == decisionId }
         return current
     }
 
@@ -377,8 +379,11 @@ internal fun canonicalDedupKey(hostKey: String, ev: PushNotificationEvent): Stri
 }
 
 internal class NotificationDeduplicator(private val maxEntries: Int = 256) {
+    private data class RecentTurnAlert(val receiptMs: Long, val turnId: String)
+
     private val seen = LinkedHashSet<String>()
     private val resolvedTombstones = LinkedHashSet<String>()
+    private val recentTurnByKindThread = LinkedHashMap<String, RecentTurnAlert>()
 
     @Synchronized
     fun shouldAlert(key: String): Boolean {
@@ -389,12 +394,79 @@ internal class NotificationDeduplicator(private val maxEntries: Int = 256) {
     }
 
     @Synchronized
+    fun shouldAlertEvent(
+        hostKey: String,
+        ev: PushNotificationEvent,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val key = canonicalDedupKey(hostKey, ev)
+        if (key.isBlank() || key in resolvedTombstones || key in seen) return false
+
+        if (ev.kind == PUSH_KIND_DECISION_REQUIRED) {
+            val anyDecKey = if (ev.threadId.isNotBlank() && ev.decisionId.isNotBlank()) {
+                "dec-any:${ev.threadId}:${ev.decisionId}"
+            } else ""
+            if (anyDecKey.isNotEmpty() && (anyDecKey in resolvedTombstones || anyDecKey in seen)) {
+                return false
+            }
+            seen.add(key)
+            if (anyDecKey.isNotEmpty()) seen.add(anyDecKey)
+            trimSet(seen)
+            return true
+        }
+
+        val turnSlot = if (ev.threadId.isNotBlank()) "${ev.kind}:${ev.threadId}" else ""
+        val anyTurnKey = if (ev.threadId.isNotBlank() && ev.turnId.isNotBlank()) {
+            "turn-any:${ev.kind}:${ev.threadId}:${ev.turnId}"
+        } else ""
+        if (anyTurnKey.isNotEmpty() && (anyTurnKey in resolvedTombstones || anyTurnKey in seen)) {
+            return false
+        }
+        if (turnSlot.isNotEmpty()) {
+            val prev = recentTurnByKindThread[turnSlot]
+            if (prev != null &&
+                nowMs - prev.receiptMs in 0L..TURN_DEDUP_WINDOW_MS &&
+                (ev.turnId.isBlank() || prev.turnId.isBlank() || ev.turnId == prev.turnId)
+            ) {
+                seen.add(key)
+                if (anyTurnKey.isNotEmpty()) seen.add(anyTurnKey)
+                trimSet(seen)
+                return false
+            }
+        }
+        seen.add(key)
+        if (anyTurnKey.isNotEmpty()) seen.add(anyTurnKey)
+        trimSet(seen)
+        if (turnSlot.isNotEmpty()) {
+            recentTurnByKindThread.remove(turnSlot)
+            recentTurnByKindThread[turnSlot] = RecentTurnAlert(nowMs, ev.turnId)
+            while (recentTurnByKindThread.size > maxEntries) {
+                val first = recentTurnByKindThread.entries.iterator()
+                if (!first.hasNext()) break
+                first.next()
+                first.remove()
+            }
+        }
+        return true
+    }
+
+    @Synchronized
     fun markResolved(key: String) {
         if (key.isBlank()) return
         seen.add(key)
         trimSet(seen)
         resolvedTombstones.add(key)
         trimSet(resolvedTombstones)
+    }
+
+    @Synchronized
+    fun markDecisionResolved(hostKey: String, threadId: String, decisionId: String) {
+        if (hostKey.isNotBlank() && threadId.isNotBlank() && decisionId.isNotBlank()) {
+            markResolved("dec:$hostKey:$threadId:$decisionId")
+        }
+        if (threadId.isNotBlank() && decisionId.isNotBlank()) {
+            markResolved("dec-any:$threadId:$decisionId")
+        }
     }
 
     private fun trimSet(target: LinkedHashSet<String>) {
@@ -413,10 +485,9 @@ internal fun shouldSuppressNotification(
     targetThreadId: String,
 ): Boolean = isActivityResumed &&
     foregroundHostId.isNotBlank() &&
-    targetHostId.isNotBlank() &&
-    foregroundHostId == targetHostId &&
     foregroundThreadId.isNotBlank() &&
-    foregroundThreadId == targetThreadId
+    foregroundThreadId == targetThreadId &&
+    (targetHostId.isBlank() || foregroundHostId == targetHostId)
 
 internal fun notificationIdForTag(tag: String): Int =
     1000 + ((tag.hashCode() and 0x7fffffff) % 1_000_000)
@@ -602,7 +673,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             lang,
         )
         val builder = NotificationCompat.Builder(app, TURN_UPDATES_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_modex)
             .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
@@ -678,7 +749,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val builder = NotificationCompat.Builder(app, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_modex)
             .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
@@ -981,10 +1052,35 @@ internal class ModexNotifier(private val app: ModexApplication) {
             return
         }
         cancelTurnDecisions(hostKey, cleanThread, "")
+        val aliasTurnAlerts = mutableListOf<Pair<String, Int>>()
+        val aliasDecAlerts = mutableListOf<ActiveDecisionAlert>()
         val turnTagPair = synchronized(activeLock) {
             actionStore.purgeThread(hostKey, cleanThread)
-            bannerQueue.dismissForThread(hostKey, cleanThread)
-            activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
+            bannerQueue.dismissForThread(hostKey, cleanThread, anyHostAlias = true)
+            val primary = activeTurnAlertsByThread.remove("$hostKey|$cleanThread")
+            val suffix = "|$cleanThread"
+            val turnIter = activeTurnAlertsByThread.entries.iterator()
+            while (turnIter.hasNext()) {
+                val entry = turnIter.next()
+                if (entry.key.endsWith(suffix)) {
+                    aliasTurnAlerts += entry.value
+                    actionStore.purgeTag(entry.value.first)
+                    turnIter.remove()
+                }
+            }
+            val decIter = activeDecisionsByThread.entries.iterator()
+            while (decIter.hasNext()) {
+                val entry = decIter.next()
+                if (entry.key.endsWith(suffix)) {
+                    entry.value.forEach { d ->
+                        aliasDecAlerts += d
+                        activeDecisionsByHostDec.remove("${entry.key.substringBefore('|')}|${d.decisionId}")
+                        actionStore.purgeTag(d.tag)
+                    }
+                    decIter.remove()
+                }
+            }
+            primary
         }
         publishCurrentBanner()
         if (turnTagPair != null) {
@@ -994,24 +1090,33 @@ internal class ModexNotifier(private val app: ModexApplication) {
             synchronized(activeLock) { actionStore.purgeTag(tag) }
             manager.cancel(tag, notificationIdForTag(tag))
         }
+        aliasTurnAlerts.forEach { (t, id) -> manager.cancel(t, id) }
+        aliasDecAlerts.forEach { d ->
+            dedup.markDecisionResolved("", cleanThread, d.decisionId)
+            manager.cancel(d.tag, d.id)
+        }
     }
 
     private fun cancelDecision(hostKey: String, threadId: String, decisionId: String) {
         val tracked = synchronized(activeLock) {
-            bannerQueue.dismissForDecision(hostKey, decisionId)
-            activeDecisionsByHostDec.remove("$hostKey|$decisionId")?.also { found ->
-                actionStore.purgeTag(found.tag)
-                val prefix = "$hostKey|"
+            bannerQueue.dismissForDecision(hostKey, decisionId, anyHostAlias = true)
+            val exact = activeDecisionsByHostDec.remove("$hostKey|$decisionId")
+            val found = exact ?: activeDecisionsByHostDec.entries
+                .firstOrNull { it.value.decisionId == decisionId }
+                ?.let { entry ->
+                    activeDecisionsByHostDec.remove(entry.key)
+                    entry.value
+                }
+            found?.also { alert ->
+                actionStore.purgeTag(alert.tag)
                 activeDecisionsByThread.entries.removeIf { entry ->
-                    if (!entry.key.startsWith(prefix)) false
-                    else {
-                        entry.value.removeIf { it.decisionId == decisionId }
-                        entry.value.isEmpty()
-                    }
+                    entry.value.removeIf { it.decisionId == decisionId }
+                    entry.value.isEmpty()
                 }
             }
         }
         publishCurrentBanner()
+        dedup.markDecisionResolved(hostKey, threadId, decisionId)
         val keyToMark = tracked?.dedupKey ?: if (threadId.isNotBlank()) "dec:$hostKey:$threadId:$decisionId" else ""
         if (keyToMark.isNotBlank()) dedup.markResolved(keyToMark)
         if (tracked != null) {
@@ -1044,7 +1149,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (!isDecision && !isActionTurn && !currentPrefs.turnUpdates) return
 
         val key = canonicalDedupKey(hostKey, ev)
-        if (!dedup.shouldAlert(key)) return
+        if (!dedup.shouldAlertEvent(hostKey, ev)) return
 
         val resolvedNavThreadId = navThreadId.trim().ifBlank { ev.threadId }
         val delivery = resolveNotificationDelivery(
@@ -1123,7 +1228,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             TURN_UPDATES_CHANNEL_ID
         }
         val builder = NotificationCompat.Builder(app, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_modex)
             .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
             .setContentText(body)
@@ -1160,7 +1265,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (currentPrefs.hideTitlesOnLockScreen) {
             val (pubHeading, pubBody) = formatNotificationContent(ev, hostLabel, hideTitle = true, lang = lang, notifCtx = notifCtx)
             val publicVersion: Notification = NotificationCompat.Builder(app, channel)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setSmallIcon(R.drawable.ic_stat_modex)
                 .setColor(activeNotificationAccentArgb())
                 .setContentTitle(pubHeading)
                 .setContentText(pubBody)
@@ -1186,12 +1291,24 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 trimAlertTrackingMapsLocked()
             }
         } else {
+            val staleAliases = mutableListOf<Pair<String, Int>>()
             synchronized(activeLock) {
                 val threadKey = "$hostKey|${ev.threadId}"
                 activeTurnAlertsByThread.remove(threadKey)
+                val suffix = "|${ev.threadId}"
+                val iter = activeTurnAlertsByThread.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    if (entry.key != threadKey && entry.key.endsWith(suffix)) {
+                        staleAliases += entry.value
+                        actionStore.purgeTag(entry.value.first)
+                        iter.remove()
+                    }
+                }
                 activeTurnAlertsByThread[threadKey] = tag to notifyId
                 trimAlertTrackingMapsLocked()
             }
+            staleAliases.forEach { (oldTag, oldId) -> manager.cancel(oldTag, oldId) }
         }
 
         notifySafely(tag, notifyId, builder.build())
@@ -1274,7 +1391,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             )
             val channel = if (isAction) ACTION_REQUIRED_CHANNEL_ID else TURN_UPDATES_CHANNEL_ID
             val builder = NotificationCompat.Builder(app, channel)
-                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setSmallIcon(R.drawable.ic_stat_modex)
                 .setColor(activeNotificationAccentArgb())
                 .setContentTitle(heading)
                 .setContentText(cleanTitle)
