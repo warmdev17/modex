@@ -18,8 +18,8 @@ export interface FilePreviewMeta {
 }
 
 export type FileViewerTarget =
-  | { source: 'workspace'; workspace: string; path: string; name?: string }
-  | { source: 'attachment'; path: string; name?: string }
+  | { source: 'workspace'; workspace: string; path: string; name?: string; lineStart?: number; lineEnd?: number }
+  | { source: 'attachment'; path: string; name?: string; lineStart?: number; lineEnd?: number }
   | { source: 'image-url'; src: string; name: string };
 
 export interface BridgeConfig {

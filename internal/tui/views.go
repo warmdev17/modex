@@ -296,6 +296,7 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	}
 	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
 	m.lastBodyH = bodyH
@@ -303,6 +304,11 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	for visIdx, k := range m.txCache.visStepKeys {
 		if k != "" {
 			m.stepHitRows[headerH+visIdx] = k
+		}
+	}
+	for visIdx, hits := range m.txCache.visLineLinks {
+		if len(hits) > 0 {
+			m.linkHitRows[headerH+visIdx] = hits
 		}
 	}
 	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)

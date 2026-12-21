@@ -5,6 +5,7 @@ import { FileViewerModal } from '../components/FileViewerModal';
 import { GitPanel } from '../components/GitPanel';
 import { MessageBubble } from '../components/MessageBubble';
 import { stringsFor } from '../i18n/strings';
+import { parseFileLinkHref, resolveWorkspaceForFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isImageExtension, isVideoExtension, tokenizeCode } from '../lib/syntax';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -313,5 +314,124 @@ describe('FilesPanel and clickable MessageBubble attachments', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /demo\.mp4/i }));
     expect(onOpenAttachment).toHaveBeenCalledWith({ path: '/att/demo.mp4', name: 'demo.mp4', kind: 'file' });
+  });
+});
+
+describe('Clickable response file links and docked pane viewer', () => {
+  it('parses file:// URIs, Windows paths, relative paths, line ranges, and resolves longest workspace prefix', () => {
+    expect(parseFileLinkHref('file:///home/dev/modex/desktop/src/GitPanel.tsx#L10-L15')).toEqual({
+      path: '/home/dev/modex/desktop/src/GitPanel.tsx',
+      isAbsolute: true,
+      lineStart: 10,
+      lineEnd: 15,
+      displayName: 'GitPanel.tsx',
+    });
+    expect(parseFileLinkHref('file:///C:/repo/src/main.ts#L42')).toEqual({
+      path: 'C:/repo/src/main.ts',
+      isAbsolute: true,
+      lineStart: 42,
+      lineEnd: undefined,
+      displayName: 'main.ts',
+    });
+    expect(parseFileLinkHref('src/app.ts#L5')).toEqual({
+      path: 'src/app.ts',
+      isAbsolute: false,
+      lineStart: 5,
+      lineEnd: undefined,
+      displayName: 'app.ts',
+    });
+    expect(parseFileLinkHref('https://example.com/a.ts')).toBeNull();
+    expect(parseFileLinkHref('javascript:alert(1)')).toBeNull();
+    expect(parseFileLinkHref('#section-2')).toBeNull();
+
+    const parsed = parseFileLinkHref('file:///repo/sub/src/a.go#L3')!;
+    expect(resolveWorkspaceForFileLink(parsed, ['/repo', '/repo/sub'])).toEqual({
+      workspace: '/repo/sub',
+      path: '/repo/sub/src/a.go',
+    });
+  });
+
+  it('calls onOpenFileLink when clicking a file link inside MessageBubble', () => {
+    const onOpenFileLink = vi.fn();
+    render(
+      <MessageBubble
+        t={EN}
+        msg={{
+          id: 'm-link',
+          role: 'assistant',
+          text: 'Check [GitPanel.tsx](file:///repo/src/GitPanel.tsx#L10-L15) and [docs](https://example.com).',
+          attachments: [],
+          tools: [],
+          createdAt: Date.now(),
+        }}
+        detail="vibe"
+        client={null}
+        onPreviewImage={vi.fn()}
+        onOpenFileLink={onOpenFileLink}
+      />,
+    );
+
+    const fileAnchor = screen.getByRole('link', { name: 'GitPanel.tsx' });
+    fireEvent.click(fileAnchor);
+    expect(onOpenFileLink).toHaveBeenCalledWith({
+      path: '/repo/src/GitPanel.tsx',
+      isAbsolute: true,
+      lineStart: 10,
+      lineEnd: 15,
+      displayName: 'GitPanel.tsx',
+    });
+  });
+
+  it('renders FileViewerModal variant=pane with tabs, breadcrumb, highlighted line range, and ignores Escape', async () => {
+    const codeLines = Array.from({ length: 20 }, (_, i) => `const line${i + 1} = ${i + 1};`).join('\n');
+    const client = {
+      fetchWorkspaceFile: vi.fn().mockResolvedValue({
+        source: 'workspace',
+        kind: 'code',
+        name: 'GitPanel.tsx',
+        path: '/repo/src/GitPanel.tsx',
+        relative_path: 'src/GitPanel.tsx',
+        size: codeLines.length,
+        mime: 'text/plain; charset=utf-8',
+        language: 'typescript',
+        content: codeLines,
+      }),
+      createMediaTicket: vi.fn(),
+    } as unknown as ModexWSClient;
+    const onClose = vi.fn();
+    const target = {
+      source: 'workspace' as const,
+      workspace: '/repo',
+      path: 'src/GitPanel.tsx',
+      name: 'GitPanel.tsx',
+      lineStart: 10,
+      lineEnd: 15,
+    };
+
+    const { container } = render(
+      <FileViewerModal
+        t={EN}
+        target={target}
+        client={client}
+        variant="pane"
+        tabs={[target]}
+        activeTabIndex={0}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onClose={onClose}
+        onOpenInEditor={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('tr.mx-code-line-highlight').length).toBe(6);
+    });
+    expect(container.querySelector('.mx-lightbox-backdrop')).toBeNull();
+    expect(screen.getByRole('tablist', { name: 'Open files' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: EN.openInEditor })).toBeTruthy();
+    expect(screen.getByText('L10-15')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

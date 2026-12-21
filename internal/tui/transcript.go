@@ -105,7 +105,9 @@ type transcriptCache struct {
 	allLines        []string
 	allLineMsgIdx   []int
 	allLineStepKeys []string
+	allLineLinks    [][]transcriptLinkHit
 	visStepKeys     []string
+	visLineLinks    [][]transcriptLinkHit
 	renderCount     int
 	mdRenderCount   int
 }
@@ -116,7 +118,9 @@ func (c *transcriptCache) reset() {
 	c.allLines = c.allLines[:0]
 	c.allLineMsgIdx = c.allLineMsgIdx[:0]
 	c.allLineStepKeys = c.allLineStepKeys[:0]
+	c.allLineLinks = c.allLineLinks[:0]
 	c.visStepKeys = nil
+	c.visLineLinks = nil
 }
 
 func buildToolKeys(tools []ToolEvent) []toolRenderKey {
@@ -253,6 +257,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		c.allLines = c.allLines[:0]
 		c.allLineMsgIdx = c.allLineMsgIdx[:0]
 		c.allLineStepKeys = c.allLineStepKeys[:0]
+		c.allLineLinks = c.allLineLinks[:0]
 		for i, entry := range c.entries {
 			if len(entry.lines) == 0 {
 				continue
@@ -261,10 +266,15 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 				c.allLines = append(c.allLines, "")
 				c.allLineMsgIdx = append(c.allLineMsgIdx, -1)
 				c.allLineStepKeys = append(c.allLineStepKeys, "")
+				c.allLineLinks = append(c.allLineLinks, nil)
 			}
 			stepKey := ""
 			if entry.hasStepHeader && i < len(msgs) {
 				stepKey = stepToggleKey(msgs[i], i)
+			}
+			var msgLinks []tuiFileLink
+			if i < len(msgs) && msgs[i].Role == "assistant" {
+				msgLinks = extractMarkdownFileLinks(msgs[i].Text)
 			}
 			for lineIdx, ln := range entry.lines {
 				c.allLines = append(c.allLines, ln)
@@ -274,12 +284,14 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 				} else {
 					c.allLineStepKeys = append(c.allLineStepKeys, "")
 				}
+				c.allLineLinks = append(c.allLineLinks, matchLineFileLinks(ln, msgLinks))
 			}
 		}
 		if len(c.allLines) > 0 {
 			c.allLines = append(c.allLines, "")
 			c.allLineMsgIdx = append(c.allLineMsgIdx, -1)
 			c.allLineStepKeys = append(c.allLineStepKeys, "")
+			c.allLineLinks = append(c.allLineLinks, nil)
 		}
 		if m.searchActive {
 			m.refreshSearchMatchesInPlace()
@@ -295,6 +307,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 
 	displayLines := c.allLines
 	displayStepKeys := c.allLineStepKeys
+	displayLineLinks := c.allLineLinks
 	if m.jumpedActive || m.loadingOlder || m.historyCursor != "" {
 		bannerText := "↑ Scroll up or /older to load earlier messages"
 		bannerFg := pal.Overlay0
@@ -313,6 +326,10 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		withBannerKeys = append(withBannerKeys, "", "")
 		withBannerKeys = append(withBannerKeys, displayStepKeys...)
 		displayStepKeys = withBannerKeys
+		withBannerLinks := make([][]transcriptLinkHit, 0, len(displayLineLinks)+2)
+		withBannerLinks = append(withBannerLinks, nil, nil)
+		withBannerLinks = append(withBannerLinks, displayLineLinks...)
+		displayLineLinks = withBannerLinks
 	}
 	hasStreamingAsst := len(msgs) > 0 && msgs[len(msgs)-1].Role == "assistant" && msgs[len(msgs)-1].Streaming
 	if !m.jumpedActive && (m.activeTurn != "" || m.pendingTurn) && !hasStreamingAsst {
@@ -339,6 +356,12 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 		displayStepKeys = paddedKeys
 	}
 	c.visStepKeys, _ = clampLines(displayStepKeys, clamped, height)
+	if len(displayLineLinks) < len(displayLines) {
+		paddedLinks := make([][]transcriptLinkHit, len(displayLines))
+		copy(paddedLinks, displayLineLinks)
+		displayLineLinks = paddedLinks
+	}
+	c.visLineLinks = clampLinkSlices(displayLineLinks, clamped, height)
 	var matchSet map[int]bool
 	activeAllIdx := -1
 	startDispIdx := 0
@@ -779,12 +802,64 @@ func (m *Model) triggerLoadOlderCommand() tea.Cmd {
 	return m.loadOlderHistoryCmd()
 }
 
+func matchLineFileLinks(renderedLine string, links []tuiFileLink) []transcriptLinkHit {
+	if len(links) == 0 || renderedLine == "" {
+		return nil
+	}
+	plain := ansi.Strip(renderedLine)
+	if plain == "" {
+		return nil
+	}
+	var hits []transcriptLinkHit
+	for _, fl := range links {
+		if fl.Label == "" {
+			continue
+		}
+		searchFrom := 0
+		for searchFrom < len(plain) {
+			rel := strings.Index(plain[searchFrom:], fl.Label)
+			if rel < 0 {
+				break
+			}
+			idx := searchFrom + rel
+			colStart := ansi.StringWidth(plain[:idx])
+			colEnd := colStart + ansi.StringWidth(fl.Label)
+			hits = append(hits, transcriptLinkHit{colStart: colStart, colEnd: colEnd, link: fl})
+			searchFrom = idx + len(fl.Label)
+		}
+	}
+	return hits
+}
+
+func clampLinkSlices(lines [][]transcriptLinkHit, offsetFromBottom, height int) [][]transcriptLinkHit {
+	if height <= 0 {
+		return nil
+	}
+	total := len(lines)
+	if total <= height {
+		return lines
+	}
+	maxOffset := total - height
+	if offsetFromBottom < 0 {
+		offsetFromBottom = 0
+	}
+	if offsetFromBottom > maxOffset {
+		offsetFromBottom = maxOffset
+	}
+	end := total - offsetFromBottom
+	start := end - height
+	return lines[start:end]
+}
+
 func (m *Model) maybeLoadOlderHistory() tea.Cmd {
 	if m.jumpedActive || m.threadID == "" || m.historyCursor == "" || m.loadingOlder {
 		return nil
 	}
-	bodyH := max(6, m.height-9)
-	maxOff := max(0, len(m.txCache.allLines)-bodyH)
+	bodyH := m.lastBodyH
+	if bodyH < 6 {
+		bodyH = max(6, m.height-9)
+	}
+	maxOff := max(0, len(m.txCache.allLines)-bodyH-3)
 	if m.scrollOffset >= maxOff {
 		m.loadingOlder = true
 		return m.loadOlderHistoryCmd()

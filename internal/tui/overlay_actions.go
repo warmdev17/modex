@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -892,6 +893,20 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		switch {
 		case chosen.ID == "file-retry":
 			return m, m.openFilePickerOverlay(m.ovFilter)
+		case strings.HasPrefix(chosen.ID, "filelink:"):
+			idx, err := strconv.Atoi(strings.TrimPrefix(chosen.ID, "filelink:"))
+			links := m.recentReplyFileLinks()
+			if err != nil || idx < 0 || idx >= len(links) {
+				return m, nil
+			}
+			fl := links[idx]
+			ws := m.resolveFileLinkWorkspace(fl)
+			if ws == "" {
+				return m, m.showNotice("Open a workspace first to view files", true)
+			}
+			m.ovFilter = prevFilter
+			m.ovSelected = prevSelected
+			return m, m.startFileViewerAtLine(ws, fl.Path, fl.LineStart, fl.LineEnd, true)
 		case strings.HasPrefix(chosen.ID, "file:"):
 			rel := strings.TrimPrefix(chosen.ID, "file:")
 			ws := m.activeFileWorkspace()

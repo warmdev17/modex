@@ -377,6 +377,7 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	clear(m.localDeletingThreads)
 	clear(m.expandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	clear(m.orchExpandedSteps)
 
 	m.models = nil

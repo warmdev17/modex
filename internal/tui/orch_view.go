@@ -503,6 +503,7 @@ func (m *Model) renderOrchRunView(w, h int, accent lipgloss.Color) string {
 	vis, actualOffset := clampLines(allLines, m.scrollOffset, bodyH)
 	m.scrollOffset = actualOffset
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
 	startIdx := len(allLines) - actualOffset - len(vis)

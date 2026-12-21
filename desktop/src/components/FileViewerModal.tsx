@@ -11,8 +11,10 @@ import {
   Film,
   Image as ImageIcon,
   Maximize2,
+  Minimize2,
   RefreshCw,
   WrapText,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -28,9 +30,31 @@ interface FileViewerModalProps {
   t: Dict;
   target: FileViewerTarget | null;
   client: ModexWSClient | null;
+  variant?: 'modal' | 'pane';
+  tabs?: FileViewerTarget[];
+  activeTabIndex?: number;
+  onSelectTab?: (index: number) => void;
+  onCloseTab?: (index: number) => void;
+  widthPct?: number;
+  maximized?: boolean;
+  onToggleMaximize?: () => void;
   onClose: () => void;
   onInsertMention?: (relativePath: string) => void;
   onOpenInEditor?: (relativePath: string, workspace?: string) => void;
+}
+
+function tabLabelForTarget(item: FileViewerTarget): string {
+  if (item.name) return item.name;
+  if (item.source === 'image-url') return 'Image';
+  const norm = item.path.replace(/\\/g, '/');
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function breadcrumbParts(fullPath: string): string[] {
+  const parts = fullPath.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 5) return parts;
+  return ['…', ...parts.slice(parts.length - 4)];
 }
 
 function formatBytes(bytes?: number): string {
@@ -45,6 +69,14 @@ export function FileViewerModal({
   t,
   target,
   client,
+  variant = 'modal',
+  tabs,
+  activeTabIndex = 0,
+  onSelectTab,
+  onCloseTab,
+  widthPct,
+  maximized = false,
+  onToggleMaximize,
   onClose,
   onInsertMention,
   onOpenInEditor,
@@ -61,6 +93,7 @@ export function FileViewerModal({
   const [forceHighlight, setForceHighlight] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const copyTimerRef = useRef<number | null>(null);
+  const hlRowRef = useRef<HTMLTableRowElement | null>(null);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -71,7 +104,7 @@ export function FileViewerModal({
   }, []);
 
   useEffect(() => {
-    if (!target) return;
+    if (!target || variant !== 'modal') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -81,7 +114,7 @@ export function FileViewerModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [target, onClose]);
+  }, [target, variant, onClose]);
 
   useEffect(() => {
     setError('');
@@ -181,10 +214,22 @@ export function FileViewerModal({
     return tokenizeCode(normalizedCode, effectiveLang);
   }, [meta, normalizedCode, effectiveLang, tooLargeForHighlight]);
 
+  const hlStart = target && target.source !== 'image-url' && target.lineStart && target.lineStart > 0 ? target.lineStart : 0;
+  const hlEnd = hlStart > 0 && target && target.source !== 'image-url'
+    ? Math.max(hlStart, target.lineEnd ?? hlStart)
+    : 0;
+
+  useEffect(() => {
+    if (hlStart > 0 && hlRowRef.current && typeof hlRowRef.current.scrollIntoView === 'function') {
+      hlRowRef.current.scrollIntoView({ block: 'center' });
+    }
+  }, [target, meta, tokenizedLines.length, hlStart, hlEnd]);
+
   if (!target) return null;
 
   const displayName = meta?.relative_path || meta?.name || target.name || (target.source !== 'image-url' ? target.path : 'Preview');
   const displayTitle = meta?.name || target.name || displayName;
+  const crumbs = breadcrumbParts(meta?.relative_path || meta?.path || displayName);
 
   const doCopy = () => {
     if (!meta?.content) return;
@@ -206,32 +251,108 @@ export function FileViewerModal({
       ? { maxWidth: '100%', maxHeight: '68vh', objectFit: 'contain' }
       : { width: `${zoom}%`, maxWidth: 'none', height: 'auto' };
 
-  return (
-    <div
-      className="mx-lightbox-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={displayTitle}
-      onClick={onClose}
-    >
-      <div className="mx-file-viewer-card" onClick={(e) => e.stopPropagation()}>
-        <div className="mx-file-viewer-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-            {renderIcon()}
+  const innerContent = (
+    <>
+      {variant === 'pane' && tabs && tabs.length > 0 && (
+        <div className="mx-file-viewer-tabs" role="tablist" aria-label="Open files">
+          <div className="mx-file-viewer-tabs-scroll">
+            {tabs.map((item, idx) => {
+              const active = idx === activeTabIndex;
+              const label = tabLabelForTarget(item);
+              return (
+                <div
+                  key={`${item.source}:${item.source === 'image-url' ? item.src : item.path}:${idx}`}
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={0}
+                  className={`mx-file-viewer-tab ${active ? 'active' : ''}`}
+                  onClick={() => onSelectTab?.(idx)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectTab?.(idx);
+                    }
+                  }}
+                >
+                  <FileCode2 size={12} style={{ color: active ? 'var(--mx-accent)' : 'var(--mx-subtext)', flexShrink: 0 }} />
+                  <span className="mono">{label}</span>
+                  {onCloseTab && (
+                    <button
+                      type="button"
+                      className="mx-file-viewer-tab-close"
+                      aria-label={`Close ${label}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(idx);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+            {onToggleMaximize && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 26, height: 26 }}
+                onClick={onToggleMaximize}
+                aria-label={maximized ? 'Restore file pane' : 'Maximize file pane'}
+              >
+                {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
+            )}
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26 }}
+              onClick={onClose}
+              aria-label={t.close}
+            >
+              <ChatGlyph name="close" size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="mx-file-viewer-head">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+          {renderIcon()}
+          {variant === 'pane' ? (
+            <div className="mx-file-viewer-breadcrumb mono" title={meta?.path || displayName}>
+              {crumbs.map((seg, i) => (
+                <span key={`${seg}-${i}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  {i > 0 && <span style={{ color: 'var(--mx-overlay)' }}>›</span>}
+                  <span style={i === crumbs.length - 1 ? { color: 'var(--mx-text)', fontWeight: 600 } : undefined}>
+                    {seg}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : (
             <span className="mono mx-file-viewer-title" title={meta?.path || displayName}>
               {displayName}
             </span>
-            {meta && (
-              <span className="mx-pill mono" style={{ height: 20, fontSize: 10.5, flexShrink: 0 }}>
-                {meta.kind === 'code' ? effectiveLang : meta.mime}
-              </span>
-            )}
-            {meta && meta.size > 0 && (
-              <span className="mx-pill tabular" style={{ height: 20, fontSize: 10.5, flexShrink: 0 }}>
-                {formatBytes(meta.size)}
-              </span>
-            )}
-          </div>
+          )}
+          {hlStart > 0 && (
+            <span className="mx-pill mono tabular" style={{ height: 20, fontSize: 10.5, flexShrink: 0, color: 'var(--mx-accent)' }}>
+              {hlEnd > hlStart ? `L${hlStart}-${hlEnd}` : `L${hlStart}`}
+            </span>
+          )}
+          {meta && (
+            <span className="mx-pill mono" style={{ height: 20, fontSize: 10.5, flexShrink: 0 }}>
+              {meta.kind === 'code' ? effectiveLang : meta.mime}
+            </span>
+          )}
+          {meta && meta.size > 0 && (
+            <span className="mx-pill tabular" style={{ height: 20, fontSize: 10.5, flexShrink: 0 }}>
+              {formatBytes(meta.size)}
+            </span>
+          )}
+        </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             {canPreview && (
@@ -349,15 +470,17 @@ export function FileViewerModal({
               </button>
             )}
 
-            <button
-              type="button"
-              className="mx-btn mx-btn-icon"
-              style={{ width: 28, height: 28 }}
-              onClick={onClose}
-              aria-label={t.close}
-            >
-              <ChatGlyph name="close" size={14} />
-            </button>
+            {variant === 'modal' && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 28, height: 28 }}
+                onClick={onClose}
+                aria-label={t.close}
+              >
+                <ChatGlyph name="close" size={14} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -436,9 +559,16 @@ export function FileViewerModal({
             <div className={`mx-code-viewer-scroll ${wrap ? 'wrap' : ''}`}>
               <table className="mx-code-viewer-table">
                 <tbody>
-                  {tokenizedLines.map((tokens, idx) => (
-                    <tr key={idx}>
-                      <td className="mx-code-viewer-ln tabular">{idx + 1}</td>
+                  {tokenizedLines.map((tokens, idx) => {
+                    const lineNo = idx + 1;
+                    const highlighted = hlStart > 0 && lineNo >= hlStart && lineNo <= hlEnd;
+                    return (
+                    <tr
+                      key={idx}
+                      ref={lineNo === hlStart ? hlRowRef : undefined}
+                      className={highlighted ? 'mx-code-line-highlight' : undefined}
+                    >
+                      <td className="mx-code-viewer-ln tabular">{lineNo}</td>
                       <td className="mx-code-viewer-code">
                         {tokens.map((tok, tidx) => {
                           const color = roleColorVar(tok.role);
@@ -451,7 +581,8 @@ export function FileViewerModal({
                         {tokens.length === 0 || (tokens.length === 1 && tokens[0].text.length === 0) ? '\n' : null}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -465,6 +596,31 @@ export function FileViewerModal({
             </div>
           )}
         </div>
+    </>
+  );
+
+  if (variant === 'pane') {
+    return (
+      <aside
+        className={`mx-file-viewer-pane ${maximized ? 'maximized' : ''}`}
+        style={maximized ? undefined : { width: `${widthPct ?? 48}%` }}
+        aria-label={displayTitle}
+      >
+        {innerContent}
+      </aside>
+    );
+  }
+
+  return (
+    <div
+      className="mx-lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={displayTitle}
+      onClick={onClose}
+    >
+      <div className="mx-file-viewer-card" onClick={(e) => e.stopPropagation()}>
+        {innerContent}
       </div>
     </div>
   );

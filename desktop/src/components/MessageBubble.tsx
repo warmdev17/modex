@@ -5,6 +5,7 @@ import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { splitStreamingMarkdown, useSmoothStreamingText } from '../lib/streamingPacer';
@@ -18,6 +19,7 @@ interface MessageBubbleProps {
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
   onStreamingAdvance?: () => void;
 }
 
@@ -99,6 +101,7 @@ export const MessageBubble = memo(function MessageBubble({
   onPreviewImage,
   onOpenAttachment,
   onOpenPreviewLink,
+  onOpenFileLink,
   onStreamingAdvance,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
@@ -113,7 +116,7 @@ export const MessageBubble = memo(function MessageBubble({
     () => (isAssistant && msg.streaming && displayedText ? splitStreamingMarkdown(displayedText) : null),
     [isAssistant, msg.streaming, displayedText],
   );
-  const markdownComponents = useModexMarkdownComponents(t, onOpenPreviewLink);
+  const markdownComponents = useModexMarkdownComponents(t, onOpenPreviewLink, onOpenFileLink);
 
   if (msg.role === 'system' || msg.role === 'error') {
     return (

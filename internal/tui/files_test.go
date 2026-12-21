@@ -275,3 +275,111 @@ func TestTUIFileViewerSafetyScrollAndWorkspaceReset(t *testing.T) {
 			prevGen, m.fileGen, len(m.fileEntries), m.fileViewerPath)
 	}
 }
+
+func TestTUIResponseFileLinksAndScrollRouting(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(wsDir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var srcBuf strings.Builder
+	for i := 1; i <= 40; i++ {
+		srcBuf.WriteString("package main // line ")
+		srcBuf.WriteString(string(rune('0' + (i % 10))))
+		srcBuf.WriteByte('\n')
+	}
+	srcPath := filepath.Join(wsDir, "src", "main.go")
+	if err := os.WriteFile(srcPath, []byte(srcBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := "file://" + filepath.ToSlash(srcPath) + "#L20"
+
+	m := NewModel(context.Background(), Options{
+		Workspace: wsDir,
+		StateDir:  filepath.Join(base, "state"),
+	})
+	m.workspace = wsDir
+	m.localWorkspace = wsDir
+	m.threadID = "t-links"
+	m.width = 100
+	m.height = 24
+	m.messages = []ChatMessage{
+		{ID: "u1", Role: "user", Text: "Where is main?"},
+		{ID: "a1", Role: "assistant", Text: "See [main.go](" + fileURL + ") for details."},
+	}
+	// Add enough messages so chat can scroll up/down.
+	for i := 0; i < 20; i++ {
+		m.messages = append(m.messages, ChatMessage{ID: "pad-" + string(rune('a'+i)), Role: "assistant", Text: "padding line\nsecond line\nthird line"})
+	}
+	// Place the link message at the bottom so it is guaranteed visible before clicking.
+	m.messages = append(m.messages, ChatMessage{ID: "a-last", Role: "assistant", Text: "Check [main.go](" + fileURL + ") now."})
+
+	// 1. Render includes OSC 8 hyperlink while ansi.Strip hides raw file:// URL.
+	rawView := m.View()
+	if !strings.Contains(rawView, "\x1b]8;;"+fileURL+"\x1b\\") {
+		t.Fatalf("expected OSC 8 hyperlink for %s in rendered view", fileURL)
+	}
+	if strings.Contains(ansi.Strip(rawView), "file://") {
+		t.Fatal("plain stripped view leaked raw file:// URL")
+	}
+
+	// 2. KeyUp / KeyDown scroll main chat even when focus is on composer.
+	m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.scrollOffset != 3 {
+		t.Fatalf("expected KeyUp to scroll up by 3, got %d", m.scrollOffset)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.scrollOffset != 0 {
+		t.Fatalf("expected KeyDown to scroll back to 0, got %d", m.scrollOffset)
+	}
+
+	// 3. Re-render at bottom and left-click rendered [main.go] link -> opens OverlayFileViewer jumped to line 20.
+	_ = m.View()
+	clickY, clickX := -1, -1
+	for y, hits := range m.linkHitRows {
+		for _, h := range hits {
+			if h.link.Label == "main.go" {
+				clickY = y
+				clickX = h.colStart + 2
+				break
+			}
+		}
+	}
+	if clickY < 0 {
+		t.Fatalf("expected main.go link recorded in linkHitRows, got %+v", m.linkHitRows)
+	}
+	_, openCmd := m.Update(tea.MouseMsg{X: clickX, Y: clickY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if m.overlay != OverlayFileViewer || openCmd == nil {
+		t.Fatalf("expected left-click on link to open OverlayFileViewer, got overlay=%v cmd=%v", m.overlay, openCmd)
+	}
+	driveTestCmd(m, openCmd)
+	if m.fileViewerLineStart != 20 || m.fileViewerScroll == 0 {
+		t.Fatalf("expected viewer jumped to line 20, got lineStart=%d scroll=%d", m.fileViewerLineStart, m.fileViewerScroll)
+	}
+	if !strings.Contains(ansi.Strip(renderFileViewerModalWithPalette(m, 100, 24, m.p().Accent, m.p())), "jump L20") {
+		t.Fatal("expected jump L20 indicator in file viewer header")
+	}
+
+	// 4. Mouse wheel inside OverlayFileViewer scrolls fileViewerScroll, NOT chat scrollOffset.
+	prevViewerScroll := m.fileViewerScroll
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if m.fileViewerScroll <= prevViewerScroll || m.scrollOffset != 0 {
+		t.Fatalf("expected wheel down in viewer to scroll fileViewerScroll only: %d->%d chat=%d",
+			prevViewerScroll, m.fileViewerScroll, m.scrollOffset)
+	}
+
+	// 5. Reply file links appear pinned at top of /files picker with 'link' badge and wheel moves ovSelected.
+	m.overlay = OverlayFilePicker
+	m.ovFilter = ""
+	m.ovSelected = 0
+	m.filesLoading = false
+	m.fileEntries = []FileEntry{{Name: "other.go", RelativePath: "other.go", Size: 10}}
+	opts := m.filePickerOptions()
+	if len(opts) < 2 || !strings.HasPrefix(opts[0].ID, "filelink:") || opts[0].Badge != "link" {
+		t.Fatalf("expected reply file link pinned at top of /files, got %+v", opts)
+	}
+	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if m.ovSelected != 1 {
+		t.Fatalf("expected wheel down in OverlayFilePicker to move ovSelected to 1, got %d", m.ovSelected)
+	}
+}

@@ -885,7 +885,11 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.fileViewerHighlighted = nil
 		}
-		if m.fileViewerScroll > max(0, len(msg.lines)-1) {
+		if m.fileViewerLineStart > 0 && len(msg.lines) > 0 {
+			viewH := fileViewerVisibleCodeRows(m.height, msg.truncated)
+			maxScroll := max(0, len(msg.lines)-viewH)
+			m.fileViewerScroll = max(0, min(m.fileViewerLineStart-3, maxScroll))
+		} else if m.fileViewerScroll > max(0, len(msg.lines)-1) {
 			m.fileViewerScroll = 0
 		}
 		return m, nil
@@ -1481,27 +1485,68 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenHubCmd(m.hub, m.hostGen), cmd)
 
 	case tea.MouseMsg:
-		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelUp {
-			m.scrollOffset += 3
-			if cmd := m.maybeLoadOlderHistory(); cmd != nil {
-				return m, cmd
+		if (msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown) && msg.Action != tea.MouseActionRelease {
+			up := msg.Button == tea.MouseButtonWheelUp
+			if m.overlay == OverlayFileViewer {
+				viewH := fileViewerVisibleCodeRows(m.height, m.fileViewerTruncated)
+				maxScroll := max(0, len(m.fileViewerLines)-viewH)
+				if up {
+					m.fileViewerScroll = max(0, m.fileViewerScroll-3)
+				} else {
+					m.fileViewerScroll = min(maxScroll, m.fileViewerScroll+3)
+				}
+				return m, nil
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonWheelDown {
-			m.scrollOffset -= 3
-			if m.scrollOffset < 0 {
-				m.scrollOffset = 0
+			if m.overlay != OverlayNone {
+				if items := m.activeOverlayOptions(); len(items) > 0 {
+					if up && m.ovSelected > 0 {
+						m.ovSelected--
+					} else if !up && m.ovSelected < len(items)-1 {
+						m.ovSelected++
+					}
+					if m.overlay == OverlayTheme || m.overlay == OverlayAccent {
+						m.previewSelectedThemeOrAccent()
+					}
+				}
+				return m, nil
 			}
-		} else if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && ((m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "") {
+			if up {
+				m.scrollOffset += 3
+				if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+					return m, cmd
+				}
+			} else {
+				m.scrollOffset = max(0, m.scrollOffset-3)
+			}
+			return m, nil
+		}
+		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.overlay == OverlayNone && (m.threadID != "" || m.activeOrchRunID != "") {
 			mainStart := m.lastSideW
 			if m.isSidebarRight() {
 				mainStart = 0
 			}
 			if msg.X >= mainStart && msg.X < mainStart+m.lastMainW {
-				if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
-					if m.activeOrchRunID != "" {
-						m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
-					} else {
-						m.expandedSteps[key] = !m.expandedSteps[key]
+				if m.threadID != "" {
+					relX := msg.X - mainStart - 2
+					if hits := m.linkHitRows[msg.Y]; len(hits) > 0 {
+						for _, h := range hits {
+							if relX >= h.colStart && relX < h.colEnd {
+								ws := m.resolveFileLinkWorkspace(h.link)
+								if ws == "" {
+									return m, m.showNotice("Open a workspace first to view files", true)
+								}
+								return m, m.startFileViewerAtLine(ws, h.link.Path, h.link.LineStart, h.link.LineEnd, false)
+							}
+						}
+					}
+				}
+				if (m.threadID != "" && m.detail == DetailTech) || m.activeOrchRunID != "" {
+					if key, ok := m.stepHitRows[msg.Y]; ok && key != "" {
+						if m.activeOrchRunID != "" {
+							m.orchExpandedSteps[key] = !m.orchStepExpanded(key)
+						} else {
+							m.expandedSteps[key] = !m.expandedSteps[key]
+						}
 					}
 				}
 			}
@@ -1534,6 +1579,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.txCache.reset()
 	clear(m.expandedSteps)
 	clear(m.stepHitRows)
+	clear(m.linkHitRows)
 	m.prevTotalLines = 0
 	m.userSetModel = false
 	m.userSetMode = false

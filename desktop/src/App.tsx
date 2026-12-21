@@ -23,6 +23,7 @@ import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
+import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
 import { useModexStore } from './state/useModexStore';
@@ -39,7 +40,10 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
-  const [fileViewerTarget, setFileViewerTarget] = useState<FileViewerTarget | null>(null);
+  const [fileViewerTabs, setFileViewerTabs] = useState<FileViewerTarget[]>([]);
+  const [activeFileTabIdx, setActiveFileTabIdx] = useState(0);
+  const [fileViewerSplitPct, setFileViewerSplitPct] = useState(48);
+  const [fileViewerMaximized, setFileViewerMaximized] = useState(false);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef(store.messages);
   messagesRef.current = store.messages;
@@ -75,19 +79,82 @@ export function App() {
   const effectiveEffort = store.activeThreadId ? store.activeEffort : store.homeEffort;
   const effectiveAgentInfo = store.agents.find((a) => a.id === effectiveAgent);
 
-  const handlePreviewImage = useCallback((src: string, alt: string) => {
-    setFileViewerTarget({ source: 'image-url', src, name: alt });
+  const activeFileTarget = fileViewerTabs[activeFileTabIdx] ?? null;
+
+  const openFileViewerTarget = useCallback((next: FileViewerTarget) => {
+    setFileViewerTabs((prev) => {
+      const idx = prev.findIndex((item) => {
+        if (item.source !== next.source) return false;
+        if (item.source === 'image-url' && next.source === 'image-url') return item.src === next.src;
+        if (item.source === 'workspace' && next.source === 'workspace') {
+          return item.workspace === next.workspace && item.path === next.path;
+        }
+        if (item.source === 'attachment' && next.source === 'attachment') {
+          return item.path === next.path;
+        }
+        return false;
+      });
+      if (idx >= 0) {
+        const updated = prev.slice();
+        updated[idx] = next;
+        setActiveFileTabIdx(idx);
+        return updated;
+      }
+      setActiveFileTabIdx(prev.length);
+      return [...prev, next];
+    });
   }, []);
+
+  const closeFileViewerTab = useCallback((idx: number) => {
+    setFileViewerTabs((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      setActiveFileTabIdx((cur) => {
+        if (next.length === 0) return 0;
+        if (idx < cur) return cur - 1;
+        return Math.min(cur, next.length - 1);
+      });
+      if (next.length === 0) {
+        setFileViewerMaximized(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handlePreviewImage = useCallback((src: string, alt: string) => {
+    openFileViewerTarget({ source: 'image-url', src, name: alt });
+  }, [openFileViewerTarget]);
 
   const handleOpenAttachment = useCallback((att: AttachmentItem) => {
     if (!att.path) return;
-    setFileViewerTarget({ source: 'attachment', path: att.path, name: att.name });
-  }, []);
+    openFileViewerTarget({ source: 'attachment', path: att.path, name: att.name });
+  }, [openFileViewerTarget]);
 
   const handleOpenWorkspaceFile = useCallback((relPath: string, name: string) => {
     if (!effectiveWorkspace) return;
-    setFileViewerTarget({ source: 'workspace', workspace: effectiveWorkspace, path: relPath, name });
-  }, [effectiveWorkspace]);
+    openFileViewerTarget({ source: 'workspace', workspace: effectiveWorkspace, path: relPath, name });
+  }, [effectiveWorkspace, openFileViewerTarget]);
+
+  const handleOpenFileLink = useCallback((link: ParsedFileLink) => {
+    const candidates = [
+      effectiveWorkspace,
+      effectiveRepoWorkspace,
+      ...store.projects.flatMap((p) => [p.root, ...(p.roots ?? [])]),
+      ...store.allSessions.map((s) => s.workspace),
+    ];
+    const resolved = resolveWorkspaceForFileLink(link, candidates);
+    if (!resolved) {
+      store.pushToast('Open a workspace first to view files', true);
+      return;
+    }
+    openFileViewerTarget({
+      source: 'workspace',
+      workspace: resolved.workspace,
+      path: resolved.path,
+      name: link.displayName,
+      lineStart: link.lineStart,
+      lineEnd: link.lineEnd,
+    });
+  }, [effectiveWorkspace, effectiveRepoWorkspace, store, openFileViewerTarget]);
 
   const handleInsertMention = useCallback((relPath: string) => {
     const token = `@${relPath} `;
@@ -117,7 +184,9 @@ export function App() {
   }, [store, effectiveWorkspace, isLocalHost]);
 
   useEffect(() => {
-    setFileViewerTarget(null);
+    setFileViewerTabs([]);
+    setActiveFileTabIdx(0);
+    setFileViewerMaximized(false);
   }, [store.activeHostId]);
 
   const loadOlderRef = useRef(store.loadOlderHistory);
@@ -185,7 +254,7 @@ export function App() {
     orchModalOpen,
     settingsOpen,
     takeoverConfirmOpen,
-    lightboxOpen: Boolean(fileViewerTarget),
+    lightboxOpen: false,
     activeOrchRunId: store.activeOrchRunId,
     activeTurnId: store.activeTurnId,
     pendingTurn: store.pendingTurn,
@@ -211,7 +280,7 @@ export function App() {
     orchModalOpen,
     settingsOpen,
     takeoverConfirmOpen,
-    fileViewerTarget,
+    activeFileTarget,
     store.prefs.sidebarOpen,
     store.prefs.inspectorOpen,
     store.prefs.terminalOpen,
@@ -314,7 +383,14 @@ export function App() {
       <div className="mx-workspace-body" ref={bodyWrapRef}>
         {store.prefs.sidebarPosition === 'left' && sidebarEl}
 
-        <main className="mx-main-col" style={previewCtrl.previewOpen && previewCtrl.previewMaximized ? { display: 'none' } : undefined}>
+        <main
+          className="mx-main-col"
+          style={
+            (previewCtrl.previewOpen && previewCtrl.previewMaximized) || (activeFileTarget && fileViewerMaximized)
+              ? { display: 'none' }
+              : undefined
+          }
+        >
           <div className="mx-chat-stage">
             {showOfflineBanner && (
               <div
@@ -419,6 +495,7 @@ export function App() {
                 }}
                 onOpenStepThread={(threadId, agent, ws) => void store.openThread(threadId, { agent, workspace: ws })}
                 onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
+                onOpenFileLink={handleOpenFileLink}
                 onApproveGate={(action, feedback) =>
                   store.approveOrchestratorGate(store.activeOrchRunId, action, feedback)
                 }
@@ -446,6 +523,7 @@ export function App() {
                     onPreviewImage={handlePreviewImage}
                     onOpenAttachment={handleOpenAttachment}
                     onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
+                    onOpenFileLink={handleOpenFileLink}
                   />
                 ) : (
                   <HomeLaunchView
@@ -578,6 +656,56 @@ export function App() {
             onToast={store.pushToast}
           />
         </main>
+
+        {activeFileTarget && !fileViewerMaximized && (
+          <div
+            className="mx-preview-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize file viewer panel"
+            onPointerDown={(e) => {
+              const container = bodyWrapRef.current;
+              if (!container) return;
+              const rect = container.getBoundingClientRect();
+              const onMove = (ev: PointerEvent) => {
+                if (rect.width <= 0) return;
+                const rightW = rect.right - ev.clientX;
+                const pct = Math.max(28, Math.min(72, (rightW / rect.width) * 100));
+                setFileViewerSplitPct(pct);
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+              };
+              e.preventDefault();
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+            }}
+          />
+        )}
+
+        {activeFileTarget && (
+          <FileViewerModal
+            t={store.t}
+            target={activeFileTarget}
+            client={store.client}
+            variant="pane"
+            tabs={fileViewerTabs}
+            activeTabIndex={activeFileTabIdx}
+            onSelectTab={setActiveFileTabIdx}
+            onCloseTab={closeFileViewerTab}
+            widthPct={fileViewerSplitPct}
+            maximized={fileViewerMaximized}
+            onToggleMaximize={() => setFileViewerMaximized((v) => !v)}
+            onClose={() => {
+              setFileViewerTabs([]);
+              setActiveFileTabIdx(0);
+              setFileViewerMaximized(false);
+            }}
+            onInsertMention={handleInsertMention}
+            onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
+          />
+        )}
 
         {previewCtrl.previewOpen && !previewCtrl.previewMaximized && (
           <div
@@ -830,14 +958,6 @@ export function App() {
       />
 
       <ToastBanner toasts={store.toasts} />
-      <FileViewerModal
-        t={store.t}
-        target={fileViewerTarget}
-        client={store.client}
-        onClose={() => setFileViewerTarget(null)}
-        onInsertMention={handleInsertMention}
-        onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
-      />
     </div>
   );
 }

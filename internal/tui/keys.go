@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -250,6 +251,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyCtrlJ:
 		m.comp.Insert("\n")
 		return m, nil
+	case tea.KeyUp, tea.KeyShiftUp:
+		if m.threadID != "" || m.activeOrchRunID != "" {
+			m.scrollOffset += 3
+			if cmd := m.maybeLoadOlderHistory(); cmd != nil {
+				return m, cmd
+			}
+		}
+		return m, nil
+	case tea.KeyDown, tea.KeyShiftDown:
+		if m.threadID != "" || m.activeOrchRunID != "" {
+			m.scrollOffset = max(0, m.scrollOffset-3)
+		}
+		return m, nil
 	case tea.KeyBackspace:
 		if len(m.comp.runes) == 0 && len(m.attachments) > 0 {
 			label := attachmentDisplayLabel(m.attachments, len(m.attachments)-1)
@@ -464,12 +478,24 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		chosen := items[m.ovSelected]
-		if !strings.HasPrefix(chosen.ID, "file:") {
+		var rel, ws string
+		switch {
+		case strings.HasPrefix(chosen.ID, "filelink:"):
+			idx, err := strconv.Atoi(strings.TrimPrefix(chosen.ID, "filelink:"))
+			links := m.recentReplyFileLinks()
+			if err != nil || idx < 0 || idx >= len(links) {
+				return m, nil
+			}
+			rel = links[idx].Path
+			ws = m.resolveFileLinkWorkspace(links[idx])
+		case strings.HasPrefix(chosen.ID, "file:"):
+			rel = strings.TrimPrefix(chosen.ID, "file:")
+			ws = m.activeFileWorkspace()
+		default:
 			return m, nil
 		}
-		rel := strings.TrimPrefix(chosen.ID, "file:")
 		if msg.Type == tea.KeyCtrlE {
-			return m, m.openFileInEditorCmd(m.activeFileWorkspace(), rel, false)
+			return m, m.openFileInEditorCmd(ws, rel, false)
 		}
 		m.insertComposerMention(rel)
 		m.overlay = OverlayNone

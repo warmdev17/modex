@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -58,6 +60,202 @@ type fileEditorDoneMsg struct {
 	err          error
 }
 
+type tuiFileLink struct {
+	Label     string
+	Path      string
+	LineStart int
+	LineEnd   int
+	IsAbs     bool
+}
+
+type transcriptLinkHit struct {
+	colStart int
+	colEnd   int
+	link     tuiFileLink
+}
+
+var tuiKnownExtensionlessFiles = map[string]bool{
+	"makefile": true, "gnumakefile": true, "dockerfile": true,
+	"readme": true, "changelog": true, "license": true,
+	".gitignore": true, ".gitattributes": true, ".editorconfig": true, ".env": true,
+}
+
+func parseTUILineFragment(fragment string) (lineStart, lineEnd int) {
+	f := strings.TrimSpace(fragment)
+	if f == "" {
+		return 0, 0
+	}
+	f = strings.TrimPrefix(strings.TrimPrefix(f, "L"), "l")
+	startStr, endStr, hasRange := strings.Cut(f, "-")
+	s, err := strconv.Atoi(startStr)
+	if err != nil || s <= 0 {
+		return 0, 0
+	}
+	if !hasRange {
+		return s, 0
+	}
+	endStr = strings.TrimPrefix(strings.TrimPrefix(endStr, "L"), "l")
+	e, err := strconv.Atoi(endStr)
+	if err != nil || e < s {
+		return s, 0
+	}
+	return s, e
+}
+
+func parseTUIFileLink(rawURL string) (targetPath string, lineStart, lineEnd int, isAbs bool, ok bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+		return "", 0, 0, false, false
+	}
+	rawBase, fragment, _ := strings.Cut(trimmed, "#")
+	if rawBase == "" {
+		return "", 0, 0, false, false
+	}
+	lower := strings.ToLower(rawBase)
+	if strings.HasPrefix(lower, "file://") {
+		rest := rawBase[len("file://"):]
+		if strings.HasPrefix(strings.ToLower(rest), "localhost/") {
+			rest = rest[len("localhost"):]
+		}
+		if !strings.HasPrefix(rest, "/") {
+			return "", 0, 0, false, false
+		}
+		decoded, err := url.PathUnescape(rest)
+		if err != nil || decoded == "" || strings.ContainsAny(decoded, "\r\n\x00") {
+			return "", 0, 0, false, false
+		}
+		if len(decoded) >= 4 && decoded[0] == '/' && ((decoded[1] >= 'A' && decoded[1] <= 'Z') || (decoded[1] >= 'a' && decoded[1] <= 'z')) && decoded[2] == ':' && decoded[3] == '/' {
+			decoded = decoded[1:]
+		}
+		ls, le := parseTUILineFragment(fragment)
+		return decoded, ls, le, true, true
+	}
+	for _, reject := range []string{"http:", "https:", "mailto:", "tel:", "javascript:", "data:", "blob:", "conversation:"} {
+		if strings.HasPrefix(lower, reject) {
+			return "", 0, 0, false, false
+		}
+	}
+	if colon := strings.IndexByte(rawBase, ':'); colon > 0 && !strings.ContainsAny(rawBase[:colon], "/\\") {
+		if !(colon == 1 && len(rawBase) >= 3 && (rawBase[2] == '/' || rawBase[2] == '\\')) {
+			return "", 0, 0, false, false
+		}
+	}
+	decoded, err := url.PathUnescape(rawBase)
+	if err != nil || decoded == "" || strings.ContainsAny(decoded, "\r\n\x00") {
+		return "", 0, 0, false, false
+	}
+	isWinAbs := len(decoded) >= 3 && ((decoded[0] >= 'A' && decoded[0] <= 'Z') || (decoded[0] >= 'a' && decoded[0] <= 'z')) && decoded[1] == ':' && (decoded[2] == '/' || decoded[2] == '\\')
+	isAbs = strings.HasPrefix(decoded, "/") || isWinAbs
+	cleaned := decoded
+	if !isAbs {
+		cleaned = strings.TrimPrefix(cleaned, "./")
+	}
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "", 0, 0, false, false
+	}
+	base := path.Base(strings.ReplaceAll(cleaned, `\`, `/`))
+	if !isAbs {
+		hasSlash := strings.ContainsAny(cleaned, `/\`)
+		ext := path.Ext(base)
+		hasExt := len(ext) >= 2 && len(ext) <= 13
+		if !hasSlash && !hasExt && !tuiKnownExtensionlessFiles[strings.ToLower(base)] {
+			return "", 0, 0, false, false
+		}
+	}
+	ls, le := parseTUILineFragment(fragment)
+	return cleaned, ls, le, isAbs, true
+}
+
+func extractMarkdownFileLinks(raw string) []tuiFileLink {
+	if raw == "" || !strings.Contains(raw, "](") {
+		return nil
+	}
+	var out []tuiFileLink
+	seen := make(map[string]bool)
+	for i := 0; i < len(raw); {
+		if raw[i] != '[' {
+			i++
+			continue
+		}
+		label, rawURL, consumed, ok := parseMarkdownLinkWithURL(raw[i:])
+		if !ok {
+			i++
+			continue
+		}
+		p, ls, le, isAbs, valid := parseTUIFileLink(rawURL)
+		if valid {
+			key := fmt.Sprintf("%s#%d-%d", p, ls, le)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, tuiFileLink{
+					Label:     label,
+					Path:      p,
+					LineStart: ls,
+					LineEnd:   le,
+					IsAbs:     isAbs,
+				})
+			}
+		}
+		i += consumed
+	}
+	return out
+}
+
+func (m *Model) resolveFileLinkWorkspace(link tuiFileLink) string {
+	primary := m.activeFileWorkspace()
+	if !link.IsAbs {
+		return primary
+	}
+	candidates := []string{primary, m.workspace, m.repoWorkspace}
+	for _, p := range m.remoteProjects {
+		candidates = append(candidates, p.Root)
+	}
+	for _, s := range m.sessions {
+		candidates = append(candidates, s.Workspace)
+	}
+	targetNorm := strings.TrimRight(strings.ReplaceAll(link.Path, `\`, `/`), "/")
+	best := ""
+	bestLen := -1
+	for _, ws := range candidates {
+		ws = strings.TrimSpace(ws)
+		if ws == "" {
+			continue
+		}
+		wsNorm := strings.TrimRight(strings.ReplaceAll(ws, `\`, `/`), "/")
+		if wsNorm == "" {
+			wsNorm = "/"
+		}
+		if (targetNorm == wsNorm || strings.HasPrefix(targetNorm, wsNorm+"/")) && len(wsNorm) > bestLen {
+			best = ws
+			bestLen = len(wsNorm)
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return primary
+}
+
+func (m *Model) recentReplyFileLinks() []tuiFileLink {
+	msgs := m.activeTranscriptMessages()
+	var out []tuiFileLink
+	seen := make(map[string]bool)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "assistant" {
+			continue
+		}
+		for _, fl := range extractMarkdownFileLinks(msgs[i].Text) {
+			key := fmt.Sprintf("%s#%d-%d", fl.Path, fl.LineStart, fl.LineEnd)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, fl)
+		}
+	}
+	return out
+}
+
 func (m *Model) resetFileBrowserState() {
 	m.fileGen++
 	m.filesLoading = false
@@ -76,6 +274,8 @@ func (m *Model) resetFileBrowserState() {
 	m.fileViewerLines = nil
 	m.fileViewerHighlighted = nil
 	m.fileViewerScroll = 0
+	m.fileViewerLineStart = 0
+	m.fileViewerLineEnd = 0
 	m.fileViewerReturnPicker = false
 	m.fileViewerErr = ""
 }
@@ -190,6 +390,10 @@ func (m *Model) openFilePickerOverlay(initialQuery string) tea.Cmd {
 }
 
 func (m *Model) startFileViewer(ws, reqPath string, returnToPicker bool) tea.Cmd {
+	return m.startFileViewerAtLine(ws, reqPath, 0, 0, returnToPicker)
+}
+
+func (m *Model) startFileViewerAtLine(ws, reqPath string, lineStart, lineEnd int, returnToPicker bool) tea.Cmd {
 	m.overlay = OverlayFileViewer
 	m.fileViewerLoading = true
 	m.fileViewerWorkspace = ws
@@ -203,6 +407,8 @@ func (m *Model) startFileViewer(ws, reqPath string, returnToPicker bool) tea.Cmd
 	m.fileViewerLines = nil
 	m.fileViewerHighlighted = nil
 	m.fileViewerScroll = 0
+	m.fileViewerLineStart = lineStart
+	m.fileViewerLineEnd = lineEnd
 	m.fileViewerReturnPicker = returnToPicker
 	m.fileViewerErr = ""
 	m.fileGen++
@@ -404,8 +610,39 @@ func (m *Model) filePickerOptions() []PickerOption {
 	if m.filesErr != "" {
 		return []PickerOption{{ID: "file-retry", Title: "Retry loading files", Subtitle: hubclient.SanitizeTerminalText(m.filesErr), Badge: "error"}}
 	}
-	opts := make([]PickerOption, 0, len(m.fileEntries))
+	replyLinks := m.recentReplyFileLinks()
+	opts := make([]PickerOption, 0, len(replyLinks)+len(m.fileEntries))
+	seenRel := make(map[string]bool, len(replyLinks))
+	for idx, fl := range replyLinks {
+		sub := "From reply"
+		if fl.LineStart > 0 {
+			if fl.LineEnd > fl.LineStart {
+				sub += fmt.Sprintf(" · L%d-%d", fl.LineStart, fl.LineEnd)
+			} else {
+				sub += fmt.Sprintf(" · L%d", fl.LineStart)
+			}
+		}
+		if !m.isRemoteHost() {
+			sub += " · Enter view · Ctrl+E $EDITOR"
+		} else {
+			sub += " · Enter view (read-only)"
+		}
+		title := hubclient.SanitizeTerminalText(fl.Path)
+		if fl.LineStart > 0 {
+			title = fmt.Sprintf("%s:%d", title, fl.LineStart)
+		}
+		opts = append(opts, PickerOption{
+			ID:       fmt.Sprintf("filelink:%d", idx),
+			Title:    title,
+			Subtitle: sub,
+			Badge:    "link",
+		})
+		seenRel[fl.Path] = true
+	}
 	for _, f := range m.fileEntries {
+		if seenRel[f.RelativePath] {
+			continue
+		}
 		badge := strings.ToUpper(detectTUILangFromPath(f.RelativePath))
 		if badge == "TEXT" {
 			badge = ""
@@ -574,6 +811,13 @@ func renderFileViewerModalWithPalette(m *Model, w, h int, accent lipgloss.Color,
 	}
 	meta := formatTUIFileSize(m.fileViewerSize)
 	if !m.fileViewerBinary && totalLines > 0 {
+		if m.fileViewerLineStart > 0 {
+			if m.fileViewerLineEnd > m.fileViewerLineStart {
+				meta += fmt.Sprintf(" · jump L%d-%d", m.fileViewerLineStart, m.fileViewerLineEnd)
+			} else {
+				meta += fmt.Sprintf(" · jump L%d", m.fileViewerLineStart)
+			}
+		}
 		meta += fmt.Sprintf(" · L%d-%d/%d", viewStart+1, viewEnd, totalLines)
 	}
 	if m.isRemoteHost() {
@@ -604,8 +848,17 @@ func renderFileViewerModalWithPalette(m *Model, w, h int, accent lipgloss.Color,
 		}
 		gutterW := len(fmt.Sprintf("%d", max(1, totalLines)))
 		codeW := max(10, innerW-gutterW-3)
+		hlEnd := m.fileViewerLineEnd
+		if hlEnd < m.fileViewerLineStart {
+			hlEnd = m.fileViewerLineStart
+		}
 		for i := viewStart; i < viewEnd; i++ {
-			ln := lnStyle.Render(fmt.Sprintf("%*d", gutterW, i+1)) + barStyle.Render(" │ ")
+			lineNo := i + 1
+			isHL := m.fileViewerLineStart > 0 && lineNo >= m.fileViewerLineStart && lineNo <= hlEnd
+			ln := lnStyle.Render(fmt.Sprintf("%*d", gutterW, lineNo)) + barStyle.Render(" │ ")
+			if isHL {
+				ln = titleStyle.Render(fmt.Sprintf("%*d", gutterW, lineNo)) + titleStyle.Render(" ▎ ")
+			}
 			var spans []syntaxSpan
 			if i < len(m.fileViewerHighlighted) {
 				spans = m.fileViewerHighlighted[i]

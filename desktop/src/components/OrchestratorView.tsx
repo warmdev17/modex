@@ -5,6 +5,7 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DecisionPanel } from './DecisionPanel';
 import { MarkdownText } from './MarkdownView';
+import type { ParsedFileLink } from '../lib/fileLinks';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import {
@@ -44,6 +45,7 @@ interface OrchestratorViewProps {
   onBackToSourceChat?: (threadId: string) => void;
   onOpenStepThread: (threadId: string, agent: string, workspace: string) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
   onApproveGate: (action: 'approve' | 'revise' | 'reject', feedback?: string) => Promise<void> | void;
   onCancelRun: () => Promise<void> | void;
   onRetryRun: () => Promise<void> | void;
@@ -108,6 +110,7 @@ export function OrchestratorView({
   onBackToSourceChat,
   onOpenStepThread,
   onOpenPreviewLink,
+  onOpenFileLink,
   onApproveGate,
   onCancelRun,
   onRetryRun,
@@ -442,7 +445,7 @@ export function OrchestratorView({
                 {summaryCollapsed ? <ChatGlyph name="chevronRight" size={15} /> : <ChatGlyph name="chevronDown" size={15} />}
               </button>
               {!summaryCollapsed && (
-                <MarkdownText text={run.finalSummary} t={t} onOpenPreviewLink={onOpenPreviewLink} />
+                <MarkdownText text={run.finalSummary} t={t} onOpenPreviewLink={onOpenPreviewLink} onOpenFileLink={onOpenFileLink} />
               )}
             </section>
           )}
@@ -482,6 +485,7 @@ export function OrchestratorView({
                   text={(run.pendingGate.gate === 'plan_approval' ? (run.planText || run.pendingGate.summary) : (run.pendingGate.summary || run.planText)) || ''}
                   t={t}
                   onOpenPreviewLink={onOpenPreviewLink}
+                  onOpenFileLink={onOpenFileLink}
                   style={{ maxHeight: 320, overflowY: 'auto' }}
                 />
               )}
@@ -571,7 +575,7 @@ export function OrchestratorView({
                   return (
                     <div key={step.id || `u-${idx}`} className="mx-orch-user-row">
                       <div className="mx-orch-user-bubble">
-                        <MarkdownText text={step.output || step.summary || ''} t={t} onOpenPreviewLink={onOpenPreviewLink} />
+                        <MarkdownText text={step.output || step.summary || ''} t={t} onOpenPreviewLink={onOpenPreviewLink} onOpenFileLink={onOpenFileLink} />
                       </div>
                     </div>
                   );
@@ -663,6 +667,7 @@ export function OrchestratorView({
                               text={step.output || step.summary || ''}
                               t={t}
                               onOpenPreviewLink={onOpenPreviewLink}
+                              onOpenFileLink={onOpenFileLink}
                             />
                           )}
                           {step.threadId && (
