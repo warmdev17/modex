@@ -20,16 +20,24 @@ func writeFakeExec(t *testing.T, dir, name string) string {
 }
 
 func TestSplitCommand(t *testing.T) {
-	got, err := SplitCommand(`nvim -u NONE --cmd "set number" 'a b'`)
+	gotPOSIX, err := splitCommandForOS(`nvim -u NONE --cmd "set number" 'a b'`, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"nvim", "-u", "NONE", "--cmd", "set number", "a b"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("SplitCommand got %v, want %v", got, want)
+	wantPOSIX := []string{"nvim", "-u", "NONE", "--cmd", "set number", "a b"}
+	if !reflect.DeepEqual(gotPOSIX, wantPOSIX) {
+		t.Fatalf("splitCommandForOS(linux) got %v, want %v", gotPOSIX, wantPOSIX)
+	}
+	gotWin, err := splitCommandForOS(`"C:\Program Files\Neovim\nvim.exe" -u NONE --cmd "set number" 'a b'`, "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWin := []string{`C:\Program Files\Neovim\nvim.exe`, "-u", "NONE", "--cmd", "set number", "'a", "b'"}
+	if !reflect.DeepEqual(gotWin, wantWin) {
+		t.Fatalf("splitCommandForOS(windows) got %v, want %v", gotWin, wantWin)
 	}
 	for _, bad := range []string{"", "   ", `nvim "unterminated`, "nvim\necho hi", "nvim\\"} {
-		if _, err := SplitCommand(bad); err == nil {
+		if _, err := splitCommandForOS(bad, "linux"); err == nil {
 			t.Errorf("expected error for %q", bad)
 		}
 	}

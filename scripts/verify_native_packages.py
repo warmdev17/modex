@@ -56,15 +56,15 @@ def _verify_desktop_bridge(linux_amd64_tar: Path) -> None:
             if not url.startswith("http://127.0.0.1:") or not ws_url.startswith("ws://127.0.0.1:") or not token:
                 raise ValueError(f"unexpected __desktop-bridge handshake: {cfg!r}")
             try:
-                urllib.request.urlopen(url + "/api/client-config", timeout=5.0)
-                raise ValueError("expected 401 on unauthenticated /api/client-config")
+                urllib.request.urlopen(url + "/api/config", timeout=5.0)
+                raise ValueError("expected 401 on unauthenticated /api/config")
             except urllib.error.HTTPError as exc:
                 if exc.code != 401:
-                    raise ValueError(f"expected 401 on unauthenticated /api/client-config, got {exc.code}") from exc
-            req = urllib.request.Request(url + "/api/client-config", headers={"Authorization": f"Bearer {token}"})
+                    raise ValueError(f"expected 401 on unauthenticated /api/config, got {exc.code}") from exc
+            req = urllib.request.Request(url + "/api/config", headers={"Authorization": f"Bearer {token}"})
             with urllib.request.urlopen(req, timeout=5.0) as resp:
                 if resp.status != 200:
-                    raise ValueError(f"expected HTTP 200 from authenticated /api/client-config, got {resp.status}")
+                    raise ValueError(f"expected HTTP 200 from authenticated /api/config, got {resp.status}")
             proc.stdin.close()
             rc = proc.wait(timeout=5.0)
             if rc != 0:

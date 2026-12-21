@@ -129,6 +129,10 @@ class VerifyNativePackagesTests(unittest.TestCase):
 
             class _Handler(BaseHTTPRequestHandler):
                 def do_GET(self):
+                    if self.path != '/api/config':
+                        self.send_response(404)
+                        self.end_headers()
+                        return
                     auth = self.headers.get('Authorization', '')
                     if require_auth and auth != f'Bearer {token}':
                         self.send_response(401)

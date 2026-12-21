@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,13 +41,19 @@ func TestTUIFilePickerViewerAndEditorFlow(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeEditor := filepath.Join(binDir, "myed")
-	if err := os.WriteFile(fakeEditor, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	editorName := "myed"
+	editorBody := []byte("#!/bin/sh\nexit 0\n")
+	if runtime.GOOS == "windows" {
+		editorName = "myed.cmd"
+		editorBody = []byte("@exit /b 0\r\n")
+	}
+	fakeEditor := filepath.Join(binDir, editorName)
+	if err := os.WriteFile(fakeEditor, editorBody, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("VISUAL", "")
-	t.Setenv("EDITOR", "myed")
+	t.Setenv("EDITOR", editorName)
 
 	var (
 		launchedCmd *exec.Cmd
@@ -292,7 +299,11 @@ func TestTUIResponseFileLinksAndScrollRouting(t *testing.T) {
 	if err := os.WriteFile(srcPath, []byte(srcBuf.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fileURL := "file://" + filepath.ToSlash(srcPath) + "#L20"
+	slashedSrc := filepath.ToSlash(srcPath)
+	if !strings.HasPrefix(slashedSrc, "/") {
+		slashedSrc = "/" + slashedSrc
+	}
+	fileURL := "file://" + slashedSrc + "#L20"
 
 	m := NewModel(context.Background(), Options{
 		Workspace: wsDir,
