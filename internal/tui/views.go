@@ -639,7 +639,7 @@ func (m *Model) overlayTitle() string {
 	case OverlayPalette:
 		return "Command Palette"
 	case OverlayAgentPicker:
-		return "New Chat — Choose Agent Runtime"
+		return "New Chat — Choose Agent · Ctrl+S set default · Ctrl+X clear"
 	case OverlaySessionPicker:
 		return "Switch Conversation · Ctrl+R rename · Ctrl+X delete"
 	case OverlayRenameSession:
@@ -651,14 +651,14 @@ func (m *Model) overlayTitle() string {
 	case OverlayPromptJump:
 		return "Jump to Prompt · Loaded & Anchored"
 	case OverlayModelPicker:
-		return "Select Model"
+		return "Select Model · Ctrl+S set default · Ctrl+X clear"
 	case OverlayModePicker:
 		return "Select Mode"
 	case OverlayEffortPicker:
 		if len(m.thoughtOptions) > 0 {
-			return "Select Thinking Level"
+			return "Select Thinking Level · Ctrl+S set default · Ctrl+X clear"
 		}
-		return "Select Reasoning Effort"
+		return "Select Reasoning Effort · Ctrl+S set default · Ctrl+X clear"
 	case OverlayPlannerPicker:
 		if m.orchChainStep == 2 {
 			return "Orchestrator Planner (1/2 · Esc keep)"

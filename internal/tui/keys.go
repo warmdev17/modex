@@ -502,6 +502,48 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setToast("Inserted @" + rel)
 		return m, nil
 	}
+	if (m.overlay == OverlayModelPicker || m.overlay == OverlayEffortPicker || m.overlay == OverlayAgentPicker) &&
+		(msg.Type == tea.KeyCtrlS || msg.Type == tea.KeyCtrlX) {
+		switch m.overlay {
+		case OverlayModelPicker:
+			if msg.Type == tea.KeyCtrlX {
+				return m, m.clearDefaultModelForAgent(m.agentID)
+			}
+			if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+				return m, nil
+			}
+			chosen := items[m.ovSelected]
+			eff := ""
+			if chosen.ID == m.modelID {
+				eff = m.effort
+			} else {
+				eff = m.preferredEffortFor(m.agentID, chosen.ID, m.models, m.thoughtOptions)
+			}
+			return m, m.setDefaultModelForAgent(m.agentID, chosen.ID, eff)
+		case OverlayEffortPicker:
+			if msg.Type == tea.KeyCtrlX {
+				return m, m.clearDefaultModelForAgent(m.agentID)
+			}
+			if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+				return m, nil
+			}
+			chosen := items[m.ovSelected]
+			return m, m.setDefaultModelForAgent(m.agentID, m.modelID, chosen.ID)
+		case OverlayAgentPicker:
+			if msg.Type == tea.KeyCtrlX {
+				return m, m.setDefaultAgent("")
+			}
+			if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
+				return m, nil
+			}
+			chosen := items[m.ovSelected]
+			if chosen.Disabled {
+				m.setToast(firstNonEmpty(chosen.Subtitle, chosen.Title+" is unavailable"))
+				return m, nil
+			}
+			return m, m.setDefaultAgent(chosen.ID)
+		}
+	}
 	if m.overlay == OverlaySessionPicker && (msg.Type == tea.KeyCtrlR || msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete) {
 		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
 			return m, nil

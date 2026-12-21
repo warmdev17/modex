@@ -119,7 +119,81 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m, nil
 		case "prompts":
 			return m, m.openPromptJumpOverlay()
+		case "agent":
+			parts := strings.Fields(arg)
+			if len(parts) == 0 {
+				m.pendingResume = false
+				m.overlay = OverlayAgentPicker
+				return m, nil
+			}
+			if !strings.EqualFold(parts[0], "default") {
+				return m, m.showNotice("Usage: /agent [default [<id>|clear]]", true)
+			}
+			if len(parts) == 1 {
+				if strings.TrimSpace(m.agentID) == "" {
+					return m, m.showNotice("No active agent selected", true)
+				}
+				return m, m.setDefaultAgent(m.agentID)
+			}
+			target := strings.ToLower(strings.TrimSpace(parts[1]))
+			if target == "clear" || target == "reset" {
+				return m, m.setDefaultAgent("")
+			}
+			ag := m.findAgent(target)
+			if ag.ID == "" {
+				return m, m.showNotice("Unknown agent: "+target, true)
+			}
+			if !ag.Ready {
+				return m, m.showNotice(firstNonEmpty(ag.Reason, ag.Label+" is not ready on this host"), true)
+			}
+			cmd := m.setDefaultAgent(ag.ID)
+			if m.threadID == "" && m.agentID != ag.ID {
+				m.agentID = ag.ID
+				m.homeAgentAutoPicked = false
+				m.resetUnreadyHomeSelection()
+				if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
+					m.models = slices.Clone(cached)
+					m.modelID = m.preferredModelIDFor(ag.ID, m.models)
+					if !ag.HasCapability("session_options") {
+						m.syncEffortForSelectedModel()
+					}
+					return m, cmd
+				}
+				return m, batchNonNil(cmd, m.loadModelsCmd(ag.ID))
+			}
+			return m, cmd
 		case "model":
+			parts := strings.Fields(arg)
+			if len(parts) > 0 && strings.EqualFold(parts[0], "default") {
+				if len(parts) == 1 {
+					if strings.TrimSpace(m.modelID) == "" {
+						return m, m.showNotice("No model selected yet for "+firstNonEmpty(m.findAgent(m.agentID).Label, m.agentID), true)
+					}
+					return m, m.setDefaultModelForAgent(m.agentID, m.modelID, m.effort)
+				}
+				sub := strings.ToLower(strings.TrimSpace(parts[1]))
+				if sub == "clear" || sub == "reset" {
+					return m, m.clearDefaultModelForAgent(m.agentID)
+				}
+				if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
+					return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
+				}
+				nextModel := parts[1]
+				prev := m.modelID
+				m.modelID = nextModel
+				m.userSetModel = true
+				if len(parts) >= 3 {
+					m.effort = parts[2]
+					m.userSetEffort = true
+				} else {
+					m.syncEffortForSelectedModel()
+				}
+				saveCmd := m.setDefaultModelForAgent(m.agentID, m.modelID, m.effort)
+				if m.threadID != "" && m.findAgent(m.agentID).HasCapability("session_options") {
+					return m, batchNonNil(saveCmd, m.setOptionCmd("model", prev, nextModel, nextModel))
+				}
+				return m, saveCmd
+			}
 			if m.turnBlocksOptionChange() && m.findAgent(m.agentID).HasCapability("session_options") {
 				return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
 			}

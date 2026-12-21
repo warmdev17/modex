@@ -99,6 +99,7 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 	cachedModels := slices.Clone(m.modelsCache[agent.ID])
 	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, workspace)])
 	reqEffort := strings.TrimSpace(m.effort)
+	userDef := m.userDefaultChoiceFor(agent.ID)
 	reqPermMode := strings.TrimSpace(m.permissionMode)
 	clonedAtts := slices.Clone(atts)
 	if hub == nil {
@@ -116,6 +117,23 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 
 		loadedModels := cachedModels
 		startModel := strings.TrimSpace(reqModel)
+		if startModel == "" && userDef.Model != "" {
+			if len(loadedModels) == 0 && agent.HasCapability("requires_start_model") {
+				if rawModels, merr := hub.Call(sctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
+					loadedModels = parseModelsList(rawModels)
+				}
+			}
+			if len(loadedModels) == 0 {
+				startModel = userDef.Model
+			} else {
+				for _, md := range loadedModels {
+					if md.ID == userDef.Model {
+						startModel = userDef.Model
+						break
+					}
+				}
+			}
+		}
 		if startModel == "" && agent.HasCapability("requires_start_model") {
 			if len(loadedModels) == 0 {
 				if rawModels, merr := hub.Call(sctx, "models/list", map[string]any{"agent": agent.ID, "workspace": workspace}); merr == nil {
@@ -124,14 +142,18 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 			}
 			startModel = defaultModelID(loadedModels)
 		}
+		startEffort := reqEffort
+		if startEffort == "" && userDef.Effort != "" && startModel == userDef.Model {
+			startEffort = userDef.Effort
+		}
 		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
 		if startModel != "" {
 			startParams["model"] = startModel
 		}
 		supportsStartOpts := agent.HasCapability("start_options") && agent.HasCapability("session_options")
 		if supportsStartOpts {
-			if reqEffort != "" {
-				startParams["effort"] = reqEffort
+			if startEffort != "" {
+				startParams["effort"] = startEffort
 			}
 			if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" {
 				startParams["mode"] = mMode
@@ -170,7 +192,7 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 		}
 		threadID := started.Thread.ID
 		effModel := firstNonEmpty(started.Model, started.Thread.Model, startModel)
-		effEffort := firstNonEmpty(started.Effort, reqEffort)
+		effEffort := firstNonEmpty(started.Effort, startEffort)
 		effMode := firstNonEmpty(started.Thread.Mode, reqMode)
 		if strings.TrimSpace(reqMode) == "plan" && !agent.HasCapability("session_options") {
 			modeParams := map[string]any{"thread_id": threadID, "workspace": workspace, "mode": "plan"}
@@ -261,10 +283,16 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	}
 	cachedModels := slices.Clone(m.modelsCache[agent.ID])
 	cachedSlash := slices.Clone(m.slashCache[slashCacheKey(agent.ID, ws)])
+	var reqModel, reqEffort string
+	if startNew {
+		userDef := m.userDefaultChoiceFor(agent.ID)
+		reqModel = userDef.Model
+		reqEffort = userDef.Effort
+	}
 	return func() tea.Msg {
 		octx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		res := openThreadStage1(octx, hub, agent, threadID, ws, startNew, "", "", cachedModels, cachedSlash, nil)
+		res := openThreadStage1WithEffort(octx, hub, agent, threadID, ws, startNew, reqModel, reqEffort, "", cachedModels, cachedSlash, nil)
 		res.gen = gen
 		return res
 	}
