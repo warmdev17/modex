@@ -156,6 +156,7 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
         "__desktop-bridge",
         "--client-kind",
         "desktop",
+        "--auto-start-local-host",
         "--exit-on-stdin-eof",
         "--listen",
         "127.0.0.1:0",

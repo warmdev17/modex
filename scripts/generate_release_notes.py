@@ -140,7 +140,7 @@ def render_release_notes(
         "",
         "### Desktop App & CLI",
         "",
-        "- **Native Tauri v2 Desktop (`modex-desktop`):** Ships with an isolated loopback bridge sidecar (`modex-bridge`) plus clickable file links, docked viewer pane, and external editor launch:",
+        "- **Native Tauri v2 Desktop (`modex-desktop`):** Self-contained installer bundling both the loopback bridge sidecar (`modex-bridge`) and built-in local host (`modex-desktop-host`) for instant local startup plus remote SSH/Cloud Relay switching:",
         f"  - **Linux (`x86_64`):** `modex-desktop_{version}_linux_amd64.deb`, `modex-desktop_{version}_linux_amd64.rpm`, or `modex-desktop_{version}_linux_amd64.tar.gz` (installs `modex-desktop` safely alongside CLI `modex`).",
         f"  - **macOS (`Apple Silicon`):** `modex-desktop_{version}_darwin_arm64.dmg` (unsigned/ad-hoc).",
         f"  - **Windows (`x64`):** `modex-desktop_{version}_windows_amd64-setup.exe` (NSIS installer, unsigned).",

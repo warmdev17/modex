@@ -801,3 +801,67 @@ for line in sys.stdin:
 		t.Fatalf("expected closed error from callPersistent after Close, got %v", err)
 	}
 }
+
+func TestSharedBackendGracefulWhenCodexAbsent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s, err := newSharedBackendWithCoordinator(ctx, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("expected nil-process backend init to succeed, got %v", err)
+	}
+	defer s.Close()
+
+	if _, _, err := s.callPersistent(ctx, "thread/list", map[string]any{}); !errors.Is(err, errCodexUnavailable) {
+		t.Fatalf("expected errCodexUnavailable from callPersistent, got %v", err)
+	}
+	if err := s.answer(ctx, "d-1", json.RawMessage(`{}`)); !errors.Is(err, errCodexUnavailable) {
+		t.Fatalf("expected errCodexUnavailable from answer, got %v", err)
+	}
+	if err := s.answerNative(ctx, json.RawMessage(`1`), json.RawMessage(`{}`), false); !errors.Is(err, errCodexUnavailable) {
+		t.Fatalf("expected errCodexUnavailable from answerNative, got %v", err)
+	}
+	if s.HasPendingDecision("t-1") || s.HasAnyPendingDecision() {
+		t.Fatal("expected no pending decisions when codex is absent")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	dir := t.TempDir()
+	cwd := t.TempDir()
+	fakeCodex := filepath.Join(dir, "codex")
+	script := `#!/bin/sh
+exec python3 -u -c '
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req.get("method")
+    rid = req.get("id")
+    if rid is None:
+        continue
+    if m == "initialize":
+        res = {"userAgent": "modex_host/lazy-1.0", "platformFamily": "unix", "platformOs": "linux"}
+    elif m == "thread/list":
+        res = {"data": [], "nextCursor": None}
+    else:
+        res = {}
+    print(json.dumps({"id": rid, "result": res}), flush=True)
+'
+`
+	if err := os.WriteFile(fakeCodex, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.codexBin = fakeCodex
+	s.cwd = cwd
+	s.binaryCheckInterval = time.Nanosecond
+	s.maybeReloadUpgradedBinary(ctx, false, "", false)
+
+	s.mu.Lock()
+	started := s.p != nil
+	initRaw := string(s.initialization)
+	s.mu.Unlock()
+	if !started || !strings.Contains(initRaw, "lazy-1.0") {
+		t.Fatalf("expected lazy Codex startup via maybeReloadUpgradedBinary, started=%v init=%s", started, initRaw)
+	}
+}

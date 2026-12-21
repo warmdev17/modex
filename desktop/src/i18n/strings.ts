@@ -368,6 +368,12 @@ const en = {
   cloudEmailPlaceholder: 'you@example.com',
   cloudPasswordPlaceholder: 'Password',
   cloudMissingSshMetadata: 'Run modex-host --login on this host to publish its SSH user and host key pin.',
+  localHostStarting: 'Starting built-in Modex host on this computer…',
+  startLocalHost: 'Start local host',
+  startingLocalHost: 'Starting…',
+  switchHost: 'Switch host',
+  noReadyAgentsTitle: 'No coding agent CLI is ready on this computer yet',
+  noReadyAgentsDesc: 'Install and sign in to Codex, Claude Code, OpenCode, or Antigravity locally — or connect to a remote SSH / Cloud Relay host.',
 };
 
 const vi: typeof en = {
@@ -738,6 +744,12 @@ const vi: typeof en = {
   cloudEmailPlaceholder: 'ban@example.com',
   cloudPasswordPlaceholder: 'Mật khẩu',
   cloudMissingSshMetadata: 'Hãy chạy modex-host --login trên máy này để công bố SSH user và host fingerprint.',
+  localHostStarting: 'Đang khởi chạy host Modex tích hợp trên máy này…',
+  startLocalHost: 'Bật host cục bộ',
+  startingLocalHost: 'Đang bật…',
+  switchHost: 'Đổi host',
+  noReadyAgentsTitle: 'Chưa có coding agent CLI nào sẵn sàng trên máy này',
+  noReadyAgentsDesc: 'Cài và đăng nhập Codex, Claude Code, OpenCode hoặc Antigravity ngay trên máy — hoặc kết nối sang host từ xa qua SSH / Cloud Relay.',
 };
 
 export type Dict = typeof en;

@@ -63,29 +63,36 @@ class DesktopPackagingTests(unittest.TestCase):
             tauri_dir.mkdir()
             bridge = root / "modex-bridge"
             bridge.write_bytes(b"ELF-bridge")
+            host = root / "modex-desktop-host"
+            host.write_bytes(b"ELF-host")
             cfg_out = root / "overlay.json"
 
             staged = ptr.stage_sidecar(
                 version="v0.1.0-dev.99",
                 triple="x86_64-unknown-linux-gnu",
                 bridge_bin=bridge,
+                host_bin=host,
                 tauri_dir=tauri_dir,
                 config_out=cfg_out,
             )
             self.assertEqual(staged.name, "modex-bridge-x86_64-unknown-linux-gnu")
             self.assertEqual(staged.read_bytes(), b"ELF-bridge")
+            staged_host = tauri_dir / "binaries" / "modex-desktop-host-x86_64-unknown-linux-gnu"
+            self.assertEqual(staged_host.read_bytes(), b"ELF-host")
             cfg = json.loads(cfg_out.read_text(encoding="utf-8"))
             self.assertEqual(cfg["version"], "0.1.0-dev.99")
-            self.assertEqual(cfg["bundle"]["externalBin"], ["binaries/modex-bridge"])
+            self.assertEqual(cfg["bundle"]["externalBin"], ["binaries/modex-bridge", "binaries/modex-desktop-host"])
 
             win_staged = ptr.stage_sidecar(
                 version="0.1.0",
                 triple="x86_64-pc-windows-msvc",
                 bridge_bin=bridge,
+                host_bin=host,
                 tauri_dir=tauri_dir,
                 config_out=root / "win.json",
             )
             self.assertEqual(win_staged.name, "modex-bridge-x86_64-pc-windows-msvc.exe")
+            self.assertTrue((tauri_dir / "binaries" / "modex-desktop-host-x86_64-pc-windows-msvc.exe").is_file())
 
             with self.assertRaises(ValueError):
                 ptr.stage_sidecar(
@@ -118,6 +125,8 @@ class DesktopPackagingTests(unittest.TestCase):
             (bin_dir / "modex-desktop").write_bytes(b"desktop-elf")
             bridge = root / "modex-bridge-lin"
             bridge.write_bytes(b"bridge-elf")
+            host_lin = root / "modex-desktop-host-lin"
+            host_lin.write_bytes(b"host-elf")
             icon = root / "icon.png"
             icon.write_bytes(b"png")
             lin_out = root / "out-linux"
@@ -126,6 +135,7 @@ class DesktopPackagingTests(unittest.TestCase):
                 bundle_dir=lin_bundle,
                 binary_dir=bin_dir,
                 bridge_bin=bridge,
+                host_bin=host_lin,
                 platform="linux",
                 arch="amd64",
                 version="0.1.0-dev.99",
@@ -138,20 +148,29 @@ class DesktopPackagingTests(unittest.TestCase):
             with tarfile.open(tar_path, "r:gz") as tar:
                 self.assertEqual(
                     set(tar.getnames()),
-                    {"modex-desktop", "modex-bridge", "modex-desktop.desktop", "modex-desktop.png"},
+                    {"modex-desktop", "modex-bridge", "modex-desktop-host", "modex-desktop.desktop", "modex-desktop.png"},
                 )
 
             def fake_subproc_ok(cmd, text=True):
                 if cmd[:2] == ["dpkg-deb", "-f"]:
                     return "modex-desktop\n"
                 if cmd[:2] == ["dpkg-deb", "-c"]:
-                    return "-rwxr-xr-x ./usr/bin/modex-desktop\n-rwxr-xr-x ./usr/bin/modex-bridge\n"
+                    return "-rwxr-xr-x ./usr/bin/modex-desktop\n-rwxr-xr-x ./usr/bin/modex-bridge\n-rwxr-xr-x ./usr/bin/modex-desktop-host\n"
                 if cmd[0] == "bsdtar":
-                    return "usr/bin/modex-desktop\nusr/bin/modex-bridge\n"
+                    return "usr/bin/modex-desktop\nusr/bin/modex-bridge\nusr/bin/modex-desktop-host\n"
                 raise AssertionError(f"unexpected cmd: {cmd}")
 
             with mock.patch("verify_desktop_packages.subprocess.check_output", side_effect=fake_subproc_ok):
                 vdp.verify(lin_out, platform="linux", arch="amd64", version="0.1.0-dev.99", min_bytes=1)
+
+            def fake_subproc_missing_host(cmd, text=True):
+                if cmd[:2] == ["dpkg-deb", "-c"]:
+                    return "-rwxr-xr-x ./usr/bin/modex-desktop\n-rwxr-xr-x ./usr/bin/modex-bridge\n"
+                return fake_subproc_ok(cmd, text=text)
+
+            with mock.patch("verify_desktop_packages.subprocess.check_output", side_effect=fake_subproc_missing_host):
+                with self.assertRaises(ValueError):
+                    vdp.verify(lin_out, platform="linux", arch="amd64", version="0.1.0-dev.99", min_bytes=1)
 
             # Collision with CLI /usr/bin/modex fails verification cleanly.
             def fake_subproc_collide(cmd, text=True):

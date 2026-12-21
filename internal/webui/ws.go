@@ -71,9 +71,12 @@ func (s *Server) registerWSClientWithAuth(c *wsClient) {
 		"workspace":      info["workspace"],
 		"hostname":       info["hostname"],
 		"version":        info["version"],
-		"host_id":        info["host_id"],
-		"host_name":      info["host_name"],
-		"host_transport": info["host_transport"],
+		"host_id":              info["host_id"],
+		"host_name":            info["host_name"],
+		"host_transport":       info["host_transport"],
+		"local_host_available": info["local_host_available"],
+		"local_host_starting":  info["local_host_starting"],
+		"local_host_error":     info["local_host_error"],
 	})
 	s.wsMu.Lock()
 	c.sendCh <- authOK

@@ -36,6 +36,7 @@ def stage_sidecar(
     version: str,
     triple: str,
     bridge_bin: Path,
+    host_bin: Path | None = None,
     tauri_dir: Path,
     config_out: Path,
 ) -> Path:
@@ -43,6 +44,8 @@ def stage_sidecar(
     tr = validate_triple(triple)
     if bridge_bin.is_symlink() or not bridge_bin.is_file() or bridge_bin.stat().st_size == 0:
         raise ValueError(f"bridge binary missing or invalid: {bridge_bin}")
+    if host_bin is not None and (host_bin.is_symlink() or not host_bin.is_file() or host_bin.stat().st_size == 0):
+        raise ValueError(f"host binary missing or invalid: {host_bin}")
     if not tauri_dir.is_dir():
         raise ValueError(f"tauri directory missing: {tauri_dir}")
 
@@ -54,12 +57,19 @@ def stage_sidecar(
     if ext == "":
         sidecar_dest.chmod(0o755)
 
-    rel_bin = "binaries/modex-bridge"
+    external_bins = ["binaries/modex-bridge"]
+    if host_bin is not None:
+        host_dest = binaries_dir / f"modex-desktop-host-{tr}{ext}"
+        shutil.copy2(host_bin, host_dest)
+        if ext == "":
+            host_dest.chmod(0o755)
+        external_bins.append("binaries/modex-desktop-host")
+
     overlay = {
         "version": ver,
         "bundle": {
             "active": True,
-            "externalBin": [rel_bin],
+            "externalBin": external_bins,
         },
     }
     config_out.parent.mkdir(parents=True, exist_ok=True)
@@ -92,6 +102,7 @@ def collect_bundles(
     bundle_dir: Path,
     binary_dir: Path,
     bridge_bin: Path,
+    host_bin: Path | None = None,
     platform: str,
     arch: str,
     version: str,
@@ -126,10 +137,16 @@ def collect_bundles(
             raise ValueError(f"linux release binary missing: {desktop_bin}")
         if bridge_bin.is_symlink() or not bridge_bin.is_file() or bridge_bin.stat().st_size == 0:
             raise ValueError(f"linux bridge binary missing: {bridge_bin}")
+        if host_bin is not None and (host_bin.is_symlink() or not host_bin.is_file() or host_bin.stat().st_size == 0):
+            raise ValueError(f"linux host binary missing: {host_bin}")
+
+        tar_entries = [(desktop_bin, "modex-desktop"), (bridge_bin, "modex-bridge")]
+        if host_bin is not None:
+            tar_entries.append((host_bin, "modex-desktop-host"))
 
         tar_dest = out_dir / f"modex-desktop_{ver}_linux_{arch}.tar.gz"
         with tarfile.open(tar_dest, "w:gz") as tar:
-            for bin_src, arc_name in ((desktop_bin, "modex-desktop"), (bridge_bin, "modex-bridge")):
+            for bin_src, arc_name in tar_entries:
                 info = tar.gettarinfo(str(bin_src), arcname=arc_name)
                 info.mode = 0o755
                 info.uid = 0
@@ -178,10 +195,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare and collect Tauri v2 desktop release bundles")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_stage = sub.add_parser("stage-sidecar", help="Stage modex-bridge sidecar and write Tauri config overlay")
+    p_stage = sub.add_parser("stage-sidecar", help="Stage modex-bridge and optional modex-desktop-host sidecars and write Tauri config overlay")
     p_stage.add_argument("--version", required=True)
     p_stage.add_argument("--triple", required=True)
     p_stage.add_argument("--bridge-bin", type=Path, required=True)
+    p_stage.add_argument("--host-bin", type=Path, default=None)
     p_stage.add_argument("--tauri-dir", type=Path, default=Path("desktop/src-tauri"))
     p_stage.add_argument("--config-out", type=Path, required=True)
 
@@ -189,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     p_collect.add_argument("--bundle-dir", type=Path, required=True)
     p_collect.add_argument("--binary-dir", type=Path, required=True)
     p_collect.add_argument("--bridge-bin", type=Path, required=True)
+    p_collect.add_argument("--host-bin", type=Path, default=None)
     p_collect.add_argument("--os", dest="platform", choices=ALLOWED_OS, required=True)
     p_collect.add_argument("--arch", choices=ALLOWED_ARCH, required=True)
     p_collect.add_argument("--version", required=True)
@@ -201,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
             version=args.version,
             triple=args.triple,
             bridge_bin=args.bridge_bin,
+            host_bin=args.host_bin,
             tauri_dir=args.tauri_dir,
             config_out=args.config_out,
         )
@@ -212,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
             bundle_dir=args.bundle_dir,
             binary_dir=args.binary_dir,
             bridge_bin=args.bridge_bin,
+            host_bin=args.host_bin,
             platform=args.platform,
             arch=args.arch,
             version=args.version,

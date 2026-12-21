@@ -109,12 +109,17 @@ type nativeClient struct {
 	queued    int
 }
 
+var errCodexUnavailable = errors.New("Codex CLI is not installed or ready on this host")
+
 func newSharedBackendWithCoordinator(ctx context.Context, p *bridge.Process, emit func(string, json.RawMessage), coord *execution.Coordinator) (*sharedBackend, error) {
 	s := &sharedBackend{ctx: ctx, p: p, clients: map[*nativeClient]bool{}, pending: map[string]bridge.Decision{}, sessions: map[string]*sharedSession{}, threadCwd: map[string]string{}, nativeParams: map[string]json.RawMessage{}, emit: emit, coordinator: coord}
 	s.plans = bridge.NewPlanActions(os.Getenv("MODEX_PLAN_STATE_DIR"), func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 		return s.call(ctx, method, params, nil)
 	})
 	s.plans.SetTurnCoordinator(coord)
+	if p == nil {
+		return s, nil
+	}
 	s.decisions = bridge.NewDecisions(p.Respond)
 	s.attachProcessHandlers(p, s.decisions)
 	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -152,9 +157,13 @@ func (s *sharedBackend) Close() {
 
 func (s *sharedBackend) callPersistent(ctx context.Context, method string, params any) (*bridge.Process, json.RawMessage, error) {
 	s.mu.Lock()
-	if s.closed || s.p == nil {
+	if s.closed {
 		s.mu.Unlock()
 		return nil, nil, errors.New("Codex backend is closed")
+	}
+	if s.p == nil {
+		s.mu.Unlock()
+		return nil, nil, errCodexUnavailable
 	}
 	p := s.p
 	s.inFlightCalls++
@@ -315,18 +324,19 @@ func (s *sharedBackend) maybeReloadUpgradedBinary(ctx context.Context, dispatchL
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
-	if s.codexBin == "" || s.codexIdentity.path == "" || (!s.lastBinaryCheck.IsZero() && time.Since(s.lastBinaryCheck) < interval) || !s.idleForReloadLocked(targetThreadID, allowSingleTarget) {
+	if s.codexBin == "" || (s.p != nil && s.codexIdentity.path == "") || (!s.lastBinaryCheck.IsZero() && time.Since(s.lastBinaryCheck) < interval) || !s.idleForReloadLocked(targetThreadID, allowSingleTarget) {
 		s.mu.Unlock()
 		return
 	}
 	bin := s.codexBin
 	curIdentity := s.codexIdentity
+	hadProcess := s.p != nil
 	home := s.home
 	s.lastBinaryCheck = time.Now()
 	s.mu.Unlock()
 
 	nextIdentity, ok := resolveBinaryIdentity(bin)
-	if !ok || curIdentity.equal(nextIdentity) {
+	if !ok || (hadProcess && curIdentity.equal(nextIdentity)) {
 		return
 	}
 
@@ -335,7 +345,7 @@ func (s *sharedBackend) maybeReloadUpgradedBinary(ctx context.Context, dispatchL
 		defer s.dispatchMu.Unlock()
 	}
 	s.mu.Lock()
-	if !s.idleForReloadLocked(targetThreadID, allowSingleTarget) || s.codexIdentity.equal(nextIdentity) {
+	if !s.idleForReloadLocked(targetThreadID, allowSingleTarget) || (s.p != nil && s.codexIdentity.equal(nextIdentity)) {
 		s.mu.Unlock()
 		return
 	}
@@ -795,6 +805,9 @@ func (s *sharedBackend) HasAnyPendingDecision() bool {
 
 func (s *sharedBackend) answer(ctx context.Context, id string, result json.RawMessage) error {
 	_, decisions, _ := s.currentBackend()
+	if decisions == nil {
+		return errCodexUnavailable
+	}
 	if err := decisions.Answer(ctx, id, result); err != nil {
 		return err
 	}
@@ -839,6 +852,9 @@ func (s *sharedBackend) answerNative(ctx context.Context, upstream json.RawMessa
 		return errors.New("native result must be an object")
 	}
 	p, decisions, _ := s.currentBackend()
+	if p == nil || decisions == nil {
+		return errCodexUnavailable
+	}
 	respond := p.Respond
 	if failed {
 		var code int
@@ -1021,9 +1037,14 @@ func (s *sharedBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.reply(m.ID, nil, errors.New("initialize is required"))
 				continue
 			}
-			initialized = true
 			s.mu.Lock()
 			initRaw := s.initialization
+			if len(initRaw) == 0 {
+				s.mu.Unlock()
+				c.reply(m.ID, nil, errCodexUnavailable)
+				continue
+			}
+			initialized = true
 			s.clients[c] = true
 			s.mu.Unlock()
 			c.reply(m.ID, initRaw, nil)
