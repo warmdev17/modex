@@ -20,6 +20,7 @@
         "minWidth": 920,
         "minHeight": 620,
         "resizable": true,
+        "dragDropEnabled": false,
         "backgroundColor": "#1E1E2E"
       }
     ],

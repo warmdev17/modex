@@ -31,6 +31,19 @@ import { resolveMonoFontStack } from './theme/applyTheme';
 
 export function App() {
   const store = useModexStore();
+
+  useEffect(() => {
+    const preventNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', preventNav);
+    window.addEventListener('drop', preventNav);
+    return () => {
+      window.removeEventListener('dragover', preventNav);
+      window.removeEventListener('drop', preventNav);
+    };
+  }, []);
+
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [orchModalOpen, setOrchModalOpen] = useState(false);
@@ -594,6 +607,8 @@ export function App() {
                     onSelectPermissionMode={store.setHomePermissionMode}
                     onNewProject={() => setProjectModalOpen(true)}
                     onManageHosts={() => openSettingsModal('hosts')}
+                    onRefreshAgents={() => void store.refreshAll()}
+                    refreshingAgents={store.loadingCatalogue}
                   />
                 )}
 
@@ -625,6 +640,8 @@ export function App() {
                       void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
                     }
                   }}
+                  onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
+                  onOpenFileLink={handleOpenFileLink}
                   onToast={store.pushToast}
                 />
               </>
@@ -1010,7 +1027,7 @@ export function App() {
         onCancel={() => !takeoverBusy && setTakeoverConfirmOpen(false)}
       />
 
-      <ToastBanner toasts={store.toasts} />
+      <ToastBanner toasts={store.toasts} onDismiss={store.dismissToast} />
     </div>
   );
 }

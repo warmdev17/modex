@@ -94,6 +94,7 @@ export function FileViewerModal({
   const [reloadNonce, setReloadNonce] = useState(0);
   const copyTimerRef = useRef<number | null>(null);
   const hlRowRef = useRef<HTMLTableRowElement | null>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -104,13 +105,21 @@ export function FileViewerModal({
   }, []);
 
   useEffect(() => {
-    if (!target || variant !== 'modal') return;
+    if (!target) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
+      if (e.key !== 'Escape') return;
+      if (variant === 'pane') {
+        if (document.querySelector('.mx-modal-backdrop')) return;
+        const active = document.activeElement;
+        if (!paneRef.current || !active || !paneRef.current.contains(active)) return;
+        const tag = active.tagName.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active as HTMLElement).isContentEditable) {
+          return;
+        }
       }
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
@@ -602,6 +611,8 @@ export function FileViewerModal({
   if (variant === 'pane') {
     return (
       <aside
+        ref={paneRef}
+        tabIndex={-1}
         className={`mx-file-viewer-pane ${maximized ? 'maximized' : ''}`}
         style={maximized ? undefined : { width: `${widthPct ?? 48}%` }}
         aria-label={displayTitle}

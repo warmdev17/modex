@@ -202,13 +202,19 @@ export function matchesKeySpec(
   return false;
 }
 
-export function formatKeySpecLabel(spec: string): string {
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const info = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`;
+  return /mac|iphone|ipad|ipod/i.test(info);
+}
+
+export function formatKeySpecLabel(spec: string, mac = isMacPlatform()): string {
   const norm = normalizeKeySpec(spec) ?? spec.trim().toLowerCase();
   if (!norm) return '';
   return norm
     .split('+')
     .map((part) => {
-      if (part === 'ctrl') return 'Ctrl';
+      if (part === 'ctrl') return mac ? 'Cmd' : 'Ctrl';
       if (part === 'shift') return 'Shift';
       if (part === 'alt') return 'Alt';
       if (part === 'tab') return 'Tab';
