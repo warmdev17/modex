@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.108] - 2026-12-21
+
+### Added
+- **Workspace file viewer & external editor launch (#212):** Added shared shell-free `internal/editor` resolver and detached launcher (`proc_unix.go`, `proc_windows.go`, OS-aware argument splitting, Windows batch metachar guards, `--`/`./-` guards, `ParseEditorPreset`), authenticated local-only `POST /api/workspace/open-editor` (`internal/webui/files.go`), TUI `/files`, `/view`, and `/edit` commands (`internal/tui/files.go` with `$VISUAL`/`$EDITOR` launch), and Desktop `Settings → Layout → External editor` plus **Open in Editor** buttons across `FilesPanel`, `GitPanel`, and `FileViewerModal`.
+- **Clickable response file links & docked right-side viewer pane (#212):** Added `desktop/src/lib/fileLinks.ts` and safe `modexMarkdownUrlTransform` in `MarkdownView.tsx` rendering clickable `.mx-file-link` pills for `file://` and relative paths (including `#L10-L20` ranges) across `MessageBubble`, `ChatTranscript`, and `OrchestratorView`. Upgraded `FileViewerModal.tsx` with `variant="pane"` docked right-side split view (tabs, breadcrumb path, splitter, maximize/restore, line-range highlight + auto-scroll, **Open in Editor**). Added TUI OSC 8 hyperlinks, direct left-click hitboxes (`linkHitRows`) jumping to `#L...`, and pinned reply links at the top of `/files`.
+- **Rounded Terminal Android notification icon (#213):** Added 24dp monochrome white `ic_stat_modex.xml` status bar icon and `#89B4FA` accent (`colors.xml`), registered FCM default icon/color metadata in `AndroidManifest.xml`, and replaced legacy `stat_notify_chat` and `stat_notify_sync` usages in `ModexNotifier.kt` and `ConnectionService.kt`.
+
+### Changed
+- **Removed public `modex ui` command in favor of hidden internal Desktop bridge (#212):** Replaced `cmd/modex/ui.go` with hidden `cmd/modex/__desktop-bridge` (`cmd/modex/desktop_bridge.go`) used by Tauri (`desktop/src-tauri/src/lib.rs`), keeping `modex` pure-Go across release archives and updating `.goreleaser.yaml`, `.github/workflows/{verify,release}.yml`, `scripts/verify_native_packages.py --verify-bridge`, and `scripts/generate_release_notes.py`.
+
+### Fixed
+- **Desktop composer typing lag & Vietnamese IME caret jumps (#212):** Isolated `localDraft` in `Composer.tsx` with 120ms debounced sync, `compositionstart`/`compositionend` + `keyCode 229` guards, outgoing-thread flush on switch, `activeThreadId`-aware reset, `onSend(overrideText)`, rAF-coalesced height resize, and gated `getBoundingClientRect()`. Memoized `ChatTranscript` and stabilized `App.tsx` callbacks via refs/deps (`composerPerformanceAndIme.test.tsx`).
+- **TUI scrolling & Windows/CI bridge checks (#212):** Routed mouse wheel events to active overlays (`OverlayFileViewer` scroll / list selection), enabled `Up`/`Down` (+ `Shift+Up`/`Shift+Down`) main-chat scrolling while focused on the composer, used `m.lastBodyH` in `maybeLoadOlderHistory()`, probed `/api/config` in `scripts/verify_native_packages.py`, and fixed Windows `TestSplitCommand`, `.cmd` fake editor, and RFC 3986 `file:///C:/...` URI fixtures.
+- **Android duplicate cross-transport notifications (#213):** Hardened `NotificationDeduplicator` and `InAppBannerQueue` across Direct SSH (`"default"`) and Cloud Relay FCM (`"hst_..."`) with cross-alias `dec-any:`/`turn-any:` keys, a 15s sliding turn window (`TURN_DEDUP_WINDOW_MS`), blank vs non-blank `turnId` matching, decision tombstones (`markDecisionResolved`), cross-alias cancellation, and unresolved-profile foreground suppression on exact active `threadId` (`ModexNotifierTest.kt`).
+
 ## [v0.1.0-dev.107] - 2026-12-20
 
 ### Added

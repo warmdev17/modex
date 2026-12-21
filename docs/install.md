@@ -41,7 +41,7 @@ To inspect first or pin a specific version/destination:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.107
+sh install.sh --version v0.1.0-dev.108
 # Optional: --prefix /absolute/path/to/bin
 
 modex doctor
@@ -147,7 +147,7 @@ modex service start
 modex service status
 ```
 
-Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.107`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
+Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.108`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -175,13 +175,12 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ## Modex TUI, Scriptable CLI & Cross-OS Desktop App
 
-- **Self-contained Web UI (`modex ui`):** Prebuilt `modex` binaries embed the compiled desktop Web UI (`-tags embed_webui`). Run `modex ui` on Linux, macOS, or Windows with no extra asset setup (passing `--assets-dir` or installing into `~/.local/share/modex/ui` overrides the embedded bundle).
 - **Prebuilt Tauri v2 Desktop (`modex-desktop`):** Download from the same GitHub Release along with `checksums.txt`:
   - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, or portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Linux packages install `/usr/bin/modex-desktop` and its bundled `/usr/bin/modex-bridge` sidecar under package name `modex-desktop` so they never collide with `modex` / `modex-host`.
   - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (unsigned/ad-hoc; not Apple notarized).
   - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (NSIS installer; not Authenticode signed).
 
-To build Web UI + Desktop + self-contained `modex` from source (requires Go 1.23+, Node.js + pnpm, and Rust/Tauri system dependencies):
+To build the pure-Go `modex` CLI/TUI and native `modex-desktop` app from source (requires Go 1.23+, Node.js + pnpm, and Rust/Tauri system dependencies):
 
 ```sh
 # Interactive borderless TUI & scriptable automation
@@ -190,14 +189,13 @@ modex sessions list --json
 modex worktrees list --json
 modex term list --json
 
-# Build Web UI and stage embedded assets into modex CLI
+# Build modex CLI/TUI (also serves the hidden internal bridge for modex-desktop)
+go build -o ~/.local/bin/modex ./cmd/modex
+
+# Build Desktop frontend and native Tauri v2 shell without installers
 pnpm --dir desktop install --frozen-lockfile
 pnpm --dir desktop build
-python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
-go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
-
-# Optional: build native Tauri v2 Desktop shell without installers
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Once built, run `modex ui` to open the browser cockpit over `127.0.0.1` or launch `desktop/src-tauri/target/release/modex-desktop` directly alongside the running `modex-host` supervisor (or any saved Direct SSH / Cloud Relay host profile). Both `modex` TUI (also supporting `modex --host <id|name>`) and `modex-desktop` share `~/.config/modex/` (`config.json` for theme/accent/notifications, `tui.json`, `desktop.json`, and `snippets.json` for synced `/snip` prompt snippets).
+Once built, launch `modex-desktop` (or `desktop/src-tauri/target/release/modex-desktop`) alongside the running `modex-host` supervisor (or any saved Direct SSH / Cloud Relay host profile). Both `modex` TUI (also supporting `modex --host <id|name>`) and `modex-desktop` share `~/.config/modex/` (`config.json` for theme/accent/notifications, `tui.json`, `desktop.json`, and `snippets.json` for synced `/snip` prompt snippets).
