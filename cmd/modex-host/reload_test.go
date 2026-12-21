@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -732,5 +733,32 @@ for line in sys.stdin:
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("reloaded supervisor did not exit on --stop")
+	}
+}
+
+func TestIsTransientReloadError(t *testing.T) {
+	for _, err := range []error{
+		os.ErrNotExist,
+		io.EOF,
+		io.ErrUnexpectedEOF,
+		syscall.ECONNRESET,
+		syscall.EPIPE,
+		syscall.ECONNABORTED,
+		errors.New("read tcp 127.0.0.1:12345: connection reset by peer"),
+		errors.New("wsarecv: An existing connection was forcibly closed by the remote host"),
+		errors.New("write broken pipe"),
+	} {
+		if !isTransientReloadError(err) {
+			t.Fatalf("expected transient reload error for %v", err)
+		}
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("permission denied"),
+		errors.New("invalid supervisor endpoint"),
+	} {
+		if isTransientReloadError(err) {
+			t.Fatalf("expected non-transient error for %v", err)
+		}
 	}
 }

@@ -1449,7 +1449,7 @@ func TestReadinessUsesRequestedWorkspaceAndCancellation(t *testing.T) {
 	root := canonicalTestDir(t)
 	marker := filepath.Join(root, "marker")
 	bin := filepath.Join(t.TempDir(), "agy")
-	script := "#!/bin/sh\npwd > \"$MODEX_TEST_MARKER\"\nexec sleep 30\n"
+	script := "#!/bin/sh\npwd > \"${MODEX_TEST_MARKER}.tmp\" && mv \"${MODEX_TEST_MARKER}.tmp\" \"$MODEX_TEST_MARKER\"\nexec sleep 30\n"
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

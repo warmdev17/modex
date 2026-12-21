@@ -1090,10 +1090,21 @@ func isTransientReloadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, os.ErrNotExist) || isConnectionRefused(err) {
+	if errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		isConnectionRefused(err) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNABORTED) {
 		return true
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "forcibly closed") ||
+		strings.Contains(msg, "eof")
 }
 
 func supervisorControlHello(endpoint supervisorEndpoint, hello supervisor.Hello) (map[string]any, error) {

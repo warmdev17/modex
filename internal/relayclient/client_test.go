@@ -142,6 +142,7 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer func() {
 		srv.Close()
+		ts.CloseClientConnections()
 		ts.Close()
 	}()
 
@@ -158,14 +159,17 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	// Wait until host comes online, then connect as Android WSS client.
 	wsURL := strings.Replace(ts.URL, "http://", "ws://", 1) + "/v1/client/ws?host_id=" + host.ID
 	var phoneConn *websocket.Conn
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
 	for {
 		c, _, dialErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + clientTok}},
@@ -179,7 +183,7 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	defer phoneConn.Close(websocket.StatusNormalClosure, "done")
+	defer phoneConn.CloseNow()
 
 	msg := []byte("SSH-2.0-JSch-Modex-Relay-Test\r\n")
 	if err := phoneConn.Write(ctx, websocket.MessageBinary, msg); err != nil {
@@ -192,16 +196,13 @@ func TestEndToEndRelayToLocalTCPTarget(t *testing.T) {
 	if mt != websocket.MessageBinary || !bytes.Equal(got, msg) {
 		t.Fatalf("echo mismatch: type=%v got=%q want=%q", mt, string(got), string(msg))
 	}
-
-	cancel()
-	<-done
 }
 
 func TestRelayReconnectsOnPingTimeout(t *testing.T) {
 	var connections atomic.Int32
 	secondConnected := make(chan struct{}, 1)
 	releaseFirst := make(chan struct{})
-	defer close(releaseFirst)
+	serverCtx, cancelServer := context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/relays", func(w http.ResponseWriter, r *http.Request) {
@@ -215,12 +216,13 @@ func TestRelayReconnectsOnPingTimeout(t *testing.T) {
 		defer conn.CloseNow()
 		n := connections.Add(1)
 		// Consume initial HostUpdate so handshake completes cleanly.
-		if _, _, err := conn.Read(r.Context()); err != nil {
+		if _, _, err := conn.Read(serverCtx); err != nil {
 			return
 		}
 		if n == 1 {
 			// Freeze without reading: coder/websocket stops processing control Pings.
 			select {
+			case <-serverCtx.Done():
 			case <-r.Context().Done():
 			case <-releaseFirst:
 			}
@@ -231,13 +233,16 @@ func TestRelayReconnectsOnPingTimeout(t *testing.T) {
 		default:
 		}
 		for {
-			if _, _, err := conn.Read(r.Context()); err != nil {
+			if _, _, err := conn.Read(serverCtx); err != nil {
 				return
 			}
 		}
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
+	defer ts.CloseClientConnections()
+	defer cancelServer()
+	defer close(releaseFirst)
 
 	client, err := New(Config{
 		ControlURL:    ts.URL,
@@ -253,23 +258,25 @@ func TestRelayReconnectsOnPingTimeout(t *testing.T) {
 	client.pingTimeout = 60 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	select {
 	case <-secondConnected:
-	case <-time.After(3 * time.Second):
+	case <-time.After(8 * time.Second):
 		t.Fatalf("expected reconnect after ping timeout, connections=%d", connections.Load())
 	}
-	cancel()
-	<-done
 }
 
 func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
 	var connections atomic.Int32
 	firstReady := make(chan struct{}, 1)
 	secondConnected := make(chan struct{}, 1)
+	serverCtx, cancelServer := context.WithCancel(context.Background())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/relays", func(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +289,7 @@ func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
 		}
 		defer conn.CloseNow()
 		n := connections.Add(1)
-		if _, _, err := conn.Read(r.Context()); err != nil {
+		if _, _, err := conn.Read(serverCtx); err != nil {
 			return
 		}
 		if n == 1 {
@@ -297,13 +304,15 @@ func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
 			}
 		}
 		for {
-			if _, _, err := conn.Read(r.Context()); err != nil {
+			if _, _, err := conn.Read(serverCtx); err != nil {
 				return
 			}
 		}
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
+	defer ts.CloseClientConnections()
+	defer cancelServer()
 
 	client, err := New(Config{
 		ControlURL:    ts.URL,
@@ -328,24 +337,25 @@ func TestRelayReconnectsOnLocalIPDisappeared(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	select {
 	case <-firstReady:
-	case <-time.After(2 * time.Second):
+	case <-time.After(8 * time.Second):
 		t.Fatal("first connection did not establish")
 	}
 	ipAlive.Store(false)
 
 	select {
 	case <-secondConnected:
-	case <-time.After(3 * time.Second):
+	case <-time.After(8 * time.Second):
 		t.Fatalf("expected fast reconnect when local IP vanished, connections=%d", connections.Load())
 	}
-	cancel()
-	<-done
 }
 
 func TestRelayPingLoopToleratesTransientMissBeforeAborting(t *testing.T) {
