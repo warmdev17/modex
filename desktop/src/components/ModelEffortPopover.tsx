@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Star } from 'lucide-react';
 import { ModelIcon, isOrchestratorModel } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { Skeleton } from './Skeleton';
@@ -16,6 +16,9 @@ interface ModelEffortPopoverProps {
   plannerOption?: SessionOption | null;
   executorOption?: SessionOption | null;
   hasActiveThread?: boolean;
+  agentLabel?: string;
+  userDefaultModel?: string;
+  userDefaultEffort?: string;
   placement?: 'up' | 'down';
   align?: 'left' | 'right';
   compact?: boolean;
@@ -23,6 +26,8 @@ interface ModelEffortPopoverProps {
   onSelectEffort: (effort: string) => unknown;
   onSelectModelAndEffort?: (modelId: string, effort: string) => unknown;
   onSelectOption?: (optionId: string, value: string) => void;
+  onSetAsDefault?: (modelId: string, effort: string) => void;
+  onClearDefault?: () => void;
 }
 
 export function ModelEffortPopover({
@@ -34,6 +39,9 @@ export function ModelEffortPopover({
   plannerOption,
   executorOption,
   hasActiveThread,
+  agentLabel,
+  userDefaultModel,
+  userDefaultEffort,
   placement = 'up',
   align = 'left',
   compact = false,
@@ -41,6 +49,8 @@ export function ModelEffortPopover({
   onSelectEffort,
   onSelectModelAndEffort,
   onSelectOption,
+  onSetAsDefault,
+  onClearDefault,
 }: ModelEffortPopoverProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -510,7 +520,26 @@ export function ModelEffortPopover({
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5, fontWeight: active ? 600 : 500 }}>
                             {m.displayName || m.id}
                           </span>
-                          {m.isDefault && (
+                          {userDefaultModel && m.id === userDefaultModel ? (
+                            <span
+                              className="mono"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                fontSize: 10,
+                                padding: '1px 5px',
+                                borderRadius: 6,
+                                background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
+                                border: '1px solid color-mix(in srgb, var(--mx-accent) 45%, transparent)',
+                                color: 'var(--mx-accent)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Star size={9} fill="currentColor" />
+                              {t.savedDefaultTag}
+                            </span>
+                          ) : m.isDefault && !userDefaultModel ? (
                             <span
                               className="mono"
                               style={{
@@ -525,7 +554,7 @@ export function ModelEffortPopover({
                             >
                               default
                             </span>
-                          )}
+                          ) : null}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                           {activeRowEff && (
@@ -542,6 +571,67 @@ export function ModelEffortPopover({
             )}
 
             {models.length === 0 && activeEfforts.length > 0 && renderEffortsColumn()}
+
+            {selectedModel && onSetAsDefault && (() => {
+              const matchesUserDefault =
+                selectedModel === userDefaultModel &&
+                (activeEfforts.length === 0 || effectiveEffort === (userDefaultEffort ?? ''));
+              return (
+                <div
+                  style={{
+                    borderTop: '1px solid var(--mx-hairline)',
+                    paddingTop: 6,
+                    marginTop: 4,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                  }}
+                >
+                  {matchesUserDefault ? (
+                    <>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 11.5,
+                          color: 'var(--mx-accent)',
+                          padding: '2px 6px',
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <Star size={11} fill="currentColor" style={{ flexShrink: 0 }} />
+                        <span>{t.isDefaultForAgent.replace('{agent}', agentLabel || 'agent')}</span>
+                      </span>
+                      {onClearDefault && (
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-sm mx-btn-outlined"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11, flexShrink: 0 }}
+                          onClick={() => onClearDefault()}
+                        >
+                          {t.clearDefault}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="mx-cascade-row"
+                      style={{ width: '100%', justifyContent: 'center', gap: 6, color: 'var(--mx-accent)', fontSize: 12 }}
+                      onClick={() => onSetAsDefault(selectedModel, effectiveEffort)}
+                    >
+                      <Star size={12} />
+                      <span>{t.setAsDefault}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {inlineSubmenu && models.length > 0 && (
               <div className="mx-cascade-inline-sub">

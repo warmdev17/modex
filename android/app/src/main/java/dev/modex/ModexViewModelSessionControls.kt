@@ -32,7 +32,11 @@ internal data class GoalRequest(val thread: String, val generation: Long, val re
 
 internal data class AgyOptionRequest(val id: Long, val revision: Long, val option: String, val value: String)
 
-internal fun ModexViewModel.runtimeDefaultModelImpl(agent: String) = hostChoice.takeIf { agent == backendCapabilities.backend } ?: ModelChoice()
+internal fun ModexViewModel.runtimeDefaultModelImpl(agent: String): ModelChoice {
+    val userDef = runCatching { getApplication<ModexApplication>().appPrefs.defaultModelFor(agent) }.getOrNull()
+    if (userDef != null && userDef.model.isNotBlank()) return userDef
+    return hostChoice.takeIf { agent == backendCapabilities.backend } ?: ModelChoice()
+}
 
 internal fun ModexViewModel.choiceForImpl(id: String = selected) =
     resolveModelChoice(modelChoices[id], null, runtimeDefaultModelImpl(threadAgents[id] ?: sessionAgent), models)

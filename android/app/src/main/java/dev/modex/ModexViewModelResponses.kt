@@ -172,11 +172,13 @@ internal fun ModexViewModel.applyResponseFrame(
     }
     if (operation.first in listOf("threads/mode", "threads/status") &&
         (sessionRequest == null || !connected || sessionRequest.thread != selected || sessionRequest.generation != selectionGeneration || ownedThread != selected)) {
+        if (operation.first == "threads/mode" && pendingAutoSend?.requestId == id) pendingAutoSend = null
         modeChanging = sessionRequests.any { (request, value) -> pending[request]?.first == "threads/mode" && value.thread == selected && value.generation == selectionGeneration }
         sessionStatusLoading = hasVisibleSessionStatusLoadingImpl()
         return
     }
     if (operation.first in listOf("threads/start", "threads/resume", "threads/takeover") && (!selectionRequests.remove(id) || !connected)) {
+        if (operation.first == "threads/start" && pendingAutoSend?.requestId == id) pendingAutoSend = null
         syncHistoryLoadingFlagsImpl()
         return
     }
@@ -241,6 +243,7 @@ private fun ModexViewModel.applyResponseError(
     sendFailure: Boolean,
 ) {
     notifCb?.invoke(false, if (sendFailure) "Delivery uncertain" else response.errorMessage)
+    if (pendingAutoSend?.requestId == id) pendingAutoSend = null
     if (operation.first == "status") attachSynced = true
     if (operation.first == "threads/list" && backendCapabilities.runtimeRouting) {
         if (!sharedThreadPages.fail(id)) return
@@ -489,6 +492,16 @@ private fun ModexViewModel.applyResponseSuccess(
             if (sessionCapabilities.turnModelOverride && modelFresh && reported.model.isNotBlank()) {
                 syncReportedRuntimeModelImpl(selected, sessionAgent, reported.model, reported.effort)
             }
+            val modeAuto = pendingAutoSend?.takeIf { it.requestId == id && it.awaitingModeSwitch && it.threadId == selected }
+            if (modeAuto != null) {
+                pendingAutoSend = null
+                val immediateCleared = sendImpl(
+                    modeAuto.text,
+                    if (!sessionCapabilities.turnModelOverride) "" else modeAuto.model,
+                    if (!sessionCapabilities.turnModelOverride) "" else modeAuto.effort,
+                )
+                if (immediateCleared) promptDrafts.update(selected, PromptDraft())
+            }
         }
         "projects/create" -> {
             val meta = projectCreateRequests.remove(id)
@@ -642,8 +655,19 @@ private fun ModexViewModel.applyResponseSuccess(
             error = ""
             sessionStatus = readSessionStatus(result)
             modeUncertain = false
-            val openedThread = result.optJSONObject("thread") ?: run { historyLoading = false; return false }
-            val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: run { historyLoading = false; return false }
+            val openedThread = result.optJSONObject("thread") ?: run {
+                if (operation.first == "threads/start" && pendingAutoSend?.requestId == id) pendingAutoSend = null
+                historyLoading = false
+                return false
+            }
+            val openedId = openedThread.optString("id").takeIf { it.isNotBlank() } ?: run {
+                if (operation.first == "threads/start" && pendingAutoSend?.requestId == id) pendingAutoSend = null
+                historyLoading = false
+                return false
+            }
+            val autoSend = if (operation.first == "threads/start") {
+                pendingAutoSend?.takeIf { it.requestId == id && !it.awaitingModeSwitch }
+            } else null
             sessions.open(openedId)
             reconnectThread = ""
             ownedThread = selected; lastThread = selected
@@ -664,6 +688,41 @@ private fun ModexViewModel.applyResponseSuccess(
             rememberChoiceImpl(selected, reported)
             selectedWorkspace = openedThread.optString("cwd")
             loadSessionCatalogueImpl(sessionAgent, selectedWorkspace)
+            if (operation.first == "threads/start") {
+                // Codex cannot read persisted turns until a new thread has its first turn.
+                // Clear historyLoading and dispatch pendingAutoSend before requestAntigravityOptionsImpl
+                // so neither historyLoading nor agyOptionsLoading blocks sendImpl.
+                historyLoading = false
+                if (autoSend != null) {
+                    pendingAutoSend = null
+                    promptDrafts.update(selected, PromptDraft(autoSend.text))
+                    promptDrafts.update("", PromptDraft())
+                    if (autoSend.mode == "plan" && !sessionCapabilities.sessionOptions && sessionCapabilities.planMode) {
+                        val modeModel = sessionModel.ifBlank { autoSend.model }
+                        val modeEffort = sessionEffort.ifBlank { autoSend.effort }
+                        val modeParams = withWorkspace(
+                            JSONObject().put("thread_id", selected).put("mode", "plan"),
+                            selectedWorkspace,
+                        ).apply {
+                            if (modeModel.isNotBlank()) put("model", modeModel)
+                            if (modeEffort.isNotBlank()) put("effort", modeEffort)
+                        }
+                        val modeReqId = request("threads/mode", modeParams, selected)
+                        if (modeReqId != null) {
+                            sessionRequests[modeReqId] = SessionRequest(selected, selectionGeneration, settingsRevision, modelRevision = modelRevision)
+                            modeChanging = true
+                            pendingAutoSend = autoSend.copy(requestId = modeReqId, awaitingModeSwitch = true, threadId = selected)
+                        }
+                    } else {
+                        val immediateCleared = sendImpl(
+                            autoSend.text,
+                            if (!sessionCapabilities.turnModelOverride) "" else autoSend.model,
+                            if (!sessionCapabilities.turnModelOverride) "" else autoSend.effort,
+                        )
+                        if (immediateCleared) promptDrafts.update(selected, PromptDraft())
+                    }
+                }
+            }
             requestAntigravityOptionsImpl()
             refreshReferencesImpl(false)
             refreshGoalImpl()
@@ -686,10 +745,9 @@ private fun ModexViewModel.applyResponseSuccess(
             } else if (backendCapabilities.runtimeRouting) {
                 sharedThreadPages.ensurePresent(openedAgent, selected)
             }
-            if (operation.first == "threads/start") {
-                // Codex cannot read persisted turns until a new thread has its first turn.
-                historyLoading = false
-            } else loadHistoryImpl()
+            if (operation.first != "threads/start") {
+                loadHistoryImpl()
+            }
             refreshSessionStatusImpl()
             if (sessionCapabilities.previewTunnel && selectedWorkspace.isNotBlank()) {
                 previewState.refreshTargets(silent = true)

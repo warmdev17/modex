@@ -146,6 +146,8 @@ export function SettingsModal({
         accentId,
         lang,
         detail: 'vibe',
+        defaultAgent: '',
+        defaultModels: {},
         notifications: notifPrefs,
       },
     [accentId, darkThemeId, lang, lightThemeId, notifPrefs, prefs, themeMode],

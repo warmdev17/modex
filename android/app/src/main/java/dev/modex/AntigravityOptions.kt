@@ -326,6 +326,9 @@ internal fun AntigravityOptionsDialog(
     blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
     pendingModel: String = "",
     canChangeOrchestratorRoles: Boolean = canChange,
+    savedDefault: ModelChoice? = null,
+    onSetDefault: ((ModelChoice) -> Unit)? = null,
+    onClearDefault: (() -> Unit)? = null,
 ) {
     val lang = LocalAppLanguage.current
     val palette = LocalModexPalette.current
@@ -400,6 +403,20 @@ internal fun AntigravityOptionsDialog(
                     onSelect = { onSelect(executor.id, it) },
                 )
             }
+        }
+        val activeModelId = if (loading && error.isBlank() && pendingModel.isNotBlank()) pendingModel else model?.current.orEmpty()
+        val activeEffortId = thinking?.current.orEmpty()
+        if (model != null && activeModelId.isNotBlank() && onSetDefault != null) {
+            HorizontalDivider(color = palette.hairline)
+            val isDefaultChoice = savedDefault?.model == activeModelId &&
+                (thinking == null || savedDefault.effort == activeEffortId)
+            DefaultModelControlRow(
+                agentLabel = "Antigravity",
+                isDefault = isDefaultChoice,
+                enabled = !loading && error.isBlank(),
+                onSetDefault = { onSetDefault(ModelChoice(activeModelId, activeEffortId)) },
+                onClearDefault = { onClearDefault?.invoke() },
+            )
         }
     }
 }

@@ -12,6 +12,7 @@ import type {
   AgentInfo,
   AttachmentItem,
   ChatMessage,
+  DefaultModelChoice,
   InputPart,
   ModeOption,
   ModelInfo,
@@ -39,6 +40,7 @@ export interface UseThreadSessionActionsDeps {
   homeEffort: string;
   homeMode: string;
   homePermissionMode: string;
+  defaultModels?: Record<string, DefaultModelChoice>;
 
   activeThreadId: string;
   activeAgent: string;
@@ -78,6 +80,7 @@ export interface UseThreadSessionActionsDeps {
   setTakeoverPrompt: React.Dispatch<React.SetStateAction<TakeoverPrompt | null>>;
 
   selectHomeModel: (nextModel: string) => void;
+  selectHomeModelAndEffort?: (nextModel: string, nextEffort: string) => void;
   applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
   scheduleSessionsRefresh: (wsClient: ModexWSClient) => void;
   pushToast: (text: string, isError?: boolean) => void;
@@ -99,6 +102,7 @@ export function useThreadSessionActions({
   homeEffort,
   homeMode,
   homePermissionMode,
+  defaultModels,
   activeThreadId,
   activeAgent,
   activeWorkspace,
@@ -135,6 +139,7 @@ export function useThreadSessionActions({
   setLoadingUsage,
   setTakeoverPrompt,
   selectHomeModel,
+  selectHomeModelAndEffort,
   applyParsedOptions,
   scheduleSessionsRefresh,
   pushToast,
@@ -182,17 +187,23 @@ export function useThreadSessionActions({
           return false;
         }
         const ag = agents.find((a) => a.id === targetAgent);
+        const userDef = defaultModels?.[targetAgent];
         let startModel = homeModel;
+        if (!startModel && userDef?.model && (models.length === 0 || models.some((m) => m.id === userDef.model))) {
+          startModel = userDef.model;
+        }
         if (!startModel && ag?.capabilities.includes('requires_start_model') && models.length > 0) {
           startModel = models.find((m) => m.isDefault)?.id || models[0].id;
         }
+        const effectiveStartEffort =
+          homeEffort || (userDef?.model === startModel && userDef?.effort ? userDef.effort : '');
         const startParams: Record<string, unknown> = { agent: targetAgent, workspace: targetWs };
         if (startModel) startParams.model = startModel;
         if (homeProjectId) startParams.project_id = homeProjectId;
         const supportsStartOptions =
           Boolean(ag?.capabilities.includes('start_options')) && Boolean(ag?.capabilities.includes('session_options'));
         if (supportsStartOptions) {
-          if (homeEffort) startParams.effort = homeEffort;
+          if (effectiveStartEffort) startParams.effort = effectiveStartEffort;
           if (homeMode) startParams.mode = homeMode;
         } else {
           if (homePermissionMode && homePermissionMode !== 'host-default' && ag?.capabilities.includes('permission_profiles')) {
@@ -210,7 +221,7 @@ export function useThreadSessionActions({
             (typeof th.model === 'string' && th.model) ||
             startModel;
           startedModel = effModel;
-          startedEffort = (typeof res.effort === 'string' && res.effort) || homeEffort;
+          startedEffort = (typeof res.effort === 'string' && res.effort) || effectiveStartEffort;
           let effMode =
             (typeof res.collaboration_mode === 'string' && res.collaboration_mode) ||
             (typeof th.collaboration_mode === 'string' && th.collaboration_mode) ||
@@ -444,6 +455,7 @@ export function useThreadSessionActions({
       clientRef,
       defaultWorkspace,
       homeAgent,
+      defaultModels,
       homeEffort,
       homeMode,
       homeModel,
@@ -753,8 +765,12 @@ export function useThreadSessionActions({
   const changeModelAndEffort = useCallback(
     async (nextModel: string, nextEffort: string) => {
       if (!activeThreadId) {
-        setHomeModel(nextModel);
-        setHomeEffort(nextEffort);
+        if (selectHomeModelAndEffort) {
+          selectHomeModelAndEffort(nextModel, nextEffort);
+        } else {
+          setHomeModel(nextModel);
+          setHomeEffort(nextEffort);
+        }
         return;
       }
       const ag = agents.find((a) => a.id === activeAgent);
@@ -841,6 +857,7 @@ export function useThreadSessionActions({
       setActiveModel,
       setHomeEffort,
       setHomeModel,
+      selectHomeModelAndEffort,
       t.midTurnModeGuard,
     ],
   );

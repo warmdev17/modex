@@ -402,6 +402,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
 
     internal var hostChoice by mutableStateOf(ModelChoice()); internal set
     internal var modelChoices by mutableStateOf(emptyMap<String, ModelChoice>()); internal set
+    internal var pendingAutoSend by mutableStateOf<PendingAutoSend?>(null); internal set
+    val autoStartingSession: Boolean get() = pendingAutoSend != null
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); internal set
     internal var agentsLoading = false
     internal var agentsDiscovered = false
@@ -492,6 +494,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal fun leaveSession() = leaveSessionImpl()
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") =
         createImpl(model, mode, effort, workspace, projectId, agent)
+    fun createAndSend(text: String, agent: String = "", model: String = "", effort: String = "", mode: String = "default", workspace: String = ""): Boolean =
+        createAndSendImpl(text, agent, model, effort, mode, workspace)
     fun clearProjectCreateError() { projectCreateError = "" }
     fun consumeCreatedProjectEvent(nonce: Long) { if (createdProjectEvent?.nonce == nonce) createdProjectEvent = null }
     fun refreshProjects() = refreshProjectsImpl()

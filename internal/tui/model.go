@@ -882,9 +882,137 @@ func (m *Model) ensureSpinnerCmd() tea.Cmd {
 	return m.scheduleSpinnerTickCmd()
 }
 
+func (m *Model) userDefaultChoiceFor(agentID string) clientconfig.DefaultModelChoice {
+	if m == nil || len(m.sharedCfg.DefaultModels) == 0 {
+		return clientconfig.DefaultModelChoice{}
+	}
+	return m.sharedCfg.DefaultModels[strings.ToLower(strings.TrimSpace(agentID))]
+}
+
+func (m *Model) hasReadyDefaultAgent() bool {
+	if m == nil {
+		return false
+	}
+	defID := strings.ToLower(strings.TrimSpace(m.sharedCfg.DefaultAgent))
+	if defID == "" {
+		return false
+	}
+	return m.findAgent(defID).Ready
+}
+
+func (m *Model) preferredModelIDFor(agentID string, models []ModelInfo) string {
+	def := m.userDefaultChoiceFor(agentID)
+	if def.Model != "" {
+		if len(models) == 0 {
+			return def.Model
+		}
+		for _, md := range models {
+			if md.ID == def.Model {
+				return def.Model
+			}
+		}
+	}
+	return defaultModelID(models)
+}
+
+func (m *Model) preferredEffortFor(agentID, modelID string, models []ModelInfo, thoughtOptions []EffortOption) string {
+	var effs []EffortOption
+	if len(thoughtOptions) > 0 {
+		effs = thoughtOptions
+	} else {
+		for _, md := range models {
+			if md.ID == modelID {
+				effs = md.SupportedEfforts
+				break
+			}
+		}
+	}
+	if len(effs) == 0 {
+		return ""
+	}
+	def := m.userDefaultChoiceFor(agentID)
+	if def.Model == modelID && def.Effort != "" {
+		for _, ef := range effs {
+			if ef.Value == def.Effort {
+				return ef.Value
+			}
+		}
+	}
+	for _, md := range models {
+		if md.ID == modelID && md.DefaultEffort != "" {
+			return md.DefaultEffort
+		}
+	}
+	return effs[0].Value
+}
+
+func (m *Model) setDefaultModelForAgent(agentID, modelID, effort string) tea.Cmd {
+	agKey := strings.ToLower(strings.TrimSpace(agentID))
+	cleanModel := strings.TrimSpace(modelID)
+	if agKey == "" || cleanModel == "" {
+		return m.showNotice("Choose a model first before setting a default", true)
+	}
+	if m.sharedCfg.DefaultModels == nil {
+		m.sharedCfg.DefaultModels = make(map[string]clientconfig.DefaultModelChoice)
+	}
+	m.sharedCfg.DefaultModels[agKey] = clientconfig.DefaultModelChoice{
+		Model:  cleanModel,
+		Effort: strings.TrimSpace(effort),
+	}
+	label := modelDisplayName(cleanModel, m.models)
+	if eff := strings.TrimSpace(effort); eff != "" {
+		label += " · " + formatEffortLabel(eff)
+	}
+	agLabel := firstNonEmpty(m.findAgent(agKey).Label, agKey)
+	return m.saveSharedAndToast(fmt.Sprintf("Default model for %s: %s", agLabel, label))
+}
+
+func (m *Model) clearDefaultModelForAgent(agentID string) tea.Cmd {
+	agKey := strings.ToLower(strings.TrimSpace(agentID))
+	if agKey == "" || len(m.sharedCfg.DefaultModels) == 0 {
+		m.setToast("No saved default model for " + firstNonEmpty(m.findAgent(agKey).Label, agKey))
+		return nil
+	}
+	if _, ok := m.sharedCfg.DefaultModels[agKey]; !ok {
+		m.setToast("No saved default model for " + firstNonEmpty(m.findAgent(agKey).Label, agKey))
+		return nil
+	}
+	delete(m.sharedCfg.DefaultModels, agKey)
+	if len(m.sharedCfg.DefaultModels) == 0 {
+		m.sharedCfg.DefaultModels = nil
+	}
+	agLabel := firstNonEmpty(m.findAgent(agKey).Label, agKey)
+	return m.saveSharedAndToast("Cleared default model for " + agLabel)
+}
+
+func (m *Model) setDefaultAgent(agentID string) tea.Cmd {
+	agKey := strings.ToLower(strings.TrimSpace(agentID))
+	if agKey == "" {
+		if m.sharedCfg.DefaultAgent == "" {
+			m.setToast("No default agent saved")
+			return nil
+		}
+		m.sharedCfg.DefaultAgent = ""
+		return m.saveSharedAndToast("Cleared default agent")
+	}
+	m.sharedCfg.DefaultAgent = agKey
+	agLabel := firstNonEmpty(m.findAgent(agKey).Label, agKey)
+	return m.saveSharedAndToast("Default agent: " + agLabel)
+}
+
 func (m *Model) pickInitialHomeAgent() AgentInfo {
 	if m.opts.AgentID != "" {
 		if ag := m.findAgent(m.opts.AgentID); ag.Ready {
+			return ag
+		}
+	}
+	if m.agentID != "" && !m.homeAgentAutoPicked {
+		if ag := m.findAgent(m.agentID); ag.Ready {
+			return ag
+		}
+	}
+	if m.sharedCfg.DefaultAgent != "" {
+		if ag := m.findAgent(m.sharedCfg.DefaultAgent); ag.Ready {
 			return ag
 		}
 	}
@@ -962,7 +1090,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	}
 	if cached := m.modelsCache[next.ID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
-		m.modelID = defaultModelID(m.models)
+		m.modelID = m.preferredModelIDFor(next.ID, m.models)
 		if !next.HasCapability("session_options") {
 			m.syncEffortForSelectedModel()
 		}
@@ -1272,7 +1400,7 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	var loadCmd tea.Cmd
 	if cached := m.modelsCache[m.agentID]; len(cached) > 0 {
 		m.models = slices.Clone(cached)
-		m.modelID = defaultModelID(m.models)
+		m.modelID = m.preferredModelIDFor(m.agentID, m.models)
 		if !ag.HasCapability("session_options") {
 			m.syncEffortForSelectedModel()
 		}
@@ -1446,14 +1574,8 @@ func (m *Model) syncEffortForSelectedModel() {
 			return
 		}
 	}
-	targetID := firstNonEmpty(m.modelID, defaultModelID(m.models))
-	for _, md := range m.models {
-		if md.ID == targetID && md.DefaultEffort != "" {
-			m.effort = md.DefaultEffort
-			return
-		}
-	}
-	m.effort = effs[0].Value
+	targetID := firstNonEmpty(m.modelID, m.preferredModelIDFor(m.agentID, m.models))
+	m.effort = m.preferredEffortFor(m.agentID, targetID, m.models, m.thoughtOptions)
 }
 
 func (m *Model) openPermissionsOverlay() (tea.Model, tea.Cmd) {

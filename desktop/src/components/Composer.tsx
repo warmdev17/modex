@@ -60,6 +60,10 @@ interface ComposerProps {
   onChangeModel: (model: string) => unknown;
   onChangeEffort: (effort: string) => unknown;
   onChangeModelAndEffort?: (model: string, effort: string) => unknown;
+  userDefaultModel?: string;
+  userDefaultEffort?: string;
+  onSetDefaultModel?: (modelId: string, effort: string) => void;
+  onClearDefaultModel?: () => void;
   onChangeMode: (mode: string) => void;
   onChangeOption: (optionId: string, value: string) => void;
   onLoadPermissions: () => void;
@@ -193,6 +197,10 @@ export function Composer({
   onChangeModel,
   onChangeEffort,
   onChangeModelAndEffort,
+  userDefaultModel,
+  userDefaultEffort,
+  onSetDefaultModel,
+  onClearDefaultModel,
   onChangeMode,
   onChangeOption,
   onLoadPermissions,
@@ -851,9 +859,12 @@ export function Composer({
                 compact
                 placement="up"
                 hasActiveThread={Boolean(activeThreadId)}
+                agentLabel={agInfo?.label || activeAgent}
                 models={models}
                 selectedModel={activeModel}
                 selectedEffort={activeEffort}
+                userDefaultModel={userDefaultModel}
+                userDefaultEffort={userDefaultEffort}
                 thoughtOptions={thoughtOptions}
                 plannerOption={plannerOption}
                 executorOption={executorOption}
@@ -861,6 +872,8 @@ export function Composer({
                 onSelectEffort={onChangeEffort}
                 onSelectModelAndEffort={onChangeModelAndEffort}
                 onSelectOption={onChangeOption}
+                onSetAsDefault={onSetDefaultModel}
+                onClearDefault={onClearDefaultModel}
               />
 
               {supportsPermissions && (

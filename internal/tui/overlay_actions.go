@@ -29,6 +29,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 				badge = "unavailable"
 				sub = ag.Reason
 			}
+			if ag.ID != "" && strings.EqualFold(ag.ID, m.sharedCfg.DefaultAgent) {
+				badge += " · default"
+			}
 			opts = append(opts, PickerOption{ID: ag.ID, Title: ag.Label, Subtitle: sub, Badge: badge, Disabled: !ag.Ready})
 		}
 		return filterPickerOptions(opts, m.ovFilter)
@@ -65,12 +68,20 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayModelPicker:
+		userDef := m.userDefaultChoiceFor(m.agentID)
 		var opts []PickerOption
 		for _, md := range m.models {
 			badge := ""
-			if md.ID == m.modelID {
+			isActive := md.ID == m.modelID
+			isUserDef := userDef.Model != "" && md.ID == userDef.Model
+			switch {
+			case isActive && isUserDef:
+				badge = "active · default"
+			case isUserDef:
+				badge = "your default"
+			case isActive:
 				badge = "active"
-			} else if md.IsDefault {
+			case md.IsDefault && userDef.Model == "":
 				badge = "default"
 			}
 			sub := ""
@@ -97,11 +108,19 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayEffortPicker:
+		userDef := m.userDefaultChoiceFor(m.agentID)
 		effs := m.effectiveEffortOptions()
 		opts := make([]PickerOption, 0, len(effs))
 		for _, ef := range effs {
 			badge := ""
-			if strings.EqualFold(ef.Value, m.effort) {
+			isActive := strings.EqualFold(ef.Value, m.effort)
+			isUserDef := userDef.Model != "" && userDef.Model == m.modelID && strings.EqualFold(ef.Value, userDef.Effort)
+			switch {
+			case isActive && isUserDef:
+				badge = "active · default"
+			case isUserDef:
+				badge = "your default"
+			case isActive:
 				badge = "active"
 			}
 			opts = append(opts, PickerOption{
@@ -1237,6 +1256,15 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
 		}
 		m.overlay = OverlayModelPicker
+	case "set_default_model":
+		return m, m.setDefaultModelForAgent(m.agentID, m.modelID, m.effort)
+	case "clear_default_model":
+		return m, m.clearDefaultModelForAgent(m.agentID)
+	case "set_default_agent":
+		if strings.TrimSpace(m.agentID) == "" {
+			return m, m.showNotice("No active agent selected", true)
+		}
+		return m, m.setDefaultAgent(m.agentID)
 	case "switch_effort":
 		if len(m.effectiveEffortOptions()) == 0 {
 			return m, m.showNotice("No reasoning/thinking effort choices for this model", true)

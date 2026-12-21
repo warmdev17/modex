@@ -52,7 +52,8 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "checkpoints", Description: "Inspect, preview, restore or undo workspace checkpoints", Kind: "builtin", Builtin: true},
 		{Name: "find", Description: "Search transcript messages (Ctrl+F)", Kind: "builtin", Builtin: true},
 		{Name: "prompts", Description: "Jump to an earlier user prompt (Ctrl+G)", Kind: "builtin", Builtin: true},
-		{Name: "model", Description: "Choose model for the active runtime", Kind: "builtin", Builtin: true},
+		{Name: "model", Description: "Choose model or save default (/model [default [id [effort]|clear]])", Kind: "builtin", Builtin: true},
+		{Name: "agent", Description: "Choose agent or set default (/agent [default [id|clear]])", Kind: "builtin", Builtin: true},
 		{Name: "effort", Description: "Select reasoning or thinking effort level", Kind: "builtin", Builtin: true},
 		{Name: "mode", Description: "Switch session mode (e.g. /mode plan or /mode default)", Kind: "builtin", Builtin: true},
 		{Name: "planner", Description: "Choose Antigravity Orchestrator planner model", Kind: "builtin", Builtin: true},
@@ -612,6 +613,10 @@ func openThreadWithOptions(ctx context.Context, hub HubTransport, agent AgentInf
 }
 
 func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, reqModel, reqMode string, cachedModels []ModelInfo, cachedSlash []SlashItem, snapshots []supervisor.HubEvent) threadOpenedMsg {
+	return openThreadStage1WithEffort(ctx, hub, agent, threadID, workspace, startNew, reqModel, "", reqMode, cachedModels, cachedSlash, snapshots)
+}
+
+func openThreadStage1WithEffort(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, startNew bool, reqModel, reqEffort, reqMode string, cachedModels []ModelInfo, cachedSlash []SlashItem, snapshots []supervisor.HubEvent) threadOpenedMsg {
 	msg := threadOpenedMsg{agent: agent.ID, workspace: workspace}
 	var preloadedModels []ModelInfo
 	if len(cachedModels) > 0 {
@@ -628,12 +633,33 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 	}
 	if startNew {
 		startParams := map[string]any{"agent": agent.ID, "workspace": workspace}
-		if picked := strings.TrimSpace(reqModel); picked != "" {
+		picked := strings.TrimSpace(reqModel)
+		if picked != "" {
+			// Validate against known catalog when already loaded so stale defaults fall back gracefully.
+			if loaded := preloadedModels; len(loaded) > 0 {
+				found := false
+				for _, md := range loaded {
+					if md.ID == picked {
+						found = true
+						break
+					}
+				}
+				if !found {
+					picked = ""
+					reqEffort = ""
+				}
+			}
+		}
+		if picked != "" {
 			startParams["model"] = picked
 		} else if agent.HasCapability("requires_start_model") {
 			if def := defaultModelID(loadModels()); def != "" {
 				startParams["model"] = def
+				picked = def
 			}
+		}
+		if eff := strings.TrimSpace(reqEffort); eff != "" && agent.HasCapability("start_options") && agent.HasCapability("session_options") {
+			startParams["effort"] = eff
 		}
 		if mMode := strings.TrimSpace(reqMode); mMode != "" && mMode != "default" && agent.HasCapability("session_options") {
 			startParams["mode"] = mMode
@@ -644,6 +670,8 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 			return msg
 		}
 		var started struct {
+			Model  string `json:"model"`
+			Effort string `json:"effort"`
 			Thread struct {
 				ID    string `json:"id"`
 				Model string `json:"model"`
@@ -655,14 +683,12 @@ func openThreadStage1(ctx context.Context, hub HubTransport, agent AgentInfo, th
 			return msg
 		}
 		threadID = started.Thread.ID
-		msg.model = started.Thread.Model
+		msg.model = firstNonEmpty(started.Model, started.Thread.Model, picked)
+		msg.effort = firstNonEmpty(started.Effort, strings.TrimSpace(reqEffort))
 		msg.mode = started.Thread.Mode
-		if msg.model == "" && strings.TrimSpace(reqModel) != "" {
-			msg.model = strings.TrimSpace(reqModel)
-		}
 		if strings.TrimSpace(reqMode) == "plan" && !agent.HasCapability("session_options") {
 			modeParams := map[string]any{"thread_id": threadID, "workspace": workspace, "mode": "plan"}
-			if modeModel := firstNonEmpty(msg.model, reqModel, defaultModelID(loadModels())); modeModel != "" {
+			if modeModel := firstNonEmpty(msg.model, picked, defaultModelID(loadModels())); modeModel != "" {
 				modeParams["model"] = modeModel
 			}
 			_, _ = hub.Call(ctx, "threads/mode", modeParams)

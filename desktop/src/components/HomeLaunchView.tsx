@@ -1,4 +1,4 @@
-import { RefreshCw, Shield } from 'lucide-react';
+import { RefreshCw, Shield, Star } from 'lucide-react';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect } from './ModexSelect';
@@ -26,6 +26,8 @@ interface HomeLaunchViewProps {
   onManageHosts?: () => void;
   onRefreshAgents?: () => void;
   refreshingAgents?: boolean;
+  defaultAgent?: string;
+  onSetDefaultAgent?: (id: string) => void;
 }
 
 export function HomeLaunchView({
@@ -47,6 +49,8 @@ export function HomeLaunchView({
   onManageHosts,
   onRefreshAgents,
   refreshingAgents = false,
+  defaultAgent = '',
+  onSetDefaultAgent,
 }: HomeLaunchViewProps) {
   const selectedAgentInfo = agents.find((a) => a.id === homeAgent);
   const supportsPermissions = selectedAgentInfo?.capabilities.includes('permission_profiles') ?? false;
@@ -105,17 +109,34 @@ export function HomeLaunchView({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.agentLabel}</span>
-            {onRefreshAgents && (
-              <button
-                type="button"
-                className="mx-btn mx-btn-sm mx-btn-outlined"
-                disabled={refreshingAgents || !connected}
-                onClick={onRefreshAgents}
-              >
-                <RefreshCw size={12} className={refreshingAgents ? 'mx-spin' : undefined} />
-                <span>{t.refreshAgents}</span>
-              </button>
-            )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {onSetDefaultAgent && selectedAgentInfo?.ready && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  style={
+                    homeAgent === defaultAgent
+                      ? { color: 'var(--mx-accent)', borderColor: 'color-mix(in srgb, var(--mx-accent) 50%, transparent)' }
+                      : undefined
+                  }
+                  onClick={() => onSetDefaultAgent(homeAgent === defaultAgent ? '' : homeAgent)}
+                >
+                  <Star size={12} fill={homeAgent === defaultAgent ? 'currentColor' : 'none'} />
+                  <span>{homeAgent === defaultAgent ? t.savedDefaultTag : t.setAsDefault}</span>
+                </button>
+              )}
+              {onRefreshAgents && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={refreshingAgents || !connected}
+                  onClick={onRefreshAgents}
+                >
+                  <RefreshCw size={12} className={refreshingAgents ? 'mx-spin' : undefined} />
+                  <span>{t.refreshAgents}</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="mx-agent-grid">
             {loading && agents.length === 0
@@ -149,6 +170,22 @@ export function HomeLaunchView({
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span style={{ fontWeight: 600, fontSize: 13.5 }}>{ag.label}</span>
                       <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} />
+                      {defaultAgent && ag.id === defaultAgent && (
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 9.5,
+                            padding: '1px 5px',
+                            borderRadius: 6,
+                            background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
+                            border: '1px solid color-mix(in srgb, var(--mx-accent) 45%, transparent)',
+                            color: 'var(--mx-accent)',
+                            marginLeft: 'auto',
+                          }}
+                        >
+                          {t.savedDefaultTag}
+                        </span>
+                      )}
                     </div>
                     <div
                       style={{

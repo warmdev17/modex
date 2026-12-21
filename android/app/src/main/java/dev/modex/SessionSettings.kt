@@ -321,7 +321,13 @@ internal fun validModelId(value: String): Boolean = value.isEmpty() ||
 internal fun validEffort(value: String): Boolean = value.isEmpty() ||
     (value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= 64 && value.none { it == '\r' || it == '\n' || it == '\u0000' })
 
-internal data class ModelOption(val model: String, val name: String, val defaultEffort: String, val efforts: List<Pair<String, String>>)
+internal data class ModelOption(
+    val model: String,
+    val name: String,
+    val defaultEffort: String,
+    val efforts: List<Pair<String, String>>,
+    val isDefault: Boolean = false,
+)
 
 internal fun readModels(result: JSONObject): List<ModelOption> {
     val data = result.optJSONArray("data") ?: return emptyList()
@@ -335,7 +341,13 @@ internal fun readModels(result: JSONObject): List<ModelOption> {
             val effort = item.optString("reasoningEffort")
             if (effort.isBlank() || !validEffort(effort)) null else effort to item.optString("description")
         }.distinctBy { it.first }
-        ModelOption(model, entry.optString("displayName").ifBlank { model }, entry.optString("defaultReasoningEffort"), efforts)
+        ModelOption(
+            model = model,
+            name = entry.optString("displayName").ifBlank { model },
+            defaultEffort = entry.optString("defaultReasoningEffort"),
+            efforts = efforts,
+            isDefault = entry.optBoolean("isDefault", entry.optBoolean("is_default", false)),
+        )
     }
 }
 

@@ -27,16 +27,24 @@ type NotificationConfig struct {
 	WhenUnfocusedOnly  bool `json:"when_unfocused_only"`
 }
 
+// DefaultModelChoice stores a user's preferred default model and optional reasoning/thinking effort for an agent runtime.
+type DefaultModelChoice struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
+}
+
 // SharedConfig holds settings synced across Modex CLI/TUI, Web UI, and Desktop.
 type SharedConfig struct {
-	Version       int                `json:"version"`
-	ThemeMode     string             `json:"theme_mode"`
-	DarkTheme     string             `json:"dark_theme"`
-	LightTheme    string             `json:"light_theme"`
-	Accent        string             `json:"accent"`
-	Lang          string             `json:"lang"`
-	DetailMode    string             `json:"detail_mode"`
-	Notifications NotificationConfig `json:"notifications"`
+	Version       int                           `json:"version"`
+	ThemeMode     string                        `json:"theme_mode"`
+	DarkTheme     string                        `json:"dark_theme"`
+	LightTheme    string                        `json:"light_theme"`
+	Accent        string                        `json:"accent"`
+	Lang          string                        `json:"lang"`
+	DetailMode    string                        `json:"detail_mode"`
+	DefaultAgent  string                        `json:"default_agent,omitempty"`
+	DefaultModels map[string]DefaultModelChoice `json:"default_models,omitempty"`
+	Notifications NotificationConfig            `json:"notifications"`
 }
 
 // TUIKeybindings defines customizable shortcut combos for Modex TUI.
@@ -254,6 +262,8 @@ func (c SharedConfig) Normalize() SharedConfig {
 	} else {
 		c.DetailMode = "vibe"
 	}
+	c.DefaultAgent = normalizeRuntimeKey(c.DefaultAgent)
+	c.DefaultModels = normalizeDefaultModels(c.DefaultModels)
 	return c
 }
 
@@ -517,6 +527,71 @@ func cleanStringSlice(in []string, maxLen int) []string {
 		if len(out) >= maxLen {
 			break
 		}
+	}
+	return out
+}
+
+const maxDefaultModels = 16
+
+func normalizeRuntimeKey(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) == 0 || len(s) > 32 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' {
+			continue
+		}
+		return ""
+	}
+	return s
+}
+
+func cleanConfigToken(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxLen {
+		return ""
+	}
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return ""
+	}
+	return s
+}
+
+func normalizeDefaultModels(in map[string]DefaultModelChoice) map[string]DefaultModelChoice {
+	if len(in) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make(map[string]DefaultModelChoice, min(len(keys), maxDefaultModels))
+	for _, rawKey := range keys {
+		key := normalizeRuntimeKey(rawKey)
+		if key == "" {
+			continue
+		}
+		if _, exists := out[key]; exists {
+			continue
+		}
+		choice := in[rawKey]
+		model := cleanConfigToken(choice.Model, 256)
+		if model == "" {
+			continue
+		}
+		out[key] = DefaultModelChoice{
+			Model:  model,
+			Effort: cleanConfigToken(choice.Effort, 64),
+		}
+		if len(out) >= maxDefaultModels {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

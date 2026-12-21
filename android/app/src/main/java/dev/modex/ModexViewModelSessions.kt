@@ -31,6 +31,17 @@ internal data class HistoryRequest(
 
 internal data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
 
+internal data class PendingAutoSend(
+    val requestId: Long,
+    val text: String,
+    val model: String,
+    val effort: String,
+    val agent: String,
+    val mode: String,
+    val awaitingModeSwitch: Boolean = false,
+    val threadId: String = "",
+)
+
 internal data class ProjectCreateMeta(val openNewChat: Boolean, val rememberParent: String)
 
 internal fun ModexViewModel.rememberThreadTitleImpl(id: String, value: Any?, requestId: Long? = null) {
@@ -202,6 +213,7 @@ internal fun ModexViewModel.leaveSessionImpl() {
     workspaceFiles.clear()
     if (selected.isNotBlank()) lastThread = selected
     ownedThread = ""
+    pendingAutoSend = null
     sessions.clearSelection()
     sessionStatus = null; sessionStatusLoading = false; sessionStatusError = ""; modeChanging = false; modeUncertain = false; takeoverThread = ""
     sessionRequests.clear()
@@ -263,6 +275,89 @@ internal fun ModexViewModel.createImpl(model: String, mode: String, effort: Stri
         )
     } else backendCapabilities.supportedNewThreadParams(model, mode, workspace, projectId)
     request("threads/start", params, choice)?.let { selectionRequests += it } ?: run { historyLoading = false }
+}
+
+internal fun ModexViewModel.createAndSendImpl(
+    text: String,
+    agent: String = "",
+    model: String = "",
+    effort: String = "",
+    mode: String = "default",
+    workspace: String = "",
+): Boolean {
+    val trimmedText = text.trim()
+    if (!connected || trimmedText.isEmpty() || pendingAutoSend != null || historyLoading || switching()) return false
+    val savedDefaultAgent = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
+    val runtime = agent.ifBlank {
+        savedDefaultAgent.takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
+            ?: defaultChatAgent(backendCapabilities)
+    }
+    if (!validRuntimeId(runtime) || !validModelId(model) || !validEffort(effort)) return false
+    val runtimeCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
+    val advertised = chatAgents.firstOrNull { it.id == runtime }
+    if ((backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend) && advertised?.ready != true) {
+        error = advertised?.reason.orEmpty().ifBlank { "${advertised?.label ?: formatRuntimeLabel(runtime)} is unavailable on this host." }
+        return false
+    }
+    if (runtimeCaps.providerModelDisambiguation && ambiguousOpenCodeModel(model, newChatModels)) {
+        error = CHOOSE_OPENCODE_PROVIDER
+        return false
+    }
+    val resolvedMode = if (mode == "plan") "plan" else "default"
+    val runtimeDefault = runtimeDefaultModelImpl(runtime)
+    val optionsOnlyRuntime = runtimeCaps.sessionOptions && !runtimeCaps.turnModelOverride
+    val includeStartOptions = optionsOnlyRuntime && runtimeCaps.startOptions
+    val resolvedModel = when {
+        optionsOnlyRuntime && !includeStartOptions -> ""
+        model.isNotBlank() -> model.trim()
+        runtimeDefault.model.isNotBlank() -> runtimeDefault.model
+        else -> ""
+    }
+    val resolvedEffort = when {
+        optionsOnlyRuntime && !includeStartOptions -> ""
+        effort.isNotBlank() -> effort.trim()
+        resolvedModel.isNotBlank() && resolvedModel == runtimeDefault.model -> runtimeDefault.effort
+        else -> ""
+    }
+    val startMode = if (includeStartOptions && runtimeCaps.sessionModes) resolvedMode else "host-default"
+    val choice = when {
+        !optionsOnlyRuntime -> resolveModelChoice(ModelChoice(resolvedModel, resolvedEffort), null, runtimeDefault, newChatModels).toJson().toString()
+        includeStartOptions && (resolvedModel.isNotBlank() || resolvedEffort.isNotBlank()) -> ModelChoice(resolvedModel, resolvedEffort).toJson().toString()
+        else -> ""
+    }
+    val params = if (backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend) {
+        newThreadParams(
+            model = resolvedModel,
+            mode = startMode,
+            workspace = workspace,
+            projectId = "",
+            standalone = workspace.isBlank(),
+            agent = runtime,
+            explicitAgent = backendCapabilities.runtimeRouting || runtime != backendCapabilities.backend,
+            effort = resolvedEffort,
+            supportsStartOptions = includeStartOptions,
+            supportsSessionOptions = optionsOnlyRuntime,
+            supportsPermissionMode = runtimeCaps.permissionProfiles,
+        )
+    } else backendCapabilities.supportedNewThreadParams(resolvedModel, startMode, workspace, "")
+
+    clearSelectionImpl()
+    lastThread = ""
+    val reqId = request("threads/start", params, choice) ?: run {
+        historyLoading = false
+        return false
+    }
+    selectionRequests += reqId
+    pendingAutoSend = PendingAutoSend(
+        requestId = reqId,
+        text = text,
+        model = resolvedModel,
+        effort = resolvedEffort,
+        agent = runtime,
+        mode = resolvedMode,
+    )
+    // Keep the draft visible while threads/start is in flight; responses will clear it after send.
+    return false
 }
 
 internal fun ModexViewModel.refreshProjectsImpl() {

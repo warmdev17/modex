@@ -316,7 +316,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
 						m.models = slices.Clone(cached)
 						if m.modelID == "" {
-							m.modelID = defaultModelID(m.models)
+							m.modelID = m.preferredModelIDFor(ag.ID, m.models)
+						}
+						if !m.userSetEffort && m.effort == "" && !ag.HasCapability("session_options") {
+							m.syncEffortForSelectedModel()
 						}
 						if m.usage == nil {
 							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
@@ -424,7 +427,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Bare launch stays on Modex Home Screen rather than auto-opening an old session.
 			prevAgent := m.agentID
 			prevAutoPicked := m.homeAgentAutoPicked
-			if m.homeAgentAutoPicked && m.opts.AgentID == "" && len(msg.sessions) > 0 {
+			if m.homeAgentAutoPicked && m.opts.AgentID == "" && !m.hasReadyDefaultAgent() && len(msg.sessions) > 0 {
 				if recentAg := m.findAgent(msg.sessions[0].Agent); recentAg.Ready && recentAg.ID != m.agentID {
 					m.agentID = recentAg.ID
 					m.resetUnreadyHomeSelection()
@@ -449,7 +452,10 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if cached := m.modelsCache[ag.ID]; len(cached) > 0 {
 						m.models = slices.Clone(cached)
 						if m.modelID == "" {
-							m.modelID = defaultModelID(m.models)
+							m.modelID = m.preferredModelIDFor(ag.ID, m.models)
+						}
+						if !m.userSetEffort && m.effort == "" && !ag.HasCapability("session_options") {
+							m.syncEffortForSelectedModel()
 						}
 						if m.usage == nil {
 							m.usage = quotaFromUsageWithoutContext(m.usageCache[ag.ID])
@@ -655,7 +661,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil && msg.agent == m.agentID && (msg.gen == 0 || msg.gen == m.openGen) && (m.threadID == "" || len(m.models) == 0) {
 			m.models = msg.models
 			if m.modelID == "" {
-				m.modelID = defaultModelID(msg.models)
+				m.modelID = m.preferredModelIDFor(msg.agent, msg.models)
 			}
 			if !m.userSetEffort && m.effort == "" && !m.findAgent(m.agentID).HasCapability("session_options") {
 				m.syncEffortForSelectedModel()
