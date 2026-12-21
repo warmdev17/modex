@@ -2,9 +2,17 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
-use tauri::{Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
+
+const MAX_DEEP_LINK_QUEUE: usize = 16;
+const MAX_DEEP_LINK_LEN: usize = 4096;
+const DEEP_LINK_EVENT: &str = "modex://deep-link";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BridgeConfig {
@@ -80,17 +88,87 @@ impl BridgeManager {
     }
 }
 
-pub fn candidate_modex_paths(
+#[derive(Default)]
+pub struct DeepLinkQueue {
+    items: Mutex<Vec<String>>,
+}
+
+impl DeepLinkQueue {
+    fn push(&self, uri: String) {
+        if let Ok(mut guard) = self.items.lock() {
+            if guard.iter().any(|existing| existing == &uri) {
+                return;
+            }
+            if guard.len() >= MAX_DEEP_LINK_QUEUE {
+                guard.remove(0);
+            }
+            guard.push(uri);
+        }
+    }
+
+    fn take_all(&self) -> Vec<String> {
+        if let Ok(mut guard) = self.items.lock() {
+            std::mem::take(&mut *guard)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct TrayBehavior {
+    close_to_tray: AtomicBool,
+    quitting: AtomicBool,
+}
+
+pub fn is_valid_modex_deep_link(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_DEEP_LINK_LEN {
+        return false;
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("modex://")
+}
+
+pub fn extract_modex_deep_links<S: AsRef<str>>(args: &[S]) -> Vec<String> {
+    args.iter()
+        .map(|s| s.as_ref().trim())
+        .filter(|s| is_valid_modex_deep_link(s))
+        .map(str::to_string)
+        .collect()
+}
+
+fn push_and_emit_deep_link(app: &tauri::AppHandle, uri: String) {
+    if !is_valid_modex_deep_link(&uri) {
+        return;
+    }
+    app.state::<DeepLinkQueue>().push(uri.clone());
+    let _ = app.emit(DEEP_LINK_EVENT, uri);
+}
+
+fn show_and_focus_main(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+pub fn candidate_modex_paths_for_os(
     env_bin: Option<&str>,
     current_exe: Option<&Path>,
     home_dir: Option<&Path>,
+    is_macos: bool,
+    is_windows: bool,
 ) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(explicit) = env_bin.map(str::trim).filter(|s| !s.is_empty()) {
         candidates.push(PathBuf::from(explicit));
     }
-    let bin_name = if cfg!(windows) { "modex.exe" } else { "modex" };
-    let sidecar_name = if cfg!(windows) {
+    let bin_name = if is_windows { "modex.exe" } else { "modex" };
+    let sidecar_name = if is_windows {
         "modex-bridge.exe"
     } else {
         "modex-bridge"
@@ -103,8 +181,26 @@ pub fn candidate_modex_paths(
     if let Some(home) = home_dir {
         candidates.push(home.join(".local").join("bin").join(bin_name));
     }
+    if is_macos {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/modex"));
+        candidates.push(PathBuf::from("/usr/local/bin/modex"));
+    }
     candidates.push(PathBuf::from(bin_name));
     candidates
+}
+
+pub fn candidate_modex_paths(
+    env_bin: Option<&str>,
+    current_exe: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    candidate_modex_paths_for_os(
+        env_bin,
+        current_exe,
+        home_dir,
+        cfg!(target_os = "macos"),
+        cfg!(windows),
+    )
 }
 
 fn resolve_modex_binary() -> PathBuf {
@@ -250,6 +346,59 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     }
 }
 
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Show Modex", true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", "Hide to Tray", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit Modex", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &hide_item, &sep, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("modex-tray")
+        .tooltip("Modex")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app_handle, event| match event.id.as_ref() {
+            "show" => show_and_focus_main(app_handle),
+            "hide" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+            "quit" => {
+                app_handle
+                    .state::<TrayBehavior>()
+                    .quitting
+                    .store(true, Ordering::SeqCst);
+                app_handle.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app_handle = tray.app_handle();
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let visible = win.is_visible().unwrap_or(false);
+                    if visible {
+                        let _ = win.set_focus();
+                    } else {
+                        show_and_focus_main(app_handle);
+                    }
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _tray = builder.build(app)?;
+    Ok(())
+}
+
 #[tauri::command]
 fn get_bridge_config(state: State<'_, BridgeManager>) -> Result<BridgeConfig, String> {
     state.get_or_start()
@@ -271,14 +420,82 @@ fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("failed focusing main window: {e}"))
 }
 
+#[tauri::command]
+fn set_close_to_tray(enabled: bool, state: State<'_, TrayBehavior>) {
+    state.close_to_tray.store(enabled, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn take_pending_deep_links(state: State<'_, DeepLinkQueue>) -> Vec<String> {
+    state.take_all()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let window_state_flags = tauri_plugin_window_state::StateFlags::all()
+        .difference(tauri_plugin_window_state::StateFlags::VISIBLE);
+
     let app = tauri::Builder::default()
+        // single-instance MUST be registered first in Tauri v2.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            show_and_focus_main(app);
+            for uri in extract_modex_deep_links(&argv) {
+                push_and_emit_deep_link(app, uri);
+            }
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(window_state_flags)
+                .build(),
+        )
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(BridgeManager::default())
+        .manage(DeepLinkQueue::default())
+        .manage(TrayBehavior::default())
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let tray = window.app_handle().state::<TrayBehavior>();
+                if tray.close_to_tray.load(Ordering::SeqCst)
+                    && !tray.quitting.load(Ordering::SeqCst)
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .setup(|app| {
+            if let Err(err) = setup_tray(app) {
+                eprintln!("modex tray setup skipped: {err}");
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                show_and_focus_main(&handle);
+                for url in event.urls() {
+                    push_and_emit_deep_link(&handle, url.to_string());
+                }
+            });
+            if let Ok(Some(initial_urls)) = app.deep_link().get_current() {
+                for url in initial_urls {
+                    app.state::<DeepLinkQueue>().push(url.to_string());
+                }
+            }
+            let argv: Vec<String> = std::env::args().skip(1).collect();
+            for uri in extract_modex_deep_links(&argv) {
+                app.state::<DeepLinkQueue>().push(uri);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_bridge_config,
             restart_bridge,
-            focus_main_window
+            focus_main_window,
+            set_close_to_tray,
+            take_pending_deep_links
         ])
         .build(tauri::generate_context!())
         .expect("error building Modex Desktop application");
@@ -340,9 +557,46 @@ mod tests {
                 .join(if cfg!(windows) { "modex.exe" } else { "modex" })
         );
         assert_eq!(
-            list[4],
-            PathBuf::from(if cfg!(windows) { "modex.exe" } else { "modex" })
+            list.last(),
+            Some(&PathBuf::from(if cfg!(windows) {
+                "modex.exe"
+            } else {
+                "modex"
+            }))
         );
+    }
+
+    #[test]
+    fn includes_macos_homebrew_fallbacks_before_bare_path() {
+        let list = candidate_modex_paths_for_os(None, None, None, true, false);
+        assert_eq!(
+            list,
+            vec![
+                PathBuf::from("/opt/homebrew/bin/modex"),
+                PathBuf::from("/usr/local/bin/modex"),
+                PathBuf::from("modex"),
+            ]
+        );
+    }
+
+    #[test]
+    fn filters_modex_deep_links_safely() {
+        let args = vec![
+            "--flag",
+            "https://example.com",
+            "modex://pair/v1?h=1.2.3.4",
+            "MODEX://open?host=local&thread=cx-1",
+            "modex://bad\nline",
+        ];
+        assert_eq!(
+            extract_modex_deep_links(&args),
+            vec![
+                "modex://pair/v1?h=1.2.3.4".to_string(),
+                "MODEX://open?host=local&thread=cx-1".to_string(),
+            ]
+        );
+        let too_long = format!("modex://pair/v1?h={}", "a".repeat(MAX_DEEP_LINK_LEN));
+        assert!(!is_valid_modex_deep_link(&too_long));
     }
 
     #[test]
