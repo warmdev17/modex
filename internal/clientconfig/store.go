@@ -82,13 +82,25 @@ func (s *Store) SaveShared(cfg SharedConfig) (SharedConfig, error) {
 	return norm, nil
 }
 
+func unmarshalSharedPatch(raw json.RawMessage, dst *SharedConfig) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return err
+	}
+	if _, hasDefaultModels := keys["default_models"]; hasDefaultModels {
+		// Replace default_models wholesale instead of letting encoding/json merge into existing keys.
+		dst.DefaultModels = nil
+	}
+	return json.Unmarshal(raw, dst)
+}
+
 // MergeSharedJSON merges a partial JSON object onto current shared settings and persists it.
 func (s *Store) MergeSharedJSON(raw json.RawMessage) (SharedConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.loadSharedLocked()
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &cur); err != nil {
+		if err := unmarshalSharedPatch(raw, &cur); err != nil {
 			return cur, err
 		}
 	}
@@ -108,7 +120,7 @@ func (s *Store) ApplyPatchJSON(sharedRaw, desktopRaw json.RawMessage) (Bundle, e
 	writeShared := false
 	nextShared := s.loadSharedLocked()
 	if len(sharedRaw) > 0 {
-		if err := json.Unmarshal(sharedRaw, &nextShared); err != nil {
+		if err := unmarshalSharedPatch(sharedRaw, &nextShared); err != nil {
 			return s.loadBundleLocked(), err
 		}
 		nextShared = nextShared.Normalize()

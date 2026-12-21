@@ -123,3 +123,66 @@ func TestMergePatchClampingKeyValidationAndReset(t *testing.T) {
 		t.Fatalf("expected ctrl+plus canonicalized to ctrl+=, got %q %v", norm, ok)
 	}
 }
+
+func TestDefaultAgentAndDefaultModelsRoundTripAndPatchReplace(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	cfg := DefaultSharedConfig()
+	cfg.DefaultAgent = " Codex "
+	cfg.DefaultModels = map[string]DefaultModelChoice{
+		"CODEX":     {Model: " gpt-5.4 ", Effort: " high "},
+		"claude":    {Model: "claude-sonnet-4-6", Effort: "bad\neffort"},
+		"invalid!":  {Model: "x"},
+		"empty":     {Model: "   ", Effort: "low"},
+		"bad_model": {Model: "m\x00x", Effort: "low"},
+	}
+	saved, err := store.SaveShared(cfg)
+	if err != nil {
+		t.Fatalf("SaveShared: %v", err)
+	}
+	if saved.DefaultAgent != "codex" {
+		t.Fatalf("expected normalized default_agent codex, got %q", saved.DefaultAgent)
+	}
+	if len(saved.DefaultModels) != 2 {
+		t.Fatalf("expected 2 valid default_models entries, got %+v", saved.DefaultModels)
+	}
+	if saved.DefaultModels["codex"] != (DefaultModelChoice{Model: "gpt-5.4", Effort: "high"}) {
+		t.Fatalf("unexpected codex default: %+v", saved.DefaultModels["codex"])
+	}
+	if saved.DefaultModels["claude"] != (DefaultModelChoice{Model: "claude-sonnet-4-6", Effort: ""}) {
+		t.Fatalf("expected control-char effort stripped, got %+v", saved.DefaultModels["claude"])
+	}
+
+	reloaded := store.LoadShared()
+	if reloaded.DefaultAgent != "codex" || reloaded.DefaultModels["codex"].Model != "gpt-5.4" {
+		t.Fatalf("round-trip load mismatch: %+v", reloaded)
+	}
+
+	// Unrelated patch must preserve default_models.
+	bundle, err := store.ApplyPatchJSON(json.RawMessage(`{"accent":"cyan"}`), nil)
+	if err != nil {
+		t.Fatalf("ApplyPatchJSON unrelated: %v", err)
+	}
+	if len(bundle.Shared.DefaultModels) != 2 || bundle.Shared.Accent != "cyan" {
+		t.Fatalf("expected default_models preserved on unrelated patch, got %+v", bundle.Shared)
+	}
+
+	// Explicit default_models patch must replace instead of merging keys.
+	bundle, err = store.ApplyPatchJSON(json.RawMessage(`{"default_models":{"codex":{"model":"gpt-5.5"}}}`), nil)
+	if err != nil {
+		t.Fatalf("ApplyPatchJSON replace: %v", err)
+	}
+	if len(bundle.Shared.DefaultModels) != 1 || bundle.Shared.DefaultModels["codex"] != (DefaultModelChoice{Model: "gpt-5.5"}) {
+		t.Fatalf("expected default_models replaced wholesale, got %+v", bundle.Shared.DefaultModels)
+	}
+
+	// Empty object clears default_models completely.
+	bundle, err = store.ApplyPatchJSON(json.RawMessage(`{"default_agent":"","default_models":{}}`), nil)
+	if err != nil {
+		t.Fatalf("ApplyPatchJSON clear: %v", err)
+	}
+	if bundle.Shared.DefaultAgent != "" || bundle.Shared.DefaultModels != nil {
+		t.Fatalf("expected default_agent and default_models cleared, got agent=%q models=%+v", bundle.Shared.DefaultAgent, bundle.Shared.DefaultModels)
+	}
+}
