@@ -1069,8 +1069,13 @@ export function useModexStore() {
   const draftKey = activeThreadId || '__home__';
   const draftText = drafts[draftKey] ?? '';
   const setDraftText = useCallback(
-    (next: string) => {
-      setDrafts((prev) => ({ ...prev, [draftKey]: next }));
+    (next: string | ((prev: string) => string)) => {
+      setDrafts((prev) => {
+        const cur = prev[draftKey] ?? '';
+        const val = typeof next === 'function' ? next(cur) : next;
+        if (val === cur) return prev;
+        return { ...prev, [draftKey]: val };
+      });
     },
     [draftKey],
   );

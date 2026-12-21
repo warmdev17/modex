@@ -47,6 +47,8 @@ export function App() {
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef(store.messages);
   messagesRef.current = store.messages;
+  const storeRef = useRef(store);
+  storeRef.current = store;
 
   const openSettingsModal = (tab: SettingsTab = 'appearance') => {
     setSettingsTab(tab);
@@ -135,11 +137,12 @@ export function App() {
   }, [effectiveWorkspace, openFileViewerTarget]);
 
   const handleOpenFileLink = useCallback((link: ParsedFileLink) => {
+    const cur = storeRef.current;
     const candidates = [
       effectiveWorkspace,
       effectiveRepoWorkspace,
-      ...store.projects.flatMap((p) => [p.root, ...(p.roots ?? [])]),
-      ...store.allSessions.map((s) => s.workspace),
+      ...cur.projects.flatMap((p) => [p.root, ...(p.roots ?? [])]),
+      ...cur.allSessions.map((s) => s.workspace),
     ];
     const resolved = resolveWorkspaceForFileLink(link, candidates);
     if (!resolved) {
@@ -154,34 +157,38 @@ export function App() {
       lineStart: link.lineStart,
       lineEnd: link.lineEnd,
     });
-  }, [effectiveWorkspace, effectiveRepoWorkspace, store, openFileViewerTarget]);
+  }, [effectiveWorkspace, effectiveRepoWorkspace, store.pushToast, openFileViewerTarget]);
 
   const handleInsertMention = useCallback((relPath: string) => {
     const token = `@${relPath} `;
-    const cur = store.draftText;
-    store.setDraftText(cur && !cur.endsWith(' ') && !cur.endsWith('\n') ? `${cur} ${token}` : `${cur}${token}`);
+    store.setDraftText((cur) => (cur && !cur.endsWith(' ') && !cur.endsWith('\n') ? `${cur} ${token}` : `${cur}${token}`));
     store.pushToast(`Inserted @${relPath}`);
-  }, [store]);
+  }, [store.setDraftText, store.pushToast]);
 
   const isLocalHost = store.activeHostId === 'local';
 
   const handleOpenInEditor = useCallback((relPath: string, workspaceOverride?: string) => {
     const ws = workspaceOverride || effectiveWorkspace;
     if (!store.client || !ws || !isLocalHost) return;
+    const editorPref = storeRef.current.prefs.editor;
     void store.client
-      .openInEditor(ws, relPath, store.prefs.editor)
+      .openInEditor(ws, relPath, editorPref)
       .then((res) => {
         const name = relPath.split(/[\\/]/).pop() || relPath;
         store.pushToast(
-          store.t.openedInEditor
+          storeRef.current.t.openedInEditor
             .replace('{name}', name)
-            .replace('{editor}', res.editor || store.prefs.editor),
+            .replace('{editor}', res.editor || editorPref),
         );
       })
       .catch((err) => {
         store.pushToast(err instanceof Error ? err.message : 'Unable to open editor', true);
       });
-  }, [store, effectiveWorkspace, isLocalHost]);
+  }, [store.client, store.pushToast, effectiveWorkspace, isLocalHost]);
+
+  const handleSendPrompt = useCallback((text?: string) => {
+    void storeRef.current.sendPrompt(text);
+  }, []);
 
   useEffect(() => {
     setFileViewerTabs([]);
@@ -227,7 +234,7 @@ export function App() {
     const curIdx = cycleModeList.indexOf(effectiveMode);
     const nextMode = cycleModeList[(curIdx + 1) % cycleModeList.length] ?? cycleModeList[0];
     void store.changeMode(nextMode);
-  }, [cycleModeList, effectiveMode, store]);
+  }, [cycleModeList, effectiveMode, store.changeMode]);
 
   const toggleTerminal = useCallback(
     () => store.setPrefs((p) => ({ ...p, terminalOpen: !p.terminalOpen })),
@@ -621,7 +628,7 @@ export function App() {
                 modeShortcut={store.prefs.keybindings.toggle_mode}
                 onChangeDraft={store.setDraftText}
                 onChangeAttachments={store.setAttachments}
-                onSend={() => void store.sendPrompt()}
+                onSend={handleSendPrompt}
                 onInterrupt={() => void store.interruptTurn()}
                 onChangeModel={(m) => store.changeModel(m)}
                 onChangeEffort={(ef) => store.changeEffort(ef)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { SkeletonLines } from './Skeleton';
@@ -22,7 +22,7 @@ interface ChatTranscriptProps {
   onOpenFileLink?: (link: ParsedFileLink) => void;
 }
 
-export function ChatTranscript({
+export const ChatTranscript = memo(function ChatTranscript({
   t,
   threadId,
   messages,
@@ -186,4 +186,4 @@ export function ChatTranscript({
       )}
     </div>
   );
-}
+});
