@@ -7,7 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -313,25 +315,40 @@ internal fun ChatPane(
 
     Column(modifier) {
         if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
-            Column(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus).padding(32.dp), verticalArrangement = Arrangement.Center) {
-                Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
-                Text(
-                    if (selected.isBlank()) {
-                        tr("Open a conversation from Sessions, or start a new chat.", "Mở một cuộc trò chuyện từ Phiên trò chuyện, hoặc bắt đầu cuộc trò chuyện mới.")
-                    } else {
-                        tr("Ask $agentLabel to explore, build or fix something.", "Nhờ $agentLabel tìm hiểu, xây dựng hoặc sửa lỗi.")
-                    },
-                    color = palette.subtext,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                if (selected.isBlank()) Button(
-                    onClick = onNewChat,
-                    enabled = canSwitch,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                    modifier = Modifier.padding(top = 12.dp),
-                ) { Text(tr("New chat", "Cuộc trò chuyện mới")) }
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = maxHeight)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (selected.isBlank()) {
+                            tr(
+                                "Type a message below to start a new chat, or tap New chat to choose options.",
+                                "Gõ tin nhắn bên dưới để tự tạo cuộc trò chuyện mới, hoặc bấm Cuộc trò chuyện mới để tùy chỉnh.",
+                            )
+                        } else {
+                            tr("Ask $agentLabel to explore, build or fix something.", "Nhờ $agentLabel tìm hiểu, xây dựng hoặc sửa lỗi.")
+                        },
+                        color = palette.subtext,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                    if (selected.isBlank()) Button(
+                        onClick = onNewChat,
+                        enabled = canSwitch,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
+                    ) { Text(tr("New chat", "Cuộc trò chuyện mới"), maxLines = 1, softWrap = false) }
+                }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
             LazyColumn(

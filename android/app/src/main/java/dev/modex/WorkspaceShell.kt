@@ -146,10 +146,45 @@ internal fun ChatWorkspace(
         onApplyEdit = ::applyEdit,
     )
 
+    val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
     val defaultAgent = defaultChatAgent(backendCapabilities)
+    val preferredDefaultAgent = appPrefs?.defaultAgent.orEmpty()
+        .takeIf { id -> id.isNotBlank() && runtime.chatAgents.any { it.id == id && it.ready } }
+        ?: defaultAgent.takeIf { id -> !backendCapabilities.agentDiscovery || runtime.chatAgents.any { it.id == id && it.ready } }
+        ?: runtime.chatAgents.firstOrNull { it.ready }?.id
+        ?: defaultAgent
     val agentChoicesAvailable = backendCapabilities.agentDiscovery && runtime.chatAgents.map { it.id }.distinct().size > 1
-    val newChatAgent = if (agentChoicesAvailable) safeChatAgent(ui.newAgent, defaultAgent, runtime.chatAgents) else defaultAgent
+    val newChatAgent = if (agentChoicesAvailable) safeChatAgent(ui.newAgent, preferredDefaultAgent, runtime.chatAgents) else preferredDefaultAgent
     val newChatCapabilities = runtimeCapabilities(backendCapabilities, runtime.chatAgents, newChatAgent)
+    val emptyChatAgent = preferredDefaultAgent
+    val emptyChatCapabilities = runtimeCapabilities(backendCapabilities, runtime.chatAgents, emptyChatAgent)
+    val emptyChatReady = !backendCapabilities.agentDiscovery || runtime.chatAgents.any { it.id == emptyChatAgent && it.ready }
+    val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
+    val emptyChatUsesStartModels = !emptyChatOptionsOnly || emptyChatCapabilities.startOptions
+    val expectedEmptyChatScope = modelCatalogueCacheScope(emptyChatAgent, activeWorkspace, emptyChatCapabilities)
+    val emptyChatScopeMatches = runtime.newChatModelsScope == null || runtime.newChatModelsScope == expectedEmptyChatScope
+    val emptyChatModels = if (emptyChatUsesStartModels && emptyChatScopeMatches) runtime.newChatModels else emptyList()
+    val emptyChatModelCatalogStatus = if (!emptyChatUsesStartModels) "" else if (!emptyChatScopeMatches) tr("Loading models…", "Đang tải danh sách mô hình…") else runtime.newChatModelCatalogStatus
+    val emptyChatHostDefault = if (emptyChatAgent == backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
+        ModelChoice(runtime.hostModel, runtime.hostEffort)
+    } else null
+    val emptyChatChoice = resolvePreferredModelForAgent(
+        explicit = ui.emptyChatChoices[emptyChatAgent]?.let { ModelChoice(it.first, it.second) },
+        savedDefault = appPrefs?.defaultModelFor(emptyChatAgent),
+        hostChoice = emptyChatHostDefault,
+        models = emptyChatModels,
+        allowCustom = !emptyChatOptionsOnly && emptyChatCapabilities.customModelInput,
+    )
+    LaunchedEffect(connected, selected, emptyChatAgent, activeWorkspace, emptyChatReady) {
+        if (connected && selected.isBlank() && emptyChatReady) {
+            composer.onNewChatScope(emptyChatAgent, activeWorkspace)
+        }
+    }
+    LaunchedEffect(selected) {
+        if (selected.isNotBlank()) {
+            ui.emptyChatPlanMode = false
+        }
+    }
     fun openNewChat(workspace: String = "", projectId: String = "") {
         orchestratorWorkspace.onClearRunError()
         ui.newWorkspace = workspace; ui.newProjectId = projectId; ui.newChat = true
@@ -167,7 +202,7 @@ internal fun ChatWorkspace(
         if (ui.newChat) {
             ui.permissionMode = "host-default"
             ui.agyStartMode = "default"
-            ui.newAgent = defaultAgent
+            ui.newAgent = preferredDefaultAgent
         }
     }
     LaunchedEffect(ui.newChat, runtime.chatAgents, newChatAgent) {
@@ -181,6 +216,13 @@ internal fun ChatWorkspace(
         else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
     fun openModel() {
         keyboard?.hide()
+        if (selected.isBlank()) {
+            if (!emptyChatUsesStartModels) return
+            ui.modelInput = emptyChatChoice.model
+            ui.effortInput = emptyChatChoice.effort
+            ui.showModel = true
+            return
+        }
         if (usesOptionsModel) {
             if (sessionCapabilities.sessionOptions) {
                 if (runtime.agyOptions.isEmpty() || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()) {
@@ -209,7 +251,6 @@ internal fun ChatWorkspace(
         onDismissFocus = ::dismissComposerFocus,
     )
 
-    val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
     val appLang = LocalAppLanguage.current
     val agents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
         agentTimeline(chat.messages, chat.activeTurnId, connected && !chat.historyLoading, appLang)
@@ -480,6 +521,12 @@ internal fun ChatWorkspace(
                 onUpdatePrompt = ::updatePrompt,
                 onApplyEdit = ::applyEdit,
                 defaultEffort = { id -> defaultEffort(id) },
+                emptyChatAgent = emptyChatAgent,
+                emptyChatCapabilities = emptyChatCapabilities,
+                emptyChatReady = emptyChatReady,
+                emptyChatUsesStartModels = emptyChatUsesStartModels,
+                emptyChatModels = emptyChatModels,
+                emptyChatChoice = emptyChatChoice,
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
             WorkspaceSidebarDrawerOverlay(
@@ -571,6 +618,10 @@ internal fun ChatWorkspace(
         agyOptionsCanChange = agyOptionsCanChange,
         modeActionEnabled = modeActionEnabled,
         defaultEffort = ::defaultEffort,
+        emptyChatAgent = emptyChatAgent,
+        emptyChatModels = emptyChatModels,
+        emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
+        appPrefs = appPrefs,
     )
 }
 
@@ -763,6 +814,12 @@ private fun WorkspaceMainScaffold(
     onUpdatePrompt: (String, PromptReference?) -> Unit,
     onApplyEdit: (String) -> Unit,
     defaultEffort: (String) -> String,
+    emptyChatAgent: String,
+    emptyChatCapabilities: BackendCapabilities,
+    emptyChatReady: Boolean,
+    emptyChatUsesStartModels: Boolean,
+    emptyChatModels: List<ModelOption>,
+    emptyChatChoice: ModelChoice,
 ) {
     LaunchedEffect(checkpoints.restoredBanner) {
         val banner = checkpoints.restoredBanner
@@ -1026,8 +1083,12 @@ private fun WorkspaceMainScaffold(
             }
             else -> completedWork
         }
+        val isEmptyChat = selected.isBlank()
+        val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
         val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null } ?: runtime.sessionModel
         val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang)
+        val emptyModelLabel = emptyChatModels.firstOrNull { it.model == emptyChatChoice.model }?.name?.ifBlank { null } ?: emptyChatChoice.model
+        val emptyEffortLabel = effortDisplayLabel(emptyChatChoice.effort, lang = appLang)
         val agySecondaryLabel = antigravitySecondaryModelLabel(runtime.agyOptions, agyDisplayedModelId, appLang)
         val defaultModelLabel = tr("Default model", "Mô hình mặc định")
         val modelFallbackLabel = tr("Model", "Mô hình")
@@ -1036,14 +1097,26 @@ private fun WorkspaceMainScaffold(
             prompt = prompt,
             onChange = onUpdatePrompt,
             busy = chat.busy,
-            model = if (usesOptionsModel) listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
-            else listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
-            modelEnabled = connected && selected.isNotBlank() && (!usesOptionsModel || sessionCapabilities.sessionOptions),
+            model = when {
+                isEmptyChat && !emptyChatUsesStartModels -> defaultModelLabel
+                isEmptyChat -> listOfNotNull(emptyModelLabel.ifBlank { modelFallbackLabel }, emptyEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                usesOptionsModel -> listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+                else -> listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
+            },
+            modelEnabled = if (isEmptyChat) {
+                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession
+            } else {
+                connected && (!usesOptionsModel || sessionCapabilities.sessionOptions)
+            },
             onModel = onOpenModel,
-            enabled = connected && !chat.historyLoading && selected.isNotBlank() && (!chat.busy || (chat.activeTurnId.isNotBlank() && !chat.stopping && sessionCapabilities.steer)) &&
-                !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
-                !chat.steerSending && !composer.attachmentWorking && !runtime.modeChanging && !runtime.permissionsWorking && !chat.planResponding &&
-                (!usesSessionOptions || !(runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading))),
+            enabled = if (isEmptyChat) {
+                connected && !chat.historyLoading && emptyChatReady && !runtime.autoStartingSession
+            } else {
+                connected && !chat.historyLoading && (!chat.busy || (chat.activeTurnId.isNotBlank() && !chat.stopping && sessionCapabilities.steer)) &&
+                    !waitingToSendFiles && agyAttachmentWarning.isEmpty() &&
+                    !chat.steerSending && !composer.attachmentWorking && !runtime.modeChanging && !runtime.permissionsWorking && !chat.planResponding &&
+                    (!usesSessionOptions || !(runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading)))
+            },
             attachments = if (attachmentsVisible) composer.attachments else emptyList(),
             attachmentWorking = attachmentsEnabled && composer.attachmentWorking,
             attachmentProgress = composer.attachmentProgress,
@@ -1057,9 +1130,20 @@ private fun WorkspaceMainScaffold(
             onPhotos = composer.onPhotos, onPhoneFiles = composer.onPhoneFiles, onRemoteFiles = composer.onRemoteFiles,
             onPasteImages = composer.onPasteImages, onRemove = composer.onRemoveAttachment, loadAttachment = composer.loadAttachment,
             onPreview = { ui.preview = it },
-            modelBrand = if (usesOptionsModel) modelBrand(agyDisplayedModelId, agyModelLabel)
-            else modelBrand(runtime.sessionModel, runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name.orEmpty()),
-            modelColor = reasoningColor(if (usesOptionsModel) agyThinking?.current.orEmpty() else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, palette, syntax),
+            modelBrand = when {
+                isEmptyChat -> modelBrand(emptyChatChoice.model, emptyModelLabel)
+                usesOptionsModel -> modelBrand(agyDisplayedModelId, agyModelLabel)
+                else -> modelBrand(runtime.sessionModel, runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name.orEmpty())
+            },
+            modelColor = reasoningColor(
+                when {
+                    isEmptyChat -> emptyChatChoice.effort
+                    usesOptionsModel -> agyThinking?.current.orEmpty()
+                    else -> runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }
+                },
+                palette,
+                syntax,
+            ),
             focus = focus, steerSending = chat.steerSending, stopping = chat.stopping,
             stopEnabled = connected && !chat.historyLoading && chat.busy, onStop = chat.onStop,
             nativeCommands = composer.nativeCommands, commandsLoading = composer.commandsLoading,
@@ -1076,11 +1160,25 @@ private fun WorkspaceMainScaffold(
             workspaceFiles = composer.workspaceFiles, workspaceFilesLoading = composer.workspaceFilesLoading,
             workspaceFilesStatus = composer.workspaceFilesStatus, onQueryWorkspaceFiles = composer.onQueryWorkspaceFiles,
             onAttachWorkspaceFile = composer.onAttachWorkspaceFile, suggestionsEnabled = !ui.sessionsOpen,
-            mode = if (usesSessionOptions) agyMode?.current.orEmpty() else runtime.sessionStatus?.mode.orEmpty(),
-            modeChanging = runtime.modeChanging, modeUncertain = runtime.modeUncertain,
-            showMode = !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode,
-            modeEnabled = sessionCapabilities.planMode && modeActionEnabled,
+            mode = when {
+                isEmptyChat -> if (ui.emptyChatPlanMode) "plan" else "default"
+                usesSessionOptions -> agyMode?.current.orEmpty()
+                else -> runtime.sessionStatus?.mode.orEmpty()
+            },
+            modeChanging = !isEmptyChat && runtime.modeChanging,
+            modeUncertain = !isEmptyChat && runtime.modeUncertain,
+            showMode = if (isEmptyChat) {
+                emptyChatCapabilities.planMode
+            } else {
+                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode
+            },
+            modeEnabled = if (isEmptyChat) {
+                connected && !chat.historyLoading && emptyChatReady && !runtime.autoStartingSession
+            } else {
+                sessionCapabilities.planMode && modeActionEnabled
+            },
             agyModeControl = when {
+                isEmptyChat -> null
                 showAgyModeControl -> ({
                     AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected) {
                         keyboard?.hide(); ui.showAgyMode = true
@@ -1139,19 +1237,34 @@ private fun WorkspaceMainScaffold(
                 })
                 else -> null
             },
-            onMode = runtime.onSessionMode, onModeRefresh = runtime.onSessionStatus,
+            onMode = { nextMode ->
+                if (isEmptyChat) ui.emptyChatPlanMode = (nextMode == "plan")
+                else runtime.onSessionMode(nextMode)
+            },
+            onModeRefresh = runtime.onSessionStatus,
             work = work, workAction = workAction,
             agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
             onAgentActivity = { keyboard?.hide(); ui.showAgentActivity = true },
-            agentLabel = agentLabel,
+            agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
         ) { liveText ->
-            val activeRefs = if (!sessionCapabilities.references) emptyList() else referencesInText(liveText, chosenReferences)
-            composer.onSend(
-                liveText,
-                if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionModel,
-                if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
-                activeRefs,
-            )
+            if (isEmptyChat) {
+                composer.onQuickStartSend(
+                    liveText,
+                    emptyChatAgent,
+                    if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.model,
+                    if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.effort,
+                    if (ui.emptyChatPlanMode) "plan" else "default",
+                    activeWorkspace,
+                )
+            } else {
+                val activeRefs = if (!sessionCapabilities.references) emptyList() else referencesInText(liveText, chosenReferences)
+                composer.onSend(
+                    liveText,
+                    if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionModel,
+                    if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
+                    activeRefs,
+                )
+            }
         }
     }
 }

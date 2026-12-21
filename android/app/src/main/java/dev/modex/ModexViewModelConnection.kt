@@ -429,6 +429,7 @@ internal fun ModexViewModel.forgetImpl() {
     cancelAutoReconnectImpl()
     clientId = generateClientId()
     promptDrafts.clear()
+    pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
     disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJob?.cancel()
     historyCache.clear(); lastThread = ""; ownedThread = ""
@@ -459,6 +460,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     hadUnexpectedDrop = false
     journal = replacement
     pending.clear()
+    pendingAutoSend = null
     projectsListGeneration++
     projectListRequests.clear()
     antigravityTitleEventRequests.clear()
@@ -595,6 +597,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                 }
                                 if (reconnectPlan.clearPending) {
                                     pending.clear()
+                                    pendingAutoSend = null
                                     queuedAnswerRequests.clear()
                                     answeringDecisionIds = emptySet()
                                     sentAttachmentPaths.clear()
@@ -777,6 +780,7 @@ internal fun ModexViewModel.disconnectImpl() {
     reconnectAllowed = false
     attachSynced = false
     manualDisconnect = true
+    pendingAutoSend = null
     reconnectThread = ""
     connectFailure = ""
     knownSubagentIds.clear()

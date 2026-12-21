@@ -1,5 +1,8 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -8,7 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -283,6 +288,97 @@ internal fun ModelLevelControl(
         if (defaultValue.isNotBlank()) {
             val defaultLabel = effortDisplayLabel(defaultValue, lang = lang)
             Text(tr("Model default: $defaultLabel", "Mặc định của mô hình: $defaultLabel"), style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+        }
+    }
+}
+
+@Composable
+internal fun DefaultModelControlRow(
+    agentLabel: String,
+    isDefault: Boolean,
+    enabled: Boolean = true,
+    setLabel: String = tr("Set as default for $agentLabel", "Đặt làm mặc định cho $agentLabel"),
+    defaultLabel: String = tr("Default for $agentLabel", "Mặc định cho $agentLabel"),
+    onSetDefault: () -> Unit,
+    onClearDefault: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val shape = RoundedCornerShape(10.dp)
+    if (isDefault) {
+        val clearInteraction = remember { MutableInteractionSource() }
+        val clearPressed by clearInteraction.collectModexPressedAsState(enabled)
+        Surface(
+            color = palette.mantle,
+            shape = shape,
+            border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp)
+                Text(
+                    defaultLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    tr("Clear", "Bỏ"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clickable(
+                            interactionSource = clearInteraction,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.Button,
+                            onClick = onClearDefault,
+                        )
+                        .alpha(if (clearPressed && enabled) 0.52f else 1f)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+            }
+        }
+    } else {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectModexPressedAsState(enabled)
+        Surface(
+            color = palette.mantle,
+            shape = shape,
+            border = BorderStroke(0.5.dp, palette.hairline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onSetDefault,
+                )
+                .alpha(if (pressed && enabled) 0.52f else if (enabled) 1f else 0.5f),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                ChatGlyph(ChatIcon.ModelChoice, color = palette.accent, glyphSize = 16.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    setLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

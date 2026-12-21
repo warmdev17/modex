@@ -3,6 +3,7 @@ package dev.modex
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +51,8 @@ internal class WorkspaceUiState(
     val showSettingsState: MutableState<Boolean>,
     val effortInputState: MutableState<String>,
     val newChatChoices: SnapshotStateMap<String, Pair<String, String>>,
+    val emptyChatChoices: SnapshotStateMap<String, Pair<String, String>>,
+    val emptyChatPlanModeState: MutableState<Boolean>,
     val showModelState: MutableState<Boolean>,
     val showAgyModeState: MutableState<Boolean>,
     val modelInputState: MutableState<String>,
@@ -88,6 +91,7 @@ internal class WorkspaceUiState(
     var agyStartMode by agyStartModeState
     var showSettings by showSettingsState
     var effortInput by effortInputState
+    var emptyChatPlanMode by emptyChatPlanModeState
     var showModel by showModelState
     var showAgyMode by showAgyModeState
     var modelInput by modelInputState
@@ -152,6 +156,8 @@ internal fun rememberWorkspaceUiState(
     val showSettingsState = rememberSaveable { mutableStateOf(false) }
     val effortInputState = rememberSaveable { mutableStateOf("") }
     val newChatChoices = remember(newChatState.value) { mutableStateMapOf<String, Pair<String, String>>() }
+    val emptyChatChoices = remember(host) { mutableStateMapOf<String, Pair<String, String>>() }
+    val emptyChatPlanModeState = remember(host) { mutableStateOf(false) }
     val showModelState = rememberSaveable(host, selected) { mutableStateOf(false) }
     val showAgyModeState = remember(host, selected, runtime.sessionAgent, connection.connected) { mutableStateOf(false) }
     val modelInputState = rememberSaveable { mutableStateOf("") }
@@ -203,6 +209,8 @@ internal fun rememberWorkspaceUiState(
             showSettingsState = showSettingsState,
             effortInputState = effortInputState,
             newChatChoices = newChatChoices,
+            emptyChatChoices = emptyChatChoices,
+            emptyChatPlanModeState = emptyChatPlanModeState,
             showModelState = showModelState,
             showAgyModeState = showAgyModeState,
             modelInputState = modelInputState,
@@ -794,6 +802,10 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
     agyOptionsCanChange: Boolean,
     modeActionEnabled: Boolean,
     defaultEffort: (String, List<ModelOption>) -> String,
+    emptyChatAgent: String = newChatAgent,
+    emptyChatModels: List<ModelOption> = runtime.newChatModels,
+    emptyChatModelCatalogStatus: String = runtime.newChatModelCatalogStatus,
+    appPrefs: AppPreferences? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -865,18 +877,23 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
         }
         val savedChoice = ui.newChatChoices[newChatAgent]
         val allowCustomModel = !optionsOnlyNew && newChatCapabilities.customModelInput
-        val selectedNewChatModel = when {
-            !expectsModels || effectiveNewChatLoading -> ""
-            savedChoice != null && (effectiveNewChatModels.any { it.model == savedChoice.first } || allowCustomModel) -> savedChoice.first
-            newChatAgent == runtime.backendCapabilities.backend && runtime.hostModel.isNotBlank() && effectiveNewChatModels.any { it.model == runtime.hostModel } -> runtime.hostModel
-            else -> effectiveNewChatModels.firstOrNull()?.model.orEmpty()
+        val savedDefaultForNewAgent = appPrefs?.defaultModelFor(newChatAgent)
+        val hostDefaultForNewAgent = if (newChatAgent == runtime.backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
+            ModelChoice(runtime.hostModel, runtime.hostEffort)
+        } else null
+        val resolvedNewChatChoice = if (!expectsModels || effectiveNewChatLoading) {
+            ModelChoice()
+        } else {
+            resolvePreferredModelForAgent(
+                explicit = savedChoice?.let { ModelChoice(it.first, it.second) },
+                savedDefault = savedDefaultForNewAgent,
+                hostChoice = hostDefaultForNewAgent,
+                models = effectiveNewChatModels,
+                allowCustom = allowCustomModel,
+            )
         }
-        val selectedNewChatEffort = when {
-            !expectsModels || effectiveNewChatLoading || selectedNewChatModel.isBlank() -> ""
-            savedChoice != null && savedChoice.first == selectedNewChatModel &&
-                effectiveNewChatModels.firstOrNull { it.model == selectedNewChatModel }?.efforts?.any { it.first == savedChoice.second } == true -> savedChoice.second
-            else -> defaultEffort(selectedNewChatModel, effectiveNewChatModels)
-        }
+        val selectedNewChatModel = resolvedNewChatChoice.model
+        val selectedNewChatEffort = resolvedNewChatChoice.effort
         NewConversationDialog(
             backendCapabilities = runtime.backendCapabilities,
             newChatCapabilities = newChatCapabilities,
@@ -953,10 +970,16 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
                     ui.sessionsOpen = false
                 }
             },
+            defaultAgent = appPrefs?.defaultAgent.orEmpty(),
+            onSetDefaultAgent = if (appPrefs != null) ({ nextAgent -> appPrefs.updateDefaultAgent(nextAgent) }) else null,
+            savedDefaultModel = savedDefaultForNewAgent,
+            onSetDefaultModel = if (appPrefs != null) ({ choice -> appPrefs.setDefaultModel(newChatAgent, choice) }) else null,
+            onClearDefaultModel = if (appPrefs != null) ({ appPrefs.clearDefaultModel(newChatAgent) }) else null,
         )
     }
     WorkspaceSessionSettingsDialogs(
         ui = ui,
+        selected = sessions.selected,
         connection = connection,
         chat = chat,
         runtime = runtime,
@@ -969,12 +992,17 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
         agyOptionsCanChange = agyOptionsCanChange,
         modeActionEnabled = modeActionEnabled,
         defaultEffort = { id -> defaultEffort(id, runtime.models) },
+        emptyChatAgent = emptyChatAgent,
+        emptyChatModels = emptyChatModels,
+        emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
+        appPrefs = appPrefs,
     )
 }
 
 @Composable
 private fun WorkspaceSessionSettingsDialogs(
     ui: WorkspaceUiState,
+    selected: String,
     connection: WorkspaceConnectionBindings,
     chat: WorkspaceChatFeedBindings,
     runtime: WorkspaceRuntimeControlsBindings,
@@ -987,6 +1015,10 @@ private fun WorkspaceSessionSettingsDialogs(
     agyOptionsCanChange: Boolean,
     modeActionEnabled: Boolean,
     defaultEffort: (String) -> String,
+    emptyChatAgent: String,
+    emptyChatModels: List<ModelOption>,
+    emptyChatModelCatalogStatus: String,
+    appPrefs: AppPreferences?,
 ) {
     val palette = LocalModexPalette.current
     if (runtime.sessionCapabilities.permissionProfiles && ui.showSettings) SessionPermissionsDialog(
@@ -1017,7 +1049,7 @@ private fun WorkspaceSessionSettingsDialogs(
         )
         else -> ""
     }
-    if (ui.showModel && usesOptionsModel && runtime.sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
+    if (ui.showModel && selected.isNotBlank() && usesOptionsModel && runtime.sessionCapabilities.sessionOptions) AntigravityOptionsDialog(
         runtime.agyOptions, runtime.agyOptionsLoading, runtime.agyOptionsError, agyModelCanChange && !runtime.agyModeRestoreRequired,
         runtime.onSetAgyOption, runtime.onRefreshAgyOptions, onClose = { ui.showModel = false },
         blockedReason = agyBlockedReason,
@@ -1025,6 +1057,9 @@ private fun WorkspaceSessionSettingsDialogs(
         showRefreshWhenBlocked = runtime.agyOptionsUncertain && !runtime.agyModeRestoreRequired && selectedDecisions.isEmpty(),
         pendingModel = runtime.agyPendingModel,
         canChangeOrchestratorRoles = agyOptionsCanChange && !runtime.agyModeRestoreRequired,
+        savedDefault = appPrefs?.defaultModelFor(runtime.sessionAgent),
+        onSetDefault = if (appPrefs != null) ({ choice -> appPrefs.setDefaultModel(runtime.sessionAgent, choice) }) else null,
+        onClearDefault = if (appPrefs != null) ({ appPrefs.clearDefaultModel(runtime.sessionAgent) }) else null,
     )
     if (ui.showAgyMode && agyModesSupported) AntigravityModeDialog(
         agyMode, runtime.agyOptionsLoading, runtime.agyOptionsError, runtime.agyOptionsUncertain, runtime.agyModeRestoreRequired,
@@ -1045,28 +1080,70 @@ private fun WorkspaceSessionSettingsDialogs(
             onDismiss = { ui.showOpenCodeMode = false },
         )
     }
-    if (ui.showModel && !usesOptionsModel) ModelSettingsDialog(
-        onClose = { ui.showModel = false },
-        actions = {
-            TextButton(
-                enabled = ui.modelInput.isNotBlank() && validModelId(ui.modelInput),
-                onClick = {
-                    runtime.onModelChoice(ui.modelInput.trim(), ui.effortInput)
-                    ui.showModel = false
-                },
-            ) { Text(tr("Use model", "Dùng mô hình")) }
-        },
-        dismiss = { TextButton(onClick = { ui.showModel = false }) { Text(tr("Cancel", "Hủy")) } },
-    ) {
-        if (chat.busy && runtime.sessionAgent == CODEX_AGENT) {
-            Text(
-                tr("Applies to the next prompt after this turn finishes.", "Áp dụng cho lời nhắc tiếp theo sau khi lượt này hoàn tất."),
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.subtext,
-            )
+    if (ui.showModel && (selected.isBlank() || !usesOptionsModel)) {
+        val isEmpty = selected.isBlank()
+        val targetAgent = if (isEmpty) emptyChatAgent else runtime.sessionAgent
+        val targetCaps = runtimeCapabilities(runtime.backendCapabilities, runtime.chatAgents, targetAgent)
+        val targetModels = if (isEmpty) emptyChatModels else runtime.models
+        val targetStatus = if (isEmpty) emptyChatModelCatalogStatus else runtime.modelCatalogStatus
+        val savedDefault = appPrefs?.defaultModelFor(targetAgent)
+        val allowCustom = !(targetCaps.sessionOptions && !targetCaps.turnModelOverride) && targetCaps.customModelInput
+        val pickedModelMeta = targetModels.firstOrNull { it.model == ui.modelInput.trim() }
+        val resolveTargetEffort: (String) -> String = { modelId ->
+            if (isEmpty) {
+                resolvePreferredModelForAgent(
+                    explicit = null,
+                    savedDefault = savedDefault,
+                    hostChoice = if (targetAgent == runtime.backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
+                        ModelChoice(runtime.hostModel, runtime.hostEffort)
+                    } else null,
+                    models = targetModels,
+                    allowCustom = allowCustom,
+                ).let { if (it.model == modelId) it.effort else targetModels.firstOrNull { m -> m.model == modelId }?.defaultEffort.orEmpty() }
+            } else defaultEffort(modelId)
         }
-        ModelPicker(runtime.models, runtime.modelCatalogStatus, ui.modelInput) { ui.modelInput = it; ui.effortInput = defaultEffort(it) }
-        ReasoningControl(runtime.models.firstOrNull { it.model == ui.modelInput.trim() }, ui.effortInput) { ui.effortInput = it }
+        ModelSettingsDialog(
+            onClose = { ui.showModel = false },
+            actions = {
+                TextButton(
+                    enabled = ui.modelInput.isNotBlank() && validModelId(ui.modelInput),
+                    onClick = {
+                        if (isEmpty) {
+                            ui.emptyChatChoices[targetAgent] = ui.modelInput.trim() to ui.effortInput
+                        } else {
+                            runtime.onModelChoice(ui.modelInput.trim(), ui.effortInput)
+                        }
+                        ui.showModel = false
+                    },
+                ) { Text(tr("Use model", "Dùng mô hình")) }
+            },
+            dismiss = { TextButton(onClick = { ui.showModel = false }) { Text(tr("Cancel", "Hủy")) } },
+        ) {
+            if (!isEmpty && chat.busy && runtime.sessionAgent == CODEX_AGENT) {
+                Text(
+                    tr("Applies to the next prompt after this turn finishes.", "Áp dụng cho lời nhắc tiếp theo sau khi lượt này hoàn tất."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+            }
+            ModelPicker(targetModels, targetStatus, ui.modelInput, allowCustom = allowCustom) {
+                ui.modelInput = it
+                ui.effortInput = resolveTargetEffort(it)
+            }
+            ReasoningControl(pickedModelMeta, ui.effortInput) { ui.effortInput = it }
+            if (appPrefs != null && ui.modelInput.isNotBlank() && validModelId(ui.modelInput)) {
+                HorizontalDivider(color = palette.hairline)
+                val cleanModel = ui.modelInput.trim()
+                val isDefaultChoice = savedDefault?.model == cleanModel &&
+                    (pickedModelMeta?.efforts.isNullOrEmpty() || savedDefault.effort == ui.effortInput)
+                DefaultModelControlRow(
+                    agentLabel = targetCaps.label,
+                    isDefault = isDefaultChoice,
+                    onSetDefault = { appPrefs.setDefaultModel(targetAgent, ModelChoice(cleanModel, ui.effortInput)) },
+                    onClearDefault = { appPrefs.clearDefaultModel(targetAgent) },
+                )
+            }
+        }
     }
 }
 

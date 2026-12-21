@@ -201,6 +201,13 @@ internal class AppPreferences(app: Context) {
     var diffDisplayMode by mutableStateOf(initialBootstrap.diffMode)
         private set
 
+    var defaultAgent by mutableStateOf(
+        store.getString("default_agent", "").orEmpty().trim().lowercase().takeIf { it.isNotEmpty() && validRuntimeId(it) }.orEmpty(),
+    )
+        private set
+    var defaultModels by mutableStateOf(readDefaultModelsPref(store.getString("default_models_json", null)))
+        private set
+
     val experienceProfile: ExperienceProfile
         get() = deriveExperienceProfile(agentLogMode, diffDisplayMode)
 
@@ -283,6 +290,33 @@ internal class AppPreferences(app: Context) {
     fun updateDiffDisplayMode(next: DiffDisplayMode) {
         diffDisplayMode = next
         store.edit().putString("diff_display_mode", next.code).apply()
+    }
+
+    fun defaultModelFor(agent: String): ModelChoice? =
+        defaultModels[agent.trim().lowercase()]
+
+    fun updateDefaultAgent(agent: String) {
+        val clean = agent.trim().lowercase().takeIf { it.isNotEmpty() && validRuntimeId(it) }.orEmpty()
+        defaultAgent = clean
+        store.edit().putString("default_agent", clean).apply()
+    }
+
+    fun setDefaultModel(agent: String, choice: ModelChoice) {
+        val cleanAgent = agent.trim().lowercase()
+        val cleanModel = choice.model.trim()
+        val cleanEffort = choice.effort.trim()
+        if (!validRuntimeId(cleanAgent) || cleanModel.isBlank() || !validModelId(cleanModel) || !validEffort(cleanEffort)) return
+        val next = defaultModels + (cleanAgent to ModelChoice(cleanModel, cleanEffort))
+        defaultModels = next
+        store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
+    }
+
+    fun clearDefaultModel(agent: String) {
+        val cleanAgent = agent.trim().lowercase()
+        if (cleanAgent !in defaultModels) return
+        val next = defaultModels - cleanAgent
+        defaultModels = next
+        store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
     }
 
     fun applyExperienceProfile(profile: ExperienceProfile, commitSync: Boolean = false) {

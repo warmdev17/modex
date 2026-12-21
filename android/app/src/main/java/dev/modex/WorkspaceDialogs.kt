@@ -170,6 +170,11 @@ internal fun NewConversationDialog(
     onConfigureOrchestratorRoles: () -> Unit = {},
     onConfigureOrchestratorRole: ((String) -> Unit)? = null,
     onStartOrchestratorRun: (goal: String, workspace: String, projectId: String, skipDeployer: Boolean) -> Unit = { _, _, _, _ -> },
+    defaultAgent: String = "",
+    onSetDefaultAgent: ((String) -> Unit)? = null,
+    savedDefaultModel: ModelChoice? = null,
+    onSetDefaultModel: ((ModelChoice) -> Unit)? = null,
+    onClearDefaultModel: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     var entryTab by remember { mutableIntStateOf(0) }
@@ -248,6 +253,7 @@ internal fun NewConversationDialog(
                         chatAgents.forEachIndexed { idx, agent ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
                             val isSelected = newAgent == agent.id
+                            val isDefAgent = defaultAgent.isNotBlank() && agent.id == defaultAgent
                             SheetActionRow(
                                 leading = {
                                     AgentLogo(
@@ -257,12 +263,28 @@ internal fun NewConversationDialog(
                                     )
                                 },
                                 title = agent.label,
-                                subtitle = if (!agent.ready && agent.reason.isNotBlank()) agent.reason else null,
+                                subtitle = when {
+                                    !agent.ready && agent.reason.isNotBlank() -> agent.reason
+                                    isDefAgent -> tr("Default agent", "Tác nhân mặc định")
+                                    else -> null
+                                },
                                 enabled = agent.ready,
                                 selected = isSelected,
                                 onClick = { onAgentSelected(agent.id) },
                             )
                         }
+                    }
+                    if (onSetDefaultAgent != null && chatAgents.any { it.id == newChatAgent && it.ready }) {
+                        val isCurrentDefault = defaultAgent == newChatAgent
+                        DefaultModelControlRow(
+                            agentLabel = newChatCapabilities.label,
+                            isDefault = isCurrentDefault,
+                            enabled = !launchingOrch,
+                            setLabel = tr("Set ${newChatCapabilities.label} as default agent", "Đặt ${newChatCapabilities.label} làm tác nhân mặc định"),
+                            defaultLabel = tr("Default agent: ${newChatCapabilities.label}", "Tác nhân mặc định: ${newChatCapabilities.label}"),
+                            onSetDefault = { onSetDefaultAgent(newChatAgent) },
+                            onClearDefault = { onSetDefaultAgent("") },
+                        )
                     }
                     Text(
                         providerSummary,
@@ -437,6 +459,18 @@ internal fun NewConversationDialog(
                             )
                         }
                     }
+                }
+                if (onSetDefaultModel != null && model.isNotBlank() && validModelId(model) && !newChatModelsLoading) {
+                    val activeMeta = newChatModels.firstOrNull { it.model == model }
+                    val isDefaultChoice = savedDefaultModel?.model == model &&
+                        (activeMeta?.efforts.isNullOrEmpty() || savedDefaultModel.effort == newEffort)
+                    DefaultModelControlRow(
+                        agentLabel = newChatCapabilities.label,
+                        isDefault = isDefaultChoice,
+                        enabled = !launchingOrch,
+                        onSetDefault = { onSetDefaultModel(ModelChoice(model.trim(), newEffort)) },
+                        onClearDefault = { onClearDefaultModel?.invoke() },
+                    )
                 }
                 if (newChatCapabilities.permissionProfiles) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
