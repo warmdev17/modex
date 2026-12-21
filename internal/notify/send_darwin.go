@@ -4,11 +4,33 @@ package notify
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"time"
 )
 
+func findTerminalNotifier() string {
+	if path, err := exec.LookPath("terminal-notifier"); err == nil {
+		return path
+	}
+	for _, candidate := range []string{
+		"/opt/homebrew/bin/terminal-notifier",
+		"/usr/local/bin/terminal-notifier",
+	} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func detectOSBackend() Capabilities {
+	if findTerminalNotifier() != "" {
+		return Capabilities{
+			NativeOS: true,
+			Backend:  "terminal-notifier",
+		}
+	}
 	if _, err := exec.LookPath("osascript"); err != nil {
 		return Capabilities{}
 	}
@@ -19,6 +41,27 @@ func detectOSBackend() Capabilities {
 }
 
 func sendOSNotification(ctx context.Context, req Request) error {
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if tn := findTerminalNotifier(); tn != "" {
+		args := []string{
+			"-title", req.Title,
+			"-message", req.Body,
+			"-group", SanitizeTag(req.Tag),
+		}
+		if req.Sound {
+			args = append(args, "-sound", "default")
+		}
+		if uri := SanitizeActivationURI(req.ActivationURI); uri != "" {
+			args = append(args, "-open", uri)
+		} else {
+			args = append(args, "-activate", "dev.modex.desktop")
+		}
+		cmd := exec.CommandContext(callCtx, tn, args...)
+		return cmd.Run()
+	}
+
 	if _, err := exec.LookPath("osascript"); err != nil {
 		return ErrUnsupported
 	}
@@ -26,8 +69,6 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	if req.Sound {
 		scriptLine += ` sound name "Glass"`
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	cmd := exec.CommandContext(
 		callCtx,
 		"osascript",

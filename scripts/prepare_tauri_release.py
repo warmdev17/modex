@@ -90,10 +90,11 @@ def _desktop_entry_text() -> str:
         "Type=Application\n"
         "Name=Modex\n"
         "Comment=Zero-Trust Desktop Cockpit for Coding Agents\n"
-        "Exec=modex-desktop\n"
+        "Exec=modex-desktop %u\n"
         "Icon=modex-desktop\n"
         "Terminal=false\n"
         "Categories=Development;\n"
+        "MimeType=x-scheme-handler/modex;\n"
     )
 
 

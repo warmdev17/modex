@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -142,6 +143,9 @@ func TestWebUINotifyEndpointAuthLimitSanitizationAndClickWS(t *testing.T) {
 		if sentReq.Title != "Codex finished" || strings.Contains(sentReq.Body, "\x1b") || strings.ContainsRune(sentReq.Body, '\u202E') || !sentReq.Sound {
 			t.Fatalf("expected sanitized notify request, got %+v", sentReq)
 		}
+		if sentReq.ActivationURI != "" {
+			t.Fatalf("expected empty ActivationURI for non-desktop clientKind, got %q", sentReq.ActivationURI)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for notify dispatcher execution")
 	}
@@ -161,5 +165,61 @@ func TestWebUINotifyEndpointAuthLimitSanitizationAndClickWS(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestWebUINotifyPopulatesActivationURIForDesktop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	gotReq := make(chan notify.Request, 1)
+	disp := notify.NewCustomDispatcher(
+		func() notify.Capabilities { return notify.Capabilities{NativeOS: true, Backend: "fake"} },
+		func(_ context.Context, req notify.Request) error {
+			gotReq <- req
+			return nil
+		},
+	)
+	srv, err := NewServer(ctx, Config{
+		ListenAddr:       "127.0.0.1:0",
+		StateDir:         t.TempDir(),
+		ConfigDir:        t.TempDir(),
+		AssetsDir:        t.TempDir(),
+		Workspace:        t.TempDir(),
+		ClientKind:       "desktop",
+		NotifyDispatcher: disp,
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return nil, supervisor.Endpoint{}, errors.New("offline")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close()
+
+	st := srv.Startup()
+	body, _ := json.Marshal(map[string]any{
+		"title":       "Orchestrator",
+		"body":        "Plan ready",
+		"host_id":     "local",
+		"orch_run_id": "run-42",
+	})
+	req, _ := http.NewRequest(http.MethodPost, st.URL+"/api/notify", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+st.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	select {
+	case sent := <-gotReq:
+		if sent.ActivationURI != "modex://open?host=local&orch_run=run-42" {
+			t.Fatalf("unexpected desktop ActivationURI: %q", sent.ActivationURI)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for desktop notify request")
 	}
 }

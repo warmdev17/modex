@@ -5,33 +5,62 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/remotehub"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 const (
 	localHostStartTimeout   = 25 * time.Second
+	localHostStopTimeout    = 6 * time.Second
 	maxLocalHostStderrBytes = 1024
+	maxLocalHostLogRead     = 64 * 1024
+	defaultLocalHostLogTail = 120
+	minLocalHostLogTail     = 10
+	maxLocalHostLogTail     = 400
 )
 
 // LocalHostStarter launches a local modex-host supervisor for the desktop app.
 type LocalHostStarter func(ctx context.Context, workspace, stateDir string) error
 
-// LocalHostStatus reports bundled/installed local host availability and bootstrap state.
+// LocalHostStopper stops the running local modex-host supervisor gracefully.
+type LocalHostStopper func(ctx context.Context, stateDir string) error
+
+// LocalHostLogReader reads bounded, sanitized tail lines from local host logs.
+type LocalHostLogReader func(ctx context.Context, stateDir string, maxLines int) ([]string, string, error)
+
+// LocalHostStatus reports bundled/installed local host availability, runtime info, and lifecycle state.
 type LocalHostStatus struct {
 	Available     bool   `json:"available"`
 	BinaryKind    string `json:"binary_kind,omitempty"`
+	BinaryPath    string `json:"binary_path,omitempty"`
+	Running       bool   `json:"running"`
+	PID           int    `json:"pid,omitempty"`
+	Instance      string `json:"instance,omitempty"`
+	Workspace     string `json:"workspace,omitempty"`
+	StateDir      string `json:"state_dir,omitempty"`
 	Starting      bool   `json:"starting"`
+	Stopping      bool   `json:"stopping"`
 	AutoAttempted bool   `json:"auto_attempted"`
 	LastError     string `json:"last_error,omitempty"`
 }
+
+var (
+	redactBearerRe = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
+	redactTokenKV  = regexp.MustCompile(`(?i)\b(token|access_token|refresh_token|api_key)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]+["']?`)
+)
 
 type boundedBuffer struct {
 	buf bytes.Buffer
@@ -98,6 +127,17 @@ func resolveLocalHostBinary() (string, string) {
 		}
 	}
 
+	if runtime.GOOS == "darwin" {
+		for _, candidate := range []string{
+			filepath.Join("/opt/homebrew/bin", hostName),
+			filepath.Join("/usr/local/bin", hostName),
+		} {
+			if isRegularFile(candidate) {
+				return candidate, "installed"
+			}
+		}
+	}
+
 	if looked, err := exec.LookPath(hostName); err == nil && isRegularFile(looked) {
 		return looked, "installed"
 	}
@@ -152,6 +192,7 @@ func defaultLocalHostStarter(binPath string) LocalHostStarter {
 		safeWS := resolveSafeLocalHostWorkspace(workspace)
 		cmd := exec.CommandContext(ctx, binPath, "--background", "--workspace", safeWS, "--state-dir", stateDir)
 		cmd.Dir = safeWS
+		configureLocalHostCommand(cmd)
 		stderr := &boundedBuffer{max: maxLocalHostStderrBytes}
 		cmd.Stderr = stderr
 		cmd.Stdin = nil
@@ -165,6 +206,157 @@ func defaultLocalHostStarter(binPath string) LocalHostStarter {
 		}
 		return nil
 	}
+}
+
+func defaultLocalHostStopper(ctx context.Context, stateDir string) error {
+	ep, err := supervisor.ReadEndpoint(stateDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if _, err := supervisor.ControlHello(ep, supervisor.Hello{Stop: true}, 5*time.Second); err != nil {
+		// If the endpoint disappeared or refused connection concurrently, treat as already stopped.
+		if _, readErr := supervisor.ReadEndpoint(stateDir); errors.Is(readErr, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	deadline := time.Now().Add(localHostStopTimeout)
+	for time.Now().Before(deadline) {
+		if _, readErr := supervisor.ReadEndpoint(stateDir); errors.Is(readErr, os.ErrNotExist) {
+			return nil
+		}
+		if conn, dialErr := net.DialTimeout("tcp4", ep.Address, 150*time.Millisecond); dialErr != nil {
+			return nil
+		} else {
+			_ = conn.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return errors.New("timed out waiting for local modex-host to stop")
+}
+
+func clampLogLines(raw int) int {
+	if raw <= 0 {
+		return defaultLocalHostLogTail
+	}
+	if raw < minLocalHostLogTail {
+		return minLocalHostLogTail
+	}
+	if raw > maxLocalHostLogTail {
+		return maxLocalHostLogTail
+	}
+	return raw
+}
+
+func sanitizeLogLine(raw string) string {
+	cleaned := notify.SanitizeText(raw, 400, false)
+	cleaned = redactBearerRe.ReplaceAllString(cleaned, "${1} [REDACTED]")
+	cleaned = redactTokenKV.ReplaceAllString(cleaned, "${1}=[REDACTED]")
+	return cleaned
+}
+
+func readTailLinesFromFile(path string, maxLines int) ([]string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("local host log path must be a regular non-symlink file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	size := info.Size()
+	start := int64(0)
+	if size > maxLocalHostLogRead {
+		start = size - maxLocalHostLogRead
+	}
+	if start > 0 {
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxLocalHostLogRead))
+	if err != nil {
+		return nil, err
+	}
+	raw := strings.ReplaceAll(string(data), "\r\n", "\n")
+	raw = strings.TrimRight(raw, "\n")
+	if raw == "" {
+		return []string{}, nil
+	}
+	parts := strings.Split(raw, "\n")
+	if start > 0 && len(parts) > 1 {
+		// Drop partial first line after seeking into the middle of the file.
+		parts = parts[1:]
+	}
+	if len(parts) > maxLines {
+		parts = parts[len(parts)-maxLines:]
+	}
+	out := make([]string, 0, len(parts))
+	for _, ln := range parts {
+		if s := sanitizeLogLine(ln); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func defaultLocalHostLogReader(ctx context.Context, stateDir string, maxLines int) ([]string, string, error) {
+	limit := clampLogLines(maxLines)
+	logPath := filepath.Join(stateDir, "local-host.log")
+	lines, err := readTailLinesFromFile(logPath, limit)
+	if err == nil && len(lines) > 0 {
+		return lines, "local-host.log", nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, "local-host.log", err
+	}
+
+	if runtime.GOOS == "linux" {
+		if journalctl, lookErr := exec.LookPath("journalctl"); lookErr == nil {
+			jCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(
+				jCtx,
+				journalctl,
+				"--user",
+				"-u", "dev.modex.host.service",
+				"-n", strconv.Itoa(limit),
+				"--no-pager",
+				"--output=short-iso",
+			)
+			out, jErr := cmd.Output()
+			if jErr == nil {
+				raw := strings.TrimRight(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+				if raw != "" {
+					parts := strings.Split(raw, "\n")
+					if len(parts) > limit {
+						parts = parts[len(parts)-limit:]
+					}
+					sanitized := make([]string, 0, len(parts))
+					for _, ln := range parts {
+						if s := sanitizeLogLine(ln); s != "" {
+							sanitized = append(sanitized, s)
+						}
+					}
+					return sanitized, "systemd", nil
+				}
+			}
+		}
+	}
+
+	return []string{}, "none", nil
 }
 
 func sanitizeLocalHostError(err error) string {
@@ -190,16 +382,39 @@ func sanitizeLocalHostError(err error) string {
 	return strings.TrimSpace(b.String())
 }
 
-func (s *Server) localHostStatusSnapshot() LocalHostStatus {
+func (s *Server) localHostStatusLockedHub(activeLocal, hubLive bool) LocalHostStatus {
 	s.localHostMu.Lock()
-	defer s.localHostMu.Unlock()
-	return LocalHostStatus{
+	st := LocalHostStatus{
 		Available:     s.localHostStarter != nil,
 		BinaryKind:    s.localHostBinKind,
+		BinaryPath:    s.localHostBinPath,
+		StateDir:      s.stateDir,
 		Starting:      s.localHostStarting,
+		Stopping:      s.localHostStopping,
 		AutoAttempted: s.localHostAutoAttempted,
 		LastError:     s.localHostLastErr,
 	}
+	s.localHostMu.Unlock()
+
+	if ep, err := supervisor.ReadEndpoint(s.stateDir); err == nil {
+		// Never expose ep.Token over the HTTP status endpoint.
+		st.Running = true
+		st.PID = ep.PID
+		st.Instance = ep.Instance
+		st.Workspace = ep.Workspace
+	}
+	if activeLocal && hubLive {
+		st.Running = true
+	}
+	return st
+}
+
+func (s *Server) localHostStatusSnapshot() LocalHostStatus {
+	s.hubMu.RLock()
+	activeLocal := s.activeHostID == "" || s.activeHostID == remotehub.LocalProfileID
+	hubLive := s.hub != nil
+	s.hubMu.RUnlock()
+	return s.localHostStatusLockedHub(activeLocal, hubLive)
 }
 
 func (s *Server) clearLocalHostError() {
@@ -241,10 +456,67 @@ func (s *Server) broadcastLocalHostHubStatus() {
 	}), false)
 }
 
+func (s *Server) disconnectLocalHub() {
+	s.hubMu.Lock()
+	isLocal := s.activeHostID == "" || s.activeHostID == remotehub.LocalProfileID
+	if !isLocal {
+		s.hubMu.Unlock()
+		return
+	}
+	dialCancel := s.dialCancel
+	s.dialCancel = nil
+	hub := s.hub
+	s.hub = nil
+	s.hubMu.Unlock()
+	if dialCancel != nil {
+		dialCancel()
+	}
+	if hub != nil {
+		_ = hub.Close()
+	}
+}
+
+func (s *Server) stopLocalHostSync(ctx context.Context) error {
+	s.localHostMu.Lock()
+	if s.localHostStopping {
+		s.localHostMu.Unlock()
+		return errors.New("local host stop already in progress")
+	}
+	stopper := s.localHostStopper
+	if stopper == nil {
+		stopper = defaultLocalHostStopper
+	}
+	s.localHostStopping = true
+	s.localHostAutoAttempted = true
+	s.localHostLastErr = ""
+	s.localHostMu.Unlock()
+
+	s.broadcastLocalHostHubStatus()
+
+	stopCtx, cancel := context.WithTimeout(ctx, localHostStopTimeout+2*time.Second)
+	defer cancel()
+	err := stopper(stopCtx, s.stateDir)
+
+	s.localHostMu.Lock()
+	s.localHostStopping = false
+	if err != nil {
+		s.localHostLastErr = sanitizeLocalHostError(err)
+	} else {
+		s.localHostLastErr = ""
+	}
+	s.localHostMu.Unlock()
+
+	if err == nil {
+		s.disconnectLocalHub()
+	}
+	s.broadcastLocalHostHubStatus()
+	return err
+}
+
 func (s *Server) startLocalHostAsync(manual bool) bool {
 	s.localHostMu.Lock()
 	starter := s.localHostStarter
-	if starter == nil || s.localHostStarting {
+	if starter == nil || s.localHostStarting || s.localHostStopping {
 		s.localHostMu.Unlock()
 		return false
 	}
@@ -310,5 +582,99 @@ func (s *Server) handleStartLocalHost(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"started": true,
 		"status":  s.localHostStatusSnapshot(),
+	})
+}
+
+func (s *Server) handleStopLocalHost(w http.ResponseWriter, r *http.Request) {
+	s.hubMu.RLock()
+	activeHost := s.activeHostID
+	s.hubMu.RUnlock()
+	if activeHost != "" && activeHost != remotehub.LocalProfileID {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  "Switch active host back to This computer before stopping the local host.",
+			"status": s.localHostStatusSnapshot(),
+		})
+		return
+	}
+	if err := s.stopLocalHostSync(r.Context()); err != nil {
+		statusCode := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "already in progress") {
+			statusCode = http.StatusConflict
+		}
+		writeJSON(w, statusCode, map[string]any{
+			"error":  sanitizeLocalHostError(err),
+			"status": s.localHostStatusSnapshot(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stopped": true,
+		"status":  s.localHostStatusSnapshot(),
+	})
+}
+
+func (s *Server) handleRestartLocalHost(w http.ResponseWriter, r *http.Request) {
+	s.hubMu.RLock()
+	activeHost := s.activeHostID
+	s.hubMu.RUnlock()
+	if activeHost != "" && activeHost != remotehub.LocalProfileID {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":  "Switch active host back to This computer before restarting the local host.",
+			"status": s.localHostStatusSnapshot(),
+		})
+		return
+	}
+	st := s.localHostStatusSnapshot()
+	if !st.Available {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error":  "Local modex-host binary was not found.",
+			"status": st,
+		})
+		return
+	}
+	if st.Running {
+		if err := s.stopLocalHostSync(r.Context()); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":  sanitizeLocalHostError(err),
+				"status": s.localHostStatusSnapshot(),
+			})
+			return
+		}
+	}
+	s.startLocalHostAsync(true)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"restarted": true,
+		"status":    s.localHostStatusSnapshot(),
+	})
+}
+
+func (s *Server) handleLocalHostLogs(w http.ResponseWriter, r *http.Request) {
+	maxLines := defaultLocalHostLogTail
+	if raw := strings.TrimSpace(r.URL.Query().Get("lines")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			maxLines = n
+		}
+	}
+	reader := s.localHostLogReader
+	if reader == nil {
+		reader = defaultLocalHostLogReader
+	}
+	lines, source, err := reader(r.Context(), s.stateDir, clampLogLines(maxLines))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error":     sanitizeLocalHostError(err),
+			"lines":     []string{},
+			"source":    source,
+			"state_dir": s.stateDir,
+		})
+		return
+	}
+	if lines == nil {
+		lines = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"lines":     lines,
+		"source":    source,
+		"state_dir": s.stateDir,
 	})
 }

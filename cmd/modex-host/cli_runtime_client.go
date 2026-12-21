@@ -194,24 +194,33 @@ func (c *localCLIClient) Call(ctx context.Context, method string, params any) (j
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-c.done:
-		return nil, errors.New("supervisor disconnected")
+		select {
+		case reply := <-ch:
+			return c.decodeCallReply(method, reply)
+		default:
+			return nil, errors.New("supervisor disconnected")
+		}
 	case reply := <-ch:
-		if method == "threads/read" {
-			c.mu.Lock()
-			c.historySeq = reply.seq
-			c.mu.Unlock()
-		}
-		if len(reply.Error) > 0 && string(reply.Error) != "null" {
-			var e struct {
-				Message string `json:"message"`
-			}
-			if json.Unmarshal(reply.Error, &e) == nil && e.Message != "" {
-				return nil, fmt.Errorf("%s", e.Message)
-			}
-			return nil, errors.New("supervisor request failed")
-		}
-		return reply.Result, nil
+		return c.decodeCallReply(method, reply)
 	}
+}
+
+func (c *localCLIClient) decodeCallReply(method string, reply localCLIReply) (json.RawMessage, error) {
+	if method == "threads/read" {
+		c.mu.Lock()
+		c.historySeq = reply.seq
+		c.mu.Unlock()
+	}
+	if len(reply.Error) > 0 && string(reply.Error) != "null" {
+		var e struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(reply.Error, &e) == nil && e.Message != "" {
+			return nil, fmt.Errorf("%s", e.Message)
+		}
+		return nil, errors.New("supervisor request failed")
+	}
+	return reply.Result, nil
 }
 
 func (c *localCLIClient) historySequence() uint64 {

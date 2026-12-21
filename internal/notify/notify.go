@@ -29,12 +29,13 @@ var ErrUnsupported = errors.New("native OS notifications unavailable in this env
 
 // Request describes one normalized OS notification dispatch request.
 type Request struct {
-	Title   string
-	Body    string
-	Tag     string
-	Urgency string
-	Sound   bool
-	OnClick func()
+	Title         string
+	Body          string
+	Tag           string
+	Urgency       string
+	Sound         bool
+	ActivationURI string
+	OnClick       func()
 }
 
 // Capabilities reports notification transport support in the current environment.
@@ -179,13 +180,33 @@ func normalizeRequest(req Request) Request {
 		tag = "modex"
 	}
 	return Request{
-		Title:   title,
-		Body:    body,
-		Tag:     tag,
-		Urgency: urgency,
-		Sound:   req.Sound,
-		OnClick: req.OnClick,
+		Title:         title,
+		Body:          body,
+		Tag:           tag,
+		Urgency:       urgency,
+		Sound:         req.Sound,
+		ActivationURI: SanitizeActivationURI(req.ActivationURI),
+		OnClick:       req.OnClick,
 	}
+}
+
+// SanitizeActivationURI allows only compact, printable ASCII modex://open?...
+// deep-link URIs suitable for OS notification activation handlers.
+func SanitizeActivationURI(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if len(clean) == 0 || len(clean) > 512 {
+		return ""
+	}
+	if !strings.HasPrefix(clean, "modex://open?") {
+		return ""
+	}
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		if c <= 0x20 || c >= 0x7f || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' {
+			return ""
+		}
+	}
+	return clean
 }
 
 // SanitizeTag restricts synchronous replacement tags to ASCII identifier characters.

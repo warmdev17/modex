@@ -92,14 +92,18 @@ func TestMergePatchClampingKeyValidationAndReset(t *testing.T) {
 		"ui_font_size": 4,
 		"chat_width": "full",
 		"sidebar_position": "right",
+		"close_to_tray": true,
 		"keybindings": {"palette": "CTRL+K", "toggle_sidebar": "ctrl+c", "toggle_mode": "not-a-key"}
 	}`)
 	mergedDesk, err := store.MergeDesktopJSON(desktopPatch)
 	if err != nil {
 		t.Fatalf("MergeDesktopJSON: %v", err)
 	}
-	if mergedDesk.Zoom != 150 || mergedDesk.UIFontSize != 12 || mergedDesk.ChatWidth != "full" || mergedDesk.SidebarPosition != "right" {
+	if mergedDesk.Zoom != 150 || mergedDesk.UIFontSize != 12 || mergedDesk.ChatWidth != "full" || mergedDesk.SidebarPosition != "right" || !mergedDesk.CloseToTray {
 		t.Fatalf("unexpected normalized desktop fields: %+v", mergedDesk)
+	}
+	if reloaded := store.LoadDesktop(); !reloaded.CloseToTray {
+		t.Fatalf("expected close_to_tray=true persisted on reload, got %+v", reloaded)
 	}
 	if mergedDesk.Keybindings.Palette != "ctrl+k" || mergedDesk.Keybindings.ToggleSidebar != "ctrl+b" || mergedDesk.Keybindings.ToggleMode != "ctrl+m" {
 		t.Fatalf("expected ctrl+c / invalid keybindings rejected cleanly, got %+v", mergedDesk.Keybindings)

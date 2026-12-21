@@ -49,6 +49,7 @@ export interface NotificationLookupContext {
   threadAgent: (tid: string) => string;
   orchRunForStep: (tid: string) => { runId: string; title: string; agent?: string } | null;
   isOrchStep: (tid: string) => boolean;
+  previousOrchRunStatus?: (runId: string) => string | undefined;
 }
 
 export interface NotificationEvaluation {
@@ -263,6 +264,89 @@ export function evaluateHubNotificationEvent(
   dedup: NotificationDeduplicator,
   nowMs = Date.now(),
 ): NotificationEvaluation | null {
+  if (eventName === 'orchestrator/run/updated') {
+    const runObj = params.run && typeof params.run === 'object' ? (params.run as Record<string, unknown>) : params;
+    const runId = String(runObj.id ?? params.run_id ?? '').trim();
+    const nextStatus = String(runObj.status ?? '').trim().toLowerCase();
+    if (!runId || !nextStatus) return null;
+
+    const prevStatus = (lookup.previousOrchRunStatus?.(runId) ?? '').trim().toLowerCase();
+    if (prevStatus === nextStatus) return null;
+
+    const isTerminal = (s: string) => s === 'completed' || s === 'failed' || s === 'cancelled';
+    const isGate = nextStatus.startsWith('awaiting_');
+    let kind: NotificationKind;
+    if (isGate) {
+      if (!prefs.on_decision_required) return null;
+      kind = 'decision_required';
+    } else if (nextStatus === 'completed') {
+      if (!prevStatus || isTerminal(prevStatus) || !prefs.on_turn_completed) return null;
+      kind = 'turn_completed';
+    } else if (nextStatus === 'failed') {
+      if (!prevStatus || isTerminal(prevStatus) || !prefs.on_turn_failed) return null;
+      kind = 'turn_failed';
+    } else {
+      return null;
+    }
+
+    const viewingTarget = Boolean(lookup.activeOrchRunId && lookup.activeOrchRunId === runId);
+    const showInApp = prefs.in_app && !(viewingTarget && lookup.focused);
+    const sendOS = prefs.os && !(viewingTarget && lookup.focused) && (!prefs.when_unfocused_only || !lookup.focused);
+    if (!showInApp && !sendOS) return null;
+
+    const gateObj =
+      runObj.pending_gate && typeof runObj.pending_gate === 'object'
+        ? (runObj.pending_gate as Record<string, unknown>)
+        : runObj.pendingGate && typeof runObj.pendingGate === 'object'
+          ? (runObj.pendingGate as Record<string, unknown>)
+          : null;
+    const gateSuffix = String(
+      gateObj?.id ?? gateObj?.kind ?? runObj.review_round ?? runObj.reviewRound ?? '',
+    ).trim();
+    const hostId = lookup.hostId.trim() || 'local';
+    const dedupKey = `orch:${hostId}:${runId}:${nextStatus}:${gateSuffix}`;
+    if (!dedup.shouldAlert(dedupKey)) return null;
+
+    const vi = lookup.lang === 'vi';
+    const heading = isGate
+      ? vi ? 'Orchestrator cần duyệt' : 'Orchestrator needs approval'
+      : kind === 'turn_failed'
+        ? vi ? 'Orchestrator gặp lỗi' : 'Orchestrator failed'
+        : vi ? 'Orchestrator đã chạy xong' : 'Orchestrator finished';
+
+    const cleanHost = sanitizeNotificationText(lookup.hostName, 40);
+    const cleanTitle = sanitizeNotificationText(runObj.title ?? runObj.goal ?? runId, 80);
+    const metaLine = [cleanHost, cleanTitle].filter(Boolean).join(' · ');
+    const detail = kind === 'turn_failed'
+      ? sanitizeNotificationText(runObj.error ?? runObj.last_error ?? runObj.lastError ?? '', 140)
+      : '';
+    const body = detail && metaLine && detail !== cleanTitle
+      ? `${metaLine}\n${detail}`
+      : detail || metaLine || (vi ? 'Nhấn để mở trong Modex' : 'Click to open in Modex');
+    const urgency: 'normal' | 'critical' = isGate || kind === 'turn_failed' ? 'critical' : 'normal';
+    const tagTarget = runId.replace(/[^a-zA-Z0-9_.:-]/g, '_');
+
+    return {
+      kind,
+      bannerKind: kind,
+      actionRequired: isGate,
+      decisionKind: isGate ? 'approval' : '',
+      decisionId: '',
+      threadId: '',
+      turnId: '',
+      navThreadId: '',
+      navOrchRunId: runId,
+      agent: 'orchestrator',
+      heading,
+      body,
+      tag: `modex:orch:${tagTarget}`.slice(0, 64),
+      urgency,
+      dedupKey,
+      showInApp,
+      sendOS,
+    };
+  }
+
   if (eventName !== 'decision/required' && eventName !== 'turn/completed' && eventName !== 'error') {
     return null;
   }

@@ -26,6 +26,11 @@ import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
+import {
+  parseNotificationOpenUri,
+  setTauriCloseToTray,
+  subscribeDeepLinks,
+} from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
 import { resolveMonoFontStack } from './theme/applyTheme';
 
@@ -51,6 +56,7 @@ export function App() {
   const [orchInspectorNonce, setOrchInspectorNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [incomingPairUri, setIncomingPairUri] = useState('');
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
   const [fileViewerTabs, setFileViewerTabs] = useState<FileViewerTarget[]>([]);
@@ -306,6 +312,25 @@ export function App() {
     store.prefs.terminalOpen,
     previewCtrl.previewOpen,
   ]);
+
+  useEffect(() => {
+    void setTauriCloseToTray(store.prefs.closeToTray);
+  }, [store.prefs.closeToTray]);
+
+  useEffect(() => {
+    return subscribeDeepLinks((uri) => {
+      if (/^modex:\/\/pair\b/i.test(uri)) {
+        setIncomingPairUri(uri);
+        setSettingsTab('hosts');
+        setSettingsOpen(true);
+        return;
+      }
+      const target = parseNotificationOpenUri(uri);
+      if (target) {
+        void storeRef.current.openNotificationTarget(target);
+      }
+    });
+  }, []);
 
   const showOfflineBanner = Boolean(store.bridgeError) || !store.hubStatus.connected;
 
@@ -971,6 +996,8 @@ export function App() {
         onTestHost={store.testHost}
         onParsePairUri={store.parsePairUri}
         onDiscoverRelayHosts={store.discoverRelayHosts}
+        incomingPairUri={incomingPairUri}
+        onConsumeIncomingPairUri={() => setIncomingPairUri('')}
         themeMode={store.prefs.themeMode}
         darkThemeId={store.prefs.darkThemeId}
         lightThemeId={store.prefs.lightThemeId}

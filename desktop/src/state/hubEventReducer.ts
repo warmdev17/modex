@@ -254,6 +254,7 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
         const nextWs = upd.worktreePath || upd.workspace;
         if (nextWs) setActiveWorkspace(nextWs);
       }
+      evaluateAndEmitHubNotification(ev);
     }
     return;
   }

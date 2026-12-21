@@ -110,6 +110,7 @@ type DesktopConfig struct {
 	ShowTopbarUsage     bool               `json:"show_topbar_usage"`
 	ShowTopbarPath      bool               `json:"show_topbar_path"`
 	ShowComposerHints   bool               `json:"show_composer_hints"`
+	CloseToTray         bool               `json:"close_to_tray"`
 	ExpandedProjects    []string           `json:"expanded_projects"`
 	Keybindings         DesktopKeybindings `json:"keybindings"`
 }
@@ -222,6 +223,7 @@ func DefaultDesktopConfig() DesktopConfig {
 		ShowTopbarUsage:     true,
 		ShowTopbarPath:      true,
 		ShowComposerHints:   true,
+		CloseToTray:         false,
 		ExpandedProjects:    []string{},
 		Keybindings:         DefaultDesktopKeybindings(),
 	}

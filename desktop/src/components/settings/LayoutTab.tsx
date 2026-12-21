@@ -1,5 +1,6 @@
 import { ModexSelect } from '../ModexSelect';
 import type { Dict } from '../../i18n/strings';
+import { isTauriRuntime } from '../../lib/bridgeConfig';
 import type { EditorChoice } from '../../lib/types';
 import type { PersistedPrefs } from '../../state/prefs';
 import type {
@@ -315,6 +316,30 @@ export function LayoutTab({ t, effectivePrefs, onUpdatePrefs }: LayoutTabProps) 
           </div>
         </div>
       </div>
+
+      {isTauriRuntime() && (
+        <div className="mx-sheet-section">
+          <div className="mx-sheet-group-header">{t.desktopWindowSection}</div>
+          <div className="mx-sheet-group">
+            <div className="mx-sheet-row">
+              <div className="mx-sheet-row-text">
+                <span className="mx-sheet-row-title">{t.closeToTrayLabel}</span>
+                <span className="mx-sheet-row-desc">{t.closeToTrayDesc}</span>
+              </div>
+              <SheetSwitchControl
+                label={t.closeToTrayLabel}
+                checked={effectivePrefs.closeToTray}
+                onToggle={() =>
+                  onUpdatePrefs?.((prev) => ({
+                    ...prev,
+                    closeToTray: !prev.closeToTray,
+                  }))
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,6 +4,9 @@
   "description": "Default capabilities for Modex Desktop main cockpit window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "dialog:allow-open",
+    "opener:allow-open-url",
+    "deep-link:default"
   ]
 }

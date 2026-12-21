@@ -1,8 +1,10 @@
-import { Download, HardDrive, ShieldCheck } from 'lucide-react';
+import { Download, HardDrive, Laptop, Play, RotateCw, ScrollText, ShieldCheck, Square } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Skeleton, SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
+import { isTauriRuntime } from '../../lib/bridgeConfig';
+import { openExternalUrl } from '../../lib/tauriNative';
 import type { ModexWSClient } from '../../lib/wsClient';
 import { fmtBytes } from './SettingsControls';
 import type { HostDiagnosticsController } from './useHostDiagnostics';
@@ -10,10 +12,11 @@ import type { HostDiagnosticsController } from './useHostDiagnostics';
 interface HostDiagnosticsTabProps {
   t: Dict;
   client: ModexWSClient | null;
+  activeHostId?: string;
   diag: HostDiagnosticsController;
 }
 
-export function HostDiagnosticsTab({ t, client, diag }: HostDiagnosticsTabProps) {
+export function HostDiagnosticsTab({ t, client, activeHostId = 'local', diag }: HostDiagnosticsTabProps) {
   const {
     doctor,
     loadingDoctor,
@@ -29,6 +32,18 @@ export function HostDiagnosticsTab({ t, client, diag }: HostDiagnosticsTabProps)
     setConfirmUpdateApply,
     applyingUpdate,
     applyResult,
+    localHostStatus,
+    loadingLocalHost,
+    localHostBusy,
+    confirmLocalHostAction,
+    setConfirmLocalHostAction,
+    localHostLogs,
+    logsOpen,
+    loadingLogs,
+    loadLocalHostStatus,
+    loadLocalHostLogs,
+    toggleLogs,
+    runLocalHostAction,
     loadStorage,
     runDoctor,
     runCleanup,
@@ -38,6 +53,142 @@ export function HostDiagnosticsTab({ t, client, diag }: HostDiagnosticsTabProps)
 
   return (
     <>
+      {activeHostId === 'local' && (
+        <div className="mx-card" style={{ gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+              <Laptop size={15} style={{ color: 'var(--mx-accent)' }} />
+              <span>{t.localHostControlTitle}</span>
+              {localHostStatus && (
+                <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
+                  <span
+                    className={`mx-dot ${localHostStatus.running ? 'ok' : localHostStatus.starting || localHostStatus.stopping ? 'warn' : 'err'}`}
+                  />
+                  <span>
+                    {localHostStatus.stopping
+                      ? t.localHostStopping
+                      : localHostStatus.starting
+                        ? t.startingLocalHost
+                        : localHostStatus.running
+                          ? t.localHostRunning
+                          : t.localHostStopped}
+                  </span>
+                </span>
+              )}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 28, height: 28 }}
+                disabled={loadingLocalHost || !client}
+                onClick={() => void loadLocalHostStatus()}
+                aria-label={t.refresh}
+              >
+                <ChatGlyph name="refresh" size={12} className={loadingLocalHost ? 'mx-spin' : ''} />
+              </button>
+              {!localHostStatus?.running && localHostStatus?.available && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  disabled={Boolean(localHostBusy) || !client}
+                  onClick={() => void runLocalHostAction('start')}
+                >
+                  <Play size={12} />
+                  <span>{t.startLocalHost}</span>
+                </button>
+              )}
+              {localHostStatus?.available && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={Boolean(localHostBusy) || !client}
+                  onClick={() => setConfirmLocalHostAction('restart')}
+                >
+                  <RotateCw size={12} className={localHostBusy === 'restart' ? 'mx-spin' : ''} />
+                  <span>{t.localHostRestart}</span>
+                </button>
+              )}
+              {localHostStatus?.running && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-danger"
+                  disabled={Boolean(localHostBusy) || !client}
+                  onClick={() => setConfirmLocalHostAction('stop')}
+                >
+                  <Square size={11} />
+                  <span>{t.localHostStop}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={!client}
+                onClick={toggleLogs}
+              >
+                <ScrollText size={12} />
+                <span>{t.localHostLogs}</span>
+              </button>
+            </div>
+          </div>
+
+          {localHostStatus && (
+            <div className="mono tabular" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
+              {[
+                localHostStatus.binary_kind ? `bin: ${localHostStatus.binary_kind}` : '',
+                localHostStatus.pid ? `PID ${localHostStatus.pid}` : '',
+                localHostStatus.workspace || '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+          )}
+          {localHostStatus?.last_error && (
+            <div style={{ fontSize: 12, color: 'var(--mx-danger)' }}>{localHostStatus.last_error}</div>
+          )}
+
+          {logsOpen && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+                <span className="mono">
+                  {localHostLogs?.source ? `source: ${localHostLogs.source}` : t.localHostLogs}
+                </span>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  disabled={loadingLogs}
+                  onClick={() => void loadLocalHostLogs()}
+                >
+                  <ChatGlyph name="refresh" size={11} className={loadingLogs ? 'mx-spin' : ''} />
+                  <span>{t.refresh}</span>
+                </button>
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'var(--mx-mantle)',
+                  border: '1px solid var(--mx-hairline)',
+                  fontSize: 11,
+                  lineHeight: 1.45,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  maxHeight: 180,
+                  overflowY: 'auto',
+                }}
+              >
+                {loadingLogs && !localHostLogs
+                  ? 'Loading…'
+                  : localHostLogs && localHostLogs.lines.length > 0
+                    ? localHostLogs.lines.join('\n')
+                    : t.localHostNoLogs}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
       <div className="mx-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
@@ -232,7 +383,18 @@ export function HostDiagnosticsTab({ t, client, diag }: HostDiagnosticsTabProps)
               </pre>
             )}
             {updateInfo.releaseUrl && (
-              <a href={updateInfo.releaseUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--mx-accent)' }}>
+              <a
+                href={updateInfo.releaseUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--mx-accent)' }}
+                onClick={(e) => {
+                  if (isTauriRuntime() && updateInfo.releaseUrl) {
+                    e.preventDefault();
+                    void openExternalUrl(updateInfo.releaseUrl);
+                  }
+                }}
+              >
                 {updateInfo.releaseUrl}
               </a>
             )}
@@ -292,6 +454,20 @@ export function HostDiagnosticsTab({ t, client, diag }: HostDiagnosticsTabProps)
         busy={applyingUpdate}
         onConfirm={() => void applyHostUpdate()}
         onCancel={() => !applyingUpdate && setConfirmUpdateApply(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmLocalHostAction !== null}
+        title={confirmLocalHostAction === 'stop' ? t.localHostStopConfirmTitle : t.localHostRestartConfirmTitle}
+        message={confirmLocalHostAction === 'stop' ? t.localHostStopConfirmMsg : t.localHostRestartConfirmMsg}
+        confirmLabel={confirmLocalHostAction === 'stop' ? t.localHostStop : t.localHostRestart}
+        cancelLabel={t.cancel}
+        danger={confirmLocalHostAction === 'stop'}
+        busy={Boolean(localHostBusy)}
+        onConfirm={() => {
+          if (confirmLocalHostAction) void runLocalHostAction(confirmLocalHostAction);
+        }}
+        onCancel={() => !localHostBusy && setConfirmLocalHostAction(null)}
       />
     </>
   );

@@ -252,3 +252,24 @@ func TestDispatcherSemaphoreAndClickCallback(t *testing.T) {
 		t.Fatalf("expected %d OnClick callbacks, got %d", defaultWaiterLimit, finalClicked)
 	}
 }
+
+func TestSanitizeActivationURI(t *testing.T) {
+	valid := "modex://open?host=local&thread=cx-1&orch_run=r-9"
+	if got := SanitizeActivationURI(valid); got != valid {
+		t.Fatalf("expected valid URI preserved, got %q", got)
+	}
+	for _, bad := range []string{
+		"",
+		"javascript:alert(1)",
+		"https://evil.example/open?host=local",
+		"modex://pair/v1?h=1.2.3.4",
+		"modex://open?host=local\" onclick=\"x",
+		"modex://open?host=local\nfoo",
+		"modex://open?host=" + strings.Repeat("a", 520),
+		"modex://open?host=bad space",
+	} {
+		if got := SanitizeActivationURI(bad); got != "" {
+			t.Fatalf("expected malicious/invalid URI rejected (%q), got %q", bad, got)
+		}
+	}
+}

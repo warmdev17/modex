@@ -53,6 +53,7 @@ export function useNotificationsController({
   const notifSeqRef = useRef(1);
   const notifDedupRef = useRef<NotificationDeduplicator>(new NotificationDeduplicator(256));
   const knownDecisionThreadsRef = useRef<Map<string, string>>(new Map());
+  const knownOrchRunStatusRef = useRef<Map<string, string>>(new Map());
   const windowFocusedRef = useRef<boolean>(
     typeof document !== 'undefined'
       ? (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden
@@ -165,9 +166,33 @@ export function useNotificationsController({
     [clientRef],
   );
 
+  const syncKnownOrchRuns = useCallback((runs: OrchestratorRun[]) => {
+    const next = new Map<string, string>();
+    for (const run of runs) {
+      if (run.id && run.status) {
+        next.set(run.id, run.status.trim().toLowerCase());
+      }
+    }
+    knownOrchRunStatusRef.current = next;
+  }, []);
+
+  const clearKnownOrchRuns = useCallback(() => {
+    knownOrchRunStatusRef.current.clear();
+  }, []);
+
   const evaluateAndEmitHubNotification = useCallback(
     (ev: HubEventMsg) => {
-      if (ev.snapshot || !bootstrapSyncedRef.current) return;
+      if (ev.snapshot || !bootstrapSyncedRef.current) {
+        if (ev.event === 'orchestrator/run/updated') {
+          const runObj = ev.params.run && typeof ev.params.run === 'object'
+            ? (ev.params.run as Record<string, unknown>)
+            : ev.params;
+          const rid = String(runObj.id ?? ev.params.run_id ?? '').trim();
+          const st = String(runObj.status ?? '').trim().toLowerCase();
+          if (rid && st) knownOrchRunStatusRef.current.set(rid, st);
+        }
+        return;
+      }
       const decision = evaluateHubNotificationEvent(
         ev.event,
         ev.params,
@@ -202,10 +227,19 @@ export function useNotificationsController({
                 (run.steps?.some((s) => s.threadId === tid) ||
                   (run.roleThreads ? Object.values(run.roleThreads).some((v) => v?.threadId === tid) : false)),
             ),
+          previousOrchRunStatus: (rid) => knownOrchRunStatusRef.current.get(rid),
         },
         prefsRef.current.notifications,
         notifDedupRef.current,
       );
+      if (ev.event === 'orchestrator/run/updated') {
+        const runObj = ev.params.run && typeof ev.params.run === 'object'
+          ? (ev.params.run as Record<string, unknown>)
+          : ev.params;
+        const rid = String(runObj.id ?? ev.params.run_id ?? '').trim();
+        const st = String(runObj.status ?? '').trim().toLowerCase();
+        if (rid && st) knownOrchRunStatusRef.current.set(rid, st);
+      }
       if (!decision) return;
 
       const hostId = activeHostRef.current;
@@ -320,6 +354,11 @@ export function useNotificationsController({
     );
   };
 
+  const openNotificationTarget = useCallback(
+    (payload: NotificationClickPayload) => handleNotificationClickRef.current(payload),
+    [],
+  );
+
   return {
     inAppNotifications,
     setInAppNotifications,
@@ -328,7 +367,10 @@ export function useNotificationsController({
     dismissInAppNotification,
     dismissNotificationsForTarget,
     evaluateAndEmitHubNotification,
+    syncKnownOrchRuns,
+    clearKnownOrchRuns,
     handleNotificationClickRef,
+    openNotificationTarget,
     openInAppNotification,
     sendTestNotification,
   };

@@ -594,6 +594,8 @@ textarea:focus-visible,
 }
 
 .mx-agent-card {
+  min-width: 0;
+  overflow: hidden;
   background: var(--mx-mantle);
   border: 1px solid var(--mx-hairline);
   border-radius: var(--mx-r-card);

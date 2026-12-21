@@ -18,6 +18,7 @@ type supervisorEndpoint struct {
 	Token        string `json:"token"`
 	Instance     string `json:"instance"`
 	Workspace    string `json:"workspace"`
+	PID          int    `json:"pid,omitempty"`
 	NativeSocket string `json:"native_socket,omitempty"`
 	CLIRelay     bool   `json:"cli_relay,omitempty"`
 }

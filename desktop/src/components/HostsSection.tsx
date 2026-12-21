@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   Check,
   Edit3,
+  FolderOpen,
   Globe,
   KeyRound,
   Laptop,
@@ -14,7 +15,10 @@ import {
 } from 'lucide-react';
 import { CloudAccountSection } from './CloudAccountSection';
 import { ConfirmDialog } from './ConfirmDialog';
+import { LocalHostPairCard } from './LocalHostPairCard';
 import { Skeleton, SkeletonLines } from './Skeleton';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { pickNativeFile } from '../lib/tauriNative';
 import type { Dict } from '../i18n/strings';
 import type {
   HostPlatform,
@@ -46,6 +50,8 @@ interface HostsSectionProps {
     relay_tls_pin?: string;
     relay_token?: string;
   }) => Promise<RelayDiscoveredHost[]>;
+  incomingPairUri?: string;
+  onConsumeIncomingPairUri?: () => void;
   onSubDialogChange?: (open: boolean) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -150,6 +156,8 @@ export function HostsSection({
   onTestHost,
   onParsePairUri,
   onDiscoverRelayHosts,
+  incomingPairUri,
+  onConsumeIncomingPairUri,
   onSubDialogChange,
   onToast,
 }: HostsSectionProps) {
@@ -187,35 +195,46 @@ export function HostsSection({
     }
   };
 
-  const handleImportPair = async () => {
-    if (!pairUriInput.trim() || !editing) return;
+  const handleImportPair = async (explicitUri?: string) => {
+    const uri = (explicitUri ?? pairUriInput).trim();
+    if (!uri) return;
     setPairBusy(true);
     setFormErr('');
     try {
-      const p = await onParsePairUri(pairUriInput.trim());
-      setEditing((cur) =>
-        cur
-          ? {
-              ...cur,
-              name: cur.name || p.name || p.host,
-              host: p.host,
-              port: String(p.port || 22),
-              user: p.user,
-              host_fingerprint: p.host_fingerprint,
-              platform: p.platform,
-              host_binary: p.host_binary ?? cur.host_binary,
-              state_dir: p.state_dir ?? cur.state_dir,
-            }
-          : cur,
-      );
+      const p = await onParsePairUri(uri);
+      setEditing((cur) => {
+        const base = cur ?? emptyDraft();
+        return {
+          ...base,
+          name: base.name || p.name || p.host,
+          host: p.host,
+          port: String(p.port || 22),
+          user: p.user,
+          host_fingerprint: p.host_fingerprint,
+          platform: p.platform,
+          host_binary: p.host_binary ?? base.host_binary,
+          state_dir: p.state_dir ?? base.state_dir,
+        };
+      });
       setPairUriInput('');
       onToast('Imported modex://pair host parameters');
     } catch (err) {
-      setFormErr(err instanceof Error ? err.message : 'Invalid modex://pair URI');
+      const msg = err instanceof Error ? err.message : 'Invalid modex://pair URI';
+      setFormErr(msg);
+      if (explicitUri) onToast(msg, true);
     } finally {
       setPairBusy(false);
     }
   };
+
+  useEffect(() => {
+    const clean = incomingPairUri?.trim();
+    if (!clean) return;
+    setEditing((cur) => cur ?? emptyDraft());
+    onConsumeIncomingPairUri?.();
+    void handleImportPair(clean);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingPairUri]);
 
   const handleDiscoverRelay = async () => {
     if (!editing) return;
@@ -298,6 +317,10 @@ export function HostsSection({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {client && !editing && activeHostId === 'local' && (
+        <LocalHostPairCard t={t} client={client} onToast={onToast} />
+      )}
+
       {client && !editing && (
         <CloudAccountSection
           t={t}
@@ -600,13 +623,37 @@ export function HostsSection({
               </div>
             </div>
             {editing.keyMode === 'path' ? (
-              <input
-                type="text"
-                className="mx-input mono"
-                placeholder="~/.ssh/id_ed25519"
-                value={editing.identity_path}
-                onChange={(e) => setEditing({ ...editing, identity_path: e.target.value })}
-              />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  className="mx-input mono"
+                  style={{ flex: 1, minWidth: 0 }}
+                  placeholder="~/.ssh/id_ed25519"
+                  value={editing.identity_path}
+                  onChange={(e) => setEditing({ ...editing, identity_path: e.target.value })}
+                />
+                {isTauriRuntime() && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    title={t.browseFile}
+                    aria-label={t.browseFile}
+                    style={{ width: 34, height: 34, flexShrink: 0 }}
+                    onClick={() => {
+                      void pickNativeFile({
+                        title: t.browseFile,
+                        defaultPath: editing.identity_path,
+                      }).then((picked) => {
+                        if (picked) {
+                          setEditing((cur) => (cur ? { ...cur, identity_path: picked } : cur));
+                        }
+                      });
+                    }}
+                  >
+                    <FolderOpen size={14} />
+                  </button>
+                )}
+              </div>
             ) : (
               <textarea
                 rows={3}

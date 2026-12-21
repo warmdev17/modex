@@ -511,7 +511,9 @@ export function useModexStore() {
           setProjects(parseProjectsList(projRes.value));
         }
         if (orchRes.status === 'fulfilled') {
-          orchCtrl.setOrchestratorRuns(parseOrchestratorRuns(orchRes.value));
+          const parsedRuns = parseOrchestratorRuns(orchRes.value);
+          notifCtrl.syncKnownOrchRuns(parsedRuns);
+          orchCtrl.setOrchestratorRuns(parsedRuns);
         }
         const merged = new Map<string, SessionItem>();
         for (const p of threadPages) {
@@ -980,6 +982,7 @@ export function useModexStore() {
       setSessions([]);
       setRunningThreadIds(new Set());
       threadTurnEpochRef.current.clear();
+      notifCtrl.clearKnownOrchRuns();
       orchCtrl.setOrchestratorRuns([]);
       orchCtrl.setOrchActionBusy(false);
       setModels([]);
@@ -1610,6 +1613,7 @@ export function useModexStore() {
     inAppNotifications: notifCtrl.inAppNotifications,
     dismissInAppNotification: notifCtrl.dismissInAppNotification,
     openInAppNotification: notifCtrl.openInAppNotification,
+    openNotificationTarget: notifCtrl.openNotificationTarget,
     sendTestNotification: notifCtrl.sendTestNotification,
     resetToHome,
     openThread,

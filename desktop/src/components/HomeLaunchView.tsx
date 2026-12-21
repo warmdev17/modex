@@ -1,4 +1,6 @@
-import { RefreshCw, Shield, Star } from 'lucide-react';
+import { FolderOpen, RefreshCw, Shield, Star } from 'lucide-react';
+import { isTauriRuntime } from '../lib/bridgeConfig';
+import { pickNativeDirectory } from '../lib/tauriNative';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect } from './ModexSelect';
@@ -94,15 +96,36 @@ export function HomeLaunchView({
               placement="down"
               onChange={onSelectProject}
             />
-            <input
-              type="text"
-              className="mx-input mono"
-              style={{ fontSize: 12.5 }}
-              value={homeWorkspace || defaultWorkspace}
-              onChange={(e) => onChangeWorkspace(e.target.value)}
-              placeholder={defaultWorkspace || '/path/to/workspace'}
-              aria-label={t.projectPath}
-            />
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                className="mx-input mono"
+                style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}
+                value={homeWorkspace || defaultWorkspace}
+                onChange={(e) => onChangeWorkspace(e.target.value)}
+                placeholder={defaultWorkspace || '/path/to/workspace'}
+                aria-label={t.projectPath}
+              />
+              {isTauriRuntime() && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  title={t.browseFolder}
+                  aria-label={t.browseFolder}
+                  style={{ width: 34, height: 34, flexShrink: 0 }}
+                  onClick={() => {
+                    void pickNativeDirectory({
+                      title: t.browseFolder,
+                      defaultPath: homeWorkspace || defaultWorkspace,
+                    }).then((picked) => {
+                      if (picked) onChangeWorkspace(picked);
+                    });
+                  }}
+                >
+                  <FolderOpen size={14} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -167,23 +190,32 @@ export function HomeLaunchView({
                 >
                   <AgentIcon agent={ag.id} size={22} />
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13.5 }}>{ag.label}</span>
-                      <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 13.5,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {ag.label}
+                      </span>
+                      <span className={`mx-dot ${ag.ready ? 'ok' : 'err'}`} style={{ flexShrink: 0 }} />
                       {defaultAgent && ag.id === defaultAgent && (
                         <span
-                          className="mono"
+                          title={t.savedDefaultTag}
+                          aria-label={t.savedDefaultTag}
                           style={{
-                            fontSize: 9.5,
-                            padding: '1px 5px',
-                            borderRadius: 6,
-                            background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
-                            border: '1px solid color-mix(in srgb, var(--mx-accent) 45%, transparent)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
                             color: 'var(--mx-accent)',
                             marginLeft: 'auto',
+                            flexShrink: 0,
                           }}
                         >
-                          {t.savedDefaultTag}
+                          <Star size={12} fill="currentColor" />
                         </span>
                       )}
                     </div>
