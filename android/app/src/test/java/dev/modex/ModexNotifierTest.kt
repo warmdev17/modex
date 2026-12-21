@@ -569,4 +569,73 @@ class ModexNotifierTest {
         assertTrue(dedup.shouldAlert(secondPauseKey))
         assertFalse(dedup.shouldAlert(secondPauseKey))
     }
+
+    @Test fun `cross-transport aliases, 5s bucket boundary, and blank turnId deduplicate cleanly`() {
+        val dedup = NotificationDeduplicator()
+
+        // 1. Decision required via Direct SSH ("default") suppresses FCM push ("hst_abc") for same decisionId.
+        val decLocal = PushNotificationEvent(
+            eventId = "local:default:dec_7",
+            hostId = "default",
+            hostName = "arch",
+            threadId = "thr_10",
+            agent = CODEX_AGENT,
+            kind = PUSH_KIND_DECISION_REQUIRED,
+            decisionId = "dec_7",
+            decisionKind = "approval",
+            turnId = "turn_a",
+            timestampMs = 1_000L,
+        )
+        val decRemote = decLocal.copy(eventId = "hst_abc:inst:9", hostId = "hst_abc", timestampMs = 4_000L)
+        assertTrue(dedup.shouldAlertEvent("default", decLocal, nowMs = 1_000L))
+        assertFalse(dedup.shouldAlertEvent("hst_abc", decRemote, nowMs = 2_500L))
+
+        // 2. Turn completed across 5s wall-clock boundary and blank vs non-blank turnId within 15s window.
+        val turnLocal = PushNotificationEvent(
+            eventId = "",
+            hostId = "default",
+            hostName = "arch",
+            threadId = "thr_10",
+            agent = CODEX_AGENT,
+            kind = PUSH_KIND_TURN_COMPLETED,
+            turnId = "turn_1",
+            timestampMs = 4_990L,
+        )
+        val turnRemoteBlank = turnLocal.copy(hostId = "hst_abc", turnId = "", timestampMs = 5_020L)
+        assertTrue(dedup.shouldAlertEvent("default", turnLocal, nowMs = 5_000L))
+        assertFalse(dedup.shouldAlertEvent("hst_abc", turnRemoteBlank, nowMs = 6_200L))
+
+        // 3. A genuinely distinct subsequent turn_2 still alerts.
+        val turn2 = turnLocal.copy(turnId = "turn_2", timestampMs = 9_000L)
+        assertTrue(dedup.shouldAlertEvent("default", turn2, nowMs = 9_000L))
+
+        // 4. Blank first, then non-blank turnId within 15s also deduplicates.
+        val blankFirst = turnLocal.copy(threadId = "thr_11", turnId = "", timestampMs = 10_000L)
+        val nonBlankSecond = blankFirst.copy(hostId = "hst_abc", turnId = "turn_x", timestampMs = 12_000L)
+        assertTrue(dedup.shouldAlertEvent("default", blankFirst, nowMs = 10_000L))
+        assertFalse(dedup.shouldAlertEvent("hst_abc", nonBlankSecond, nowMs = 12_000L))
+    }
+
+    @Test fun `markDecisionResolved tombstones across hostKey aliases`() {
+        val dedup = NotificationDeduplicator()
+        dedup.markDecisionResolved("hst_abc", "thr_42", "dec_99")
+        val delayedDirect = PushNotificationEvent(
+            eventId = "local:default:dec_99",
+            hostId = "default",
+            hostName = "arch",
+            threadId = "thr_42",
+            agent = CLAUDE_AGENT,
+            kind = PUSH_KIND_DECISION_REQUIRED,
+            decisionId = "dec_99",
+            decisionKind = "approval",
+            timestampMs = 5_000L,
+        )
+        assertFalse(dedup.shouldAlertEvent("default", delayedDirect, nowMs = 5_000L))
+    }
+
+    @Test fun `foreground suppression suppresses unresolved FCM push on exact active thread`() {
+        assertTrue(shouldSuppressNotification(true, "prof-direct", "ag:uuid-1", "", "ag:uuid-1"))
+        assertFalse(shouldSuppressNotification(true, "prof-direct", "ag:uuid-1", "", "ag:uuid-2"))
+        assertFalse(shouldSuppressNotification(true, "prof-2", "thr-1", "prof-1", "thr-1"))
+    }
 }
