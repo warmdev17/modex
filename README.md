@@ -4,10 +4,10 @@
 
 <p align="center"><img src="site/assets/icons/modex-mark.svg" width="64" height="64" alt="Modex"></p>
 <h1 align="center">Your coding agents, across phone, terminal, and desktop.</h1>
-<p align="center">A Zero-Trust cross-device cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine from native Android, a borderless Bubble Tea TUI &amp; scriptable JSON CLI, or Tauri v2 Desktop / Web UI — all synced live over SSH or self-hosted Cloud Relay.</p>
+<p align="center">A Zero-Trust cross-device cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine from native Android, a borderless Bubble Tea TUI &amp; scriptable JSON CLI, or Tauri v2 Desktop — all synced live over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.107"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.107-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.108-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -26,17 +26,17 @@
 
 ## Why Modex
 
-Instead of squinting at raw terminal panes on a tiny screen—or losing context when switching between phone, laptop terminal, and desktop—Modex gives you one Zero-Trust Catppuccin Mocha cockpit ([DESIGN.md](DESIGN.md)) across Jetpack Compose Android, a borderless Bubble Tea TUI &amp; scriptable CLI (`modex`), and a React/Tauri v2 Desktop &amp; Web UI (`modex-desktop` / `modex ui`), all backed by a single headless Go supervisor on Linux, macOS, or native Windows 10/11 (WSL2 optional):
+Instead of squinting at raw terminal panes on a tiny screen—or losing context when switching between phone, laptop terminal, and desktop—Modex gives you one Zero-Trust Catppuccin Mocha cockpit ([DESIGN.md](DESIGN.md)) across Jetpack Compose Android, a borderless Bubble Tea TUI &amp; scriptable CLI (`modex`), and a React/Tauri v2 Desktop app (`modex-desktop`), all backed by a single headless Go supervisor on Linux, macOS, or native Windows 10/11 (WSL2 optional):
 
 - **Zero-Trust BYO Host:** Provider OAuth logins, CLI binaries, API keys, and source trees stay strictly on your own computer. Even when using [Modex Cloud Relay](docs/modex-cloud-relay.md), SSH end-to-end encryption runs between Android and `modex-host`—relay nodes forward opaque bytes only and Modex never hosts managed agent VMs.
-- **Cross-Device Horizon TUI, Scriptable CLI &amp; Desktop Cockpit:** Drive the same live sessions from Android, your terminal (`modex` Horizon Surface Bubble Tea TUI with 0ms cached agent pill dock, transparent glass overlays, Horizon Light Beam progress, `/resume`, `/checkpoints`, `Ctrl+F` search, `Ctrl+G`/`/prompts` jump, `/sessions` rename/delete, `/hosts` multi-host SSH/Relay switcher + `--host`, `/workspace`, synced `/snip` prompt snippets, Calm `Vibe`/`Tech`, `/settings` + `--json` CLI via `sessions`, `worktrees`, `workers`, `term`, `events`), or browser/native desktop (cross-OS Tauri v2 `modex-desktop` / self-contained `-tags embed_webui` `modex ui` with Android 3-column toggleable layout, 45 `ChatGlyph` icons, full Settings modal, customizable keybindings, synced `/snip` autocomplete &amp; multiline expansion, Desktop Live Preview Studio, cascading SVG model/effort pickers, smooth adaptive streaming, shimmer skeletons, and `@xterm/xterm` host PTYs).
+- **Cross-Device Horizon TUI, Scriptable CLI &amp; Desktop Cockpit:** Drive the same live sessions from Android, your terminal (`modex` Horizon Surface Bubble Tea TUI with 0ms cached agent pill dock, transparent glass overlays, Horizon Light Beam progress, `/files`/`/view`/`/edit` workspace viewer with clickable OSC 8 file links &amp; `$EDITOR`, `/resume`, `/checkpoints`, `Ctrl+F` search, `Ctrl+G`/`/prompts` jump, `/sessions` rename/delete, `/hosts` multi-host SSH/Relay switcher + `--host`, `/workspace`, synced `/snip` prompt snippets, Calm `Vibe`/`Tech`, `/settings` + `--json` CLI via `sessions`, `worktrees`, `workers`, `term`, `events`), or native desktop (cross-OS Tauri v2 `modex-desktop` with Android 3-column toggleable layout, docked right-side file viewer pane with clickable response `file://` links &amp; `Open in Editor`, IME-smooth composer, 45 `ChatGlyph` icons, full Settings modal, customizable keybindings, synced `/snip` autocomplete &amp; multiline expansion, Desktop Live Preview Studio, cascading SVG model/effort pickers, smooth adaptive streaming, shimmer skeletons, and `@xterm/xterm` host PTYs).
 - **Vibe Code Studio (Android &amp; Desktop):** Automatically discovers workspace localhost dev servers, surfaces a 1-tap `Open` card, opens `localhost` links in an SSH `direct-tcpip` loopback WebView/proxy (`Mobile` and true `1280px` `Desktop` viewports), resolves component `file:line` via zero-bridge **Tap-to-Inspect**, captures redacted Network `4xx`/`5xx` + Console errors, and sends **Circle-to-Annotate** + voice feedback straight back to the agent.
 - **First-Class Multi-Agent Orchestrator:** Runs local 4-role cross-provider workflows (`Planner`, `Implementer`, `Reviewer`, `Deployer`) across Codex, Claude Code, OpenCode, and Antigravity with dedicated Orchestrator conversations and full-pane pipeline views across Android, Desktop/Web UI, and CLI/TUI, isolated Git worktrees, explicit plan/deploy approval gates, role-scoped warm thread reuse, tree delta diffs, soft token budgets, follow-up turns (`Direct` / `Re-plan`), and live Studio preview integration.
 - **Wave 3 Engine/Gateway Split, Unified Config &amp; Resilient UX:** Persistent `--engine` daemon decoupled from the hot-swappable Gateway (`modex service reload --gateway` keeps active turns and native TUI leases uninterrupted), Direct SSH (`LAN` / `Tailscale`), self-hosted WSS Multi-POP Cloud Relay (`Auto` 800ms LAN-first fallback), `<50ms` `MODEX_CLIENT_ID` handover, unified `~/.config/modex/` (`config.json`, `tui.json`, `desktop.json`, `snippets.json`), **19 Dark/Light themes &amp; 9 custom accents across Android, TUI, and Desktop**, cross-platform OS + in-app notifications (plus metadata-only FCM HTTP v1 push &amp; **OS Direct Reply**), smooth adaptive Markdown streaming, shadow-Git **Checkpoints &amp; Undo**, smart on-device media compression, and 18+ language `O(N)` syntax highlighting.
 
 ## Download
 
-Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), and prebuilt host binaries (`modex` with embedded `modex ui`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.107 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.107), or browse the [interactive showcase page](https://modex.io.vn/).
+Download the latest signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), and prebuilt host binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.108 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.108), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 
@@ -64,7 +64,7 @@ Launch the cross-device interfaces on your host:
 
 ```sh
 modex                          # Horizon Surface Bubble Tea TUI (supports --host <id|name>, /snip, /checkpoints)
-modex ui                       # Local Web Cockpit in your browser (or launch modex-desktop)
+modex-desktop                  # Native Tauri v2 Desktop Cockpit (Linux/macOS/Windows)
 modex sessions list --json     # Scriptable JSON CLI (also: worktrees, workers, term, events)
 ```
 
@@ -87,7 +87,7 @@ See the [installation guide](docs/install.md), [mobile development notes](docs/m
 ```mermaid
 flowchart LR
   A1["Android App (CHAT · ORCHESTRATOR · STUDIO)"] -->|"Direct SSH or E2E Cloud Relay (WSS + direct-tcpip) -> Multi-Client Hub"| B["modex-host (Gateway + Persistent Engine · Multi-Client Hub · PTY Broker · Orchestrator · Checkpoints · Preview Tunnel)"]
-  A2["Modex Desktop & Web UI (modex-desktop · modex ui)"] -->|"Loopback HTTP/WS Bridge & Remote Hub -> Multi-Client Hub"| B
+  A2["Modex Desktop (modex-desktop)"] -->|"Internal Loopback HTTP/WS Bridge & Remote Hub -> Multi-Client Hub"| B
   A3["Modex TUI & JSON CLI (modex)"] -->|"Local Unix/Pipe Socket -> Multi-Client Hub"| B
   B --> C["Pluggable Runtime Adapters (Codex · Claude Code · OpenCode · Antigravity)"]
   C --> D["Host CLI Logins, Workspaces & Loopback Dev Servers"]

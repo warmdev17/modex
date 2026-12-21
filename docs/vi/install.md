@@ -30,7 +30,7 @@ Hoặc tải về đọc trước / ghim phiên bản cụ thể:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.107
+sh install.sh --version v0.1.0-dev.108
 # Tùy chọn: --prefix /duong/dan/tuyet/doi/toi/bin
 
 modex doctor
@@ -53,7 +53,7 @@ modex service start
 modex service status
 ```
 
-Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.107`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
+Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.108`, `-Prefix C:\duong\dan` (cài file thực thi vào `C:\duong\dan\bin`), `-SkipPath`. Có thể tự build từ mã nguồn bằng `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`.
 
 - **Dịch vụ theo user (zero UAC):** Đăng ký Scheduled Task `\ModexHost` chạy `--service-watch` trong Win32 Job Object và lưu state riêng tại `%USERPROFILE%\.local\state\modex-phone` với NTFS DACL chủ sở hữu + `LockFileEx`. `modex service reload` xả phiên an toàn rồi tráo binary (`exit 75`).
 - **Windows OpenSSH Server:** Nếu tài khoản Windows nằm trong nhóm `Administrators`, OpenSSH đọc `%PROGRAMDATA%\ssh\administrators_authorized_keys` (trừ khi bạn bỏ block `Match Group administrators` trong `sshd_config`). Kết nối host Windows từ Android cần Modex `v0.1.0-dev.91` trở lên.
@@ -61,13 +61,12 @@ Tùy chọn khi tải script chạy riêng: `-Version v0.1.0-dev.107`, `-Prefix 
 
 ## Modex TUI, CLI Script Hóa & Ứng dụng Desktop đa nền tảng
 
-- **Web UI tự cấp (`modex ui`):** Các bản build `modex` phát hành sẵn đã nhúng trực tiếp Web UI (`-tags embed_webui`). Chạy `modex ui` trên Linux, macOS hoặc Windows không cần tải thêm asset ngoài (cờ `--assets-dir` hoặc thư mục `~/.local/share/modex/ui` vẫn ghi đè bản nhúng khi cần).
 - **Ứng dụng Tauri v2 Desktop (`modex-desktop`):** Tải bộ cài cùng tệp `checksums.txt` trong cùng GitHub Release:
   - **Linux (`x86_64`):** `modex-desktop_VERSION_linux_amd64.deb`, `modex-desktop_VERSION_linux_amd64.rpm`, hoặc bản portable `modex-desktop_VERSION_linux_amd64.tar.gz`. Gói Linux cài `/usr/bin/modex-desktop` và sidecar `/usr/bin/modex-bridge` dưới tên gói `modex-desktop`, hoàn toàn không xung đột với `modex` / `modex-host`.
   - **macOS (`Apple Silicon`):** `modex-desktop_VERSION_darwin_arm64.dmg` (ký ad-hoc / chưa công chứng Apple).
   - **Windows (`x64`):** `modex-desktop_VERSION_windows_amd64-setup.exe` (trình cài NSIS, chưa ký Authenticode).
 
-Để tự build Web UI + Desktop + `modex` tự cấp từ mã nguồn (cần Go 1.23+, Node.js + pnpm và toolchain Rust/Tauri):
+Để tự build `modex` CLI/TUI thuần Go và ứng dụng `modex-desktop` từ mã nguồn (cần Go 1.23+, Node.js + pnpm và toolchain Rust/Tauri):
 
 ```sh
 # TUI không viền & CLI xuất JSON cho automation
@@ -76,17 +75,16 @@ modex sessions list --json
 modex worktrees list --json
 modex term list --json
 
-# Build Web UI và nhúng trực tiếp vào modex CLI
+# Build modex CLI/TUI (tích hợp sẵn bridge nội bộ ẩn cho modex-desktop)
+go build -o ~/.local/bin/modex ./cmd/modex
+
+# Build giao diện Desktop và shell Tauri v2 không tạo bộ cài
 pnpm --dir desktop install --frozen-lockfile
 pnpm --dir desktop build
-python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
-go build -tags embed_webui -o ~/.local/bin/modex ./cmd/modex
-
-# Tùy chọn: build shell Tauri v2 Desktop không tạo bộ cài
 pnpm --dir desktop tauri build --no-bundle
 ```
 
-Sau khi build, chạy `modex ui` để mở Web Cockpit qua `127.0.0.1` hoặc chạy thẳng `desktop/src-tauri/target/release/modex-desktop` nối vào supervisor `modex-host` đang chạy sẵn (hoặc kết nối qua Direct SSH / Cloud Relay). Cả `modex` TUI (hỗ trợ `modex --host <id|name>`) và `modex-desktop` dùng chung thư mục `~/.config/modex/` (`config.json` cho theme/accent/thông báo, `tui.json`, `desktop.json`, và `snippets.json` đồng bộ `/snip`).
+Sau khi build, mở `modex-desktop` (hoặc `desktop/src-tauri/target/release/modex-desktop`) nối vào supervisor `modex-host` đang chạy sẵn (hoặc kết nối qua Direct SSH / Cloud Relay). Cả `modex` TUI (hỗ trợ `modex --host <id|name>`) và `modex-desktop` dùng chung thư mục `~/.config/modex/` (`config.json` cho theme/accent/thông báo, `tui.json`, `desktop.json`, và `snippets.json` đồng bộ `/snip`).
 
 ## Chẩn đoán môi trường (`modex doctor`)
 
