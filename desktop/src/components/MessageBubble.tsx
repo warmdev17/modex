@@ -225,9 +225,14 @@ export const MessageBubble = memo(function MessageBubble({
             className="mx-btn mx-btn-sm"
             style={{ height: 24, fontSize: 11, color: 'var(--mx-subtext)' }}
             onClick={() => {
-              navigator.clipboard?.writeText(msg.text).catch(() => undefined);
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1600);
+              const write = navigator.clipboard?.writeText(msg.text);
+              if (!write) return;
+              void write
+                .then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                })
+                .catch(() => undefined);
             }}
           >
             {copied ? <ChatGlyph name="check" size={12} /> : <ChatGlyph name="copy" size={12} />}

@@ -40,6 +40,19 @@ export function ProjectModal({
     setIdemKey(crypto.randomUUID());
   }, [defaultWorkspace, open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [busy, onClose, open]);
+
   if (!open) return null;
 
   const submit = async () => {

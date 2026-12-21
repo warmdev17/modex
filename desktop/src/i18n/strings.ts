@@ -374,6 +374,7 @@ const en = {
   switchHost: 'Switch host',
   noReadyAgentsTitle: 'No coding agent CLI is ready on this computer yet',
   noReadyAgentsDesc: 'Install and sign in to Codex, Claude Code, OpenCode, or Antigravity locally — or connect to a remote SSH / Cloud Relay host.',
+  refreshAgents: 'Refresh agents',
 };
 
 const vi: typeof en = {
@@ -750,6 +751,7 @@ const vi: typeof en = {
   switchHost: 'Đổi host',
   noReadyAgentsTitle: 'Chưa có coding agent CLI nào sẵn sàng trên máy này',
   noReadyAgentsDesc: 'Cài và đăng nhập Codex, Claude Code, OpenCode hoặc Antigravity ngay trên máy — hoặc kết nối sang host từ xa qua SSH / Cloud Relay.',
+  refreshAgents: 'Làm mới agent',
 };
 
 export type Dict = typeof en;

@@ -80,6 +80,82 @@ export {
   applyThreadsUpdatedToSessionList,
 };
 
+export const DRAFTS_STORAGE_KEY = 'modex.desktop.drafts.v1';
+export const ATTACHMENTS_STORAGE_KEY = 'modex.desktop.attachments.v1';
+const MAX_STORED_COMPOSER_KEYS = 64;
+const MAX_STORED_DRAFT_CHARS = 32768;
+
+export function loadStoredDrafts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    for (const [key, val] of entries.slice(-MAX_STORED_COMPOSER_KEYS)) {
+      if (!key || typeof val !== 'string' || val.length === 0) continue;
+      out[key] = val.slice(0, MAX_STORED_DRAFT_CHARS);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveStoredDrafts(drafts: Record<string, string>) {
+  try {
+    const entries = Object.entries(drafts).filter(([k, v]) => Boolean(k) && typeof v === 'string' && v.length > 0);
+    const bounded = Object.fromEntries(
+      entries.slice(-MAX_STORED_COMPOSER_KEYS).map(([k, v]) => [k, v.slice(0, MAX_STORED_DRAFT_CHARS)]),
+    );
+    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota/unavailable errors.
+  }
+}
+
+export function loadStoredAttachments(): Record<string, AttachmentItem[]> {
+  try {
+    const raw = localStorage.getItem(ATTACHMENTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, AttachmentItem[]> = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_STORED_COMPOSER_KEYS)) {
+      if (!key || !Array.isArray(val)) continue;
+      const items: AttachmentItem[] = [];
+      for (const item of val.slice(0, 32)) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.path !== 'string' || !rec.path.trim()) continue;
+        if (typeof rec.name !== 'string') continue;
+        const kind = rec.kind === 'image' ? 'image' : 'file';
+        items.push({
+          path: rec.path,
+          name: rec.name,
+          kind,
+          size: typeof rec.size === 'number' ? rec.size : undefined,
+        });
+      }
+      if (items.length > 0) out[key] = items;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveStoredAttachments(byThread: Record<string, AttachmentItem[]>) {
+  try {
+    const entries = Object.entries(byThread).filter(([k, v]) => Boolean(k) && Array.isArray(v) && v.length > 0);
+    const bounded = Object.fromEntries(entries.slice(-MAX_STORED_COMPOSER_KEYS).map(([k, v]) => [k, v.slice(0, 32)]));
+    localStorage.setItem(ATTACHMENTS_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota/unavailable errors.
+  }
+}
+
 export function useModexStore() {
   const hadLegacyPrefsRef = useRef<boolean | null>(null);
   if (hadLegacyPrefsRef.current === null) {
@@ -217,11 +293,16 @@ export function useModexStore() {
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [takeoverPrompt, setTakeoverPrompt] = useState<TakeoverPrompt | null>(null);
 
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>(loadStoredDrafts);
+  const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, AttachmentItem[]>>(loadStoredAttachments);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const toastSeqRef = useRef(1);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const draftsRef = useRef<Record<string, string>>(drafts);
+  draftsRef.current = drafts;
+  const attachmentsByThreadRef = useRef<Record<string, AttachmentItem[]>>(attachmentsByThread);
+  attachmentsByThreadRef.current = attachmentsByThread;
   const bootstrapSyncedRef = useRef(false);
   const pendingCrossHostNavRef = useRef<NotificationClickPayload | null>(null);
   const prefsRef = useRef<PersistedPrefs>(prefs);
@@ -244,12 +325,48 @@ export function useModexStore() {
   const homeAgentRef = useRef('');
   const homeModelRef = useRef('');
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveStoredDrafts(drafts);
+      saveStoredAttachments(attachmentsByThread);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [attachmentsByThread, drafts]);
+
+  useEffect(() => {
+    const flushComposerStorage = () => {
+      saveStoredDrafts(draftsRef.current);
+      saveStoredAttachments(attachmentsByThreadRef.current);
+    };
+    window.addEventListener('beforeunload', flushComposerStorage);
+    window.addEventListener('pagehide', flushComposerStorage);
+    const timers = toastTimersRef.current;
+    return () => {
+      flushComposerStorage();
+      window.removeEventListener('beforeunload', flushComposerStorage);
+      window.removeEventListener('pagehide', flushComposerStorage);
+      timers.forEach((tid) => window.clearTimeout(tid));
+      timers.clear();
+    };
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+
   const pushToast = useCallback((text: string, isError = false) => {
     const id = toastSeqRef.current++;
     setToasts((prev) => [...prev.slice(-3), { id, text, isError }]);
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((x) => x.id !== id));
     }, 4200);
+    toastTimersRef.current.set(id, timer);
   }, []);
   const pushToastRef = useRef(pushToast);
 
@@ -463,7 +580,6 @@ export function useModexStore() {
     setExecutorOption(null);
     setSessionOptions([]);
     setPermissionState(null);
-    setAttachments([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -505,7 +621,6 @@ export function useModexStore() {
       setExecutorOption(null);
       setSessionOptions([]);
       setPermissionState(null);
-      setAttachments([]);
 
       const agInfo = agentsRef.current.find((a) => a.id === agent);
       const supportsOptions = agInfo?.capabilities.includes('session_options') ?? false;
@@ -1068,12 +1183,30 @@ export function useModexStore() {
 
   const draftKey = activeThreadId || '__home__';
   const draftText = drafts[draftKey] ?? '';
+  const attachments = attachmentsByThread[draftKey] ?? [];
   const setDraftText = useCallback(
     (next: string | ((prev: string) => string)) => {
       setDrafts((prev) => {
         const cur = prev[draftKey] ?? '';
         const val = typeof next === 'function' ? next(cur) : next;
         if (val === cur) return prev;
+        return { ...prev, [draftKey]: val };
+      });
+    },
+    [draftKey],
+  );
+  const setAttachments = useCallback(
+    (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => {
+      setAttachmentsByThread((prev) => {
+        const cur = prev[draftKey] ?? [];
+        const val = typeof next === 'function' ? next(cur) : next;
+        if (val === cur) return prev;
+        if (val.length === 0) {
+          if (!(draftKey in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[draftKey];
+          return copy;
+        }
         return { ...prev, [draftKey]: val };
       });
     },
@@ -1361,6 +1494,7 @@ export function useModexStore() {
     setAttachments,
     toasts,
     pushToast,
+    dismissToast,
     inAppNotifications: notifCtrl.inAppNotifications,
     dismissInAppNotification: notifCtrl.dismissInAppNotification,
     openInAppNotification: notifCtrl.openInAppNotification,

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { AlertTriangle, Check, ListChecks, ShieldAlert, Workflow, X } from 'lucide-react';
+import { MarkdownText } from './MarkdownView';
 import type { Dict } from '../i18n/strings';
+import type { ParsedFileLink } from '../lib/fileLinks';
 import type { DecisionItem, PendingPlanItem, QuestionItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -17,6 +17,8 @@ interface DecisionPanelProps {
   onRunPlanWithOrchestrator?: (planText: string) => void;
   onDecisionResolved: (decisionId: string) => void;
   onPlanResolved: (openedThreadId?: string) => void;
+  onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -31,6 +33,8 @@ export function DecisionPanel({
   onRunPlanWithOrchestrator,
   onDecisionResolved,
   onPlanResolved,
+  onOpenPreviewLink,
+  onOpenFileLink,
   onToast,
 }: DecisionPanelProps) {
   const [busyId, setBusyId] = useState('');
@@ -297,8 +301,13 @@ export function DecisionPanel({
             <ListChecks size={16} style={{ color: 'var(--mx-plan)' }} />
             <strong style={{ fontSize: 13.5, flex: 1 }}>Proposed Plan Ready</strong>
           </div>
-          <div className="mx-markdown" style={{ maxHeight: 220, overflowY: 'auto', fontSize: 13 }}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{pendingPlan.text}</ReactMarkdown>
+          <div style={{ maxHeight: 220, overflowY: 'auto', fontSize: 13 }}>
+            <MarkdownText
+              text={pendingPlan.text}
+              t={t}
+              onOpenPreviewLink={onOpenPreviewLink}
+              onOpenFileLink={onOpenFileLink}
+            />
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
             <button

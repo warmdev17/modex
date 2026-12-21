@@ -5,7 +5,7 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
 import type { Dict } from '../i18n/strings';
-import { formatKeySpecLabel } from '../lib/keybindings';
+import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
 import type {
@@ -214,6 +214,7 @@ export function Composer({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
+  const [dismissedPopupKey, setDismissedPopupKey] = useState<string | null>(null);
   const [localDraft, setLocalDraft] = useState(draftText);
   const latestDraftRef = useRef(draftText);
   const lastSyncedRef = useRef(draftText);
@@ -425,7 +426,15 @@ export function Composer({
     { id: 'builtin-set', label: '/settings', desc: 'Open Desktop & Host Settings', insertText: '/settings', runImmediately: true },
   ];
 
-  const popupOptions: AutocompleteOption[] = (() => {
+  const activePopupKey = snipMatch
+    ? `snip:${snipMatch[2]}`
+    : slashMatch
+      ? `slash:${slashMatch[1]}`
+      : atMatch
+        ? `at:${atMatch[1]}`
+        : '';
+
+  const rawPopupOptions: AutocompleteOption[] = (() => {
     if (snipMatch) {
       const q = snipMatch[2].trim().toLowerCase();
       const score = (s: PromptSnippet): number => {
@@ -479,9 +488,18 @@ export function Composer({
     return [];
   })();
 
+  const popupOptions: AutocompleteOption[] =
+    activePopupKey && dismissedPopupKey === activePopupKey ? [] : rawPopupOptions;
+
   useEffect(() => {
     setSelIndex(0);
   }, [slashMatch?.[1], snipMatch?.[2], atMatch?.[1], popupOptions.length]);
+
+  useEffect(() => {
+    if (!activePopupKey) {
+      setDismissedPopupKey(null);
+    }
+  }, [activePopupKey]);
 
   const applyLocalSlashCommand = (cmd: string): 'consumed_clear' | 'consumed_keep' | 'not_handled' => {
     const trimmed = cmd.trim();
@@ -721,12 +739,14 @@ export function Composer({
               isComposingRef.current = false;
               const next = e.currentTarget.value;
               latestDraftRef.current = next;
+              setDismissedPopupKey(null);
               setLocalDraft(next);
               scheduleDraftSync(next);
             }}
             onChange={(e) => {
               const next = e.target.value;
               latestDraftRef.current = next;
+              setDismissedPopupKey(null);
               setLocalDraft(next);
               if (!isComposingRef.current) {
                 scheduleDraftSync(next);
@@ -747,6 +767,12 @@ export function Composer({
             onKeyDown={(e) => {
               const composing = isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
               if (popupOptions.length > 0) {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDismissedPopupKey(activePopupKey);
+                  return;
+                }
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();
                   setSelIndex((i) => Math.min(popupOptions.slice(0, 12).length - 1, i + 1));
@@ -983,13 +1009,13 @@ export function Composer({
                 )}
                 {showComposerHints && (
                   <span style={{ opacity: 0.78 }}>
-                    {`${formatKeySpecLabel(modeShortcut) || 'Ctrl+M'} ${t.modeLabel.toLowerCase()} · Ctrl+V image`}
+                    {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V image`}
                   </span>
                 )}
               </span>
               {showComposerHints && (
                 <span>
-                  {sendOnEnter ? '@ file · / cmd' : 'Ctrl+Enter send · @ file · / cmd'}
+                  {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter send · @ file · / cmd`}
                 </span>
               )}
             </>

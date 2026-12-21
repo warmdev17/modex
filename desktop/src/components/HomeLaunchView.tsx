@@ -1,4 +1,4 @@
-import { Shield } from 'lucide-react';
+import { RefreshCw, Shield } from 'lucide-react';
 import { AgentIcon, ModexMark } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect } from './ModexSelect';
@@ -24,6 +24,8 @@ interface HomeLaunchViewProps {
   onSelectPermissionMode: (permMode: string) => void;
   onNewProject: () => void;
   onManageHosts?: () => void;
+  onRefreshAgents?: () => void;
+  refreshingAgents?: boolean;
 }
 
 export function HomeLaunchView({
@@ -43,6 +45,8 @@ export function HomeLaunchView({
   onSelectPermissionMode,
   onNewProject,
   onManageHosts,
+  onRefreshAgents,
+  refreshingAgents = false,
 }: HomeLaunchViewProps) {
   const selectedAgentInfo = agents.find((a) => a.id === homeAgent);
   const supportsPermissions = selectedAgentInfo?.capabilities.includes('permission_profiles') ?? false;
@@ -99,8 +103,19 @@ export function HomeLaunchView({
         </div>
 
         <div>
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)', marginBottom: 8 }}>
-            {t.agentLabel}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.agentLabel}</span>
+            {onRefreshAgents && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={refreshingAgents || !connected}
+                onClick={onRefreshAgents}
+              >
+                <RefreshCw size={12} className={refreshingAgents ? 'mx-spin' : undefined} />
+                <span>{t.refreshAgents}</span>
+              </button>
+            )}
           </div>
           <div className="mx-agent-grid">
             {loading && agents.length === 0
@@ -168,11 +183,24 @@ export function HomeLaunchView({
                 <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-text)' }}>{t.noReadyAgentsTitle}</div>
                 <div style={{ fontSize: 12, color: 'var(--mx-subtext)', marginTop: 2 }}>{t.noReadyAgentsDesc}</div>
               </div>
-              {onManageHosts && (
-                <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" style={{ flexShrink: 0 }} onClick={onManageHosts}>
-                  <span>{t.manageHosts}</span>
-                </button>
-              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                {onRefreshAgents && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    disabled={refreshingAgents || !connected}
+                    onClick={onRefreshAgents}
+                  >
+                    <RefreshCw size={12} className={refreshingAgents ? 'mx-spin' : undefined} />
+                    <span>{t.refreshAgents}</span>
+                  </button>
+                )}
+                {onManageHosts && (
+                  <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" style={{ flexShrink: 0 }} onClick={onManageHosts}>
+                    <span>{t.manageHosts}</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

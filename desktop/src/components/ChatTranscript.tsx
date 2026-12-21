@@ -39,8 +39,20 @@ export const ChatTranscript = memo(function ChatTranscript({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const jumpingRef = useRef(false);
+  const jumpTimerRef = useRef<number | null>(null);
   const prevThreadRef = useRef('');
   const [showJump, setShowJump] = useState(false);
+
+  const cancelJump = useCallback(() => {
+    jumpingRef.current = false;
+    if (jumpTimerRef.current !== null) {
+      window.clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelJump(), [cancelJump]);
 
   const handleStreamingAdvance = useCallback(() => {
     const el = scrollRef.current;
@@ -54,6 +66,14 @@ export const ChatTranscript = memo(function ChatTranscript({
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isNearBottom = distance < 72;
+    if (jumpingRef.current) {
+      if (isNearBottom) {
+        cancelJump();
+        pinnedRef.current = true;
+        setShowJump(false);
+      }
+      return;
+    }
     pinnedRef.current = isNearBottom;
     setShowJump(!isNearBottom && el.scrollHeight > el.clientHeight + 120);
   };
@@ -61,10 +81,11 @@ export const ChatTranscript = memo(function ChatTranscript({
   useEffect(() => {
     if (threadId !== prevThreadRef.current) {
       prevThreadRef.current = threadId;
+      cancelJump();
       pinnedRef.current = true;
       setShowJump(false);
     }
-  }, [threadId]);
+  }, [cancelJump, threadId]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -88,14 +109,27 @@ export const ChatTranscript = memo(function ChatTranscript({
   const jumpToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
+    cancelJump();
+    jumpingRef.current = true;
     pinnedRef.current = true;
     setShowJump(false);
+    jumpTimerRef.current = window.setTimeout(() => {
+      jumpTimerRef.current = null;
+      jumpingRef.current = false;
+    }, 650);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
-      <div className="mx-transcript-scroll" ref={scrollRef} onScroll={handleScroll}>
+      <div
+        className="mx-transcript-scroll"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onWheel={cancelJump}
+        onTouchStart={cancelJump}
+        onPointerDown={cancelJump}
+      >
         <div className="mx-transcript-inner" ref={innerRef}>
           {historyCursor && (
             <div style={{ display: 'flex', justifyContent: 'center' }}>

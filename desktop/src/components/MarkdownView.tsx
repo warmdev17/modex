@@ -24,9 +24,14 @@ export function CodeBlock({
   const tokenizedLines = useMemo(() => tokenizeCode(trimmed, lang), [trimmed, lang]);
 
   const doCopy = () => {
-    navigator.clipboard?.writeText(code).catch(() => undefined);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+    const write = navigator.clipboard?.writeText(trimmed);
+    if (!write) return;
+    void write
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => undefined);
   };
 
   return (
