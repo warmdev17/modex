@@ -30,7 +30,10 @@ func Render(platform string, c Config) (string, error) {
 			return "", fmt.Errorf("service paths/environment must be single-line")
 		}
 	}
-	args := []string{c.Binary, "--supervise", "--workspace", c.Workspace, "--codex", c.Codex, "--state-dir", c.State}
+	args := []string{c.Binary, "--supervise", "--workspace", c.Workspace, "--state-dir", c.State}
+	if c.Codex != "" {
+		args = append(args, "--codex", c.Codex)
+	}
 	if c.CodexHome != "" {
 		args = append(args, "--codex-home", c.CodexHome)
 	}
@@ -43,7 +46,7 @@ func Render(platform string, c Config) (string, error) {
 		for i, s := range args {
 			quoted[i] = quote(strings.ReplaceAll(s, "$", "$$"))
 		}
-		return "[Unit]\nDescription=Modex Codex host\nStartLimitIntervalSec=60\nStartLimitBurst=5\n[Service]\nType=simple\nExecStart=" + strings.Join(quoted, " ") + "\nEnvironment=" + quote("PATH="+c.Path) + "\nUMask=0077\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n", nil
+		return "[Unit]\nDescription=Modex host\nStartLimitIntervalSec=60\nStartLimitBurst=5\n[Service]\nType=simple\nExecStart=" + strings.Join(quoted, " ") + "\nEnvironment=" + quote("PATH="+c.Path) + "\nUMask=0077\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n", nil
 	case "darwin":
 		escape := xmlEscape
 		var b strings.Builder
@@ -105,10 +108,13 @@ func renderWindowsTaskXML(c Config) (string, error) {
 	if c.CodexHome != "" && !hoststate.IsSafeWindowsAbs(c.CodexHome) {
 		return "", errors.New("Windows service CODEX_HOME must be a local drive absolute path")
 	}
-	if c.Codex == "" || strings.HasPrefix(c.Codex, `\\`) || strings.HasPrefix(c.Codex, "//") || strings.ContainsAny(c.Codex, "\r\n\x00") {
+	if c.Codex != "" && (strings.HasPrefix(c.Codex, `\\`) || strings.HasPrefix(c.Codex, "//") || strings.ContainsAny(c.Codex, "\r\n\x00")) {
 		return "", errors.New("valid codex executable is required")
 	}
-	watchArgs := []string{"--service-watch", "--workspace", c.Workspace, "--codex", c.Codex, "--state-dir", c.State}
+	watchArgs := []string{"--service-watch", "--workspace", c.Workspace, "--state-dir", c.State}
+	if c.Codex != "" {
+		watchArgs = append(watchArgs, "--codex", c.Codex)
+	}
 	if c.CodexHome != "" {
 		watchArgs = append(watchArgs, "--codex-home", c.CodexHome)
 	}

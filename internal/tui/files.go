@@ -63,6 +63,7 @@ type fileEditorDoneMsg struct {
 type tuiFileLink struct {
 	Label     string
 	Path      string
+	WebURL    string
 	LineStart int
 	LineEnd   int
 	IsAbs     bool
@@ -164,6 +165,75 @@ func parseTUIFileLink(rawURL string) (targetPath string, lineStart, lineEnd int,
 	}
 	ls, le := parseTUILineFragment(fragment)
 	return cleaned, ls, le, isAbs, true
+}
+
+func parseTUIWebLink(rawURL string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\x00\x1b\x07") {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	return u.String(), true
+}
+
+func extractMarkdownTranscriptLinks(raw string) []tuiFileLink {
+	if raw == "" || !strings.Contains(raw, "](") {
+		return nil
+	}
+	var out []tuiFileLink
+	seen := make(map[string]bool)
+	for i := 0; i < len(raw); {
+		if raw[i] != '[' {
+			i++
+			continue
+		}
+		label, rawURL, consumed, ok := parseMarkdownLinkWithURL(raw[i:])
+		if !ok {
+			i++
+			continue
+		}
+		if webURL, validWeb := parseTUIWebLink(rawURL); validWeb {
+			key := "web:" + webURL
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, tuiFileLink{
+					Label:  label,
+					WebURL: webURL,
+				})
+			}
+		} else if p, ls, le, isAbs, validFile := parseTUIFileLink(rawURL); validFile {
+			key := fmt.Sprintf("file:%s#%d-%d", p, ls, le)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, tuiFileLink{
+					Label:     label,
+					Path:      p,
+					LineStart: ls,
+					LineEnd:   le,
+					IsAbs:     isAbs,
+				})
+			}
+		}
+		i += consumed
+	}
+	return out
+}
+
+func (m *Model) openWebURLCmd(rawURL string) tea.Cmd {
+	openFn := m.openBrowser
+	return func() tea.Msg {
+		if openFn == nil {
+			return webOpenDoneMsg{url: rawURL, err: errors.New("browser opener unavailable")}
+		}
+		return webOpenDoneMsg{url: rawURL, err: openFn(rawURL)}
+	}
 }
 
 func extractMarkdownFileLinks(raw string) []tuiFileLink {

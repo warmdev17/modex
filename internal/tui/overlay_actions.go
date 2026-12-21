@@ -1188,6 +1188,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.openSessionPicker()
 	case "switch_host":
 		return m, m.openHostsOverlay()
+	case "start_local_host":
+		return m, m.startLocalHostManual()
 	case "cloud_account":
 		return m, m.openCloudOverlay()
 	case "resume_last":

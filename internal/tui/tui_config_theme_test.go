@@ -907,16 +907,23 @@ func TestTUIFocusAndCtrlLResyncsWindowSizeAndClearsScreen(t *testing.T) {
 		t.Fatalf("expected WindowSize() request msg on FocusMsg, got %s", msgType)
 	}
 
-	// 5. Same-size WindowSizeMsg after FocusMsg forces ClearScreen and clears focusResyncPending.
+	// 5. Same-size WindowSizeMsg after FocusMsg clears focusResyncPending without ClearScreen flicker.
 	_, resyncCmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
 	if m.focusResyncPending {
 		t.Fatal("expected focusResyncPending to clear after WindowSizeMsg")
 	}
-	if resyncCmd == nil {
-		t.Fatal("expected ClearScreen cmd on post-FocusMsg WindowSizeMsg")
+	if resyncCmd != nil {
+		t.Fatalf("expected nil cmd on same-size post-FocusMsg WindowSizeMsg, got %v", resyncCmd)
 	}
-	if msgType := fmt.Sprintf("%T", resyncCmd()); !strings.Contains(msgType, "clearScreenMsg") {
-		t.Fatalf("expected clearScreenMsg after FocusMsg resync, got %s", msgType)
+
+	// 5b. Changed-size WindowSizeMsg after FocusMsg DOES emit ClearScreen to recover pane drift.
+	_, _ = m.Update(tea.FocusMsg{})
+	_, resyncChangedCmd := m.Update(tea.WindowSizeMsg{Width: 124, Height: 36})
+	if resyncChangedCmd == nil {
+		t.Fatal("expected ClearScreen cmd on changed-size post-FocusMsg WindowSizeMsg")
+	}
+	if msgType := fmt.Sprintf("%T", resyncChangedCmd()); !strings.Contains(msgType, "clearScreenMsg") {
+		t.Fatalf("expected clearScreenMsg after changed-size FocusMsg resync, got %s", msgType)
 	}
 
 	// 6. Ctrl+L triggers full ClearScreen + WindowSize batch when unbound, and defers if rebound.

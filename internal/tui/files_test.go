@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/warmdev/modex/internal/remotehub"
+	"github.com/warmdev/modex/internal/supervisor"
 )
 
 func TestTUIFilePickerViewerAndEditorFlow(t *testing.T) {
@@ -392,5 +394,113 @@ func TestTUIResponseFileLinksAndScrollRouting(t *testing.T) {
 	m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
 	if m.ovSelected != 1 {
 		t.Fatalf("expected wheel down in OverlayFilePicker to move ovSelected to 1, got %d", m.ovSelected)
+	}
+}
+
+func TestTUIWebLinkClickOpensBrowser(t *testing.T) {
+	var opened string
+	m := NewModel(context.Background(), Options{
+		Workspace: "/repo/modex",
+		StateDir:  t.TempDir(),
+		OpenBrowser: func(u string) error {
+			opened = u
+			return nil
+		},
+	})
+	defer m.closeHub()
+
+	m.width = 100
+	m.height = 24
+	m.hasWindowSize = true
+	m.connected = true
+	m.threadID = "thr-web"
+	m.workspace = "/repo/modex"
+	m.messages = []ChatMessage{{
+		ID:   "a1",
+		Role: "assistant",
+		Text: "Read [Modex Docs](https://example.com/docs) for details.",
+	}}
+	_ = m.View()
+
+	clickY, clickX := -1, -1
+	for y, hits := range m.linkHitRows {
+		for _, h := range hits {
+			if h.link.WebURL == "https://example.com/docs" {
+				clickY = y
+				clickX = h.colStart + 2
+				break
+			}
+		}
+	}
+	if clickY < 0 {
+		t.Fatalf("expected https link recorded in linkHitRows, got %+v", m.linkHitRows)
+	}
+	_, cmd := m.Update(tea.MouseMsg{X: clickX, Y: clickY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if cmd == nil {
+		t.Fatal("expected web link click to return openBrowser cmd")
+	}
+	msg := cmd()
+	m.Update(msg)
+	if opened != "https://example.com/docs" {
+		t.Fatalf("expected openBrowser called with https://example.com/docs, got %q", opened)
+	}
+	if m.overlay == OverlayFileViewer {
+		t.Fatal("web URL click must not open OverlayFileViewer")
+	}
+}
+
+func TestTUILocalHostAutoStartOnceAndManualStart(t *testing.T) {
+	var starts int
+	dialCalls := 0
+	m := NewModel(context.Background(), Options{
+		Workspace:          "/repo/modex",
+		StateDir:           t.TempDir(),
+		AutoStartLocalHost: true,
+		Dialer: func(ctx context.Context, stateDir string, opts supervisor.HubDialOptions) (HubTransport, supervisor.Endpoint, error) {
+			dialCalls++
+			return nil, supervisor.Endpoint{}, errors.New("connection refused")
+		},
+		LocalHostStarter: func(ctx context.Context, workspace, stateDir string) error {
+			starts++
+			return nil
+		},
+	})
+	defer m.closeHub()
+
+	// First failed local connection triggers auto-start exactly once.
+	_, cmd := m.Update(hubConnectedMsg{err: errors.New("connection refused")})
+	if !m.localHostAutoAttempted || !m.localHostStarting || cmd == nil {
+		t.Fatalf("expected auto-start triggered on first offline local error, attempted=%v starting=%v cmd=%v", m.localHostAutoAttempted, m.localHostStarting, cmd)
+	}
+	var startedMsg tea.Msg
+	for _, msg := range runTeaBatchAndCollect(cmd) {
+		if _, ok := msg.(localHostStartedMsg); ok {
+			startedMsg = msg
+		}
+	}
+	if starts != 1 || startedMsg == nil {
+		t.Fatalf("expected starter invoked once, starts=%d msg=%v", starts, startedMsg)
+	}
+	_, dialCmd := m.Update(startedMsg)
+	if m.localHostStarting || dialCmd == nil {
+		t.Fatalf("expected immediate dial retry after local host started, starting=%v dialCmd=%v", m.localHostStarting, dialCmd)
+	}
+	// Second offline failure must NOT auto-start again.
+	_, _ = m.Update(hubConnectedMsg{err: errors.New("connection refused")})
+	if m.localHostStarting {
+		t.Fatal("auto-start must fire only once")
+	}
+	// Manual /host start triggers starter again and dials immediately.
+	m.comp.SetText("/host start")
+	_, manualCmd := m.submitComposer()
+	if !m.localHostStarting || manualCmd == nil {
+		t.Fatalf("expected /host start to invoke starter, starting=%v cmd=%v", m.localHostStarting, manualCmd)
+	}
+	_ = manualCmd()
+	if starts != 2 {
+		t.Fatalf("expected manual /host start to invoke starter a second time, got %d", starts)
+	}
+	if dialCalls < 0 {
+		t.Fatal("unreachable")
 	}
 }

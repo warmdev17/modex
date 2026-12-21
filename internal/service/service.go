@@ -265,6 +265,12 @@ func install(args []string, home, path string, out io.Writer) error {
 	if f.NArg() != 0 {
 		return errors.New("unexpected install arguments")
 	}
+	codexExplicit := false
+	f.Visit(func(fl *flag.Flag) {
+		if fl.Name == "codex" {
+			codexExplicit = true
+		}
+	})
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		return errors.New("registration already exists; stop and uninstall before changing it")
 	}
@@ -285,20 +291,36 @@ func install(args []string, home, path string, out io.Writer) error {
 	if *workspace == "" {
 		return errors.New("workspace is required")
 	}
-	for _, p := range []*string{binary, codex} {
-		resolved, err := exec.LookPath(*p)
+	resolvedBin, err := exec.LookPath(*binary)
+	if err != nil {
+		return fmt.Errorf("executable unavailable: %s", *binary)
+	}
+	*binary, err = filepath.Abs(resolvedBin)
+	if err != nil {
+		return err
+	}
+	if codexExplicit {
+		resolvedCodex, err := exec.LookPath(*codex)
 		if err != nil {
-			return fmt.Errorf("executable unavailable: %s", *p)
+			return fmt.Errorf("executable unavailable: %s", *codex)
 		}
-		*p, err = filepath.Abs(resolved)
+		*codex, err = filepath.Abs(resolvedCodex)
 		if err != nil {
 			return err
 		}
+	} else if resolvedCodex, err := exec.LookPath(*codex); err == nil {
+		if absCodex, absErr := filepath.Abs(resolvedCodex); absErr == nil {
+			*codex = absCodex
+		} else {
+			*codex = ""
+		}
+	} else {
+		*codex = ""
 	}
 	if *codexHome != "" && (!filepath.IsAbs(*codexHome) || (runtime.GOOS == "windows" && !hoststate.IsSafeWindowsAbs(*codexHome))) {
 		return errors.New("CODEX_HOME must be absolute")
 	}
-	if runtime.GOOS == "windows" && (!hoststate.IsSafeWindowsAbs(*binary) || !hoststate.IsSafeWindowsAbs(*codex)) {
+	if runtime.GOOS == "windows" && (!hoststate.IsSafeWindowsAbs(*binary) || (*codex != "" && !hoststate.IsSafeWindowsAbs(*codex))) {
 		return errors.New("host and codex binaries must be local absolute paths")
 	}
 	// Hold exclusive ownership until registration is written; preserve endpoint and attachments.
@@ -317,7 +339,7 @@ func install(args []string, home, path string, out io.Writer) error {
 	if err := hoststate.WritePrivateFileIfAbsent(path, []byte(content)); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Installed (not started): %s\nAndroid host binary: %s\nAndroid state directory: %s\nRun modex service start when ready. Codex and sshd must be configured separately.\n", path, *binary, *state)
+	fmt.Fprintf(out, "Installed (not started): %s\nAndroid host binary: %s\nAndroid state directory: %s\nRun modex service start when ready. Configure your preferred coding agents and sshd separately.\n", path, *binary, *state)
 	return nil
 }
 

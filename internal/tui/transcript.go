@@ -274,7 +274,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 			}
 			var msgLinks []tuiFileLink
 			if i < len(msgs) && msgs[i].Role == "assistant" {
-				msgLinks = extractMarkdownFileLinks(msgs[i].Text)
+				msgLinks = extractMarkdownTranscriptLinks(msgs[i].Text)
 			}
 			for lineIdx, ln := range entry.lines {
 				c.allLines = append(c.allLines, ln)

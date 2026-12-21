@@ -145,8 +145,9 @@ func runTUI(ctx context.Context, args []string, deps wrapperDeps) error {
 		HostID:            resolvedHost,
 		ThreadID:          strings.TrimSpace(*threadID),
 		AgentID:           strings.TrimSpace(*agentID),
-		Detail:            lvl,
-		DetailExplicit:    detailExplicit,
-		InTmux:            strings.TrimSpace(os.Getenv("TMUX")) != "",
+		Detail:             lvl,
+		DetailExplicit:     detailExplicit,
+		AutoStartLocalHost: true,
+		InTmux:             strings.TrimSpace(os.Getenv("TMUX")) != "",
 	})
 }
