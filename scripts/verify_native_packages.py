@@ -6,12 +6,13 @@ import os
 import tarfile
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 import zipfile
 import subprocess
 
 
-def _verify_embedded_web_ui(linux_amd64_tar: Path) -> None:
+def _verify_desktop_bridge(linux_amd64_tar: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
         home_dir = tmp / "home"
@@ -21,13 +22,13 @@ def _verify_embedded_web_ui(linux_amd64_tar: Path) -> None:
             member = archive.getmember("modex")
             extracted = archive.extractfile(member)
             if extracted is None:
-                raise ValueError("failed extracting modex binary for embedded UI smoke check")
+                raise ValueError("failed extracting modex binary for desktop bridge smoke check")
             with extracted:
                 modex_bin.write_bytes(extracted.read())
         modex_bin.chmod(0o755)
 
         proc = subprocess.Popen(
-            [str(modex_bin), "ui", "--headless", "--no-open", "--exit-on-stdin-eof", "--listen", "127.0.0.1:0"],
+            [str(modex_bin), "__desktop-bridge", "--exit-on-stdin-eof", "--listen", "127.0.0.1:0"],
             cwd=str(home_dir),
             env={"HOME": str(home_dir), "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
             stdin=subprocess.PIPE,
@@ -47,31 +48,35 @@ def _verify_embedded_web_ui(linux_amd64_tar: Path) -> None:
             reader.start()
             reader.join(timeout=10.0)
             if reader.is_alive() or not lines:
-                raise TimeoutError("timed out waiting for embedded modex ui handshake")
+                raise TimeoutError("timed out waiting for modex __desktop-bridge handshake")
             cfg = json.loads(lines[0])
             url = str(cfg.get("url") or "").rstrip("/")
-            if not url.startswith("http://127.0.0.1:"):
-                raise ValueError(f"unexpected embedded modex ui URL: {url!r}")
-            with urllib.request.urlopen(url + "/", timeout=5.0) as resp:
+            ws_url = str(cfg.get("ws_url") or "")
+            token = str(cfg.get("token") or "")
+            if not url.startswith("http://127.0.0.1:") or not ws_url.startswith("ws://127.0.0.1:") or not token:
+                raise ValueError(f"unexpected __desktop-bridge handshake: {cfg!r}")
+            try:
+                urllib.request.urlopen(url + "/api/client-config", timeout=5.0)
+                raise ValueError("expected 401 on unauthenticated /api/client-config")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 401:
+                    raise ValueError(f"expected 401 on unauthenticated /api/client-config, got {exc.code}") from exc
+            req = urllib.request.Request(url + "/api/client-config", headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
                 if resp.status != 200:
-                    raise ValueError(f"expected HTTP 200 from embedded modex ui, got {resp.status}")
-                body = resp.read().decode("utf-8", errors="replace")
-            if '<div id="root">' not in body:
-                raise ValueError("embedded modex ui HTML missing <div id=\"root\">")
-            if "Modex UI assets not built yet" in body:
-                raise ValueError("modex ui fell back to missing-assets page instead of serving embedded Web UI")
+                    raise ValueError(f"expected HTTP 200 from authenticated /api/client-config, got {resp.status}")
             proc.stdin.close()
             rc = proc.wait(timeout=5.0)
             if rc != 0:
                 stderr_tail = proc.stderr.read() if proc.stderr else ""
-                raise ValueError(f"embedded modex ui exited with {rc}: {stderr_tail}")
+                raise ValueError(f"modex __desktop-bridge exited with {rc}: {stderr_tail}")
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5.0)
 
 
-def verify(root, *, verify_embedded_ui=False):
+def verify(root, *, verify_bridge=False):
     for platform in ('linux', 'darwin', 'windows'):
         for arch in ('amd64', 'arm64'):
             extension = 'zip' if platform == 'windows' else 'tar.gz'
@@ -121,17 +126,17 @@ def verify(root, *, verify_embedded_ui=False):
                 listing = subprocess.check_output(['bsdtar', '-tf', str(matches[0])], text=True).splitlines()
                 if set(listing) != {'/usr/bin/modex', '/usr/bin/modex-host'}:
                     raise ValueError('RPM must contain exactly the sibling binaries')
-    if verify_embedded_ui:
+    if verify_bridge:
         linux_tar = list(root.glob('modex_*_linux_amd64.tar.gz'))
         if len(linux_tar) != 1:
-            raise ValueError('expected single linux/amd64 archive for embedded UI check')
-        _verify_embedded_web_ui(linux_tar[0])
-        print('Verified self-contained embedded Web UI runtime check')
+            raise ValueError('expected single linux/amd64 archive for desktop bridge check')
+        _verify_desktop_bridge(linux_tar[0])
+        print('Verified internal desktop bridge handshake and bearer auth check')
     print('Verified six native archives, two cloud archives, and four Linux packages')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--verify-embedded-ui', action='store_true')
+    parser.add_argument('--verify-bridge', '--verify-embedded-ui', dest='verify_bridge', action='store_true')
     args = parser.parse_args()
-    verify(args.directory, verify_embedded_ui=args.verify_embedded_ui)
+    verify(args.directory, verify_bridge=args.verify_bridge)

@@ -1,14 +1,10 @@
 version: 2
 project_name: modex
-before:
-  hooks:
-    - python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
 builds:
   - id: modex
     main: ./cmd/modex
     binary: modex
     env: [CGO_ENABLED=0]
-    tags: [embed_webui]
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     ldflags:

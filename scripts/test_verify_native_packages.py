@@ -124,13 +124,19 @@ class VerifyNativePackagesTests(unittest.TestCase):
             self._populate_dist(root)
             tar_path = root / 'modex_0.1.0-test_linux_amd64.tar.gz'
 
-            serve_body = b'<!doctype html><html><body><div id="root">ok</div></body></html>'
+            token = 'secret-bridge-token'
+            require_auth = True
 
             class _Handler(BaseHTTPRequestHandler):
                 def do_GET(self):
+                    auth = self.headers.get('Authorization', '')
+                    if require_auth and auth != f'Bearer {token}':
+                        self.send_response(401)
+                        self.end_headers()
+                        return
                     self.send_response(200)
                     self.end_headers()
-                    self.wfile.write(serve_body)
+                    self.wfile.write(b'{}')
 
                 def log_message(self, *args):
                     pass
@@ -139,11 +145,12 @@ class VerifyNativePackagesTests(unittest.TestCase):
             srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
             srv_thread.start()
             try:
-                url = f'http://127.0.0.1:{srv.server_address[1]}'
+                port = srv.server_address[1]
+                handshake = {'url': f'http://127.0.0.1:{port}', 'ws_url': f'ws://127.0.0.1:{port}/ws', 'token': token}
 
                 class _FakeProc:
-                    def __init__(self, rc=0):
-                        self.stdout = io.StringIO(json.dumps({'url': url}) + '\n')
+                    def __init__(self, rc=0, payload=None):
+                        self.stdout = io.StringIO(json.dumps(payload or handshake) + '\n')
                         self.stdin = io.StringIO()
                         self.stderr = io.StringIO('boom')
                         self._rc = rc
@@ -160,17 +167,17 @@ class VerifyNativePackagesTests(unittest.TestCase):
                         self._polled = -9
 
                 with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(0)):
-                    verify_native_packages._verify_embedded_web_ui(tar_path)
+                    verify_native_packages._verify_desktop_bridge(tar_path)
 
-                serve_body = b'<html><body><h1>Modex UI assets not built yet</h1></body></html>'
+                require_auth = False
                 with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(0)):
                     with self.assertRaises(ValueError):
-                        verify_native_packages._verify_embedded_web_ui(tar_path)
+                        verify_native_packages._verify_desktop_bridge(tar_path)
 
-                serve_body = b'<!doctype html><html><body><div id="root">ok</div></body></html>'
+                require_auth = True
                 with mock.patch('verify_native_packages.subprocess.Popen', return_value=_FakeProc(1)):
                     with self.assertRaises(ValueError):
-                        verify_native_packages._verify_embedded_web_ui(tar_path)
+                        verify_native_packages._verify_desktop_bridge(tar_path)
             finally:
                 srv.shutdown()
                 srv.server_close()

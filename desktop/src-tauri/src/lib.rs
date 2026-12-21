@@ -17,7 +17,7 @@ pub struct BridgeConfig {
 
 struct RunningBridge {
     child: Child,
-    // Kept open intentionally so `modex ui --exit-on-stdin-eof` stays alive until drop/exit.
+    // Kept open intentionally so `modex __desktop-bridge --exit-on-stdin-eof` stays alive until drop/exit.
     _stdin: ChildStdin,
     config: BridgeConfig,
 }
@@ -125,10 +125,10 @@ fn resolve_modex_binary() -> PathBuf {
 pub fn parse_bridge_config_line(line: &str) -> Result<BridgeConfig, String> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
-        return Err("empty handshake line from modex ui".to_string());
+        return Err("empty handshake line from modex bridge".to_string());
     }
     let cfg: BridgeConfig = serde_json::from_str(trimmed)
-        .map_err(|e| format!("invalid handshake JSON from modex ui: {e}"))?;
+        .map_err(|e| format!("invalid handshake JSON from modex bridge: {e}"))?;
     if cfg.url.trim().is_empty() || cfg.ws_url.trim().is_empty() || cfg.token.trim().is_empty() {
         return Err("incomplete bridge config (url, ws_url, token required)".to_string());
     }
@@ -153,8 +153,7 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     let bin = resolve_modex_binary();
     let mut cmd = Command::new(&bin);
     cmd.args([
-        "ui",
-        "--headless",
+        "__desktop-bridge",
         "--client-kind",
         "desktop",
         "--exit-on-stdin-eof",
@@ -177,11 +176,11 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     let stdin = child
         .stdin
         .take()
-        .ok_or_else(|| "missing stdin pipe for modex ui".to_string())?;
+        .ok_or_else(|| "missing stdin pipe for modex bridge".to_string())?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "missing stdout pipe for modex ui".to_string())?;
+        .ok_or_else(|| "missing stdout pipe for modex bridge".to_string())?;
     let stderr = child.stderr.take();
 
     let stderr_tail = Arc::new(Mutex::new(String::new()));
@@ -203,14 +202,14 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
         let mut first_line = String::new();
         match reader.read_line(&mut first_line) {
             Ok(0) => {
-                let _ = tx.send(Err("modex ui exited before emitting bridge config".to_string()));
+                let _ = tx.send(Err("modex bridge exited before emitting bridge config".to_string()));
                 return;
             }
             Ok(_) => {
                 let _ = tx.send(parse_bridge_config_line(&first_line));
             }
             Err(e) => {
-                let _ = tx.send(Err(format!("failed reading modex ui stdout: {e}")));
+                let _ = tx.send(Err(format!("failed reading modex bridge stdout: {e}")));
                 return;
             }
         }
@@ -245,7 +244,7 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            Err("Timed out waiting for modex ui handshake (10s)".to_string())
+            Err("Timed out waiting for modex bridge handshake (10s)".to_string())
         }
     }
 }

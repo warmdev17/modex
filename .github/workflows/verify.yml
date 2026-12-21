@@ -81,17 +81,12 @@ jobs:
           node-version: '22'
           cache: pnpm
           cache-dependency-path: desktop/pnpm-lock.yaml
-      - run: |
-          pnpm --dir desktop install --frozen-lockfile
-          pnpm --dir desktop build
-          python3 scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
-          go test -tags embed_webui -race ./internal/webui/...
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: v2.8.2
           args: release --snapshot --clean
       - run: sudo apt-get update && sudo apt-get install -y libarchive-tools
-      - run: python3 scripts/verify_native_packages.py dist --verify-embedded-ui
+      - run: python3 scripts/verify_native_packages.py dist --verify-bridge
   desktop:
     strategy:
       fail-fast: false
@@ -161,10 +156,9 @@ jobs:
           pnpm --dir desktop typecheck
           pnpm --dir desktop test
           pnpm --dir desktop build
-          "$PYTHON_BIN" scripts/stage_webui_assets.py --source desktop/dist --dest internal/webui/dist
           mkdir -p .modex/ci/out
           BRIDGE_BIN=".modex/ci/modex-bridge${BRIDGE_EXT}"
-          CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath -tags embed_webui -o "$BRIDGE_BIN" ./cmd/modex
+          CGO_ENABLED=0 GOOS="$TARGET_GOOS" GOARCH="$TARGET_GOARCH" go build -trimpath -o "$BRIDGE_BIN" ./cmd/modex
           cargo test --manifest-path desktop/src-tauri/Cargo.toml
           TRIPLE=$(rustc -vV | awk '/^host:/ { print $2 }' | tr -d '\r')
           "$PYTHON_BIN" scripts/prepare_tauri_release.py stage-sidecar \

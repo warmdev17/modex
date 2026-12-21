@@ -14,18 +14,15 @@ import (
 	"github.com/warmdev/modex/internal/webui"
 )
 
-func runUI(ctx context.Context, args []string, deps wrapperDeps) error {
-	fs := flag.NewFlagSet("modex ui", flag.ContinueOnError)
+func runDesktopBridge(ctx context.Context, args []string, deps wrapperDeps) error {
+	fs := flag.NewFlagSet("modex __desktop-bridge", flag.ContinueOnError)
 	fs.SetOutput(deps.stdout)
 	cwd, _ := os.Getwd()
 	listen := fs.String("listen", "127.0.0.1:0", "Loopback HTTP/WebSocket listen address")
 	stateDir := fs.String("state-dir", "", "Override modex-host supervisor state directory")
 	workspace := fs.String("workspace", cwd, "Default workspace directory")
-	assetsDir := fs.String("assets-dir", "", "Override static UI assets directory")
 	devOrigin := fs.String("dev-origin", "", "Optional loopback Vite dev origin (e.g. http://127.0.0.1:5173)")
-	clientKind := fs.String("client-kind", "web", "Hub client kind (web or desktop)")
-	headless := fs.Bool("headless", false, "Emit single-line JSON startup config and disable browser auto-open")
-	noOpen := fs.Bool("no-open", false, "Do not launch a web browser automatically")
+	clientKind := fs.String("client-kind", "desktop", "Hub client kind (desktop or web)")
 	exitOnStdinEOF := fs.Bool("exit-on-stdin-eof", false, "Shut down cleanly when stdin reaches EOF")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -42,14 +39,13 @@ func runUI(ctx context.Context, args []string, deps wrapperDeps) error {
 		return err
 	}
 
-	uiCtx, stop := signal.NotifyContext(ctx, uiShutdownSignals()...)
+	bridgeCtx, stop := signal.NotifyContext(ctx, uiShutdownSignals()...)
 	defer stop()
 
-	srv, err := webui.NewServer(uiCtx, webui.Config{
+	srv, err := webui.NewServer(bridgeCtx, webui.Config{
 		ListenAddr:     strings.TrimSpace(*listen),
 		StateDir:       resolvedState,
 		Workspace:      strings.TrimSpace(*workspace),
-		AssetsDir:      strings.TrimSpace(*assetsDir),
 		DevOrigin:      strings.TrimSpace(*devOrigin),
 		ClientKind:     strings.TrimSpace(*clientKind),
 		ExitOnStdinEOF: *exitOnStdinEOF,
@@ -64,16 +60,8 @@ func runUI(ctx context.Context, args []string, deps wrapperDeps) error {
 	if out == nil {
 		out = io.Discard
 	}
-	if *headless {
-		line, _ := json.Marshal(info)
-		_, _ = fmt.Fprintln(out, string(line))
-	} else {
-		browserURL := info.URL + "/#token=" + info.Token
-		_, _ = fmt.Fprintf(out, "Modex UI running at %s\n", browserURL)
-		if !*noOpen {
-			_ = webui.OpenBrowser(browserURL)
-		}
-	}
+	line, _ := json.Marshal(info)
+	_, _ = fmt.Fprintln(out, string(line))
 
 	return srv.Serve()
 }
