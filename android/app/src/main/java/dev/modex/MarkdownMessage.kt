@@ -14,6 +14,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
 import org.commonmark.ext.gfm.tables.*
@@ -108,16 +109,52 @@ internal fun resolveExternalWebUrl(raw: String): String? {
 }
 
 private val filePathExtensionPattern = Regex(
-    """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock)$""",
+    """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|mdx|rst|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock|png|jpe?g|webp|gif|svg|ico|mp4|webm|mov|mp3|wav|ogg|pdf|vue|svelte|astro|cs|dart|tf|hcl|nix|zig|lua|ex|exs|erl|r|scala|groovy|cmake|mk|diff|patch|csv|tsv|graphql|gql|prisma)$""",
     RegexOption.IGNORE_CASE,
 )
+
+private val knownExtensionlessFiles = setOf(
+    "makefile", "gnumakefile", "dockerfile", "readme", "changelog", "license",
+    ".gitignore", ".gitattributes", ".editorconfig", ".env",
+)
+
+private fun isKnownExtensionlessFile(path: String): Boolean {
+    val base = path.substringAfterLast('/').substringAfterLast('\\').lowercase()
+    return base in knownExtensionlessFiles
+}
+
+private fun decodePercentEscapes(raw: String): String? = runCatching {
+    java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+}.getOrNull()
+
+internal fun parseMarkdownFileLineRange(destination: String): IntRange? {
+    val fragment = destination.trim().substringAfter('#', "").substringBefore('?').trim()
+    if (fragment.isEmpty()) return null
+    val match = Regex("""^[Ll]?(\d+)(?:-[Ll]?(\d+))?$""").matchEntire(fragment) ?: return null
+    val start = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val end = match.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+    return start..end
+}
 
 internal fun resolveMarkdownFileTarget(destination: String, workspace: String): String? {
     val raw = destination.trim().substringBefore('#').substringBefore('?')
     if (raw.isBlank() || raw.any { it.isISOControl() }) return null
     if (raw.startsWith("file://", ignoreCase = true)) {
-        val path = runCatching { java.net.URI(raw).path }.getOrNull().orEmpty()
-        return path.takeIf { it.startsWith("/") && !it.contains("/../") && !it.endsWith("/..") }
+        var rest = raw.substring(7)
+        if (rest.startsWith("localhost/", ignoreCase = true)) {
+            rest = rest.substring("localhost".length)
+        }
+        val decoded = decodePercentEscapes(rest) ?: return null
+        if (decoded.any { it.isISOControl() }) return null
+        val normalizedWin = if (decoded.length >= 4 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':' && decoded[3] == '/') {
+            decoded.substring(1)
+        } else {
+            decoded
+        }
+        val isWinAbs = normalizedWin.length >= 3 && normalizedWin[0].isLetter() && normalizedWin[1] == ':' && normalizedWin[2] == '/'
+        if (!normalizedWin.startsWith("/") && !isWinAbs) return null
+        if (normalizedWin.contains("/../") || normalizedWin.endsWith("/..") || normalizedWin.contains("\\..\\")) return null
+        return normalizedWin
     }
     if (raw.contains("://") || raw.startsWith("mailto:", true)) return null
     if (raw.startsWith("/")) {
@@ -127,14 +164,14 @@ internal fun resolveMarkdownFileTarget(destination: String, workspace: String): 
     if (cleanRoot.isBlank()) return null
     val normalized = raw.removePrefix("./")
     if (normalized.isBlank() || normalized.startsWith("../") || normalized.contains("/../") || normalized == "..") return null
-    if (!filePathExtensionPattern.matches(normalized) && !normalized.contains('/')) return null
+    if (!filePathExtensionPattern.matches(normalized) && !isKnownExtensionlessFile(normalized) && !normalized.contains('/')) return null
     return "$cleanRoot/$normalized"
 }
 
 internal fun resolveInlineFileCode(code: String, workspace: String): String? {
     val trimmed = code.trim()
     if (trimmed.isBlank() || trimmed.length > 240 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
-    if (!filePathExtensionPattern.matches(trimmed)) return null
+    if (!filePathExtensionPattern.matches(trimmed) && !isKnownExtensionlessFile(trimmed)) return null
     return resolveMarkdownFileTarget(trimmed, workspace)
 }
 
@@ -524,6 +561,12 @@ private fun CodeBlock(
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
     val trimmed = remember(code) { code.removeSuffix("\n") }
     val displayLang = remember(trimmed, language) {
         val cleanHint = language.trim()
@@ -549,7 +592,7 @@ private fun CodeBlock(
                 Text(displayLang, color = palette.subtext, style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
                     if (copyToClipboard(context, "Code", code)) copied = true else notifyCopyFailed(context)
-                }) { Text(if (copied) "Copied" else "Copy code") }
+                }) { Text(if (copied) tr("Copied", "Đã sao chép") else tr("Copy code", "Chép mã")) }
             }
             HorizontalDivider(color = borderColor)
             val codeScroll = rememberScrollState()

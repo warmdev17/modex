@@ -308,7 +308,9 @@ internal fun HostWorkspace(
             ),
             sessions = WorkspaceSessionListBindings(
                 selected = vm.selected,
-                draftThread = vm.selected.ifBlank { vm.reconnectThread },
+                draftThread = vm.selected.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } },
+                offlineViewingThread = vm.offlineViewingThread,
+                cachedThreadIds = vm.historyCache.pages().filter { it.second.entries.isNotEmpty() }.map { it.first }.toSet(),
                 threads = vm.threads,
                 titles = vm.titles,
                 runningThreads = vm.runningThreads,

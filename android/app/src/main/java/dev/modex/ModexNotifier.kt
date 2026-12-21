@@ -531,6 +531,19 @@ internal fun notificationTargetFromIntent(intent: Intent?): NotificationTarget? 
     return NotificationTarget(hostId, relayHostId, threadId)
 }
 
+internal fun resolveSystemNotificationAccentArgb(systemDark: Boolean, accentId: String): Int {
+    val preset = accentPresetById(accentId)
+    return (if (systemDark) preset.darkColor else preset.lightColor).toArgb()
+}
+
+internal fun systemNotificationAccentArgb(context: Context, accentId: String): Int = runCatching {
+    val systemDark = isSystemDarkConfiguration(context.resources.configuration)
+    resolveSystemNotificationAccentArgb(systemDark, accentId)
+}.getOrDefault(
+    if (isSystemDarkConfiguration(context.resources.configuration)) CatppuccinMochaPalette.accent.toArgb()
+    else 0xFF1E66F5.toInt(),
+)
+
 internal class ModexNotifier(private val app: ModexApplication) {
     private val store = app.getSharedPreferences("modex-notifications", Context.MODE_PRIVATE)
     private val manager by lazy { NotificationManagerCompat.from(app) }
@@ -589,10 +602,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
     var prefs by mutableStateOf(loadPrefs()); private set
     var activeInAppBanner by mutableStateOf<InAppNotification?>(null); private set
 
-    private fun activeNotificationAccentArgb(): Int = runCatching {
-        val systemDark = isSystemDarkConfiguration(app.resources.configuration)
-        resolveThemeAndSyntax(app.appPrefs.activeThemeId(systemDark), app.appPrefs.accentId).first.accent.toArgb()
-    }.getOrDefault(CatppuccinMochaPalette.accent.toArgb())
+    private fun activeNotificationAccentArgb(): Int =
+        systemNotificationAccentArgb(app, app.appPrefs.accentId)
 
     private fun publishCurrentBanner() {
         val syncToMain = {
@@ -719,6 +730,9 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         return notifySafely(tag, notifyId, builder.build())
     }
+
+    internal fun peekAction(token: String): RegisteredNotificationAction? =
+        synchronized(activeLock) { actionStore.peek(token) }
 
     internal fun consumeAction(token: String): RegisteredNotificationAction? =
         synchronized(activeLock) { actionStore.consume(token) }

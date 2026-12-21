@@ -80,6 +80,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var attachSynced = false
     internal var manualDisconnect by mutableStateOf(false); internal set
     internal var reconnectThread by mutableStateOf(""); internal set
+    var offlineViewingThread by mutableStateOf(""); internal set
+    internal fun hasCachedHistory(id: String): Boolean =
+        id.isNotBlank() && historyCache.get(id)?.entries?.isNotEmpty() == true
     internal data class CreatedProjectEvent(val nonce: Long, val project: RemoteProject, val openNewChat: Boolean)
     internal var projects by mutableStateOf(emptyList<RemoteProject>()); internal set
     var projectCreating by mutableStateOf(false); internal set
@@ -119,7 +122,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val messages: List<ChatEntry> get() = sessions.messages
     internal val displayedMessages: List<ChatEntry>
         get() = if (selected.isNotBlank() || messages.isNotEmpty()) messages
-        else reconnectThread.takeIf(String::isNotBlank)?.let { historyCache.get(it)?.entries }.orEmpty()
+        else (offlineViewingThread.takeIf { !connected && it.isNotBlank() } ?: reconnectThread.takeIf(String::isNotBlank))
+            ?.let { historyCache.get(it)?.entries }.orEmpty()
     val runningThreads: Set<String> get() = sessions.runningThreads
     var decisions by mutableStateOf(listOf<JSONObject>()); internal set
     var handledPlans by mutableStateOf(setOf<String>()); internal set

@@ -9,8 +9,10 @@ internal fun shouldSelectSession(
     activeLoadId: String,
     historyLoading: Boolean,
     switching: Boolean,
+    allowOfflineCached: Boolean = false,
 ): Boolean {
-    if (!connected || targetId.isBlank()) return false
+    if (targetId.isBlank()) return false
+    if (!connected) return allowOfflineCached
     if ((historyLoading || switching) && targetId == activeLoadId) return false
     return true
 }
@@ -315,7 +317,19 @@ internal fun ModexViewModel.deleteProjectImpl(projectId: String, confirmed: Bool
 }
 
 internal fun ModexViewModel.selectImpl(id: String) {
-    if (!shouldSelectSession(connected, id, lastThread, historyLoading, switching())) return
+    val cachedAvailable = hasCachedHistory(id)
+    if (!shouldSelectSession(connected, id, lastThread, historyLoading, switching(), allowOfflineCached = cachedAvailable)) return
+    if (!connected) {
+        if (!cachedAvailable) return
+        offlineViewingThread = id
+        lastThread = id
+        reconnectThread = id
+        selectedWorkspace = threadWorkspaces[id].orEmpty()
+        historyLoading = false
+        error = ""
+        return
+    }
+    offlineViewingThread = ""
     clearSelectionImpl()
     lastThread = id
     request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)
@@ -328,6 +342,7 @@ internal fun ModexViewModel.clearSelectionImpl() {
     attachments.clearError()
     promptDrafts.clearError()
     reconnectThread = ""
+    offlineViewingThread = ""
     selectedWorkspace = ""
     takeoverThread = ""
     error = ""

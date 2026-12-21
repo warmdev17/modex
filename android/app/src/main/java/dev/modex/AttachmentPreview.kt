@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -35,6 +36,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -249,9 +252,44 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         image != null -> {
                             var scale by remember(file.path) { mutableFloatStateOf(1f) }
                             var offset by remember(file.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-                            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp)).pointerInput(file.path) {
-                                detectTransformGestures { _, pan, zoom, _ -> scale = (scale * zoom).coerceIn(1f, 5f); offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan }
-                            }) {
+                            var containerSize by remember(file.path) { mutableStateOf(IntSize.Zero) }
+                            fun clampOffset(raw: androidx.compose.ui.geometry.Offset, targetScale: Float): androidx.compose.ui.geometry.Offset {
+                                if (targetScale <= 1f) return androidx.compose.ui.geometry.Offset.Zero
+                                val maxX = (containerSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                val maxY = (containerSize.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                return androidx.compose.ui.geometry.Offset(
+                                    raw.x.coerceIn(-maxX, maxX),
+                                    raw.y.coerceIn(-maxY, maxY),
+                                )
+                            }
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .clip(RoundedCornerShape(0.dp))
+                                    .onSizeChanged {
+                                        containerSize = it
+                                        offset = clampOffset(offset, scale)
+                                    }
+                                    .pointerInput(file.path) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                if (scale > 1f) {
+                                                    scale = 1f
+                                                    offset = androidx.compose.ui.geometry.Offset.Zero
+                                                } else {
+                                                    scale = 2.5f
+                                                    offset = androidx.compose.ui.geometry.Offset.Zero
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .pointerInput(file.path) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                            scale = nextScale
+                                            offset = clampOffset(offset + pan, nextScale)
+                                        }
+                                    },
+                            ) {
                                 Image(image!!, file.name, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
                             }
                         }

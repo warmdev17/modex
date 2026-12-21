@@ -37,6 +37,8 @@ internal data class WorkspaceConnectionBindings(
 internal data class WorkspaceSessionListBindings(
     val selected: String = "",
     val draftThread: String = selected,
+    val offlineViewingThread: String = "",
+    val cachedThreadIds: Set<String> = emptySet(),
     val threads: List<String> = emptyList(),
     val titles: Map<String, String> = emptyMap(),
     val runningThreads: Set<String> = emptySet(),

@@ -260,6 +260,8 @@ internal fun ChatWorkspace(
         else -> tr("Connected · SSH", "Đã kết nối · SSH")
     }
     val status = when {
+        !connected && sessions.offlineViewingThread.isNotBlank() ->
+            tr("Offline · Cached (read-only)", "Ngoại tuyến · Bản lưu (chỉ đọc)")
         connection.reconnecting || connection.connecting || !connected -> connectionStatus
         chat.historyLoading -> tr("Loading history…", "Đang tải lịch sử…")
         chat.busy && chat.executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->

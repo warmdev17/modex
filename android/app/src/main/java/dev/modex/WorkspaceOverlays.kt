@@ -381,6 +381,8 @@ internal fun WorkspaceSidebarDrawerOverlay(
             status = connectionStatus,
             connected = connection.connected,
             canSwitch = connection.connected,
+            cachedThreadIds = sessions.cachedThreadIds,
+            offlineViewingThread = sessions.offlineViewingThread,
             selected = sessions.selected,
             threads = sessions.threads,
             titles = sessions.titles,
