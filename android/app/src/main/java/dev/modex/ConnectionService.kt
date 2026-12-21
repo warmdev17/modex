@@ -96,8 +96,10 @@ class ConnectionService : Service() {
         )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val disconnect = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction("disconnect"), PendingIntent.FLAG_IMMUTABLE)
+        val app = application as? ModexApplication
+        val notifAccent = if (app != null) systemNotificationAccentArgb(app, app.appPrefs.accentId) else 0xFF1E66F5.toInt()
         val notification = Notification.Builder(this, "connection").setSmallIcon(R.drawable.ic_stat_modex)
-            .setColor(0xFF89B4FA.toInt())
+            .setColor(notifAccent)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setGroup(CONNECTION_NOTIFICATION_GROUP)
             .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)

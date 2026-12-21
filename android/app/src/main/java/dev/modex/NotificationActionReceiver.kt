@@ -14,13 +14,14 @@ internal class NotificationActionReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? ModexApplication ?: return
         val token = safeIntent.getStringExtra(EXTRA_ACTION_TOKEN).orEmpty().trim()
         if (token.isBlank()) return
-        val registered = app.notifier.consumeAction(token) ?: return
+        val registered = app.notifier.peekAction(token) ?: return
 
         val replyText = if (registered.osAction.isReply) {
             RemoteInput.getResultsFromIntent(safeIntent)?.getCharSequence(EXTRA_REPLY_TEXT)?.toString()?.trim().orEmpty()
         } else ""
 
         if (registered.isTest) {
+            app.notifier.consumeAction(token)
             val summary = if (registered.osAction.isReply) {
                 if (replyText.isBlank()) {
                     trNow("Reply was empty — type text to test Direct Reply.", "Nội dung trống — hãy gõ chữ để thử Trả lời nhanh.", registered.lang)
@@ -72,16 +73,6 @@ internal class NotificationActionReceiver : BroadcastReceiver() {
             }
         }
 
-        app.notifier.updateNotificationStatus(
-            tag = registered.tag,
-            notifyId = registered.notifyId,
-            channel = registered.channel,
-            openIntent = registered.openIntent,
-            heading = registered.heading,
-            body = trNow("Sending…", "Đang gửi…", registered.lang),
-            autoCancel = false,
-        )
-
         val pendingResult = goAsync()
         val mainHandler = Handler(Looper.getMainLooper())
         val finished = AtomicBoolean(false)
@@ -90,7 +81,20 @@ internal class NotificationActionReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
-        mainHandler.postDelayed({ finishOnce() }, 12_000L)
+        mainHandler.postDelayed({
+            if (finished.compareAndSet(false, true)) {
+                app.notifier.updateNotificationStatus(
+                    tag = registered.tag,
+                    notifyId = registered.notifyId,
+                    channel = registered.channel,
+                    openIntent = registered.openIntent,
+                    heading = registered.heading,
+                    body = trNow("Request timed out — tap to open Modex.", "Hết thời gian chờ — chạm để mở Modex.", registered.lang),
+                    autoCancel = true,
+                )
+                pendingResult.finish()
+            }
+        }, 8_000L)
 
         mainHandler.post {
             val profileId = app.connections.resolveHostProfileId(registered.profileId, registered.relayHostId)
@@ -108,6 +112,21 @@ internal class NotificationActionReceiver : BroadcastReceiver() {
                 finishOnce()
                 return@post
             }
+
+            if (app.notifier.consumeAction(token) == null) {
+                finishOnce()
+                return@post
+            }
+
+            app.notifier.updateNotificationStatus(
+                tag = registered.tag,
+                notifyId = registered.notifyId,
+                channel = registered.channel,
+                openIntent = registered.openIntent,
+                heading = registered.heading,
+                body = trNow("Sending…", "Đang gửi…", registered.lang),
+                autoCancel = false,
+            )
 
             val callback: (Boolean, String) -> Unit = { ok, _ ->
                 if (ok) {

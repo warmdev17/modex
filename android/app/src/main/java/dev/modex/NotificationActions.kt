@@ -406,6 +406,12 @@ internal class PendingNotificationActionStore(private val maxEntries: Int = 128)
         }
     }
 
+    fun peek(token: String): RegisteredNotificationAction? {
+        val clean = token.trim()
+        if (clean.isBlank()) return null
+        return byToken[clean]
+    }
+
     fun consume(token: String): RegisteredNotificationAction? {
         val clean = token.trim()
         if (clean.isBlank()) return null
