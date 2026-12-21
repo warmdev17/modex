@@ -216,6 +216,7 @@ func TestLocalHostFailureDoesNotLoopAndManualStartIsSingleFlight(t *testing.T) {
 
 func TestLocalHostSkipsWhenRemoteActiveAndSafeWorkspaceFallback(t *testing.T) {
 	var starts atomic.Int32
+	dialReady := make(chan struct{})
 	srv, err := NewServer(context.Background(), Config{
 		ListenAddr:         "127.0.0.1:0",
 		StateDir:           t.TempDir(),
@@ -226,19 +227,31 @@ func TestLocalHostSkipsWhenRemoteActiveAndSafeWorkspaceFallback(t *testing.T) {
 			starts.Add(1)
 			return nil
 		},
-		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+		Dialer: func(ctx context.Context, _ string, _ supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			select {
+			case <-dialReady:
+			case <-ctx.Done():
+				return nil, supervisor.Endpoint{}, ctx.Err()
+			}
 			return nil, supervisor.Endpoint{}, errors.New("offline")
+		},
+		RemoteDialer: func(context.Context, remotehub.HostProfile, string, supervisor.HubDialOptions) (HubConn, error) {
+			return nil, errors.New("remote offline")
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pre-set active host to a remote profile before starting Serve().
+	// Pre-set active host to a remote profile and bump hostGen before releasing the initial dial
+	// so runHubLoop treats any in-flight local dial attempt as stale and skips local auto-start.
 	srv.hubMu.Lock()
 	srv.activeHostID = "remote-vps"
 	srv.activeHostName = "VPS"
 	srv.activeTransport = "relay"
+	srv.hostGen++
 	srv.hubMu.Unlock()
+	close(dialReady)
+	srv.wakeHubLoop()
 	go func() { _ = srv.Serve() }()
 	defer srv.Close()
 
