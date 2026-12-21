@@ -709,6 +709,16 @@ internal fun SettingsContent(
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SettingsToggleRow(
+                    title = tr("Sleep idle connections in background", "Tự ngủ kết nối nền khi rảnh"),
+                    subtitle = tr(
+                        "Disconnect idle hosts after 3 minutes in the background to save battery; stays connected while agents are working and reconnects automatically when you return.",
+                        "Tự ngắt máy chủ rảnh sau 3 phút chạy nền để tiết kiệm pin; vẫn giữ kết nối khi agent đang chạy và tự nối lại ngay khi bạn mở lại app.",
+                    ),
+                    checked = appPrefs.backgroundIdleSleep,
+                    onCheckedChange = appPrefs::updateBackgroundIdleSleep,
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                SettingsToggleRow(
                     title = tr("Auto-suggest Live Preview", "Tự gợi ý Live Preview"),
                     subtitle = tr(
                         "Show a 1-tap Open bar above the composer when a web dev server is detected in this workspace",

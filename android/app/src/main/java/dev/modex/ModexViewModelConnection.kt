@@ -251,95 +251,126 @@ internal fun ModexViewModel.restoreSavedState() {
     }
 }
 
+internal const val PERSIST_URGENT_DELAY_MS = 200L
+internal const val PERSIST_STREAMING_FOREGROUND_DELAY_MS = 4_000L
+internal const val PERSIST_STREAMING_BACKGROUND_DELAY_MS = 10_000L
+
+internal fun nextPersistDelayMs(urgent: Boolean, appInForeground: Boolean): Long = when {
+    urgent -> PERSIST_URGENT_DELAY_MS
+    appInForeground -> PERSIST_STREAMING_FOREGROUND_DELAY_MS
+    else -> PERSIST_STREAMING_BACKGROUND_DELAY_MS
+}
+
 internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
     if (config == null || key == null) return
     if (urgent) saveUrgent = true
     if (saveJob?.isActive == true) {
-        saveDirty = true
-        return
+        if (urgent && !saveJobUrgent && !saveWriting) {
+            saveJob?.cancel()
+        } else {
+            saveDirty = true
+            return
+        }
     }
+    val mySeq = ++saveJobSeq
+    var nextDelay = nextPersistDelayMs(saveUrgent, getApplication<ModexApplication>().appInForeground)
+    saveJobUrgent = saveUrgent
     saveJob = viewModelScope.launch {
-        var nextDelay = if (saveUrgent) 150L else 300L
-        do {
-            delay(nextDelay)
-            saveDirty = false
-            saveUrgent = false
-            val c = config ?: return@launch
-            val privateKey = key?.copyOf() ?: return@launch
-            val revision = saved.revision()
-            // Capture cheap immutable references on Main, then run heavy JSON/Base64 serialization on IO.
-            val cachedPages = historyCache.pages().toMutableList()
-            val selectedSnap = selected
-            val messagesSnap = messages
-            val visibleSnap = visibleHistory
-            val archivedSnap = archived
-            val projectsSnap = projects
-            val threadsSnap = threads
-            val titlesSnap = titles
-            val workspacesSnap = threadWorkspaces
-            val agentsSnap = threadAgents
-            val membershipSnap = projectMembership
-            val updatedAtMsSnap = sharedThreadPages.timestampsSnapshot()
-            val instanceSnap = journal.instance.orEmpty()
-            val cursorSnap = journal.cursor
-            val clientIdSnap = clientId
-            val modelChoicesSnap = modelChoices
-            val hostChoiceSnap = hostChoice
-            val selectedWorkspaceSnap = selectedWorkspace
-            val attachmentDirsJson = attachments.directoriesJson()
-            val activeTurnsJson = sessions.activityJson()
-            val activeTurnStartsJson = sessions.activityStartsJson()
-            val lastThreadSnap = lastThread
-            val lastProjectParentSnap = lastProjectParent
-            val expandedProjectsSnap = expandedProjects
-            val handledPlansSnap = handledPlans.toList()
-            val decisionsSnap = decisions
-            val pendingSnap = pending.entries.map { (id, op) ->
-                Triple(id, op, steeringDrafts[id])
-            }
-            withContext(Dispatchers.IO) {
-                try {
-                    if (selectedSnap.isNotBlank()) {
-                        cachedPages.removeAll { it.first == selectedSnap }
-                        cachedPages += selectedSnap to (visibleSnap ?: CachedHistory(emptyList(), "", "")).copy(entries = messagesSnap, revision = "")
-                    }
-                    val sidebarJson = if (!archivedSnap && (projectsSnap.isNotEmpty() || threadsSnap.isNotEmpty())) {
-                        sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap, updatedAtMsSnap)
-                    } else null
-                    val snapshot = JSONObject().put("connection", c.toJson())
-                        .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
-                        .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
-                        .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
-                        .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
-                        .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
-                        .put("pending", JSONArray().apply {
-                            pendingSnap.forEach { (id, op, steerMeta) ->
-                                val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
-                                steerMeta?.draft?.let { draft ->
-                                    entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
-                                }
-                                steerMeta?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
-                                put(entry)
-                            }
-                        })
-                    val bounded = HistoryCache()
-                    for ((id, page) in cachedPages) {
-                        currentCoroutineContext().ensureActive()
-                        bounded.remember(id, page)
-                    }
-                    snapshot.put("history_cache", bounded.toJson())
-                    currentCoroutineContext().ensureActive()
-                    saved.save(snapshot, revision)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." }
-                } finally {
-                    privateKey.fill(0)
+        try {
+            do {
+                delay(nextDelay)
+                saveDirty = false
+                saveUrgent = false
+                saveJobUrgent = false
+                val c = config ?: return@launch
+                val privateKey = key?.copyOf() ?: return@launch
+                val revision = saved.revision()
+                // Capture cheap immutable references on Main, then run heavy JSON/Base64 serialization on IO.
+                val cachedPages = historyCache.pages().toMutableList()
+                val selectedSnap = selected
+                val messagesSnap = messages
+                val visibleSnap = visibleHistory
+                val archivedSnap = archived
+                val projectsSnap = projects
+                val threadsSnap = threads
+                val titlesSnap = titles
+                val workspacesSnap = threadWorkspaces
+                val agentsSnap = threadAgents
+                val membershipSnap = projectMembership
+                val updatedAtMsSnap = sharedThreadPages.timestampsSnapshot()
+                val instanceSnap = journal.instance.orEmpty()
+                val cursorSnap = journal.cursor
+                val clientIdSnap = clientId
+                val modelChoicesSnap = modelChoices
+                val hostChoiceSnap = hostChoice
+                val selectedWorkspaceSnap = selectedWorkspace
+                val attachmentDirsJson = attachments.directoriesJson()
+                val activeTurnsJson = sessions.activityJson()
+                val activeTurnStartsJson = sessions.activityStartsJson()
+                val lastThreadSnap = lastThread
+                val lastProjectParentSnap = lastProjectParent
+                val expandedProjectsSnap = expandedProjects
+                val handledPlansSnap = handledPlans.toList()
+                val decisionsSnap = decisions
+                val pendingSnap = pending.entries.map { (id, op) ->
+                    Triple(id, op, steeringDrafts[id])
                 }
+                saveWriting = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            if (selectedSnap.isNotBlank()) {
+                                cachedPages.removeAll { it.first == selectedSnap }
+                                cachedPages += selectedSnap to (visibleSnap ?: CachedHistory(emptyList(), "", "")).copy(entries = messagesSnap, revision = "")
+                            }
+                            val sidebarJson = if (!archivedSnap && (projectsSnap.isNotEmpty() || threadsSnap.isNotEmpty())) {
+                                sidebarCacheToJson(projectsSnap, threadsSnap, titlesSnap, workspacesSnap, agentsSnap, membershipSnap, updatedAtMsSnap)
+                            } else null
+                            val snapshot = JSONObject().put("connection", c.toJson())
+                                .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
+                                .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
+                                .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
+                                .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
+                                .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
+                                .put("pending", JSONArray().apply {
+                                    pendingSnap.forEach { (id, op, steerMeta) ->
+                                        val entry = JSONObject().put("id", id).put("method", op.first).put("tag", op.second)
+                                        steerMeta?.draft?.let { draft ->
+                                            entry.put("steering_draft", JSONObject().put("text", draft.text).put("references", referenceDraftJson(draft.references)))
+                                        }
+                                        steerMeta?.expectedTurn?.takeIf(String::isNotBlank)?.let { entry.put("expected_turn_id", it) }
+                                        put(entry)
+                                    }
+                                })
+                            val bounded = HistoryCache()
+                            for ((id, page) in cachedPages) {
+                                currentCoroutineContext().ensureActive()
+                                bounded.remember(id, page)
+                            }
+                            snapshot.put("history_cache", bounded.toJson())
+                            currentCoroutineContext().ensureActive()
+                            saved.save(snapshot, revision)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            withContext(Dispatchers.Main) { error = "Could not save connection securely. Keep the app open or import again next time." }
+                        } finally {
+                            privateKey.fill(0)
+                        }
+                    }
+                } finally {
+                    if (saveJobSeq == mySeq) saveWriting = false
+                }
+                val fg = getApplication<ModexApplication>().appInForeground
+                nextDelay = nextPersistDelayMs(saveUrgent, fg)
+                saveJobUrgent = saveUrgent
+            } while (saveDirty)
+        } finally {
+            if (saveJobSeq == mySeq) {
+                saveWriting = false
+                saveJobUrgent = false
             }
-            nextDelay = if (saveUrgent) 150L else 250L
-        } while (saveDirty)
+        }
     }
 }
 
@@ -408,7 +439,93 @@ internal fun ModexViewModel.onNetworkChangedImpl() {
     }
 }
 
+internal fun ModexViewModel.cancelBackgroundIdleSleepImpl() {
+    backgroundSleepJob?.cancel()
+    backgroundSleepJob = null
+}
+
+internal fun ModexViewModel.onAppForegroundedImpl() {
+    cancelBackgroundIdleSleepImpl()
+    transport?.notifyForegroundChanged()
+}
+
+internal fun ModexViewModel.onAppBackgroundedImpl() {
+    flushDraftsAsync()
+    if (saveJob?.isActive == true || saveDirty) {
+        schedulePersistImpl(urgent = true)
+    }
+    transport?.notifyForegroundChanged()
+    scheduleBackgroundIdleSleepImpl()
+}
+
+internal fun ModexViewModel.scheduleBackgroundIdleSleepImpl() {
+    cancelBackgroundIdleSleepImpl()
+    val app = getApplication<ModexApplication>()
+    if (app.appInForeground || !app.appPrefs.backgroundIdleSleep || !connected) return
+    backgroundSleepJob = viewModelScope.launch {
+        while (isActive) {
+            delay(BACKGROUND_IDLE_SLEEP_DELAY_MS)
+            if (app.appInForeground || !app.appPrefs.backgroundIdleSleep || !connected) return@launch
+            if (canSleepBackgroundSession(
+                    appInForeground = app.appInForeground,
+                    idleSleepEnabled = app.appPrefs.backgroundIdleSleep,
+                    connected = connected,
+                    hasRunningTurns = runningThreads.isNotEmpty() || busy,
+                    hasActiveOrchestratorRuns = orchestratorState.orchestratorRuns.any { !it.isTerminal },
+                    hasPendingDecisions = decisions.isNotEmpty(),
+                    hasInFlightRequests = pending.isNotEmpty(),
+                    hasActiveAttachments = attachments.working,
+                    hasActiveHostOps = hostOps.isBusyForBackground(),
+                )
+            ) {
+                sleepForBackgroundIdleImpl()
+                return@launch
+            }
+        }
+    }
+}
+
+internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
+    cancelBackgroundIdleSleepImpl()
+    cancelAutoReconnectImpl()
+    cancelExternalThreadsRefreshImpl()
+    val resumeThread = selected.ifBlank { reconnectThread }
+    sleptForBackgroundIdle = true
+    hadUnexpectedDrop = false
+    manualDisconnect = false
+    reconnectAllowed = true
+    error = ""
+    attachSynced = false
+    rpcQueue?.close()
+    rpcQueue = null
+    attachments.cancelActiveOperations()
+    val current = transport
+    transport = null
+    connected = false
+    usingRelay = false
+    connecting = false
+    reconnecting = false
+    threadListLoading = false
+    projectCreating = false
+    agentsLoading = false
+    agentsDiscovered = false
+    projectCreateRequests.clear()
+    hostOps.resetHostReloadState()
+    hostOps.resetHostStorageState()
+    hostOps.resetHostUpdateState()
+    hostOps.resetHostDoctorState()
+    invalidateSessionRequestsImpl()
+    failPendingNotificationCallbacksImpl("Background idle sleep")
+    leaveSessionImpl()
+    if (resumeThread.isNotBlank()) reconnectThread = resumeThread
+    current?.close()
+    schedulePersistImpl(urgent = true)
+    getApplication<ModexApplication>().stopConnectionServiceIfIdle()
+}
+
 internal fun ModexViewModel.foregroundImpl() {
+    cancelBackgroundIdleSleepImpl()
+    transport?.notifyForegroundChanged()
     if (connected) {
         // Actively probe half-open sockets before firing observe() so blackholed tunnels recover fast.
         probeActiveTransportImpl(timeoutMs = 3_500L, refreshAfter = true)
@@ -416,7 +533,8 @@ internal fun ModexViewModel.foregroundImpl() {
     }
     if (reconnectAllowed && !connected && !connecting) {
         savedConnection?.let { saved ->
-            val recoveringDrop = reconnecting || hadUnexpectedDrop
+            val recoveringDrop = reconnecting || hadUnexpectedDrop || sleptForBackgroundIdle
+            sleptForBackgroundIdle = false
             cancelAutoReconnectImpl()
             if (recoveringDrop) reconnecting = true
             connectInternalImpl(saved, fromAutoReconnect = recoveringDrop)
@@ -426,12 +544,14 @@ internal fun ModexViewModel.foregroundImpl() {
 
 internal fun ModexViewModel.forgetImpl() {
     hadUnexpectedDrop = false
+    sleptForBackgroundIdle = false
+    cancelBackgroundIdleSleepImpl()
     cancelAutoReconnectImpl()
     clientId = generateClientId()
     promptDrafts.clear()
     pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
-    disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJob?.cancel()
+    disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJobUrgent = false; saveWriting = false; saveJobSeq++; saveJob?.cancel()
     historyCache.clear(); lastThread = ""; ownedThread = ""
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
     attachSynced = false
@@ -458,6 +578,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     reconnectThread = ""
     offlineViewingThread = ""
     hadUnexpectedDrop = false
+    sleptForBackgroundIdle = false
     journal = replacement
     pending.clear()
     pendingAutoSend = null
@@ -517,6 +638,8 @@ internal fun ModexViewModel.connectImpl(value: Connection) {
 
 internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoReconnect: Boolean) {
     if (connected || connecting) return
+    cancelBackgroundIdleSleepImpl()
+    sleptForBackgroundIdle = false
     connectFailure = ""
     if (key == null) {
         reconnecting = false
@@ -680,6 +803,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     enqueueSignal(StreamSignal.Frame(frame, targetJournal))
                 },
                 clientId = attachClientId,
+                isForeground = { getApplication<ModexApplication>().appInForeground },
             )
             try {
                 try {
@@ -776,6 +900,8 @@ internal fun ModexViewModel.prepareKeyImportImpl() {
 
 internal fun ModexViewModel.disconnectImpl() {
     hadUnexpectedDrop = false
+    sleptForBackgroundIdle = false
+    cancelBackgroundIdleSleepImpl()
     cancelAutoReconnectImpl()
     reconnectAllowed = false
     attachSynced = false

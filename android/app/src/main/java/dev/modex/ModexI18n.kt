@@ -155,6 +155,8 @@ internal class AppPreferences(app: Context) {
         private set
     var sendOriginalMedia by mutableStateOf(store.getBoolean("send_original_media", false))
         private set
+    var backgroundIdleSleep by mutableStateOf(store.getBoolean("background_idle_sleep", true))
+        private set
 
     private val hasLegacyPrefs = store.contains("language") ||
         store.contains("auto_suggest_preview") ||
@@ -235,6 +237,11 @@ internal class AppPreferences(app: Context) {
     fun updateSendOriginalMedia(enabled: Boolean) {
         sendOriginalMedia = enabled
         store.edit().putBoolean("send_original_media", enabled).apply()
+    }
+
+    fun updateBackgroundIdleSleep(enabled: Boolean) {
+        backgroundIdleSleep = enabled
+        store.edit().putBoolean("background_idle_sleep", enabled).apply()
     }
 
     fun updateThemeMode(next: ThemeMode) {

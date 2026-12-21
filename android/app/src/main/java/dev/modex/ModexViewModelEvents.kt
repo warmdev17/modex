@@ -236,6 +236,11 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
         resolvedDecisionThread = resolvedDecisionThread,
         isOrchStep = isOrchStep,
     )
+    if (!getApplication<ModexApplication>().appInForeground && connected &&
+        event in setOf("turn/started", "turn/completed", "decision/requested", "decision/resolved", "orchestrator/run/updated")
+    ) {
+        scheduleBackgroundIdleSleepImpl()
+    }
 }
 
 internal fun ModexViewModel.cancelExternalThreadsRefreshImpl() {

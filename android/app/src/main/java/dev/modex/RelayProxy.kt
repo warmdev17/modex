@@ -23,12 +23,30 @@ import java.util.concurrent.atomic.AtomicLong
  * read timeout detects half-open/blackholed relay tunnels (where JSch's
  * serverAliveInterval cannot apply because [getSocket] returns null).
  */
+internal fun nextRelayPingDelayMs(
+    appInForeground: Boolean,
+    basePingMs: Int,
+    backgroundPingMs: Int,
+    lastTrafficAtMs: Long,
+    nowMs: Long,
+): Long {
+    val targetMs = (if (appInForeground) basePingMs else maxOf(basePingMs, backgroundPingMs))
+        .toLong()
+        .coerceAtLeast(1L)
+    val elapsed = (nowMs - lastTrafficAtMs).coerceAtLeast(0L)
+    if (elapsed >= targetMs) return 0L
+    return (targetMs - elapsed).coerceAtLeast(1L)
+}
+
 internal class RelayProxy(
     private val config: Connection,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     private val pingIntervalMs: Int = DEFAULT_PING_INTERVAL_MS,
+    private val backgroundPingIntervalMs: Int =
+        if (pingIntervalMs == DEFAULT_PING_INTERVAL_MS) DEFAULT_BACKGROUND_PING_INTERVAL_MS else pingIntervalMs,
     private val maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
     private val openWebSocketFn: (Connection, Int) -> RelayWebSocket = ::defaultOpenWebSocket,
+    private val isForeground: () -> Boolean = { true },
     private val onTunnelReady: () -> Unit = {},
 ) : Proxy {
     @Volatile private var ws: RelayWebSocket? = null
@@ -42,11 +60,18 @@ internal class RelayProxy(
     @Volatile private var outStream: OutputStream? = null
     @Volatile private var inboundQueue: LinkedBlockingQueue<ByteArray>? = null
     private val inboundFrames = AtomicLong(0L)
+    private val lastTrafficAtMs = AtomicLong(0L)
     private val inboundSignal = Object()
+    private val pingWake = Object()
 
     private fun markInboundActivity() {
+        lastTrafficAtMs.set(System.currentTimeMillis())
         inboundFrames.incrementAndGet()
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
+    }
+
+    internal fun notifyForegroundChanged() {
+        synchronized(pingWake) { pingWake.notifyAll() }
     }
 
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
@@ -84,6 +109,7 @@ internal class RelayProxy(
                 while (remaining > 0) {
                     val chunk = minOf(remaining, 32 * 1024)
                     socket.sendBinary(b, pos, chunk)
+                    lastTrafficAtMs.set(System.currentTimeMillis())
                     pos += chunk
                     remaining -= chunk
                 }
@@ -104,6 +130,7 @@ internal class RelayProxy(
             } catch (_: Exception) {
             } finally {
                 closed = true
+                synchronized(pingWake) { pingWake.notifyAll() }
                 pingThread?.interrupt()
                 runCatching { writer.close() }
                 runCatching { socket.closeSocketQuietly() }
@@ -146,6 +173,7 @@ internal class RelayProxy(
                 abnormal = true
             } finally {
                 readerStopped = true
+                synchronized(pingWake) { pingWake.notifyAll() }
                 pingThread?.interrupt()
                 if (abnormal) {
                     closed = true
@@ -158,12 +186,26 @@ internal class RelayProxy(
         }, "modex-relay-reader").apply { isDaemon = true; start() }
 
         if (pingIntervalMs > 0) {
+            lastTrafficAtMs.set(System.currentTimeMillis())
             pingThread = Thread({
                 try {
                     while (!closed) {
-                        Thread.sleep(pingIntervalMs.toLong())
+                        val waitMs = nextRelayPingDelayMs(
+                            appInForeground = isForeground(),
+                            basePingMs = pingIntervalMs,
+                            backgroundPingMs = backgroundPingIntervalMs,
+                            lastTrafficAtMs = lastTrafficAtMs.get(),
+                            nowMs = System.currentTimeMillis(),
+                        )
+                        if (waitMs > 0L) {
+                            synchronized(pingWake) {
+                                if (!closed) pingWake.wait(waitMs)
+                            }
+                            continue
+                        }
                         if (closed) break
                         socket.sendPing()
+                        lastTrafficAtMs.set(System.currentTimeMillis())
                     }
                 } catch (_: InterruptedException) {
                 } catch (_: Exception) {
@@ -231,6 +273,7 @@ internal class RelayProxy(
         closed = true
         inboundQueue?.offer(END_OF_STREAM)
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
+        synchronized(pingWake) { pingWake.notifyAll() }
         runCatching { ws?.closeSocketQuietly() }
         runCatching { pipeOut?.close() }
         runCatching { pipeIn?.close() }
@@ -240,10 +283,11 @@ internal class RelayProxy(
     }
 
     companion object {
-        // Client pings every 25s (RFC 6455 PONG keeps idle relays alive even without server pings);
-        // 75s read timeout tolerates 2 missed probes while aborting half-open/blackholed sockets.
-        internal const val DEFAULT_READ_TIMEOUT_MS = 75_000
-        internal const val DEFAULT_PING_INTERVAL_MS = 25_000
+        // Activity-aware pings run every 35s in foreground / 50s in background (RFC 6455 PONG keeps
+        // idle relays alive); 110s read timeout tolerates 2 missed probes while aborting dead sockets.
+        internal const val DEFAULT_READ_TIMEOUT_MS = 110_000
+        internal const val DEFAULT_PING_INTERVAL_MS = 35_000
+        internal const val DEFAULT_BACKGROUND_PING_INTERVAL_MS = 50_000
         internal const val DEFAULT_MAX_QUEUED_BYTES = 4 * 1024 * 1024
         private const val PIPE_BUFFER_BYTES = 256 * 1024
         private val END_OF_STREAM = ByteArray(0)

@@ -209,6 +209,20 @@ internal fun validateImportedKey(key: ByteArray): String? {
     return "Import a supported unencrypted SSH private key."
 }
 
+internal const val ATTACH_HEARTBEAT_FOREGROUND_MS = 25_000L
+internal const val ATTACH_HEARTBEAT_BACKGROUND_MS = 45_000L
+
+internal fun nextAttachHeartbeatDelayMs(
+    appInForeground: Boolean,
+    lastOutboundAtMs: Long,
+    nowMs: Long,
+): Long {
+    val targetMs = if (appInForeground) ATTACH_HEARTBEAT_FOREGROUND_MS else ATTACH_HEARTBEAT_BACKGROUND_MS
+    val elapsed = (nowMs - lastOutboundAtMs).coerceAtLeast(0L)
+    if (elapsed >= targetMs) return 0L
+    return (targetMs - elapsed).coerceAtLeast(1L)
+}
+
 class SshTransport {
     @Volatile private var session: Session? = null
     @Volatile private var channel: ChannelExec? = null
@@ -218,8 +232,15 @@ class SshTransport {
     internal val isClosed: Boolean get() = closed
     internal val usingRelay: Boolean get() = relayProxy != null
     private val inboundFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastOutboundAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val inboundSignal = Object()
+    private val heartbeatWake = Object()
     private val writeLock = Any()
+
+    internal fun notifyForegroundChanged() {
+        synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
+        relayProxy?.notifyForegroundChanged()
+    }
     private val fileLock = Any()
     private val tunnelLock = Any()
     private val controlLock = Any()
@@ -237,6 +258,7 @@ class SshTransport {
         onHello: (BackendCapabilities) -> Unit,
         onFrame: (JSONObject) -> Unit,
         clientId: String = "",
+        isForeground: () -> Boolean = { true },
     ) {
         var stage = "config"
         var heartbeat: Thread? = null
@@ -274,12 +296,16 @@ class SshTransport {
             try {
                 ssh.setConfig("StrictHostKeyChecking", "yes")
                 ssh.setConfig("PreferredAuthentications", "publickey")
-                ssh.serverAliveInterval = 15000
-                ssh.serverAliveCountMax = 3
+                if (useRelay) {
+                    ssh.serverAliveInterval = 0
+                } else {
+                    ssh.serverAliveInterval = 45_000
+                    ssh.serverAliveCountMax = 2
+                }
                 check(!closed)
                 if (useRelay) {
                     stage = "relay"
-                    val proxy = RelayProxy(config) { stage = "ssh" }
+                    val proxy = RelayProxy(config = config, isForeground = isForeground, onTunnelReady = { stage = "ssh" })
                     relayProxy = proxy
                     check(!closed)
                     ssh.setProxy(proxy)
@@ -375,10 +401,22 @@ class SshTransport {
                 }
                 journal.hello(first)
                 stage = "stream"
+                lastOutboundAtMs.set(System.currentTimeMillis())
                 heartbeat = Thread({
                     try {
                         while (!closed && exec.isConnected) {
-                            Thread.sleep(10_000)
+                            val waitMs = nextAttachHeartbeatDelayMs(
+                                appInForeground = isForeground(),
+                                lastOutboundAtMs = lastOutboundAtMs.get(),
+                                nowMs = System.currentTimeMillis(),
+                            )
+                            if (waitMs > 0L) {
+                                synchronized(heartbeatWake) {
+                                    if (!closed && exec.isConnected) heartbeatWake.wait(waitMs)
+                                }
+                                continue
+                            }
+                            if (closed || !exec.isConnected) break
                             if (!sendHeartbeat()) break
                         }
                     } catch (_: InterruptedException) {
@@ -392,6 +430,7 @@ class SshTransport {
                     onFrame(frame)
                 }
             } finally {
+                synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
                 heartbeat?.interrupt()
                 synchronized(inboundSignal) { inboundSignal.notifyAll() }
                 runCatching { closePreviewTunnel() }
@@ -476,6 +515,7 @@ class SshTransport {
             val output = exec.outputStream
             output.write("{\"heartbeat\":true}\n".toByteArray(StandardCharsets.UTF_8))
             output.flush()
+            lastOutboundAtMs.set(System.currentTimeMillis())
             true
         }
     } catch (_: Exception) {
@@ -491,6 +531,7 @@ class SshTransport {
         val output = exec.outputStream // JSch creates a new buffered stream on each getter call.
         output.write(bytes)
         output.flush()
+        lastOutboundAtMs.set(System.currentTimeMillis())
     }
 
     internal fun <T> withFiles(action: (ChannelSftp) -> T): T = synchronized(fileLock) {
@@ -635,6 +676,7 @@ class SshTransport {
     fun close() {
         closed = true
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
+        synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
         val activeProxy = relayProxy
         val activeFiles = fileChannel
         val activeControl = controlChannel
