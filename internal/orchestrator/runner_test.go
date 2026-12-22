@@ -1483,3 +1483,162 @@ func TestRunnerCancelTimeoutRetainsActiveHandleAndFollowUpTransition(t *testing.
 		t.Fatalf("expected ActiveCount=0 after canceled worker unwound, got %d", got)
 	}
 }
+
+func TestRunnerDeleteTerminalWorktreeMissingWorkspaceAndGuards(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	sentinel := filepath.Join(repo, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("untouched\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMust(t, repo, "add", ".")
+	runGitMust(t, repo, "commit", "-m", "init")
+
+	store, err := OpenRunStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type emittedEvent struct {
+		method string
+		params map[string]any
+	}
+	var eventsMu sync.Mutex
+	var events []emittedEvent
+	stepEntered := make(chan struct{})
+	releaseStep := make(chan struct{})
+	exec := &fakeStepExecutor{
+		handler: func(_ context.Context, req StepRequest) StepResult {
+			if req.Role == RoleImplementer {
+				close(stepEntered)
+				<-releaseStep
+				return StepResult{ThreadID: "thr-del-active", TurnID: "t1", Status: "interrupted"}
+			}
+			return StepResult{Status: "completed"}
+		},
+	}
+	runner, err := NewRunner(RunnerConfig{
+		StateDir: stateDir,
+		Store:    store,
+		Executor: exec,
+		Emit: func(method string, params any) {
+			eventsMu.Lock()
+			if m, ok := params.(map[string]any); ok {
+				events = append(events, emittedEvent{method: method, params: m})
+			}
+			eventsMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.cancelWait = 35 * time.Millisecond
+	defer runner.Close()
+
+	// 1. Active run (and unwinding cancelled run) must be rejected.
+	activeID := "orch_d111111111111111"
+	if _, err := runner.Start(context.Background(), Run{
+		ID:                activeID,
+		ConversationID:    "conv_del_active",
+		EntryMode:         "new",
+		Workspace:         repo,
+		Title:             "Active delete test",
+		Goal:              "Guard active",
+		WorktreeIsolation: true,
+		SkipDeployer:      true,
+		Brief:             HandoffBrief{SkipPlanner: true},
+	}, readyRolesFixture()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-stepEntered
+	if _, err := runner.Delete(context.Background(), activeID); err == nil {
+		t.Fatal("expected active run delete rejected")
+	}
+	wtPath, _ := store.Get(activeID)
+	if wtPath.WorktreePath == "" {
+		t.Fatal("expected isolated worktree created")
+	}
+	if _, err := runner.Cancel(activeID); err != nil {
+		t.Fatal(err)
+	}
+	// Still unwinding -> rejected.
+	if _, err := runner.Delete(context.Background(), activeID); err == nil {
+		t.Fatal("expected unwinding cancelled run delete rejected")
+	}
+	close(releaseStep)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && runner.ActiveCount() > 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 2. Cancelled run with live isolated worktree deletes cleanly and preserves repo files.
+	deleted, err := runner.Delete(context.Background(), activeID)
+	if err != nil || deleted.ID != activeID {
+		t.Fatalf("Delete cancelled failed: deleted=%+v err=%v", deleted, err)
+	}
+	if _, err := os.Stat(wtPath.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("expected isolated worktree removed, stat err=%v", err)
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "untouched\n" {
+		t.Fatalf("expected main workspace file untouched, data=%q err=%v", string(data), err)
+	}
+	if _, ok := store.Get(activeID); ok {
+		t.Fatal("expected deleted run absent from store")
+	}
+
+	// 3. Awaiting-gate run is rejected.
+	gateID := "orch_d222222222222222"
+	if err := store.Save(Run{
+		ID:             gateID,
+		ConversationID: "conv_del_gate",
+		Workspace:      repo,
+		Status:         RunAwaitingPlanApproval,
+		PendingGate:    &PendingGate{Gate: "plan_approval", Title: "Approve"},
+		UpdatedAt:      100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Delete(context.Background(), gateID); err == nil {
+		t.Fatal("expected awaiting gate run delete rejected")
+	}
+
+	// 4. Stale completed/failed runs whose workspace and worktree directories were already deleted succeed.
+	goneWS := filepath.Join(t.TempDir(), "deleted-workspace")
+	staleWT := filepath.Join(stateDir, worktreesSubdir, "orch_d333333333333333")
+	completedID := "orch_d333333333333333"
+	failedID := "orch_d444444444444444"
+	if err := store.Save(Run{ID: completedID, ConversationID: "conv_gone_1", Workspace: goneWS, WorktreePath: staleWT, Status: RunCompleted, UpdatedAt: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Run{ID: failedID, ConversationID: "conv_gone_2", Workspace: goneWS, Status: RunFailed, UpdatedAt: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Delete(context.Background(), completedID); err != nil {
+		t.Fatalf("Delete completed with missing workspace failed: %v", err)
+	}
+	if _, err := runner.Delete(context.Background(), failedID); err != nil {
+		t.Fatalf("Delete failed with missing workspace failed: %v", err)
+	}
+
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	var deletedIDs []string
+	for _, ev := range events {
+		if ev.method == "orchestrator/run/deleted" {
+			rid, _ := ev.params["run_id"].(string)
+			deletedIDs = append(deletedIDs, rid)
+			if rid == completedID && ev.params["workspace"] != goneWS {
+				t.Fatalf("expected deleted event workspace=%q, got %+v", goneWS, ev.params)
+			}
+		}
+	}
+	if len(deletedIDs) != 3 {
+		t.Fatalf("expected 3 orchestrator/run/deleted events, got %+v", deletedIDs)
+	}
+}

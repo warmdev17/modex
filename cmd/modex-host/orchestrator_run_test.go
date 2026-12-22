@@ -2269,3 +2269,95 @@ func stubReadyHostRuntimeOpts() *hostRuntimeOptions {
 		},
 	}
 }
+
+func TestHandleOrchestratorRunDeletePreservesStepHidingAndSourceThread(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	ws := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0755); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ao := newAccountsOrchestratorHost(stateDir, nil, ws, "", "", runtime.NewRegistry(), nil, nil, nil, nil)
+	ao.attachOrchestratorServices(convs, execution.NewCoordinator(), nil, newNotificationContextEnricher(convs), func() func(string, json.RawMessage) { return nil })
+
+	door2Conv, err := convs.EnsureForThread("codex-source-keep", "codex", ws, "Keep me")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := "orch_e111111111111111"
+	gateID := "orch_e222222222222222"
+	if err := ao.runStore.Save(orchestrator.Run{
+		ID:             runID,
+		ConversationID: door2Conv.ID,
+		SourceThreadID: "codex-source-keep",
+		Workspace:      filepath.Join(t.TempDir(), "already-deleted-ws"),
+		Status:         orchestrator.RunFailed,
+		Steps: []orchestrator.RunStep{
+			{ID: "step-1", Role: orchestrator.RoleImplementer, Agent: "codex", ThreadID: "codex-step-hide", Status: orchestrator.StepFailed},
+		},
+		RoleThreads: map[string]orchestrator.RoleThreadState{
+			orchestrator.RoleReviewer: {Agent: "claude", ThreadID: "cc:lease-hide", Workspace: ws},
+		},
+		UpdatedAt: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ao.runStore.Save(orchestrator.Run{
+		ID:             gateID,
+		ConversationID: door2Conv.ID,
+		Workspace:      ws,
+		Status:         orchestrator.RunAwaitingDeployApproval,
+		PendingGate:    &orchestrator.PendingGate{Gate: "deploy_approval", Title: "Deploy"},
+		UpdatedAt:      200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !ao.Handles("orchestrator/run/delete") {
+		t.Fatal("expected accountsOrchestratorHost to handle orchestrator/run/delete")
+	}
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 1, Method: "orchestrator/run/delete", Params: mustJSON(map[string]any{"run_id": "invalid"}),
+	}); err == nil {
+		t.Fatal("expected invalid run_id rejected")
+	}
+	if _, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 2, Method: "orchestrator/run/delete", Params: mustJSON(map[string]any{"run_id": gateID}),
+	}); err == nil {
+		t.Fatal("expected awaiting-gate run rejected")
+	}
+
+	resRaw, err := ao.Handle(context.Background(), bridge.Command{
+		ID: 3, Method: "orchestrator/run/delete", Params: mustJSON(map[string]any{"run_id": runID}),
+	})
+	if err != nil {
+		t.Fatalf("orchestrator/run/delete failed: %v", err)
+	}
+	resMap, ok := resRaw.(map[string]any)
+	if !ok || resMap["deleted"] != true || resMap["run_id"] != runID {
+		t.Fatalf("unexpected delete response: %#v", resRaw)
+	}
+	if _, exists := ao.runStore.Get(runID); exists {
+		t.Fatal("expected deleted run absent from runStore")
+	}
+	// Source conversation remains intact and visible.
+	if _, exists := convs.Get(door2Conv.ID); !exists {
+		t.Fatal("source conversation must remain intact")
+	}
+	hidden := ao.StepThreadIDs()
+	if _, ok := hidden["codex-step-hide"]; !ok {
+		t.Fatalf("expected deleted run step thread preserved in hidden StepThreadIDs, got %+v", hidden)
+	}
+	if _, ok := hidden["cc:lease-hide"]; !ok {
+		t.Fatalf("expected deleted run lease thread preserved in hidden StepThreadIDs, got %+v", hidden)
+	}
+	if _, leaked := hidden["codex-source-keep"]; leaked {
+		t.Fatalf("source thread must never be hidden: %+v", hidden)
+	}
+}

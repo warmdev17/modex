@@ -298,6 +298,7 @@ func tracksAdmitMethod(method string) bool {
 		"orchestrator/run/retry",
 		"orchestrator/run/approve",
 		"orchestrator/run/cleanup",
+		"orchestrator/run/delete",
 		"checkpoints/restore",
 		"git/stage",
 		"git/discard",

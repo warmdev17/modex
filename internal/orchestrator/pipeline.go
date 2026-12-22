@@ -782,3 +782,12 @@ func (r *Runner) emitUpdated(run Run) {
 		r.emitFn("orchestrator/run/updated", map[string]any{"run": cloneRun(run)})
 	}
 }
+
+func (r *Runner) emitDeleted(run Run) {
+	if r.emitFn != nil {
+		r.emitFn("orchestrator/run/deleted", map[string]any{
+			"run_id":    run.ID,
+			"workspace": run.Workspace,
+		})
+	}
+}

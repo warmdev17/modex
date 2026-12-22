@@ -347,7 +347,7 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			notifyEmit := wrappedEmit
 			wrappedEmit = func(method string, params json.RawMessage) {
 				notifyEmit(method, params)
-				if method == "turn/completed" || method == "decision/resolved" || method == "orchestrator/run/updated" {
+				if method == "turn/completed" || method == "decision/resolved" || method == "orchestrator/run/updated" || method == "orchestrator/run/deleted" {
 					dc.NotifyChange()
 				}
 			}

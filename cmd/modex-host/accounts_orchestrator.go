@@ -420,7 +420,7 @@ func (h *accountsOrchestratorHost) Handles(method string) bool {
 		"orchestrator/config/get", "orchestrator/config/set",
 		"orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get",
 		"orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry",
-		"orchestrator/run/followup", "orchestrator/run/cleanup":
+		"orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete":
 		return true
 	default:
 		return false
@@ -724,6 +724,8 @@ func (h *accountsOrchestratorHost) Handle(ctx context.Context, cmd bridge.Comman
 
 	case "orchestrator/run/cleanup":
 		return h.handleOrchestratorRunCleanup(ctx, cmd.Params)
+	case "orchestrator/run/delete":
+		return h.handleOrchestratorRunDelete(ctx, cmd.Params)
 	}
 	return nil, errors.New("unsupported method")
 }
@@ -1346,6 +1348,89 @@ func (h *accountsOrchestratorHost) handleOrchestratorRunCleanup(ctx context.Cont
 		return nil, err
 	}
 	return map[string]any{"run": updated}, nil
+}
+
+func (h *accountsOrchestratorHost) handleOrchestratorRunDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	if h.runner == nil {
+		return nil, errors.New("orchestrator runner unavailable")
+	}
+	var p struct {
+		RunID string `json:"run_id"`
+	}
+	if json.Unmarshal(raw, &p) != nil || !orchestrator.ValidRunID(p.RunID) {
+		return nil, errors.New("invalid run_id")
+	}
+	deleted, err := h.runner.Delete(ctx, p.RunID)
+	if err != nil {
+		return nil, err
+	}
+	h.preserveDeletedRunStepBindings(deleted)
+	return map[string]any{"deleted": true, "run_id": deleted.ID}, nil
+}
+
+func (h *accountsOrchestratorHost) preserveDeletedRunStepBindings(deleted orchestrator.Run) {
+	convID := strings.TrimSpace(deleted.ConversationID)
+	if convID == "" {
+		return
+	}
+	h.srvMu.RLock()
+	convs := h.convs
+	h.srvMu.RUnlock()
+	if convs == nil {
+		return
+	}
+	sourceID := strings.TrimSpace(deleted.SourceThreadID)
+	knownHidden := convs.StepNativeIDs()
+	for _, step := range deleted.Steps {
+		tid := strings.TrimSpace(step.ThreadID)
+		if tid == "" || tid == sourceID {
+			continue
+		}
+		if _, already := knownHidden[tid]; already {
+			continue
+		}
+		role := strings.TrimSpace(step.Role)
+		if role == "" || role == orchestrator.RoleUser || role == "primary" {
+			role = "step"
+		}
+		status := string(step.Status)
+		if status == "" {
+			status = "completed"
+		}
+		if err := convs.BindExecution(convID, conversation.ExecutionBinding{
+			ExecID:   deleted.ID + ":" + step.ID,
+			Runtime:  step.Agent,
+			NativeID: tid,
+			Role:     role,
+			Worktree: step.WorktreePath,
+			Status:   status,
+		}); err == nil {
+			knownHidden[tid] = struct{}{}
+		}
+	}
+	for role, lease := range deleted.RoleThreads {
+		tid := strings.TrimSpace(lease.ThreadID)
+		if tid == "" || tid == sourceID {
+			continue
+		}
+		if _, already := knownHidden[tid]; already {
+			continue
+		}
+		r := strings.TrimSpace(role)
+		if r == "" || r == orchestrator.RoleUser || r == "primary" {
+			r = "step"
+		}
+		if err := convs.BindExecution(convID, conversation.ExecutionBinding{
+			ExecID:   deleted.ID + ":lease:" + r,
+			Runtime:  lease.Agent,
+			NativeID: tid,
+			Role:     r,
+			Worktree: lease.Workspace,
+			Status:   "completed",
+		}); err == nil {
+			knownHidden[tid] = struct{}{}
+		}
+	}
 }
 
 func truncateRunesForRun(s string, maxRunes int) string {

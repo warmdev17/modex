@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -242,5 +243,60 @@ func TestRunStoreCloningAndSanitizingUsageAndLeases(t *testing.T) {
 	again, _ := store.Get(r.ID)
 	if again.RoleThreads[RoleImplementer].ThreadID != "thr-impl-1" || again.Steps[1].Usage.TotalTokens != 65_000 {
 		t.Fatalf("cloneRun leaked aliasing across Get: %+v", again)
+	}
+}
+
+func TestRunStoreDeletePersistsAndRollsBackOnSaveFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := hoststate.EnsurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenRunStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := Run{ID: "orch_cccc000000000001", ConversationID: "c1", Status: RunCompleted, UpdatedAt: 100}
+	drop := Run{ID: "orch_cccc000000000002", ConversationID: "c2", Status: RunFailed, Workspace: "/gone/ws", UpdatedAt: 200}
+	if err := store.Save(keep); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(drop); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Delete("bad-id"); err == nil {
+		t.Fatal("expected invalid run id error")
+	}
+	if _, ok, err := store.Delete("orch_dddd000000000001"); err != nil || ok {
+		t.Fatalf("expected missing run delete -> (false, nil), got ok=%v err=%v", ok, err)
+	}
+
+	deleted, ok, err := store.Delete(drop.ID)
+	if err != nil || !ok || deleted.ID != drop.ID {
+		t.Fatalf("Delete failed: deleted=%+v ok=%v err=%v", deleted, ok, err)
+	}
+	reopened, err := OpenRunStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := reopened.Get(drop.ID); exists {
+		t.Fatal("deleted run reappeared after reload")
+	}
+	if _, exists := reopened.Get(keep.ID); !exists {
+		t.Fatal("unrelated run disappeared after delete")
+	}
+
+	// Simulate saveLocked failure by replacing store file with a non-empty directory.
+	storePath := filepath.Join(dir, runStoreFileName)
+	if err := os.Remove(storePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(storePath, "block"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Delete(keep.ID); err == nil {
+		t.Fatal("expected save failure when target path is a directory")
+	}
+	if _, exists := store.Get(keep.ID); !exists {
+		t.Fatal("expected in-memory rollback when Delete persistence fails")
 	}
 }

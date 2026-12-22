@@ -82,6 +82,7 @@ func TestDrainControllerBlocksNewWorkAndAllowsContinuation(t *testing.T) {
 		{"orchestrator/run/approve", `{"run_id":"orch_0000000000000001","action":"reject"}`},
 		{"orchestrator/run/cancel", `{"run_id":"orch_0000000000000001"}`},
 		{"orchestrator/run/cleanup", `{"run_id":"orch_0000000000000001"}`},
+		{"orchestrator/run/delete", `{"run_id":"orch_0000000000000001"}`},
 		{"cli/native/end", `{"thread_id":"cc:1","workspace":"/w"}`},
 		{"threads/list", `{}`},
 		{"status", `{}`},

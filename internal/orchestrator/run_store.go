@@ -337,6 +337,32 @@ func (s *RunStore) Save(r Run) error {
 	return nil
 }
 
+// Delete removes runID from the store and persists the updated array atomically.
+// If disk persistence fails, the in-memory record is rolled back.
+func (s *RunStore) Delete(runID string) (Run, bool, error) {
+	if s == nil {
+		return Run{}, false, errors.New("orchestrator run store is unavailable")
+	}
+	if !ValidRunID(runID) {
+		return Run{}, false, errors.New("invalid orchestrator run id")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := hoststate.ValidatePrivateDir(s.stateDir, "orchestrator directory"); err != nil {
+		return Run{}, false, err
+	}
+	prev, ok := s.runs[runID]
+	if !ok {
+		return Run{}, false, nil
+	}
+	delete(s.runs, runID)
+	if err := s.saveLocked(); err != nil {
+		s.runs[runID] = prev
+		return Run{}, false, err
+	}
+	return cloneRun(prev), true, nil
+}
+
 // Get returns a deep-cloned Run matching runID.
 func (s *RunStore) Get(runID string) (Run, bool) {
 	if s == nil || !ValidRunID(runID) {
