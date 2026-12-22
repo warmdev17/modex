@@ -40,6 +40,66 @@ class AppUpdaterTest {
         assertTrue(isNewerAndroidRelease("0.1.0-dev.94", 1004L, "v0.1.0-dev.95"))
         // Real signed stable release (versionCode >= 2) stays newer than dev prerelease.
         assertFalse(isNewerAndroidRelease("0.1.0", 2000L, "v0.1.0-dev.95"))
+
+        // Local -preview.* builds sort strictly below the official matching release tag.
+        assertTrue(compareModexVersions("v0.1.0-dev.110", "0.1.0-dev.110-preview.1-defaults-autosend") > 0)
+        assertTrue(compareModexVersions("v0.1.0-dev.109", "0.1.0-dev.110-preview.1-defaults-autosend") < 0)
+        assertTrue(compareModexVersions("v0.1.0-dev.110-preview.2", "0.1.0-dev.110-preview.1") > 0)
+        assertTrue(compareModexVersions("v0.1.0-dev.111", "0.1.0-dev.110-preview.1") > 0)
+        assertTrue(compareModexVersions("v0.1.0", "0.1.0-preview.1") > 0)
+        assertTrue(isNewerAndroidRelease("0.1.0-dev.110-preview.1-defaults-autosend", 1019L, "v0.1.0-dev.110", 1020L))
+        assertTrue(isNewerAndroidRelease("0.1.0-dev.110", 1019L, "v0.1.0-dev.110", 1020L))
+        assertFalse(isNewerAndroidRelease("0.1.0-dev.110", 1020L, "v0.1.0-dev.110", 1019L))
+        assertEquals(1020L, parseAndroidVersionCode(" 1020\n"))
+        assertNull(parseAndroidVersionCode("0"))
+        assertNull(parseAndroidVersionCode("invalid"))
+    }
+
+    @Test
+    fun checkForUpdatesDetectsOfficialReleaseFromLocalPreviewBuildAndReadsVersionCode() = runBlocking {
+        val cache = tmp.newFolder("cache-preview")
+        val releasesJson = """
+        [
+          {
+            "tag_name": "v0.1.0-dev.110",
+            "draft": false,
+            "prerelease": true,
+            "body": "Official v0.1.0-dev.110",
+            "assets": [
+              {"name": "modex-0.1.0-dev.110.apk", "size": 17000000},
+              {"name": "checksums.txt", "size": 1200},
+              {"name": "android-version-code.txt", "size": 5}
+            ]
+          }
+        ]
+        """.trimIndent().toByteArray()
+        val versionCodeBytes = "1020\n".toByteArray()
+        val stateLock = Any()
+        val host = object : AppUpdateHost {
+            override val cacheDir: File = cache
+            override fun dispatchState(block: () -> Unit) {
+                synchronized(stateLock) { block() }
+            }
+            override fun readInstalledVersion(): Pair<String, Long> =
+                "0.1.0-dev.110-preview.1-defaults-autosend" to 1019L
+            override fun canRequestPackageInstalls(): Boolean = true
+            override fun readLastCheckedAtMs(): Long = 0L
+            override fun writeLastCheckedAtMs(timestampMs: Long) {}
+            override fun openConnection(url: URL): HttpURLConnection {
+                val urlStr = url.toString()
+                return when {
+                    urlStr == MODEX_GITHUB_RELEASES_API -> fixedConn(url, releasesJson)
+                    urlStr.endsWith("/android-version-code.txt") -> fixedConn(url, versionCodeBytes)
+                    else -> throw IOException("unexpected URL $urlStr")
+                }
+            }
+        }
+        val manager = AppUpdateManager(null, host)
+        manager.checkForUpdates(force = true)
+        manager.awaitIdleForTest()
+        assertEquals(AppUpdatePhase.AVAILABLE, manager.state.phase)
+        assertEquals("v0.1.0-dev.110", manager.state.release?.tagName)
+        assertEquals(1020L, manager.state.release?.versionCode)
     }
 
     @Test

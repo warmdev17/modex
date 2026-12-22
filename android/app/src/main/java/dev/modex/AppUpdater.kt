@@ -64,7 +64,12 @@ internal data class AppReleaseInfo(
     val apkSizeBytes: Long,
     val apkDownloadUrl: String,
     val checksumUrl: String,
+    val versionCodeUrl: String = "",
+    val versionCode: Long? = null,
 )
+
+internal fun parseAndroidVersionCode(raw: String): Long? =
+    raw.trim().toLongOrNull()?.takeIf { it > 0L }
 
 internal data class AppUpdateUiState(
     val installedVersion: String = "",
@@ -82,7 +87,8 @@ private data class ParsedModexSemver(
     val major: Int,
     val minor: Int,
     val patch: Int,
-    val pre: List<String>,
+    val basePre: List<String>,
+    val previewPre: List<String>,
 )
 
 internal fun extractModexVersionTag(raw: String): String {
@@ -97,33 +103,43 @@ private fun parseModexSemver(raw: String): ParsedModexSemver? {
     if (clean.isEmpty()) return null
     val withoutBuild = clean.substringBefore('+')
     val core = withoutBuild.substringBefore('-')
-    val prePart = if ('-' in withoutBuild) withoutBuild.substringAfter('-') else ""
+    val rawPre = if ('-' in withoutBuild) withoutBuild.substringAfter('-') else ""
     val nums = core.split('.')
     if (nums.size != 3) return null
     val maj = nums[0].toIntOrNull() ?: return null
     val min = nums[1].toIntOrNull() ?: return null
     val pat = nums[2].toIntOrNull() ?: return null
     if (maj < 0 || min < 0 || pat < 0) return null
-    val pre = if (prePart.isEmpty()) emptyList() else prePart.split('.')
-    return ParsedModexSemver(maj, min, pat, pre)
+    val (basePre, previewPre) = when {
+        rawPre.isEmpty() -> emptyList<String>() to emptyList()
+        rawPre.equals("preview", ignoreCase = true) ||
+            rawPre.startsWith("preview.", ignoreCase = true) ||
+            rawPre.startsWith("preview-", ignoreCase = true) -> emptyList<String>() to rawPre.split('.')
+        else -> {
+            val idx = generateSequence(rawPre.indexOf("-preview", ignoreCase = true).takeIf { it >= 0 }) { prev ->
+                rawPre.indexOf("-preview", startIndex = prev + 1, ignoreCase = true).takeIf { it >= 0 }
+            }.firstOrNull { pos ->
+                val end = pos + "-preview".length
+                end == rawPre.length || rawPre[end] == '.' || rawPre[end] == '-'
+            }
+            if (idx != null) {
+                rawPre.substring(0, idx).split('.') to rawPre.substring(idx + 1).split('.')
+            } else {
+                rawPre.split('.') to emptyList()
+            }
+        }
+    }
+    return ParsedModexSemver(maj, min, pat, basePre, previewPre)
 }
 
-internal fun compareModexVersions(a: String, b: String): Int {
-    val pa = parseModexSemver(a)
-    val pb = parseModexSemver(b)
-    if (pa == null && pb == null) return 0
-    if (pa == null) return -1
-    if (pb == null) return 1
-    if (pa.major != pb.major) return pa.major.compareTo(pb.major)
-    if (pa.minor != pb.minor) return pa.minor.compareTo(pb.minor)
-    if (pa.patch != pb.patch) return pa.patch.compareTo(pb.patch)
-    if (pa.pre.isEmpty() && pb.pre.isEmpty()) return 0
-    if (pa.pre.isEmpty()) return 1
-    if (pb.pre.isEmpty()) return -1
-    val n = minOf(pa.pre.size, pb.pre.size)
+private fun compareSemverIdentifiers(a: List<String>, b: List<String>): Int {
+    if (a.isEmpty() && b.isEmpty()) return 0
+    if (a.isEmpty()) return 1
+    if (b.isEmpty()) return -1
+    val n = minOf(a.size, b.size)
     for (i in 0 until n) {
-        val ai = pa.pre[i]
-        val bi = pb.pre[i]
+        val ai = a[i]
+        val bi = b[i]
         val aAllDigits = ai.isNotEmpty() && ai.all { it in '0'..'9' }
         val bAllDigits = bi.isNotEmpty() && bi.all { it in '0'..'9' }
         val cmp = when {
@@ -138,21 +154,44 @@ internal fun compareModexVersions(a: String, b: String): Int {
         }
         if (cmp != 0) return cmp
     }
-    return pa.pre.size.compareTo(pb.pre.size)
+    return a.size.compareTo(b.size)
+}
+
+internal fun compareModexVersions(a: String, b: String): Int {
+    val pa = parseModexSemver(a)
+    val pb = parseModexSemver(b)
+    if (pa == null && pb == null) return 0
+    if (pa == null) return -1
+    if (pb == null) return 1
+    if (pa.major != pb.major) return pa.major.compareTo(pb.major)
+    if (pa.minor != pb.minor) return pa.minor.compareTo(pb.minor)
+    if (pa.patch != pb.patch) return pa.patch.compareTo(pb.patch)
+    val baseCmp = compareSemverIdentifiers(pa.basePre, pb.basePre)
+    if (baseCmp != 0) return baseCmp
+    return compareSemverIdentifiers(pa.previewPre, pb.previewPre)
 }
 
 internal fun isNewerAndroidRelease(
     installedVersionName: String,
     installedVersionCode: Long,
     candidateTag: String,
+    candidateVersionCode: Long? = null,
 ): Boolean {
     val candidate = extractModexVersionTag(candidateTag)
     if (candidate.isEmpty()) return false
+    if (candidateVersionCode != null && installedVersionCode > 1L && candidateVersionCode < installedVersionCode) {
+        return false
+    }
     val installedTag = extractModexVersionTag(installedVersionName)
     // Unsigned local Gradle debug defaults to versionName="0.1.0" and versionCode=1; treat as dev build.
     val isLocalDebugDefault = installedVersionCode <= 1L && !installedVersionName.contains('-')
     if (installedTag.isEmpty() || isLocalDebugDefault) return true
-    return compareModexVersions(candidate, installedTag) > 0
+    val versionCmp = compareModexVersions(candidate, installedTag)
+    if (versionCmp > 0) return true
+    if (versionCmp == 0 && candidateVersionCode != null && installedVersionCode > 0L) {
+        return candidateVersionCode > installedVersionCode
+    }
+    return false
 }
 
 private fun cleanInlineReleaseText(raw: String, maxChars: Int): String =
@@ -178,6 +217,7 @@ internal fun parseLatestAndroidRelease(
         val assets = rel.optJSONArray("assets") ?: continue
         var apkSize = -1L
         var checksumAsset = ""
+        var versionCodeAsset = ""
         for (j in 0 until assets.length()) {
             val a = assets.optJSONObject(j) ?: continue
             val name = a.optCleanString("name")
@@ -185,6 +225,7 @@ internal fun parseLatestAndroidRelease(
                 name == wantApk -> apkSize = a.optLong("size", 0L).coerceAtLeast(0L)
                 name == "checksums.txt" -> checksumAsset = name
                 name == "SHA256SUMS.txt" && checksumAsset.isEmpty() -> checksumAsset = name
+                name == "android-version-code.txt" -> versionCodeAsset = name
             }
         }
         if (apkSize < 0L || checksumAsset.isEmpty()) continue
@@ -207,6 +248,7 @@ internal fun parseLatestAndroidRelease(
             apkSizeBytes = apkSize,
             apkDownloadUrl = "$cleanBase/$tag/$wantApk",
             checksumUrl = "$cleanBase/$tag/$checksumAsset",
+            versionCodeUrl = if (versionCodeAsset.isNotEmpty()) "$cleanBase/$tag/$versionCodeAsset" else "",
         )
     }
     return best
@@ -497,9 +539,29 @@ internal class AppUpdateManager internal constructor(
                     }
                     return@launch
                 }
-                val hasUpdate = isNewerAndroidRelease(verName, verCode, latest.tagName)
+                val fetchedCode = if (latest.versionCodeUrl.isNotEmpty()) {
+                    try {
+                        val codeRaw = openHttpsBytes(
+                            rawUrl = latest.versionCodeUrl,
+                            accept = "text/plain",
+                            maxBytes = 64,
+                            isCancelled = { !isActive },
+                            openConnection = host::openConnection,
+                        ).toString(Charsets.UTF_8)
+                        parseAndroidVersionCode(codeRaw)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val resolvedLatest = latest.copy(versionCode = fetchedCode)
+                if (!isActive) return@launch
+                val hasUpdate = isNewerAndroidRelease(verName, verCode, resolvedLatest.tagName, resolvedLatest.versionCode)
                 val updatesDir = File(host.cacheDir, APP_UPDATES_DIR)
-                val readyApk = File(updatesDir, latest.apkAssetName)
+                val readyApk = File(updatesDir, resolvedLatest.apkAssetName)
                 val readyApkFileExists = readyApk.isFile
                 val canInstall = if (hasUpdate && readyApkFileExists) host.canRequestPackageInstalls() else false
                 if (!isActive) return@launch
@@ -522,11 +584,11 @@ internal class AppUpdateManager internal constructor(
                         installedVersion = verName,
                         installedVersionCode = verCode,
                         phase = nextPhase,
-                        release = latest,
+                        release = resolvedLatest,
                         downloadedFilePath = if (alreadyDownloaded) readyApk.absolutePath else "",
                         verifiedSha256 = if (alreadyDownloaded) cur.verifiedSha256 else "",
                         downloadedBytes = 0L,
-                        totalBytes = latest.apkSizeBytes,
+                        totalBytes = resolvedLatest.apkSizeBytes,
                         error = "",
                     )
                 }
