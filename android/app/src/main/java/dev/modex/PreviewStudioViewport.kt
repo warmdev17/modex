@@ -13,6 +13,7 @@ import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -38,7 +39,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
@@ -58,9 +61,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,6 +73,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -199,6 +206,34 @@ internal class PreviewTunnelUiState(
     var startAppError by mutableStateOf("")
 }
 
+@Stable
+internal class PreviewReferenceUiState {
+    var activeUrl by mutableStateOf("")
+    var currentUrl by mutableStateOf("")
+    var urlInput by mutableStateOf("")
+    var urlError by mutableStateOf("")
+    var showUrlBar by mutableStateOf(false)
+    var sessionNonce by mutableIntStateOf(0)
+    var webViewRecreateNonce by mutableIntStateOf(0)
+    var consecutiveRenderCrashes by mutableIntStateOf(0)
+    var loadProgress by mutableIntStateOf(0)
+    var pageCommitted by mutableStateOf(false)
+    var pageError by mutableStateOf("")
+    var blockedNotice by mutableStateOf("")
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    var inspectMode by mutableStateOf(false)
+    var inspectedElement by mutableStateOf<PreviewInspectedElement?>(null)
+    var inspectNotice by mutableStateOf("")
+    var capturing by mutableStateOf(false)
+    var captureGen by mutableIntStateOf(0)
+    var capturedBitmap by mutableStateOf<Bitmap?>(null)
+    var capturedPageUrl by mutableStateOf("")
+    var capturedViewport by mutableStateOf("")
+    var capturedInspectedElement by mutableStateOf<PreviewInspectedElement?>(null)
+    var recentUrls by mutableStateOf(emptyList<String>())
+}
+
 @Composable
 internal fun PreviewStudioConnectingCard(tunnelConnecting: Boolean) {
     val palette = LocalModexPalette.current
@@ -272,6 +307,7 @@ internal fun PreviewStudioEmptyCard(
     startAppError: String,
     onAskAgentToStart: () -> Unit,
     onChooseServer: () -> Unit,
+    onOpenReference: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val askStartAppDesc = tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng")
@@ -328,6 +364,380 @@ internal fun PreviewStudioEmptyCard(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(tr("Choose server / port", "Chọn máy chủ / cổng"))
+                }
+                if (onOpenReference != null) {
+                    OutlinedButton(
+                        onClick = onOpenReference,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Open reference website", "Mở trang web tham khảo"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PreviewReferenceEmptyCard(
+    urlInput: String,
+    urlError: String,
+    recentUrls: List<String>,
+    onUrlInputChange: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val openRefDesc = tr("Open reference URL", "Mở URL tham khảo")
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(0.5.dp, palette.hairline),
+            modifier = Modifier.padding(20.dp).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        color = palette.surface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                    ) {
+                        Text(
+                            "REF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        tr("UI Reference Studio", "UI Reference Studio"),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.text,
+                    )
+                }
+                Text(
+                    tr(
+                        "Open any public HTTPS website to inspect colors, typography, spacing, and circle UI details as inspiration for your agent.",
+                        "Mở trang web HTTPS công khai để soi màu, font, khoảng cách và khoanh vùng giao diện làm mẫu tham khảo cho agent.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+                ModexTextField(
+                    label = tr("Reference HTTPS URL", "URL HTTPS tham khảo"),
+                    value = urlInput,
+                    onValueChange = onUrlInputChange,
+                    placeholder = "https://linear.app",
+                    monospace = true,
+                    isError = urlError.isNotBlank(),
+                    supportingText = urlError.takeIf { it.isNotBlank() },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                )
+                Button(
+                    onClick = { onOpenUrl(urlInput) },
+                    enabled = urlInput.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = openRefDesc },
+                ) {
+                    Text(tr("Open reference", "Mở tham khảo"))
+                }
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    REFERENCE_QUICK_SITES.forEach { site ->
+                        Surface(
+                            onClick = { onOpenUrl(site) },
+                            color = palette.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            Text(
+                                formatCompactReferenceUrl(site),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.text,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+                if (recentUrls.isNotEmpty()) {
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        recentUrls.forEach { site ->
+                            Surface(
+                                onClick = { onOpenUrl(site) },
+                                color = palette.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                modifier = Modifier.heightIn(min = 36.dp),
+                            ) {
+                                Text(
+                                    formatCompactReferenceUrl(site),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    tr(
+                        "HTTPS only · No third-party cookies saved · Local/private IPs blocked · Zero JS bridges.",
+                        "Chỉ HTTPS · Không lưu cookie bên thứ ba · Chặn IP nội bộ/local · Không JS bridge.",
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.subtext,
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun PreviewReferenceWebViewSurface(
+    refState: PreviewReferenceUiState,
+    hostState: PreviewWebViewHostState,
+    viewportPreset: PreviewViewportPreset,
+) {
+    val palette = LocalModexPalette.current
+    val latestViewportPreset by rememberUpdatedState(viewportPreset)
+    val latestLang by rememberUpdatedState(LocalAppLanguage.current)
+    val crustArgb = palette.crust.toArgb()
+    val startUrl = refState.activeUrl
+
+    Box(Modifier.fillMaxSize()) {
+        key(refState.sessionNonce, refState.webViewRecreateNonce) {
+            val holder = remember(refState.sessionNonce, refState.webViewRecreateNonce) { arrayOfNulls<WebView>(1) }
+            var appliedPreset by remember(refState.sessionNonce, refState.webViewRecreateNonce) { mutableStateOf(viewportPreset) }
+            DisposableEffect(refState.sessionNonce, refState.webViewRecreateNonce) {
+                onDispose {
+                    val view = holder[0]
+                    holder[0] = null
+                    if (hostState.webViewRef === view) hostState.webViewRef = null
+                    view?.apply {
+                        stopLoading()
+                        loadUrl("about:blank")
+                        clearHistory()
+                        clearFormData()
+                        removeAllViews()
+                        destroy()
+                    }
+                }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(crustArgb)
+                        hostState.defaultUserAgent = settings.userAgentString
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.setGeolocationEnabled(false)
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.setSupportMultipleWindows(false)
+                        settings.safeBrowsingEnabled = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        applyViewportPreset(this, latestViewportPreset, hostState.defaultUserAgent)
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val targetUrl = request?.url?.toString()
+                                if (isAllowedReferenceNavigation(targetUrl)) {
+                                    refState.blockedNotice = ""
+                                    return false
+                                }
+                                refState.blockedNotice = formatBlockedReferenceNotice(targetUrl, latestLang)
+                                return true
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                val url = request?.url?.toString()
+                                if (!isAllowedReferenceSubresource(url, request?.isForMainFrame == true)) {
+                                    return WebResourceResponse(
+                                        "text/plain",
+                                        "utf-8",
+                                        403,
+                                        "Forbidden",
+                                        emptyMap(),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                if (url != null && isAllowedReferenceNavigation(url)) {
+                                    refState.currentUrl = url
+                                    refState.urlInput = url
+                                }
+                                refState.pageError = ""
+                                refState.inspectedElement = null
+                                refState.inspectNotice = ""
+                                refState.canGoBack = view?.canGoBack() == true
+                                refState.canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                if (url != null && isAllowedReferenceNavigation(url)) {
+                                    refState.currentUrl = url
+                                    refState.urlInput = url
+                                }
+                                refState.canGoBack = view?.canGoBack() == true
+                                refState.canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                if (isAllowedReferenceNavigation(url)) {
+                                    refState.pageCommitted = true
+                                    refState.consecutiveRenderCrashes = 0
+                                }
+                                if (latestViewportPreset == PreviewViewportPreset.DESKTOP &&
+                                    view != null &&
+                                    isAllowedReferenceNavigation(url)
+                                ) {
+                                    val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                    val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
+                                    view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (url != null && isAllowedReferenceNavigation(url)) {
+                                    refState.currentUrl = url
+                                    refState.urlInput = url
+                                    refState.pageCommitted = true
+                                    refState.consecutiveRenderCrashes = 0
+                                    if (latestViewportPreset == PreviewViewportPreset.DESKTOP && view != null) {
+                                        val widthPx = if (view.width > 0) view.width else view.resources.displayMetrics.widthPixels
+                                        val scale = computeDesktopInitialScale(widthPx, view.resources.displayMetrics.density)
+                                        view.evaluateJavascript(buildDesktopViewportScript(DESKTOP_VIEWPORT_WIDTH_CSS, scale), null)
+                                    }
+                                }
+                                refState.canGoBack = view?.canGoBack() == true
+                                refState.canGoForward = view?.canGoForward() == true
+                                refState.loadProgress = 100
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    val desc = error?.description?.toString().orEmpty()
+                                    refState.pageCommitted = true
+                                    refState.pageError = if (desc.isNotBlank()) {
+                                        trNow("Could not load reference page ($desc).", "Không thể tải trang tham khảo ($desc).", latestLang)
+                                    } else {
+                                        trNow("Could not load reference page.", "Không thể tải trang tham khảo.", latestLang)
+                                    }
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                if (view != null && holder[0] === view) {
+                                    holder[0] = null
+                                    if (hostState.webViewRef === view) hostState.webViewRef = null
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    view.destroy()
+                                }
+                                refState.captureGen++
+                                refState.capturing = false
+                                refState.inspectMode = false
+                                refState.inspectedElement = null
+                                refState.inspectNotice = ""
+                                refState.loadProgress = 0
+                                refState.consecutiveRenderCrashes++
+                                if (refState.consecutiveRenderCrashes <= 2) {
+                                    refState.pageCommitted = false
+                                    refState.pageError = ""
+                                    refState.webViewRecreateNonce++
+                                } else {
+                                    refState.pageCommitted = true
+                                    refState.pageError = trNow(
+                                        "Reference renderer crashed repeatedly. Tap Retry or try another URL.",
+                                        "Trình hiển thị trang tham khảo liên tục lỗi. Chạm Thử lại hoặc đổi URL khác.",
+                                        latestLang,
+                                    )
+                                }
+                                return true
+                            }
+                        }
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                refState.loadProgress = newProgress
+                            }
+                        }
+
+                        holder[0] = this
+                        hostState.webViewRef = this
+                        loadUrl(startUrl)
+                    }
+                },
+                update = { view ->
+                    val desiredVisibility = if (refState.capturedBitmap != null) View.INVISIBLE else View.VISIBLE
+                    if (view.visibility != desiredVisibility) view.visibility = desiredVisibility
+                    if (appliedPreset != viewportPreset) {
+                        appliedPreset = viewportPreset
+                        refState.inspectedElement = null
+                        refState.inspectNotice = ""
+                        applyViewportPreset(view, viewportPreset, hostState.defaultUserAgent)
+                        view.reload()
+                    }
+                },
+            )
+        }
+
+        if (!refState.pageCommitted && refState.pageError.isBlank() && refState.capturedBitmap == null) {
+            Box(
+                Modifier.fillMaxSize().background(palette.crust),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                    Text(
+                        tr("Loading reference page…", "Đang tải trang tham khảo…"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.subtext,
+                    )
                 }
             }
         }
@@ -639,42 +1049,58 @@ internal fun PreviewElementInspectOverlay(
     hostState: PreviewWebViewHostState,
     annotationSending: Boolean,
     onAnnotateElement: (PreviewInspectedElement) -> Unit,
+    isReferenceMode: Boolean = false,
+    refState: PreviewReferenceUiState? = null,
 ) {
     val palette = LocalModexPalette.current
     val latestViewportSize by rememberUpdatedState(hostState.webViewportSize)
     val latestLang by rememberUpdatedState(LocalAppLanguage.current)
     val inspectOverlayDesc = tr("Element inspect overlay", "Lớp soi phần tử")
+    val currentEl = if (isReferenceMode) refState?.inspectedElement else tunnelState.inspectedElement
+    val currentNotice = if (isReferenceMode) refState?.inspectNotice.orEmpty() else tunnelState.inspectNotice
+    val isCapturing = if (isReferenceMode) refState?.capturing == true else tunnelState.capturing
 
     Box(
         Modifier
             .fillMaxSize()
-            .pointerInput(activePort, viewportPreset) {
+            .pointerInput(activePort, viewportPreset, isReferenceMode) {
                 detectTapGestures { offset ->
                     val view = hostState.webViewRef ?: return@detectTapGestures
                     val sz = latestViewportSize
                     if (sz.width <= 0 || sz.height <= 0) return@detectTapGestures
                     val nx = (offset.x / sz.width.toFloat()).coerceIn(0f, 1f)
                     val ny = (offset.y / sz.height.toFloat()).coerceIn(0f, 1f)
-                    view.evaluateJavascript(buildElementInspectScript(nx, ny)) { raw ->
+                    val script = if (isReferenceMode) buildReferenceElementInspectScript(nx, ny) else buildElementInspectScript(nx, ny)
+                    view.evaluateJavascript(script) { raw ->
                         if (hostState.paneDisposed) return@evaluateJavascript
                         val parsed = parseInspectedElementJson(raw)
                         if (parsed != null) {
-                            tunnelState.inspectedElement = parsed
-                            tunnelState.inspectNotice = ""
+                            if (isReferenceMode && refState != null) {
+                                refState.inspectedElement = parsed.copy(isReference = true)
+                                refState.inspectNotice = ""
+                            } else {
+                                tunnelState.inspectedElement = parsed
+                                tunnelState.inspectNotice = ""
+                            }
                         } else {
-                            tunnelState.inspectedElement = null
-                            tunnelState.inspectNotice = trNow(
+                            val msg = trNow(
                                 "No UI element found there. Tap directly on a component or control.",
                                 "Không tìm thấy phần tử giao diện ở vị trí đó. Hãy chạm trực tiếp vào thành phần cần soi.",
                                 latestLang,
                             )
+                            if (isReferenceMode && refState != null) {
+                                refState.inspectedElement = null
+                                refState.inspectNotice = msg
+                            } else {
+                                tunnelState.inspectedElement = null
+                                tunnelState.inspectNotice = msg
+                            }
                         }
                     }
                 }
             }
             .semantics { contentDescription = inspectOverlayDesc },
     ) {
-        val currentEl = tunnelState.inspectedElement
         currentEl?.let { el ->
             Canvas(Modifier.fillMaxSize()) {
                 val bx = el.bounds.x * size.width
@@ -708,18 +1134,27 @@ internal fun PreviewElementInspectOverlay(
                     .padding(top = 10.dp, start = 12.dp, end = 12.dp),
             ) {
                 Text(
-                    tunnelState.inspectNotice.ifBlank { tr("Tap any element to inspect its component & source", "Chạm phần tử bất kỳ để xem thành phần và mã nguồn") },
+                    currentNotice.ifBlank {
+                        if (isReferenceMode) tr("Tap any element to inspect colors, font & spacing", "Chạm phần tử bất kỳ để xem màu, font và khoảng cách")
+                        else tr("Tap any element to inspect its component & source", "Chạm phần tử bất kỳ để xem thành phần và mã nguồn")
+                    },
                     Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.text,
                 )
             }
         } else {
-            val shortSource = shortenInspectSource(currentEl.source, workspace)
-            val detailSubtitle = listOfNotNull(
-                shortSource.takeIf { it.isNotEmpty() },
-                currentEl.selector.takeIf { it.isNotEmpty() && it != currentEl.displayTitle },
-            ).joinToString(" · ")
+            val detailSubtitle = if (isReferenceMode) {
+                currentEl.styles?.formatSummary().orEmpty()
+            } else {
+                val shortSource = shortenInspectSource(currentEl.source, workspace)
+                listOfNotNull(
+                    shortSource.takeIf { it.isNotEmpty() },
+                    currentEl.selector.takeIf { it.isNotEmpty() && it != currentEl.displayTitle },
+                ).joinToString(" · ")
+            }
+            val bgSwatchArgb = if (isReferenceMode) currentEl.styles?.backgroundColor?.let(::parseCssColorArgb) else null
+            val fgSwatchArgb = if (isReferenceMode) currentEl.styles?.color?.let(::parseCssColorArgb) else null
             val inspectedBarDesc = tr("Inspected element bar", "Thanh phần tử đang soi")
             val annotateInspectedDesc = tr("Annotate inspected element", "Khoanh sửa phần tử đã soi")
             Surface(
@@ -738,13 +1173,31 @@ internal fun PreviewElementInspectOverlay(
                     @Composable
                     fun elementInfo(infoModifier: Modifier) {
                         Column(infoModifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                currentEl.displayTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
-                                color = palette.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (isReferenceMode) {
+                                    Text(
+                                        "REF",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                    )
+                                }
+                                if (bgSwatchArgb != null) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(bgSwatchArgb.toInt())))
+                                }
+                                if (fgSwatchArgb != null) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(fgSwatchArgb.toInt())))
+                                }
+                                Text(
+                                    currentEl.displayTitle,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             if (detailSubtitle.isNotEmpty()) {
                                 Text(
                                     detailSubtitle,
@@ -760,14 +1213,14 @@ internal fun PreviewElementInspectOverlay(
                     fun annotateElBtn(btnModifier: Modifier) {
                         Button(
                             onClick = { onAnnotateElement(currentEl) },
-                            enabled = connected && !tunnelState.capturing && !annotationSending,
+                            enabled = connected && !isCapturing && !annotationSending,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = btnModifier
                                 .heightIn(min = 48.dp)
                                 .semantics { contentDescription = annotateInspectedDesc },
                         ) {
                             Text(
-                                tr("Annotate", "Khoanh sửa"),
+                                if (isReferenceMode) tr("Use as ref", "Dùng mẫu") else tr("Annotate", "Khoanh sửa"),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
@@ -777,7 +1230,10 @@ internal fun PreviewElementInspectOverlay(
                     @Composable
                     fun clearElBtn() {
                         IconButton(
-                            onClick = { tunnelState.inspectedElement = null },
+                            onClick = {
+                                if (isReferenceMode && refState != null) refState.inspectedElement = null
+                                else tunnelState.inspectedElement = null
+                            },
                             modifier = Modifier.size(48.dp),
                         ) {
                             ChatGlyph(

@@ -144,6 +144,9 @@ func ParsePromptInput(params map[string]json.RawMessage) ([]InputPart, bool, err
 				p.Path = normalizePartPathForOS(runtime.GOOS, p.Path)
 				attachmentCount++
 			}
+			if p.Kind != "" && p.Kind != "live" && p.Kind != "reference" {
+				return nil, true, errors.New("annotation part kind must be live or reference")
+			}
 			if !p.Bounds.valid() {
 				return nil, true, errors.New("annotation bounds must be normalized within [0,1]")
 			}
@@ -215,6 +218,9 @@ func LowerPartsToLegacy(parts []InputPart) (text string, attachments []map[strin
 				addAttachment(p.Path, "image")
 			}
 			header := "[Visual annotation"
+			if p.Kind == "reference" {
+				header = "[UI Reference annotation"
+			}
 			if pageURL := strings.TrimSpace(p.URL); pageURL != "" {
 				header += " url=" + pageURL
 			}

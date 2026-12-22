@@ -835,4 +835,114 @@ class PreviewStudioTest {
         )
         assertEquals(emptyList<PreviewLoopbackLink>(), latestOrchestratorPreviewLinks(null))
     }
+
+    @Test
+    fun referenceUrlValidationAndSubresourceGuardBlockUnsafeHosts() {
+        assertEquals("https://linear.app/features", normalizeReferenceUrlInput("linear.app/features#hero"))
+        assertEquals("https://stripe.com/pricing?plan=pro", normalizeReferenceUrlInput("HTTPS://Stripe.com:443/pricing?plan=pro"))
+        assertTrue(isAllowedReferenceNavigation("https://linear.app/features"))
+        assertTrue(isAllowedReferenceSubresource("https://cdn.linear.app/app.css", isForMainFrame = false))
+        assertTrue(isAllowedReferenceSubresource("data:image/png;base64,abc", isForMainFrame = false))
+
+        for (bad in listOf(
+            "",
+            "http://linear.app",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://user:pass@linear.app/",
+            "https://localhost/",
+            "https://foo.localhost/",
+            "https://printer.local/",
+            "https://meta.internal/",
+            "https://router.home.arpa/",
+            "https://nas.lan/",
+            "https://intranet/",
+            "https://127.0.0.1/",
+            "https://10.0.0.5/",
+            "https://172.16.1.2/",
+            "https://192.168.1.1/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.1/",
+            "https://0.0.0.0/",
+            "https://0177.0.0.1/",
+            "https://0x7f000001/",
+            "https://2130706433/",
+            "https://[::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://linear.app:8443/",
+            "//evil.example/path",
+        )) {
+            assertNull("Expected rejected reference URL: $bad", normalizeReferenceUrlInput(bad))
+            assertFalse("Expected blocked reference nav: $bad", isAllowedReferenceNavigation(bad))
+        }
+
+        // External reference pages must never reach local tunnel or non-HTTPS subresources.
+        assertFalse(isAllowedReferenceSubresource("http://127.0.0.1:43210/secret", isForMainFrame = false))
+        assertFalse(isAllowedReferenceSubresource("https://127.0.0.1:43210/secret", isForMainFrame = false))
+        assertFalse(isAllowedReferenceSubresource("http://cdn.linear.app/insecure.js", isForMainFrame = false))
+        assertFalse(isAllowedReferenceSubresource("file:///etc/hosts", isForMainFrame = false))
+        assertFalse(isAllowedReferenceSubresource("content://dev.modex.attachments/x", isForMainFrame = false))
+    }
+
+    @Test
+    fun parseCssColorAndReferenceAnnotationPartsFrameExternalInspiration() {
+        assertEquals(0xFF5E6AD2L, parseCssColorArgb("#5E6AD2"))
+        assertEquals(0xFFFFFFFFL, parseCssColorArgb("#fff"))
+        assertEquals(0xFF0A0B0CL, parseCssColorArgb("rgb(10, 11, 12)"))
+        assertNull(parseCssColorArgb("rgba(0, 0, 0, 0)"))
+        assertNull(parseCssColorArgb("transparent"))
+
+        val rawJson = JSONObject.quote(
+            JSONObject()
+                .put("tag", "button")
+                .put("selector", "button.cta")
+                .put("textSnippet", "Get started")
+                .put("isReference", true)
+                .put("bounds", JSONObject().put("x", 0.1).put("y", 0.2).put("w", 0.3).put("h", 0.08))
+                .put(
+                    "styles",
+                    JSONObject()
+                        .put("widthPx", 148)
+                        .put("heightPx", 40)
+                        .put("backgroundColor", "#5E6AD2")
+                        .put("color", "#FFFFFF")
+                        .put("fontFamily", "Inter, sans-serif")
+                        .put("fontSize", "14px")
+                        .put("borderRadius", "8px"),
+                )
+                .toString(),
+        )
+        val el = parseInspectedElementJson(rawJson)
+        assertNotNull(el)
+        assertTrue(el!!.isReference)
+        assertEquals("<button>", el.displayTitle)
+        assertEquals("#5E6AD2", el.styles?.backgroundColor)
+        assertTrue(el.styles?.formatSummary()?.contains("148x40px") == true)
+
+        val payload = PreviewAnnotationPayload(
+            uploadedPath = "/ws/.local/ref-shot.png",
+            pageUrl = "https://linear.app/features",
+            viewport = "1280x800 (desktop)",
+            bounds = el.bounds,
+            comment = "Borrow this pill button style",
+            consoleErrors = listOf("SHOULD_NOT_LEAK_CONSOLE"),
+            networkErrors = listOf("SHOULD_NOT_LEAK_NET"),
+            inspectedElement = el,
+            isReference = true,
+        )
+        val parts = buildPreviewAnnotationParts(payload)
+        val ann = parts.getJSONObject(1)
+        assertEquals("annotation", ann.getString("type"))
+        assertEquals("reference", ann.getString("kind"))
+        val annText = ann.getString("text")
+        assertTrue(annText.contains("External UI design reference"))
+        assertTrue(annText.contains("Computed styles:"))
+        assertTrue(annText.contains("#5E6AD2"))
+        assertFalse(annText.contains("SHOULD_NOT_LEAK"))
+
+        val display = formatLocalPreviewDisplayText(payload)
+        assertTrue(display.contains("[UI Reference annotation url=https://linear.app/features"))
+        assertFalse(display.contains("SHOULD_NOT_LEAK"))
+    }
 }

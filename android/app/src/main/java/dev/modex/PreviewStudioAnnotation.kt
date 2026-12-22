@@ -87,6 +87,7 @@ internal fun PreviewAnnotationOverlay(
     connected: Boolean,
     sending: Boolean,
     error: String,
+    isReference: Boolean = false,
     onCancel: () -> Unit,
     onSend: (List<PreviewAnnotationStroke>, String, String, List<String>, List<String>, PreviewInspectedElement?) -> Unit,
 ) {
@@ -106,7 +107,7 @@ internal fun PreviewAnnotationOverlay(
     var voiceTranscript by remember { mutableStateOf("") }
     var voiceNotice by remember { mutableStateOf("") }
     var attachedElement by remember(inspectedElement) { mutableStateOf(inspectedElement) }
-    val totalIssues = consoleErrors.size + networkErrors.size
+    val totalIssues = if (isReference) 0 else consoleErrors.size + networkErrors.size
     var includeIssues by remember { mutableStateOf(totalIssues > 0) }
     var userToggledIssues by remember { mutableStateOf(false) }
     LaunchedEffect(totalIssues) {
@@ -153,8 +154,23 @@ internal fun PreviewAnnotationOverlay(
             ) {
                 Text(tr("Cancel", "Hủy"), color = palette.subtext, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
+            if (isReference) {
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                ) {
+                    Text(
+                        "REF",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Text(
-                tr("Annotate", "Khoanh sửa"),
+                if (isReference) tr("Annotate Reference", "Khoanh mẫu tham khảo") else tr("Annotate", "Khoanh sửa"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.text,
@@ -198,6 +214,7 @@ internal fun PreviewAnnotationOverlay(
                     selectedColor = selectedColor,
                     attachedElement = attachedElement,
                     strokes = strokes,
+                    isReference = isReference,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
 
@@ -206,6 +223,7 @@ internal fun PreviewAnnotationOverlay(
                 PreviewAnnotationDock(
                     maxDockHeight = maxDockHeight,
                     workspace = workspace,
+                    isReference = isReference,
                     strokePalette = strokePalette,
                     selectedColor = selectedColor,
                     onSelectColor = { selectedColor = it },
@@ -239,8 +257,8 @@ internal fun PreviewAnnotationOverlay(
                         (attachedElement != null || strokes.isNotEmpty() || comment.isNotBlank() || voiceTranscript.isNotBlank()),
                     sending = sending,
                     onSend = {
-                        val consoleToSend = if (includeIssues) consoleErrors.map { it.message } else emptyList()
-                        val networkToSend = if (includeIssues) networkErrors.map { it.formatSummary(ResolvedLanguage.EN) } else emptyList()
+                        val consoleToSend = if (!isReference && includeIssues) consoleErrors.map { it.message } else emptyList()
+                        val networkToSend = if (!isReference && includeIssues) networkErrors.map { it.formatSummary(ResolvedLanguage.EN) } else emptyList()
                         onSend(strokes.toList(), comment.trim(), voiceTranscript.trim(), consoleToSend, networkToSend, attachedElement)
                     },
                 )
@@ -254,6 +272,7 @@ internal fun PreviewAnnotationOverlay(
 private fun PreviewAnnotationDock(
     maxDockHeight: androidx.compose.ui.unit.Dp,
     workspace: String,
+    isReference: Boolean,
     strokePalette: List<Pair<Color, String>>,
     selectedColor: Color,
     onSelectColor: (Color) -> Unit,
@@ -363,8 +382,14 @@ private fun PreviewAnnotationDock(
             }
 
             attachedElement?.let { el ->
-                val shortSource = shortenInspectSource(el.source, workspace)
-                val chipSub = shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
+                val chipSub = if (isReference) {
+                    el.styles?.formatSummary().orEmpty()
+                } else {
+                    val shortSource = shortenInspectSource(el.source, workspace)
+                    shortSource.ifBlank { el.selector.takeIf { it != el.displayTitle }.orEmpty() }
+                }
+                val bgSwatch = if (isReference) el.styles?.backgroundColor?.let(::parseCssColorArgb) else null
+                val fgSwatch = if (isReference) el.styles?.color?.let(::parseCssColorArgb) else null
                 val attachedElementDesc = tr("Attached inspected element", "Phần tử đã đính kèm")
                 Surface(
                     color = palette.surface,
@@ -378,6 +403,12 @@ private fun PreviewAnnotationDock(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ChatGlyph(ChatIcon.Inspect, color = palette.accent, glyphSize = 16.dp)
+                        if (bgSwatch != null) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(bgSwatch.toInt())))
+                        }
+                        if (fgSwatch != null) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(fgSwatch.toInt())))
+                        }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
                                 el.displayTitle,
@@ -391,7 +422,7 @@ private fun PreviewAnnotationDock(
                                     chipSub,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = palette.subtext,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -460,7 +491,13 @@ private fun PreviewAnnotationDock(
                 OutlinedTextField(
                     value = comment,
                     onValueChange = onCommentChange,
-                    placeholder = { Text(tr("Describe what to change…", "Mô tả điều cần sửa…"), style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = {
+                        Text(
+                            if (isReference) tr("What style or layout should the agent borrow?", "Agent nên tham khảo kiểu dáng hoặc bố cục nào?")
+                            else tr("Describe what to change…", "Mô tả điều cần sửa…"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
                     enabled = !sending,
                     maxLines = 3,
                     shape = RoundedCornerShape(10.dp),
@@ -508,6 +545,7 @@ private fun PreviewAnnotationCanvas(
     selectedColor: Color,
     attachedElement: PreviewInspectedElement?,
     strokes: MutableList<PreviewAnnotationStroke>,
+    isReference: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
@@ -668,7 +706,8 @@ private fun PreviewAnnotationCanvas(
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
             ) {
                 Text(
-                    tr("Circle or mark the area to change", "Khoanh tròn hoặc đánh dấu vùng cần sửa"),
+                    if (isReference) tr("Circle the UI detail to use as inspiration", "Khoanh vùng chi tiết giao diện làm mẫu tham khảo")
+                    else tr("Circle or mark the area to change", "Khoanh tròn hoặc đánh dấu vùng cần sửa"),
                     Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.text,

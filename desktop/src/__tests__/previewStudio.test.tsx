@@ -12,11 +12,13 @@ import {
   computeAnnotationBounds,
   extractLoopbackLinksFromText,
   isAutoPreviewNoiseTarget,
+  normalizeReferenceUrlInput,
+  parseInspectedElementPayload,
   parseLocalPreviewUrl,
   resolveAutoPreviewSuggestion,
   sanitizeNetworkErrorPath,
 } from '../lib/previewModel';
-import type { AttachmentItem, InputPart, PreviewTunnelSession } from '../lib/types';
+import type { AttachmentItem, InputPart, PreviewReferenceSession, PreviewTunnelSession } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
@@ -540,5 +542,257 @@ describe('Live Preview Studio model & components', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('validates reference URLs, parses computed styles, frames reference annotations without error leakage', () => {
+    expect(normalizeReferenceUrlInput('linear.app/features#hero')).toBe('https://linear.app/features');
+    expect(normalizeReferenceUrlInput('https://stripe.com:443/pricing')).toBe('https://stripe.com/pricing');
+    for (const bad of [
+      '',
+      'http://linear.app',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://localhost/',
+      'https://127.0.0.1/',
+      'https://169.254.169.254/',
+      'https://10.0.0.5/',
+      'https://printer.local/',
+      'https://intranet/',
+      'https://linear.app:8443/',
+      'https://user:pass@linear.app/',
+      'https://[::1]/',
+      'https://2130706433/',
+    ]) {
+      expect(normalizeReferenceUrlInput(bad), `expected reject ${bad}`).toBeNull();
+    }
+
+    const parsed = parseInspectedElementPayload({
+      tag: 'button',
+      selector: 'button.cta-primary',
+      textSnippet: 'Get started',
+      isReference: true,
+      bounds: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 },
+      styles: {
+        widthPx: 148,
+        heightPx: 40,
+        backgroundColor: '#5E6AD2',
+        color: '#FFFFFF',
+        fontFamily: 'Inter, sans-serif',
+        fontSize: '14px',
+        fontWeight: '600',
+        borderRadius: '8px',
+        padding: '8px 16px',
+      },
+    });
+    expect(parsed?.isReference).toBe(true);
+    expect(parsed?.styles?.backgroundColor).toBe('#5E6AD2');
+
+    const parts = buildPreviewAnnotationParts({
+      uploadedPath: '/ws/.local/ref-1.png',
+      pageUrl: 'https://linear.app/features',
+      viewport: 'desktop',
+      bounds: parsed!.bounds,
+      comment: 'Match this pill button feel',
+      consoleErrors: ['SHOULD NOT LEAK'],
+      networkErrors: ['GET /api/x -> 500 SHOULD NOT LEAK'],
+      inspectedElement: parsed,
+      mode: 'reference',
+    });
+    const ann = parts.find((p) => p.type === 'annotation')!;
+    expect(ann.kind).toBe('reference');
+    expect(ann.text).toContain('External UI design reference');
+    expect(ann.text).toContain('Computed styles:');
+    expect(ann.text).toContain('148x40px');
+    expect(ann.text).toContain('#5E6AD2');
+    expect(ann.text).not.toContain('SHOULD NOT LEAK');
+  });
+
+  it('switches to Reference Mode, opens proxied site, inspects styles, sends reference annotation, and preserves Live tunnel', async () => {
+    const liveTunnel: PreviewTunnelSession = {
+      active: true,
+      tunnel_id: 'tun-live-1',
+      host_id: 'local',
+      target_host: 'localhost',
+      target_port: 5173,
+      local_port: 47001,
+      origin: 'http://127.0.0.1:47001',
+      url: 'http://127.0.0.1:47001/',
+      bridge_token: 'tok-live',
+    };
+    const refSession: PreviewReferenceSession = {
+      active: true,
+      session_id: 'ref-sess-1',
+      target_url: 'https://linear.app/',
+      target_origin: 'https://linear.app',
+      local_port: 47002,
+      origin: 'http://127.0.0.1:47002',
+      url: 'http://127.0.0.1:47002/',
+      bridge_token: 'tok-ref',
+    };
+    const openReferencePreview = vi.fn(async () => refSession);
+    const closePreview = vi.fn(async () => ({ ok: true }));
+    const uploadAttachment = vi.fn(async () => ({
+      path: '/ws/.local/ref-shot.png',
+      name: 'preview-annotation.png',
+      kind: 'image' as const,
+    }));
+    const onSendAnnotation = vi.fn(async (_parts: InputPart[], _displayText: string, _att: AttachmentItem) => true);
+
+    const fakeClient = {
+      call: vi.fn(async (method: string) => {
+        if (method === 'preview/list') {
+          return {
+            targets: [
+              {
+                id: 'p1',
+                url: 'http://127.0.0.1:5173',
+                host: '127.0.0.1',
+                port: 5173,
+                label: 'MyApp',
+                source: 'registered',
+                listening: true,
+                workspace_match: true,
+                process: 'vite',
+              },
+            ],
+          };
+        }
+        return {};
+      }),
+      openPreview: vi.fn(async () => liveTunnel),
+      closePreview,
+      openReferencePreview,
+      closeReferencePreview: vi.fn(async () => ({ ok: true })),
+      uploadAttachment,
+    } as unknown as ModexWSClient;
+
+    render(
+      <PreviewStudioPane
+        t={t}
+        open={true}
+        client={fakeClient}
+        connected={true}
+        activeThreadId="th-ref"
+        workspace="/ws"
+        codeUpdatedNonce={0}
+        maximized={false}
+        onToggleMaximize={vi.fn()}
+        onClosePane={vi.fn()}
+        onSendAnnotation={onSendAnnotation}
+        onSendQuickPrompt={vi.fn(async () => true)}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Connect Live App first.
+    fireEvent.click(screen.getAllByRole('button', { name: t.previewServers })[0]);
+    await waitFor(() => expect(screen.getByText('MyApp')).toBeTruthy());
+    fireEvent.click(screen.getByText('MyApp'));
+    await waitFor(() => expect(screen.getByTitle('MyApp')).toBeTruthy());
+
+    // Switch to Reference Mode without closing Live tunnel.
+    fireEvent.click(screen.getByRole('button', { name: t.previewModeReference }));
+    expect(closePreview).not.toHaveBeenCalled();
+
+    const urlInput = screen.getByLabelText('Open reference website URL');
+    fireEvent.change(urlInput, { target: { value: 'linear.app' } });
+    fireEvent.click(screen.getAllByRole('button', { name: t.previewRefOpen })[1]);
+    await waitFor(() => expect(openReferencePreview).toHaveBeenCalledWith({ url: 'https://linear.app/' }));
+    const refFrame = await screen.findByTitle('linear.app') as HTMLIFrameElement;
+
+    // Emit authenticated element_picked with computed styles.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: refSession.origin,
+          source: refFrame.contentWindow,
+          data: {
+            __modexPreview: true,
+            mode: 'reference',
+            token: refSession.bridge_token,
+            type: 'element_picked',
+            element: {
+              tag: 'button',
+              selector: 'button.hero-cta',
+              textSnippet: 'Start building',
+              isReference: true,
+              bounds: { x: 0.2, y: 0.3, w: 0.2, h: 0.08 },
+              styles: { widthPx: 140, heightPx: 38, backgroundColor: '#5E6AD2', color: '#FFFFFF', fontSize: '14px' },
+            },
+          },
+        }),
+      );
+    });
+    await waitFor(() => expect(screen.getByText(/140x38px/)).toBeTruthy());
+    expect(screen.getByText(/#5E6AD2/)).toBeTruthy();
+
+    // Switch back to Live App and confirm Live tunnel state is still present!
+    fireEvent.click(screen.getByRole('button', { name: t.previewModeLive }));
+    expect(screen.getByTitle('MyApp')).toBeTruthy();
+    expect(closePreview).not.toHaveBeenCalled();
+  });
+
+  it('prevents duplicate preview panes across splitter toggles, honors requestedMode, and guards Ask agent double-clicks', async () => {
+    let resolvePrompt!: (ok: boolean) => void;
+    const onSendQuickPrompt = vi.fn(() => new Promise<boolean>((res) => { resolvePrompt = res; }));
+    const onToast = vi.fn();
+    const fakeClient = {
+      call: vi.fn(async () => ({ targets: [] })),
+      openPreview: vi.fn(),
+      closePreview: vi.fn(async () => ({ ok: true })),
+    } as unknown as ModexWSClient;
+
+    const renderShell = (open: boolean, maximized: boolean, inspectorOpen: boolean, requestedMode?: { mode: 'live' | 'reference'; nonce: number } | null) => (
+      <div>
+        <main className="mx-main-col" />
+        {open && !maximized && <div className="mx-preview-splitter" />}
+        <PreviewStudioPane
+          key="preview:local"
+          t={t}
+          open={open}
+          client={fakeClient}
+          connected={true}
+          activeThreadId="th-dup"
+          workspace="/ws"
+          codeUpdatedNonce={0}
+          maximized={maximized}
+          requestedMode={requestedMode}
+          onToggleMaximize={vi.fn()}
+          onClosePane={vi.fn()}
+          onSendAnnotation={vi.fn(async () => true)}
+          onSendQuickPrompt={onSendQuickPrompt}
+          onToast={onToast}
+        />
+        {inspectorOpen && <aside key="inspector:local" className="mx-inspector" />}
+      </div>
+    );
+
+    const { container, rerender } = render(renderShell(false, false, true));
+    for (let i = 0; i < 5; i++) {
+      rerender(renderShell(true, false, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+      rerender(renderShell(true, true, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+      rerender(renderShell(false, false, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+    }
+
+    // Re-open and test in-flight Ask agent double-click guard + toast feedback.
+    rerender(renderShell(true, false, true));
+    const askBtn = screen.getByRole('button', { name: t.previewAskAgentStart }) as HTMLButtonElement;
+    fireEvent.click(askBtn);
+    expect(askBtn.disabled).toBe(true);
+    fireEvent.click(askBtn);
+    expect(onSendQuickPrompt).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePrompt(true);
+      await Promise.resolve();
+    });
+    expect(onToast).toHaveBeenCalledWith(t.previewAskAgentSent);
+    expect(askBtn.disabled).toBe(false);
+
+    // requestedMode switches PreviewStudioPane straight to Reference Mode.
+    rerender(renderShell(true, false, true, { mode: 'reference', nonce: 1 }));
+    expect(screen.getByLabelText('Open reference website URL')).toBeTruthy();
   });
 });
