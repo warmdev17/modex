@@ -55,6 +55,7 @@ interface PreviewStudioPaneProps {
   widthPct?: number;
   closeSignal?: number;
   openRequest?: PreviewOpenRequest | null;
+  requestedMode?: { mode: PreviewStudioMode; nonce: number } | null;
   onConsumeOpenRequest?: () => void;
   onToggleMaximize: () => void;
   onClosePane: () => void;
@@ -98,6 +99,7 @@ export function PreviewStudioPane({
   widthPct,
   closeSignal = 0,
   openRequest,
+  requestedMode,
   onConsumeOpenRequest,
   onToggleMaximize,
   onClosePane,
@@ -115,6 +117,8 @@ export function PreviewStudioPane({
   const [portInput, setPortInput] = useState('');
   const [labelInput, setLabelInput] = useState('');
   const [registerBusy, setRegisterBusy] = useState(false);
+  const [askingStart, setAskingStart] = useState(false);
+  const askingStartRef = useRef(false);
 
   const [activeTarget, setActiveTarget] = useState<PreviewTarget | null>(null);
   const [tunnel, setTunnel] = useState<PreviewTunnelSession | null>(null);
@@ -275,6 +279,26 @@ export function PreviewStudioPane({
     setStudioMode('live');
     void openTargetTunnel(req.target, req.initialPath ?? '/');
   }, [client, connected, onConsumeOpenRequest, openRequest, openTargetTunnel]);
+
+  useEffect(() => {
+    if (!requestedMode) return;
+    setServersOpen(false);
+    setStudioMode(requestedMode.mode);
+  }, [requestedMode?.mode, requestedMode?.nonce]);
+
+  const handleAskAgentToStart = useCallback(async () => {
+    if (!connected || askingStartRef.current) return;
+    askingStartRef.current = true;
+    setAskingStart(true);
+    setServersOpen(false);
+    try {
+      const ok = await onSendQuickPrompt(ASK_AGENT_START_APP_PROMPT);
+      if (ok) onToast(t.previewAskAgentSent);
+    } finally {
+      askingStartRef.current = false;
+      setAskingStart(false);
+    }
+  }, [connected, onSendQuickPrompt, onToast, t.previewAskAgentSent]);
 
   const openReferenceUrl = useCallback(
     async (rawUrl: string) => {
@@ -832,11 +856,8 @@ export function PreviewStudioPane({
                 type="button"
                 className="mx-btn mx-btn-sm mx-btn-outlined"
                 style={{ width: '100%' }}
-                disabled={!connected}
-                onClick={() => {
-                  setServersOpen(false);
-                  void onSendQuickPrompt(ASK_AGENT_START_APP_PROMPT);
-                }}
+                disabled={!connected || askingStart}
+                onClick={() => void handleAskAgentToStart()}
               >
                 <span>{t.previewAskAgentStart}</span>
               </button>
@@ -1189,8 +1210,8 @@ export function PreviewStudioPane({
               <button
                 type="button"
                 className="mx-btn mx-btn-sm mx-btn-outlined"
-                disabled={!connected}
-                onClick={() => void onSendQuickPrompt(ASK_AGENT_START_APP_PROMPT)}
+                disabled={!connected || askingStart}
+                onClick={() => void handleAskAgentToStart()}
               >
                 <span>{t.previewAskAgentStart}</span>
               </button>

@@ -731,4 +731,68 @@ describe('Live Preview Studio model & components', () => {
     expect(screen.getByTitle('MyApp')).toBeTruthy();
     expect(closePreview).not.toHaveBeenCalled();
   });
+
+  it('prevents duplicate preview panes across splitter toggles, honors requestedMode, and guards Ask agent double-clicks', async () => {
+    let resolvePrompt!: (ok: boolean) => void;
+    const onSendQuickPrompt = vi.fn(() => new Promise<boolean>((res) => { resolvePrompt = res; }));
+    const onToast = vi.fn();
+    const fakeClient = {
+      call: vi.fn(async () => ({ targets: [] })),
+      openPreview: vi.fn(),
+      closePreview: vi.fn(async () => ({ ok: true })),
+    } as unknown as ModexWSClient;
+
+    const renderShell = (open: boolean, maximized: boolean, inspectorOpen: boolean, requestedMode?: { mode: 'live' | 'reference'; nonce: number } | null) => (
+      <div>
+        <main className="mx-main-col" />
+        {open && !maximized && <div className="mx-preview-splitter" />}
+        <PreviewStudioPane
+          key="preview:local"
+          t={t}
+          open={open}
+          client={fakeClient}
+          connected={true}
+          activeThreadId="th-dup"
+          workspace="/ws"
+          codeUpdatedNonce={0}
+          maximized={maximized}
+          requestedMode={requestedMode}
+          onToggleMaximize={vi.fn()}
+          onClosePane={vi.fn()}
+          onSendAnnotation={vi.fn(async () => true)}
+          onSendQuickPrompt={onSendQuickPrompt}
+          onToast={onToast}
+        />
+        {inspectorOpen && <aside key="inspector:local" className="mx-inspector" />}
+      </div>
+    );
+
+    const { container, rerender } = render(renderShell(false, false, true));
+    for (let i = 0; i < 5; i++) {
+      rerender(renderShell(true, false, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+      rerender(renderShell(true, true, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+      rerender(renderShell(false, false, true));
+      expect(container.querySelectorAll('.mx-preview-pane').length).toBe(1);
+    }
+
+    // Re-open and test in-flight Ask agent double-click guard + toast feedback.
+    rerender(renderShell(true, false, true));
+    const askBtn = screen.getByRole('button', { name: t.previewAskAgentStart }) as HTMLButtonElement;
+    fireEvent.click(askBtn);
+    expect(askBtn.disabled).toBe(true);
+    fireEvent.click(askBtn);
+    expect(onSendQuickPrompt).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePrompt(true);
+      await Promise.resolve();
+    });
+    expect(onToast).toHaveBeenCalledWith(t.previewAskAgentSent);
+    expect(askBtn.disabled).toBe(false);
+
+    // requestedMode switches PreviewStudioPane straight to Reference Mode.
+    rerender(renderShell(true, false, true, { mode: 'reference', nonce: 1 }));
+    expect(screen.getByLabelText('Open reference website URL')).toBeTruthy();
+  });
 });
