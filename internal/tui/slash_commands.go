@@ -73,6 +73,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			clean = truncateUTF8Bytes(clean, 200)
 			return m, m.renameSessionCmd(m.threadID, m.workspace, clean)
 		case "delete":
+			if m.activeOrchRunID != "" {
+				return m.handleActiveOrchSlash(cmdName, arg)
+			}
 			if strings.TrimSpace(m.threadID) == "" {
 				m.setToast("Open a conversation first or press Ctrl+X inside /sessions")
 				return m, nil
@@ -487,6 +490,7 @@ func orchestratorSlashCommands() []SlashItem {
 		{Name: "retry", Description: "Retry a failed or cancelled Orchestrator run", Kind: "builtin", Builtin: true},
 		{Name: "cancel", Description: "Stop the running Orchestrator pipeline", Kind: "builtin", Builtin: true},
 		{Name: "cleanup", Description: "Remove isolated Orchestrator worktree after finish", Kind: "builtin", Builtin: true},
+		{Name: "delete", Description: "Permanently delete a finished Orchestrator run", Kind: "builtin", Builtin: true},
 		{Name: "source", Description: "Open the originating chat conversation for this run", Kind: "builtin", Builtin: true},
 		{Name: "step", Description: "Inspect step N conversation (/step <n>)", Kind: "builtin", Builtin: true},
 	}
@@ -630,6 +634,23 @@ func (m *Model) handleActiveOrchSlash(cmdName, arg string) (tea.Model, tea.Cmd) 
 			Kind:     "orch_cleanup",
 			Title:    "Cleanup orchestrator worktree?",
 			Subtitle: "Force-remove isolated worktree " + firstNonEmpty(run.WorktreeBranch, run.WorktreePath),
+			Target:   run.ID,
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
+	case "delete":
+		if !orchRunIsTerminal(run.Status) {
+			return m, m.showNotice("Stop or wait for the run to finish before deleting it", true)
+		}
+		if strings.EqualFold(strings.TrimSpace(arg), "confirm") {
+			return m, m.orchRunDeleteCmd(run.ID)
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "orch_delete",
+			Title:    "Delete orchestrator run?",
+			Subtitle: "Permanently remove " + run.ID + " (and its isolated worktree if any); workspace files and source chat stay intact.",
 			Target:   run.ID,
 		}
 		m.overlay = OverlayConfirmAction
@@ -900,8 +921,25 @@ func (m *Model) handleOrchSlash(arg string) (tea.Model, tea.Cmd) {
 		m.ovFilter = ""
 		m.ovSelected = 0
 		return m, nil
+	case "delete":
+		if len(fields) < 2 {
+			return m, m.showNotice("Usage: /orch delete <run_id> [confirm]", true)
+		}
+		if len(fields) >= 3 && strings.EqualFold(fields[2], "confirm") {
+			return m, m.orchRunDeleteCmd(fields[1])
+		}
+		m.confirmAction = &PendingConfirmAction{
+			Kind:     "orch_delete",
+			Title:    "Delete orchestrator run?",
+			Subtitle: "Permanently remove " + fields[1] + " (and its isolated worktree if any); workspace files and source chat stay intact.",
+			Target:   fields[1],
+		}
+		m.overlay = OverlayConfirmAction
+		m.ovFilter = ""
+		m.ovSelected = 0
+		return m, nil
 	default:
-		return m, m.showNotice("Usage: /orch [open|start|role|approve|revise|reject|retry|followup|replan|cancel|cleanup|auto]", true)
+		return m, m.showNotice("Usage: /orch [open|start|role|approve|revise|reject|retry|followup|replan|cancel|cleanup|delete|auto]", true)
 	}
 }
 

@@ -269,6 +269,23 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			}
 		}
 		return nil
+
+	case "orchestrator/run/deleted":
+		var dp struct {
+			RunID  string `json:"run_id"`
+			RunID2 string `json:"runId"`
+		}
+		if json.Unmarshal(ev.Params, &dp) == nil {
+			rid := strings.TrimSpace(firstNonEmpty(dp.RunID, dp.RunID2))
+			if rid != "" {
+				wasActive := m.activeOrchRunID == rid
+				m.removeOrchRun(rid)
+				if wasActive {
+					m.setToast("Active orchestrator run was deleted")
+				}
+			}
+		}
+		return nil
 	}
 
 	var p struct {

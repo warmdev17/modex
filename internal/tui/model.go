@@ -1817,3 +1817,35 @@ func (m *Model) upsertOrchRun(run OrchRunSummary) {
 	}
 	sortOrchRunsDesc(m.orchRuns)
 }
+
+func (m *Model) removeOrchRun(runID string) {
+	cleanID := strings.TrimSpace(runID)
+	if cleanID == "" {
+		return
+	}
+	kept := m.orchRuns[:0:0]
+	for _, r := range m.orchRuns {
+		if r.ID != cleanID {
+			kept = append(kept, r)
+		}
+	}
+	m.orchRuns = kept
+	if m.lastExitedSession != nil && m.lastExitedSession.OrchRunID == cleanID {
+		m.lastExitedSession = nil
+	}
+	for k, entry := range m.lastExitedByHost {
+		if entry != nil && entry.OrchRunID == cleanID {
+			delete(m.lastExitedByHost, k)
+		}
+	}
+	if m.activeOrchRunID == cleanID {
+		m.activeOrchRunID = ""
+		m.orchLoadingRunID = ""
+		m.orchReplanMode = false
+		m.orchOpenGen++
+		clear(m.orchExpandedSteps)
+		clear(m.stepHitRows)
+		clear(m.linkHitRows)
+		m.syncVisibleDecisions()
+	}
+}

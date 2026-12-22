@@ -344,6 +344,14 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 					Badge:    "cleanup",
 				})
 			}
+			if orchRunIsTerminal(r.Status) {
+				opts = append(opts, PickerOption{
+					ID:       "orch-delete:" + r.ID,
+					Title:    "Delete run: " + title,
+					Subtitle: r.Goal,
+					Badge:    "delete",
+				})
+			}
 		}
 		if m.orchConfig != nil {
 			for _, rr := range m.orchConfig.Roles {
@@ -877,6 +885,16 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			}
 			m.overlay = OverlayConfirmAction
 			return m, nil
+		case strings.HasPrefix(chosen.ID, "orch-delete:"):
+			runID := strings.TrimPrefix(chosen.ID, "orch-delete:")
+			m.confirmAction = &PendingConfirmAction{
+				Kind:     "orch_delete",
+				Title:    "Delete orchestrator run?",
+				Subtitle: "Permanently remove " + runID + " (and its isolated worktree if any); workspace files and source chat stay intact.",
+				Target:   runID,
+			}
+			m.overlay = OverlayConfirmAction
+			return m, nil
 		case strings.HasPrefix(chosen.ID, "orch-role-info:"):
 			role := strings.TrimPrefix(chosen.ID, "orch-role-info:")
 			return m, m.showNotice("Run /orch role "+role+" <codex|claude|opencode|antigravity|auto> [model]", false)
@@ -982,6 +1000,8 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			return m, m.deleteAccountCmd(act.Agent, act.Target)
 		case "orch_cleanup":
 			return m, m.orchRunActionCmd("orchestrator/run/cleanup", act.Target, "")
+		case "orch_delete":
+			return m, m.orchRunDeleteCmd(act.Target)
 		case "orch_cancel":
 			return m, m.orchRunActionCmd("orchestrator/run/cancel", act.Target, "")
 		case "checkpoint_restore":
