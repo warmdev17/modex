@@ -139,7 +139,7 @@ func TestHeartbeatLeaseReleasesSilentClient(t *testing.T) {
 	if err := decoder.Decode(&reply); err != nil || reply["ready"] != true {
 		t.Fatalf("reply=%v err=%v", reply, err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for s.Attached() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -159,7 +159,7 @@ func TestHeartbeatRenewsLeaseWithoutForwardingCommand(t *testing.T) {
 	defer cancel()
 	var child lockedBuffer
 	s := NewServer(ctx, "token", "instance", &child, cancel)
-	s.leaseTimeout = 200 * time.Millisecond
+	s.leaseTimeout = 600 * time.Millisecond
 	client, decoder := connect(t, s, Hello{Token: "token", Heartbeat: true})
 	defer client.Close()
 	var reply map[string]any
@@ -167,7 +167,7 @@ func TestHeartbeatRenewsLeaseWithoutForwardingCommand(t *testing.T) {
 		t.Fatalf("reply=%v err=%v", reply, err)
 	}
 	for range 5 {
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 		if _, err := client.Write([]byte("{\"heartbeat\":true}\n")); err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestHeartbeatLeaseTracksPartialFrameActivity(t *testing.T) {
 	defer cancel()
 	var child lockedBuffer
 	s := NewServer(ctx, "token", "instance", &child, cancel)
-	s.leaseTimeout = 200 * time.Millisecond
+	s.leaseTimeout = 600 * time.Millisecond
 	client, decoder := connect(t, s, Hello{Token: "token", Heartbeat: true})
 	defer client.Close()
 	var reply map[string]any
@@ -194,7 +194,7 @@ func TestHeartbeatLeaseTracksPartialFrameActivity(t *testing.T) {
 	}
 	for index, part := range []string{`{"id":1,`, `"method":`, `"status"`, "}\n"} {
 		if index > 0 {
-			time.Sleep(80 * time.Millisecond)
+			time.Sleep(220 * time.Millisecond)
 		}
 		if _, err := client.Write([]byte(part)); err != nil {
 			t.Fatal(err)

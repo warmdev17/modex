@@ -12,8 +12,10 @@ import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import java.io.File
 
 class ModexApplication : Application(), ViewModelStoreOwner {
     var session: ModexViewModel? = null
@@ -82,6 +84,19 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         appPrefs
         notifier.ensureChannels()
         installNetworkMonitor()
+        Thread({
+            runCatching {
+                pruneAttachmentPreviewCache(File(cacheDir, "attachment-preview"))
+                val info = packageManager.getPackageInfo(packageName, 0)
+                val verName = info.versionName.orEmpty().ifBlank { BuildConfig.VERSION_NAME }
+                val verCode = PackageInfoCompat.getLongVersionCode(info)
+                pruneInstalledUpdateApks(File(cacheDir, "app-updates"), verName, verCode)
+            }
+        }, "modex-cache-prune").apply {
+            priority = Thread.MIN_PRIORITY
+            isDaemon = true
+            start()
+        }
     }
     override val viewModelStore = ViewModelStore()
 }
