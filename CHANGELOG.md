@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.111] - 2026-12-22
+
+### Added
+- **Android queued multi-batch attachment uploads (#225):** Separated `uploading` and `browsing` states in `AttachmentState`, added a dynamic FIFO phone upload queue with live batch counters, and kept **Add to message** (Photos & videos, phone/remote files, HD toggle, `@Workspace` files), clipboard image paste, and draft chip removal enabled while uploads run — still enforcing the 8-attachment cap across uploaded + queued items and holding **Send** until uploads finish.
+
+### Fixed
+- **Android in-app updater detection from `-preview.*` builds (#225):** Updated `compareModexVersions` so local `-preview.*` builds always sort strictly below the matching official release tag (e.g., `0.1.0-dev.110-preview.1` < `v0.1.0-dev.110`) and added best-effort `android-version-code.txt` parsing (`isNewerAndroidRelease`) to detect higher `versionCode` builds and refuse downgrades.
+
 ## [v0.1.0-dev.110] - 2026-12-22
 
 ### Added
