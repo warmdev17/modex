@@ -694,6 +694,38 @@ export interface PreviewNormalizedBounds {
   h: number;
 }
 
+export type PreviewStudioMode = 'live' | 'reference';
+
+export interface PreviewReferenceSession {
+  active?: boolean;
+  session_id: string;
+  target_url: string;
+  target_origin: string;
+  local_port: number;
+  origin: string;
+  url: string;
+  bridge_token: string;
+}
+
+export interface PreviewElementStyles {
+  widthPx?: number;
+  heightPx?: number;
+  color?: string;
+  backgroundColor?: string;
+  backgroundImage?: string;
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  lineHeight?: string;
+  letterSpacing?: string;
+  borderRadius?: string;
+  border?: string;
+  padding?: string;
+  boxShadow?: string;
+  display?: string;
+  gap?: string;
+}
+
 export interface PreviewInspectedElement {
   tag: string;
   selector: string;
@@ -701,6 +733,8 @@ export interface PreviewInspectedElement {
   source: string;
   textSnippet: string;
   bounds: PreviewNormalizedBounds;
+  isReference?: boolean;
+  styles?: PreviewElementStyles;
 }
 
 export interface PreviewAnnotationStroke {
@@ -713,7 +747,7 @@ export interface InputPart {
   type: 'text' | 'file_attachment' | 'image_attachment' | 'reference' | 'annotation' | 'voice_note';
   text?: string;
   path?: string;
-  kind?: 'file' | 'image';
+  kind?: 'file' | 'image' | 'live' | 'reference';
   ref?: unknown;
   bounds?: PreviewNormalizedBounds;
   viewport?: string;

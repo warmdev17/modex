@@ -3,14 +3,31 @@ import type {
   InputPart,
   PreviewAnnotationStroke,
   PreviewConsoleError,
+  PreviewElementStyles,
   PreviewInspectedElement,
   PreviewNetworkError,
   PreviewNormalizedBounds,
+  PreviewStudioMode,
   PreviewTarget,
 } from './types';
 
 export const ASK_AGENT_START_APP_PROMPT =
   'Start the local dev server for this project in the background on a localhost port and tell me the URL when it is ready.';
+
+export const REFERENCE_QUICK_SITES = [
+  'https://linear.app',
+  'https://stripe.com',
+  'https://vercel.com',
+  'https://tailwindcss.com',
+] as const;
+
+const DEFAULT_REFERENCE_FALLBACK =
+  'Use the highlighted UI region in this external reference screenshot as visual design inspiration for our app.';
+const REFERENCE_FRAMING_PREFIX =
+  "External UI design reference (NOT the user's local app — use the highlighted element/layout strictly as visual/style inspiration; do not search the local codebase for this URL or selector).";
+const MAX_REFERENCE_URL_CHARS = 2048;
+const REF_SCHEME_PREFIX_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 export const PREVIEW_EXCLUDED_PORTS = new Set([5037, 5432, 6379, 3306, 27017, 11434, 9222, 49374]);
 
@@ -368,6 +385,145 @@ export function shortenInspectSource(source: string, workspace = ''): string {
   return clean.replace(/^\.\//, '');
 }
 
+function isBlockedIPv4Literal(host: string): boolean {
+  const m = IPV4_LITERAL_RE.exec(host);
+  if (!m) return false;
+  const octets = m.slice(1).map((n) => Number.parseInt(n, 10));
+  if (octets.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = octets;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+export function isBlockedReferenceHost(rawHost: string): boolean {
+  const host = rawHost.trim().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '').toLowerCase();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.localdomain')
+  ) {
+    return true;
+  }
+  // Reject non-canonical integer/hex/octal IPv4 tricks and any IPv6 literal client-side.
+  if (host.includes(':')) return true;
+  if (IPV4_LITERAL_RE.test(host)) return isBlockedIPv4Literal(host);
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true;
+  if (!host.includes('.')) return true;
+  return false;
+}
+
+export function normalizeReferenceUrlInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_REFERENCE_URL_CHARS || /[\x00-\x20\x7f]/.test(trimmed)) {
+    return null;
+  }
+  let candidate = trimmed;
+  if (!trimmed.includes('://')) {
+    if (trimmed.startsWith('//') || REF_SCHEME_PREFIX_RE.test(trimmed)) return null;
+    candidate = `https://${trimmed}`;
+  }
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    if (u.port && u.port !== '443') return null;
+    const host = u.hostname.replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '').toLowerCase();
+    if (isBlockedReferenceHost(host)) return null;
+    u.protocol = 'https:';
+    u.hostname = host;
+    u.port = '';
+    u.hash = '';
+    if (!u.pathname) u.pathname = '/';
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function formatCompactReferenceUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.replace(/^www\./i, '');
+    const path = u.pathname === '/' && !u.search ? '' : `${u.pathname}${u.search}`;
+    return `${host}${path}`.slice(0, 80);
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').slice(0, 80);
+  }
+}
+
+export function formatElementStylesSummary(styles?: PreviewElementStyles | null): string {
+  if (!styles) return '';
+  const parts: string[] = [];
+  if (styles.widthPx && styles.heightPx) {
+    parts.push(`${Math.round(styles.widthPx)}x${Math.round(styles.heightPx)}px`);
+  }
+  if (styles.fontFamily || styles.fontSize || styles.fontWeight) {
+    const typo = [styles.fontFamily, styles.fontSize, styles.fontWeight ? `w${styles.fontWeight}` : '']
+      .filter(Boolean)
+      .join(' ');
+    if (typo) parts.push(`font: ${typo}`);
+  }
+  if (styles.lineHeight) parts.push(`lh: ${styles.lineHeight}`);
+  if (styles.letterSpacing) parts.push(`ls: ${styles.letterSpacing}`);
+  if (styles.color) parts.push(`color: ${styles.color}`);
+  if (styles.backgroundColor) parts.push(`bg: ${styles.backgroundColor}`);
+  if (styles.backgroundImage) parts.push(`bg-img: ${styles.backgroundImage}`);
+  if (styles.borderRadius) parts.push(`radius: ${styles.borderRadius}`);
+  if (styles.border) parts.push(`border: ${styles.border}`);
+  if (styles.padding) parts.push(`pad: ${styles.padding}`);
+  if (styles.boxShadow) parts.push(`shadow: ${styles.boxShadow}`);
+  if (styles.display) {
+    const layout = styles.gap ? `${styles.display} gap ${styles.gap}` : styles.display;
+    parts.push(`layout: ${layout}`);
+  } else if (styles.gap) {
+    parts.push(`gap: ${styles.gap}`);
+  }
+  return parts.join(' · ');
+}
+
+function parseElementStyles(raw: unknown): PreviewElementStyles | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const widthPx = Number(o.widthPx);
+  const heightPx = Number(o.heightPx);
+  const styles: PreviewElementStyles = {};
+  if (Number.isFinite(widthPx) && widthPx > 0) styles.widthPx = Math.round(widthPx);
+  if (Number.isFinite(heightPx) && heightPx > 0) styles.heightPx = Math.round(heightPx);
+  const pick = (k: keyof PreviewElementStyles, maxLen: number) => {
+    const v = cleanInlineField(o[k], maxLen);
+    if (v) (styles as Record<string, string>)[k] = v;
+  };
+  pick('color', 40);
+  pick('backgroundColor', 40);
+  pick('backgroundImage', 120);
+  pick('fontFamily', 60);
+  pick('fontSize', 24);
+  pick('fontWeight', 16);
+  pick('lineHeight', 24);
+  pick('letterSpacing', 24);
+  pick('borderRadius', 48);
+  pick('border', 64);
+  pick('padding', 48);
+  pick('boxShadow', 120);
+  pick('display', 24);
+  pick('gap', 24);
+  return Object.keys(styles).length > 0 ? styles : undefined;
+}
+
 export function parseInspectedElementPayload(raw: unknown): PreviewInspectedElement | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -389,6 +545,8 @@ export function parseInspectedElementPayload(raw: unknown): PreviewInspectedElem
   const component = cleanInlineField(obj.component, 80);
   const source = cleanInlineField(obj.source, 200);
   const textSnippet = cleanInlineField(obj.textSnippet ?? obj.text_snippet, 80);
+  const isReference = Boolean(obj.isReference);
+  const styles = parseElementStyles(obj.styles);
   if (!tag && !selector && !component) return null;
   return {
     tag,
@@ -397,10 +555,13 @@ export function parseInspectedElementPayload(raw: unknown): PreviewInspectedElem
     source,
     textSnippet,
     bounds: { x: left, y: top, w: clampedW, h: clampedH },
+    ...(isReference ? { isReference: true } : {}),
+    ...(styles ? { styles } : {}),
   };
 }
 
 export function inspectedElementDisplayTitle(el: PreviewInspectedElement): string {
+  if (el.isReference && el.tag) return `<${el.tag}>`;
   if (el.component) return `<${el.component} />`;
   if (el.selector) return el.selector;
   if (el.tag) return `<${el.tag}>`;
@@ -408,6 +569,20 @@ export function inspectedElementDisplayTitle(el: PreviewInspectedElement): strin
 }
 
 export function formatInspectedElementLine(el: PreviewInspectedElement, workspace = ''): string {
+  if (el.isReference) {
+    let out = `Reference element: ${inspectedElementDisplayTitle(el)}`;
+    if (el.selector && el.selector !== inspectedElementDisplayTitle(el)) {
+      out += ` · selector: ${el.selector}`;
+    }
+    if (el.textSnippet) {
+      out += ` · text: "${el.textSnippet}"`;
+    }
+    const styleSummary = formatElementStylesSummary(el.styles);
+    if (styleSummary) {
+      out += `\nComputed styles: ${styleSummary}`;
+    }
+    return out;
+  }
   const shortSource = shortenInspectSource(el.source, workspace);
   let out = `Target element: ${inspectedElementDisplayTitle(el)}`;
   if (shortSource) out += ` (${shortSource})`;
@@ -466,10 +641,24 @@ export interface PreviewAnnotationPayload {
   networkErrors?: string[];
   inspectedElement?: PreviewInspectedElement | null;
   workspace?: string;
+  mode?: PreviewStudioMode;
 }
 
 function buildAnnotationContextText(payload: PreviewAnnotationPayload): string {
+  const isRef = payload.mode === 'reference';
   const blocks: string[] = [];
+  if (isRef) {
+    blocks.push(REFERENCE_FRAMING_PREFIX);
+    if (payload.inspectedElement) {
+      const refEl = payload.inspectedElement.isReference
+        ? payload.inspectedElement
+        : { ...payload.inspectedElement, isReference: true };
+      blocks.push(formatInspectedElementLine(refEl, payload.workspace));
+    } else if (!payload.comment.trim() && !(payload.voiceTranscript ?? '').trim()) {
+      blocks.push(DEFAULT_REFERENCE_FALLBACK);
+    }
+    return blocks.join('\n\n');
+  }
   if (payload.inspectedElement) {
     blocks.push(formatInspectedElementLine(payload.inspectedElement, payload.workspace));
   }
@@ -502,6 +691,7 @@ export function buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): 
   const annotationPart: InputPart = {
     type: 'annotation',
     path: payload.uploadedPath,
+    ...(payload.mode === 'reference' ? { kind: 'reference' as const } : {}),
   };
   if (contextNote) annotationPart.text = contextNote;
   const cleanUrl = payload.pageUrl.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 512);
@@ -527,7 +717,7 @@ export function formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload)
     blocks.push(`[Voice note] ${cleanVoice}`);
   }
   const effectiveBounds = payload.bounds ?? payload.inspectedElement?.bounds ?? null;
-  const headerParts = ['[Visual annotation'];
+  const headerParts = [payload.mode === 'reference' ? '[UI Reference annotation' : '[Visual annotation'];
   const cleanUrl = payload.pageUrl.trim();
   if (cleanUrl) headerParts.push(`url=${cleanUrl}`);
   if (effectiveBounds) {

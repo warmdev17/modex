@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Maximize2, Minimize2, Monitor, Tablet } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Maximize2, Minimize2, Monitor, Tablet } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { PreviewAnnotationOverlay } from './PreviewAnnotationOverlay';
 import { SkeletonLines } from './Skeleton';
 import {
   ASK_AGENT_START_APP_PROMPT,
+  REFERENCE_QUICK_SITES,
   appendConsoleError,
   appendNetworkError,
   explainPreviewError,
   formatCompactPreviewPath,
+  formatCompactReferenceUrl,
+  formatElementStylesSummary,
   formatNetworkErrorSummary,
   inspectedElementDisplayTitle,
   normalizePreviewRouteInput,
+  normalizeReferenceUrlInput,
   parseInspectedElementPayload,
   parsePreviewTargets,
   previewDisplayLabel,
@@ -26,6 +30,8 @@ import type {
   PreviewConsoleError,
   PreviewInspectedElement,
   PreviewNetworkError,
+  PreviewReferenceSession,
+  PreviewStudioMode,
   PreviewTarget,
   PreviewTunnelSession,
   PreviewViewportPreset,
@@ -100,6 +106,8 @@ export function PreviewStudioPane({
   onSendQuickPrompt,
   onToast,
 }: PreviewStudioPaneProps) {
+  const [studioMode, setStudioMode] = useState<PreviewStudioMode>('live');
+
   const [targets, setTargets] = useState<PreviewTarget[]>([]);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [targetsErr, setTargetsErr] = useState('');
@@ -117,6 +125,17 @@ export function PreviewStudioPane({
   const [routeInput, setRouteInput] = useState('');
   const [reloadNonce, setReloadNonce] = useState(1);
 
+  const [refSession, setRefSession] = useState<PreviewReferenceSession | null>(null);
+  const [refIframeSrc, setRefIframeSrc] = useState('');
+  const [refUrlInput, setRefUrlInput] = useState('');
+  const [refDisplayUrl, setRefDisplayUrl] = useState('');
+  const [refConnecting, setRefConnecting] = useState(false);
+  const [refErr, setRefErr] = useState('');
+  const [refReloadNonce, setRefReloadNonce] = useState(1);
+  const [refInspectActive, setRefInspectActive] = useState(false);
+  const [refInspectedElement, setRefInspectedElement] = useState<PreviewInspectedElement | null>(null);
+  const [recentRefUrls, setRecentRefUrls] = useState<string[]>([]);
+
   const [viewport, setViewport] = useState<PreviewViewportPreset>('desktop');
   const [inspectActive, setInspectActive] = useState(false);
   const [inspectedElement, setInspectedElement] = useState<PreviewInspectedElement | null>(null);
@@ -128,18 +147,27 @@ export function PreviewStudioPane({
   const [annotateState, setAnnotateState] = useState<{
     imageSrc: string;
     pageUrl: string;
+    mode: PreviewStudioMode;
+    captureFallback: boolean;
   } | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const refIframeRef = useRef<HTMLIFrameElement | null>(null);
   const serverWrapRef = useRef<HTMLDivElement | null>(null);
   const tunnelRef = useRef<PreviewTunnelSession | null>(null);
   tunnelRef.current = tunnel;
+  const refSessionRef = useRef<PreviewReferenceSession | null>(null);
+  refSessionRef.current = refSession;
   const openGenRef = useRef(0);
+  const refOpenGenRef = useRef(0);
   const captureReqRef = useRef<{
     reqId: string;
     timer: number;
     pageUrl: string;
+    mode: PreviewStudioMode;
   } | null>(null);
+
+  const isRefMode = studioMode === 'reference';
 
   const clearPendingCapture = useCallback(() => {
     if (captureReqRef.current) {
@@ -244,8 +272,61 @@ export function PreviewStudioPane({
     if (!openRequest || !client || !connected) return;
     const req = openRequest;
     onConsumeOpenRequest?.();
+    setStudioMode('live');
     void openTargetTunnel(req.target, req.initialPath ?? '/');
   }, [client, connected, onConsumeOpenRequest, openRequest, openTargetTunnel]);
+
+  const openReferenceUrl = useCallback(
+    async (rawUrl: string) => {
+      if (!client || !connected) return;
+      const normalized = normalizeReferenceUrlInput(rawUrl);
+      if (!normalized) {
+        setRefErr(t.previewRefInvalidUrl);
+        return;
+      }
+      const gen = ++refOpenGenRef.current;
+      clearPendingCapture();
+      setRefConnecting(true);
+      setRefErr('');
+      setRefInspectActive(false);
+      setRefInspectedElement(null);
+      try {
+        const session = await client.openReferencePreview({ url: normalized });
+        if (gen !== refOpenGenRef.current) return;
+        setRefSession(session);
+        setRefIframeSrc(session.url);
+        setRefDisplayUrl(session.target_url);
+        setRefUrlInput(session.target_url);
+        setRefReloadNonce((n) => n + 1);
+        setRecentRefUrls((prev) => [session.target_url, ...prev.filter((u) => u !== session.target_url)].slice(0, 6));
+      } catch (err) {
+        if (gen !== refOpenGenRef.current) return;
+        setRefErr(err instanceof Error ? err.message : t.previewRefInvalidUrl);
+      } finally {
+        if (gen === refOpenGenRef.current) setRefConnecting(false);
+      }
+    },
+    [clearPendingCapture, client, connected, t.previewRefInvalidUrl],
+  );
+
+  const handleCloseReference = useCallback(async () => {
+    ++refOpenGenRef.current;
+    if (captureReqRef.current?.mode === 'reference') clearPendingCapture();
+    setRefConnecting(false);
+    if (client) {
+      try {
+        await client.closeReferencePreview();
+      } catch {
+        // Ignore close errors
+      }
+    }
+    setRefSession(null);
+    setRefIframeSrc('');
+    setRefDisplayUrl('');
+    setRefInspectActive(false);
+    setRefInspectedElement(null);
+    setRefErr('');
+  }, [clearPendingCapture, client]);
 
   const postToIframe = useCallback(
     (msg: Record<string, unknown>) => {
@@ -257,21 +338,71 @@ export function PreviewStudioPane({
     [],
   );
 
+  const postToRefIframe = useCallback(
+    (msg: Record<string, unknown>) => {
+      const ses = refSessionRef.current;
+      const win = refIframeRef.current?.contentWindow;
+      if (!ses || !win) return;
+      win.postMessage({ __modexPreviewCmd: true, token: ses.bridge_token, ...msg }, ses.origin);
+    },
+    [],
+  );
+
   // Sync Tap-to-Inspect mode cleanly to iframe bridge.
   useEffect(() => {
     if (!tunnel) return;
     postToIframe({ cmd: 'set_inspect', enabled: inspectActive });
   }, [inspectActive, postToIframe, tunnel]);
 
-  // Receive strictly authenticated bridge messages from the isolated preview origin.
+  useEffect(() => {
+    if (!refSession) return;
+    postToRefIframe({ cmd: 'set_inspect', enabled: refInspectActive });
+  }, [postToRefIframe, refInspectActive, refSession]);
+
+  // Receive strictly authenticated bridge messages from both isolated preview origins.
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
+      const d = ev.data as Record<string, unknown> | null;
+      if (!d || d.__modexPreview !== true) return;
+      const typ = String(d.type ?? '');
+
+      const refSes = refSessionRef.current;
+      const refWin = refIframeRef.current?.contentWindow;
+      if (refSes && refWin && ev.source === refWin && ev.origin === refSes.origin && d.token === refSes.bridge_token) {
+        if (typ === 'route') {
+          const nextUrl = typeof d.url === 'string' && d.url.startsWith('https://') ? d.url : refSes.target_url;
+          setRefDisplayUrl(nextUrl);
+          setRefUrlInput(nextUrl);
+        } else if (typ === 'element_picked') {
+          const parsed = parseInspectedElementPayload(d.element);
+          setRefInspectActive(false);
+          if (parsed) setRefInspectedElement({ ...parsed, isReference: true });
+        } else if (typ === 'open_reference_url') {
+          const rawNext = typeof d.url === 'string' ? d.url : '';
+          const norm = normalizeReferenceUrlInput(rawNext);
+          if (norm) void openReferenceUrl(norm);
+        } else if (typ === 'captured') {
+          const req = captureReqRef.current;
+          if (!req || req.mode !== 'reference' || String(d.reqId ?? '') !== req.reqId) return;
+          window.clearTimeout(req.timer);
+          captureReqRef.current = null;
+          setCapturing(false);
+          const dataUrl = typeof d.dataUrl === 'string' ? d.dataUrl : '';
+          setAnnotateState({
+            imageSrc: dataUrl.startsWith('data:image/')
+              ? dataUrl
+              : makePlaceholderPreviewImage('UI Reference', formatCompactReferenceUrl(req.pageUrl)),
+            pageUrl: req.pageUrl,
+            mode: 'reference',
+            captureFallback: Boolean(d.fallback),
+          });
+        }
+        return;
+      }
+
       const tun = tunnelRef.current;
       const win = iframeRef.current?.contentWindow;
-      if (!tun || !win || ev.source !== win || ev.origin !== tun.origin) return;
-      const d = ev.data as Record<string, unknown> | null;
-      if (!d || d.__modexPreview !== true || d.token !== tun.bridge_token) return;
-      const typ = String(d.type ?? '');
+      if (!tun || !win || ev.source !== win || ev.origin !== tun.origin || d.token !== tun.bridge_token) return;
       if (typ === 'route') {
         const clean = sanitizePreviewPath(String(d.path ?? '/'));
         setRoutePath(clean);
@@ -302,13 +433,13 @@ export function PreviewStudioPane({
         if (parsed) setInspectedElement(parsed);
       } else if (typ === 'captured') {
         const req = captureReqRef.current;
-        if (!req || String(d.reqId ?? '') !== req.reqId) return;
+        if (!req || req.mode !== 'live' || String(d.reqId ?? '') !== req.reqId) return;
         window.clearTimeout(req.timer);
         captureReqRef.current = null;
         setCapturing(false);
         const dataUrl = typeof d.dataUrl === 'string' ? d.dataUrl : '';
         if (dataUrl.startsWith('data:image/')) {
-          setAnnotateState({ imageSrc: dataUrl, pageUrl: req.pageUrl });
+          setAnnotateState({ imageSrc: dataUrl, pageUrl: req.pageUrl, mode: 'live', captureFallback: Boolean(d.fallback) });
         } else {
           setAnnotateState({
             imageSrc: makePlaceholderPreviewImage(
@@ -316,13 +447,15 @@ export function PreviewStudioPane({
               routePath,
             ),
             pageUrl: req.pageUrl,
+            mode: 'live',
+            captureFallback: true,
           });
         }
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeTarget, routePath]);
+  }, [activeTarget, openReferenceUrl, routePath]);
 
   const handleRegisterPort = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -401,7 +534,28 @@ export function PreviewStudioPane({
   }, [clearPendingCapture, closeSignal]);
 
   const startAnnotateCapture = () => {
-    if (!tunnel || !activeTarget || capturing) return;
+    if (capturing) return;
+    if (isRefMode) {
+      if (!refSession) return;
+      const pageUrl = refDisplayUrl || refSession.target_url;
+      const reqId = `refcap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setCapturing(true);
+      const timer = window.setTimeout(() => {
+        if (captureReqRef.current?.reqId !== reqId) return;
+        captureReqRef.current = null;
+        setCapturing(false);
+        setAnnotateState({
+          imageSrc: makePlaceholderPreviewImage('UI Reference', formatCompactReferenceUrl(pageUrl)),
+          pageUrl,
+          mode: 'reference',
+          captureFallback: true,
+        });
+      }, 3000);
+      captureReqRef.current = { reqId, timer, pageUrl, mode: 'reference' };
+      postToRefIframe({ cmd: 'capture', reqId });
+      return;
+    }
+    if (!tunnel || !activeTarget) return;
     const remotePageUrl = rewritePreviewUrlToRemote(routePath, activeTarget);
     const reqId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setCapturing(true);
@@ -412,9 +566,11 @@ export function PreviewStudioPane({
       setAnnotateState({
         imageSrc: makePlaceholderPreviewImage(previewDisplayLabel(activeTarget), routePath),
         pageUrl: remotePageUrl,
+        mode: 'live',
+        captureFallback: true,
       });
     }, 3000);
-    captureReqRef.current = { reqId, timer, pageUrl: remotePageUrl };
+    captureReqRef.current = { reqId, timer, pageUrl: remotePageUrl, mode: 'live' };
     postToIframe({ cmd: 'capture', reqId });
   };
 
@@ -456,6 +612,96 @@ export function PreviewStudioPane({
       aria-label={t.previewStudioTitle}
     >
       <div className="mx-preview-toolbar">
+        <div className="mx-seg" role="group" aria-label="Preview mode">
+          <button
+            type="button"
+            className={`mx-seg-item ${!isRefMode ? 'active' : ''}`}
+            aria-pressed={!isRefMode}
+            onClick={() => setStudioMode('live')}
+          >
+            <span>{t.previewModeLive}</span>
+          </button>
+          <button
+            type="button"
+            className={`mx-seg-item ${isRefMode ? 'active' : ''}`}
+            aria-pressed={isRefMode}
+            onClick={() => {
+              setServersOpen(false);
+              setStudioMode('reference');
+            }}
+          >
+            <Globe size={12} />
+            <span>{t.previewModeReference}</span>
+          </button>
+        </div>
+
+        {isRefMode ? (
+          <>
+            <span className="mx-ref-badge">{t.previewRefBadge}</span>
+            {refSession && (
+              <>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26 }}
+                  aria-label="Reference back"
+                  onClick={() => postToRefIframe({ cmd: 'go_back' })}
+                >
+                  <ArrowLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26 }}
+                  aria-label="Reference forward"
+                  onClick={() => postToRefIframe({ cmd: 'go_forward' })}
+                >
+                  <ArrowRight size={13} />
+                </button>
+              </>
+            )}
+            <form
+              style={{ flex: 1, minWidth: 140, display: 'flex', alignItems: 'center', gap: 4 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void openReferenceUrl(refUrlInput);
+              }}
+            >
+              <input
+                type="text"
+                className="mx-input mono"
+                style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                placeholder={t.previewRefUrlPlaceholder}
+                value={refUrlInput}
+                onChange={(e) => {
+                  setRefUrlInput(e.target.value);
+                  if (refErr) setRefErr('');
+                }}
+                aria-label="Reference URL"
+              />
+              <button
+                type="submit"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={refConnecting || !refUrlInput.trim() || !connected}
+              >
+                {t.previewRefOpen}
+              </button>
+              {refSession && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 28, height: 28 }}
+                  aria-label={t.previewRefresh}
+                  title={t.previewRefresh}
+                  onClick={() => setRefReloadNonce((n) => n + 1)}
+                >
+                  <ChatGlyph name="refresh" size={13} />
+                </button>
+              )}
+            </form>
+          </>
+        ) : (
+        <>
         <div className="mx-preview-server-wrap" ref={serverWrapRef}>
           <button
             type="button"
@@ -655,6 +901,8 @@ export function PreviewStudioPane({
             {t.previewCodeUpdated}
           </button>
         )}
+        </>
+        )}
 
         <div className="mx-seg" role="group" aria-label="Viewport preset">
           {(
@@ -687,10 +935,13 @@ export function PreviewStudioPane({
 
         <button
           type="button"
-          className={`mx-btn mx-btn-sm ${inspectActive ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
-          disabled={!tunnel}
-          aria-pressed={inspectActive}
-          onClick={() => setInspectActive((v) => !v)}
+          className={`mx-btn mx-btn-sm ${(isRefMode ? refInspectActive : inspectActive) ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+          disabled={isRefMode ? !refSession : !tunnel}
+          aria-pressed={isRefMode ? refInspectActive : inspectActive}
+          onClick={() => {
+            if (isRefMode) setRefInspectActive((v) => !v);
+            else setInspectActive((v) => !v);
+          }}
         >
           <ChatGlyph name="inspect" size={13} />
           <span>{t.previewInspect}</span>
@@ -699,14 +950,14 @@ export function PreviewStudioPane({
         <button
           type="button"
           className="mx-btn mx-btn-sm mx-btn-primary"
-          disabled={!tunnel || capturing}
+          disabled={(isRefMode ? !refSession : !tunnel) || capturing}
           onClick={startAnnotateCapture}
         >
           {capturing ? <ChatGlyph name="refresh" size={13} className="mx-spin" /> : <ChatGlyph name="annotate" size={13} />}
           <span>{t.previewAnnotate}</span>
         </button>
 
-        {totalIssues > 0 && (
+        {!isRefMode && totalIssues > 0 && (
           <button
             type="button"
             className="mx-btn mx-btn-sm mx-btn-danger"
@@ -741,7 +992,44 @@ export function PreviewStudioPane({
         </button>
       </div>
 
-      {inspectedElement && (() => {
+      {isRefMode && refInspectedElement && (() => {
+        const title = inspectedElementDisplayTitle(refInspectedElement);
+        const summary = formatElementStylesSummary(refInspectedElement.styles);
+        return (
+          <div className="mx-preview-element-bar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
+              <span className="mx-ref-badge">{t.previewRefBadge}</span>
+              {refInspectedElement.styles?.backgroundColor && (
+                <span className="mx-ref-swatch" style={{ backgroundColor: refInspectedElement.styles.backgroundColor }} />
+              )}
+              {refInspectedElement.styles?.color && (
+                <span className="mx-ref-swatch" style={{ backgroundColor: refInspectedElement.styles.color }} />
+              )}
+              <span className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <strong>{title}</strong>
+                {summary ? ` · ${summary}` : ''}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" onClick={startAnnotateCapture}>
+                <ChatGlyph name="annotate" size={11} />
+                <span>{t.previewAnnotate}</span>
+              </button>
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 22, height: 22 }}
+                aria-label="Clear inspected element"
+                onClick={() => setRefInspectedElement(null)}
+              >
+                <ChatGlyph name="close" size={12} />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {!isRefMode && inspectedElement && (() => {
         const title = inspectedElementDisplayTitle(inspectedElement);
         return (
           <div className="mx-preview-element-bar">
@@ -771,14 +1059,100 @@ export function PreviewStudioPane({
         );
       })()}
 
-      {tunnelErr && (
+      {isRefMode && refErr && (
+        <div style={{ padding: '8px 12px', fontSize: 12.5, background: 'var(--mx-error-container)', color: 'var(--mx-danger)', borderBottom: '1px solid var(--mx-danger)' }}>
+          {refErr}
+        </div>
+      )}
+
+      {!isRefMode && tunnelErr && (
         <div style={{ padding: '8px 12px', fontSize: 12.5, background: 'var(--mx-error-container)', color: 'var(--mx-danger)', borderBottom: '1px solid var(--mx-danger)' }}>
           {tunnelErr}
         </div>
       )}
 
       <div className="mx-preview-stage">
-        {connecting ? (
+        {isRefMode ? (
+          refConnecting ? (
+            <div className="mx-card mx-skeleton-card" style={{ width: 340 }} aria-busy="true">
+              <SkeletonLines widths={['60%', '85%', '70%']} height={13} gap={10} />
+            </div>
+          ) : refSession ? (
+            <div className={frameClass}>
+              <iframe
+                key={`${refSession.session_id}-${refReloadNonce}`}
+                ref={refIframeRef}
+                src={refIframeSrc}
+                title={formatCompactReferenceUrl(refDisplayUrl || refSession.target_url) || 'UI Reference'}
+                className="mx-preview-iframe"
+                sandbox="allow-scripts allow-same-origin allow-forms"
+              />
+            </div>
+          ) : (
+            <div className="mx-card" style={{ maxWidth: 440, alignItems: 'center', textAlign: 'center', gap: 10 }}>
+              <Globe size={20} style={{ color: 'var(--mx-accent)' }} />
+              <strong style={{ fontSize: 14 }}>{t.previewRefTitle}</strong>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.previewRefSubtitle}</p>
+              <form
+                className="mx-ref-empty-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void openReferenceUrl(refUrlInput);
+                }}
+              >
+                <input
+                  type="text"
+                  className="mx-input mono"
+                  placeholder={t.previewRefUrlPlaceholder}
+                  value={refUrlInput}
+                  onChange={(e) => {
+                    setRefUrlInput(e.target.value);
+                    if (refErr) setRefErr('');
+                  }}
+                  aria-label="Open reference website URL"
+                />
+                <button
+                  type="submit"
+                  className="mx-btn mx-btn-sm mx-btn-primary"
+                  disabled={!refUrlInput.trim() || !connected}
+                >
+                  {t.previewRefOpen}
+                </button>
+              </form>
+              <div className="mx-ref-quick-row" aria-label={t.previewRefQuickPicks}>
+                {REFERENCE_QUICK_SITES.map((site) => (
+                  <button
+                    key={site}
+                    type="button"
+                    className="mx-pill"
+                    style={{ cursor: 'pointer' }}
+                    disabled={!connected}
+                    onClick={() => void openReferenceUrl(site)}
+                  >
+                    {formatCompactReferenceUrl(site)}
+                  </button>
+                ))}
+              </div>
+              {recentRefUrls.length > 0 && (
+                <div className="mx-ref-quick-row" aria-label={t.previewRefRecent}>
+                  {recentRefUrls.map((site) => (
+                    <button
+                      key={`rec-${site}`}
+                      type="button"
+                      className="mx-pill"
+                      style={{ cursor: 'pointer', borderColor: 'var(--mx-accent)' }}
+                      disabled={!connected}
+                      onClick={() => void openReferenceUrl(site)}
+                    >
+                      {formatCompactReferenceUrl(site)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>{t.previewRefSecurityNote}</span>
+            </div>
+          )
+        ) : connecting ? (
           <div className="mx-card mx-skeleton-card" style={{ width: 340 }} aria-busy="true">
             <SkeletonLines widths={['60%', '85%', '70%']} height={13} gap={10} />
           </div>
@@ -820,12 +1194,31 @@ export function PreviewStudioPane({
               >
                 <span>{t.previewAskAgentStart}</span>
               </button>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                onClick={() => setStudioMode('reference')}
+              >
+                <Globe size={13} />
+                <span>{t.previewRefOpenAction}</span>
+              </button>
             </div>
           </div>
         )}
       </div>
 
-      {tunnel && (
+      {isRefMode && refSession && (
+        <div className="mx-preview-foot">
+          <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {t.previewModeReference} · {refDisplayUrl || refSession.target_url} (read-only proxy)
+          </span>
+          <button type="button" className="mx-btn mx-btn-sm" onClick={() => void handleCloseReference()}>
+            {t.previewRefClose}
+          </button>
+        </div>
+      )}
+
+      {!isRefMode && tunnel && (
         <div className="mx-preview-foot">
           <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
             {tunnel.origin} → localhost:{tunnel.target_port}
@@ -836,7 +1229,7 @@ export function PreviewStudioPane({
         </div>
       )}
 
-      {issuesOpen && totalIssues > 0 && (
+      {!isRefMode && issuesOpen && totalIssues > 0 && (
         <div className="mx-preview-issues-drawer">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <strong style={{ fontSize: 12.5, color: 'var(--mx-danger)' }}>
@@ -887,14 +1280,17 @@ export function PreviewStudioPane({
           initialImageSrc={annotateState.imageSrc}
           pageUrl={annotateState.pageUrl}
           viewport={viewport}
-          inspectedElement={inspectedElement}
-          consoleErrors={consoleErrors}
-          networkErrors={networkErrors}
+          mode={annotateState.mode}
+          captureFallback={annotateState.captureFallback}
+          inspectedElement={annotateState.mode === 'reference' ? refInspectedElement : inspectedElement}
+          consoleErrors={annotateState.mode === 'reference' ? [] : consoleErrors}
+          networkErrors={annotateState.mode === 'reference' ? [] : networkErrors}
           onClose={() => setAnnotateState(null)}
           onSendAnnotation={async (parts, displayText, att) => {
             const ok = await onSendAnnotation(parts, displayText, att);
             if (ok) {
-              setInspectedElement(null);
+              if (annotateState.mode === 'reference') setRefInspectedElement(null);
+              else setInspectedElement(null);
             }
             return ok;
           }}
