@@ -132,6 +132,7 @@ export function OrchestratorPanel({
 
   const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, { text: string; replan: boolean }>>({});
   const [cleanupTarget, setCleanupTarget] = useState<OrchestratorRun | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<OrchestratorRun | null>(null);
 
   const fetchedModelAgentsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -275,6 +276,14 @@ export function OrchestratorPanel({
         });
         return;
       }
+      if (ev.event === 'orchestrator/run/deleted') {
+        const p = (ev.params ?? {}) as Record<string, unknown>;
+        const deletedId = String(p.run_id ?? p.runId ?? '').trim();
+        if (!deletedId) return;
+        setRuns((prev) => prev.filter((r) => r.id !== deletedId));
+        setDeleteTarget((cur) => (cur?.id === deletedId ? null : cur));
+        return;
+      }
       if (ev.event === 'orchestrator/config/updated') {
         const parsedCfg = parseOrchestratorConfig(ev.params);
         setConfig(parsedCfg);
@@ -395,6 +404,25 @@ export function OrchestratorPanel({
       if (opGen === opGenRef.current && sameWorkspace(reqWs)) onToast('Cleaned orchestrator worktree');
     } catch (err) {
       if (opGen === opGenRef.current && sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Worktree cleanup failed', true);
+    } finally {
+      if (opGen === opGenRef.current && sameWorkspace(reqWs)) setBusy(false);
+    }
+  };
+
+  const confirmDeleteRun = async () => {
+    if (!client || !deleteTarget) return;
+    const reqWs = workspace;
+    const opGen = ++opGenRef.current;
+    const runId = deleteTarget.id;
+    setBusy(true);
+    try {
+      await client.call('orchestrator/run/delete', { run_id: runId });
+      if (opGen !== opGenRef.current || !sameWorkspace(reqWs)) return;
+      setDeleteTarget(null);
+      setRuns((prev) => prev.filter((r) => r.id !== runId));
+      onToast(t.orchDeletedToast);
+    } catch (err) {
+      if (opGen === opGenRef.current && sameWorkspace(reqWs)) onToast(err instanceof Error ? err.message : 'Delete orchestrator run failed', true);
     } finally {
       if (opGen === opGenRef.current && sameWorkspace(reqWs)) setBusy(false);
     }
@@ -866,6 +894,12 @@ export function OrchestratorPanel({
                         <span>{t.orchCleanupWorktree}</span>
                       </button>
                     )}
+                    {isTerminal && (
+                      <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" disabled={busy} onClick={() => setDeleteTarget(r)}>
+                        <Trash2 size={12} />
+                        <span>{t.orchDeleteRun}</span>
+                      </button>
+                    )}
                   </div>
 
                   {isTerminal && (
@@ -932,6 +966,18 @@ export function OrchestratorPanel({
         busy={busy}
         onConfirm={() => void confirmCleanupWorktree()}
         onCancel={() => setCleanupTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={t.orchDeleteConfirmTitle}
+        message={`${t.orchDeleteConfirmMsg} ("${deleteTarget?.title || deleteTarget?.goal || deleteTarget?.id || ''}")`}
+        confirmLabel={t.orchDeleteRun}
+        cancelLabel={t.cancel}
+        danger
+        busy={busy}
+        onConfirm={() => void confirmDeleteRun()}
+        onCancel={() => setDeleteTarget(null)}
       />
     </div>
   );

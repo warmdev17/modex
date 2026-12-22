@@ -35,6 +35,7 @@ interface SidebarProps {
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
   onSelectOrchestratorRun?: (runId: string) => void;
+  onDeleteOrchestratorRun?: (runId: string) => Promise<boolean | void> | void;
   onNewOrchestratorRun?: () => void;
   onTakeoverSession?: (session: SessionItem) => Promise<boolean>;
   onRefresh: () => void;
@@ -81,6 +82,7 @@ export function Sidebar({
   onNewProject,
   onSelectSession,
   onSelectOrchestratorRun,
+  onDeleteOrchestratorRun,
   onNewOrchestratorRun,
   onTakeoverSession,
   onRefresh,
@@ -96,6 +98,7 @@ export function Sidebar({
   const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
   const [takeoverTarget, setTakeoverTarget] = useState<SessionItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
+  const [deleteOrchTarget, setDeleteOrchTarget] = useState<OrchestratorRun | null>(null);
   const [deleteProjTarget, setDeleteProjTarget] = useState<ProjectItem | null>(null);
   const [busyAction, setBusyAction] = useState(false);
 
@@ -235,6 +238,17 @@ export function Sidebar({
     try {
       const ok = await onTakeoverSession(takeoverTarget);
       if (ok) setTakeoverTarget(null);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const confirmDeleteOrchRun = async () => {
+    if (!deleteOrchTarget || !onDeleteOrchestratorRun) return;
+    setBusyAction(true);
+    try {
+      const ok = await onDeleteOrchestratorRun(deleteOrchTarget.id);
+      if (ok !== false) setDeleteOrchTarget(null);
     } finally {
       setBusyAction(false);
     }
@@ -452,6 +466,21 @@ export function Sidebar({
                           {activeRun && !run.status.startsWith('awaiting_') && (
                             <span className="mx-dot accent" aria-label="Running" />
                           )}
+                          {!activeRun && onDeleteOrchestratorRun && (
+                            <button
+                              type="button"
+                              className="mx-btn mx-btn-icon mx-session-menu-btn"
+                              style={{ width: 26, height: 26 }}
+                              aria-label={`${t.orchDeleteRun}: ${run.title || run.goal || run.id}`}
+                              title={t.orchDeleteRun}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteOrchTarget(run);
+                              }}
+                            >
+                              <ChatGlyph name="delete" size={13} />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -657,6 +686,18 @@ export function Sidebar({
         busy={busyAction}
         onConfirm={confirmDeleteSession}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteOrchTarget)}
+        title={t.orchDeleteConfirmTitle}
+        message={`${t.orchDeleteConfirmMsg} ("${deleteOrchTarget?.title || deleteOrchTarget?.goal || deleteOrchTarget?.id || ''}")`}
+        confirmLabel={t.orchDeleteRun}
+        cancelLabel={t.cancel}
+        danger
+        busy={busyAction}
+        onConfirm={() => void confirmDeleteOrchRun()}
+        onCancel={() => setDeleteOrchTarget(null)}
       />
 
       <ConfirmDialog

@@ -925,6 +925,8 @@ export function useModexStore() {
         setPendingPlan,
         setUsage,
         setOrchestratorRuns: orchCtrl.setOrchestratorRuns,
+        setActiveOrchRunId: orchCtrl.setActiveOrchRunId,
+        setLoadingOrchRun: orchCtrl.setLoadingOrchRun,
         setActiveWorkspace,
         setActiveModel,
         setActiveEffort,
@@ -958,6 +960,8 @@ export function useModexStore() {
       notifCtrl.notifDedupRef,
       notifCtrl.setInAppNotifications,
       orchCtrl.activeOrchRunRef,
+      orchCtrl.setActiveOrchRunId,
+      orchCtrl.setLoadingOrchRun,
       orchCtrl.setOrchestratorRuns,
       refreshCatalogueAndSessions,
       resetToHome,
@@ -1545,6 +1549,7 @@ export function useModexStore() {
     retryOrchestratorRun: orchCtrl.retryOrchestratorRun,
     sendOrchestratorFollowUp: orchCtrl.sendOrchestratorFollowUp,
     cleanupOrchestratorWorktree: orchCtrl.cleanupOrchestratorWorktree,
+    deleteOrchestratorRun: orchCtrl.deleteOrchestratorRun,
     showArchived,
     setShowArchived: (val: boolean) => {
       setShowArchived(val);

@@ -74,6 +74,8 @@ export interface HubEventDeps {
   setPendingPlan: React.Dispatch<React.SetStateAction<PendingPlanItem | null>>;
   setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
   setOrchestratorRuns: React.Dispatch<React.SetStateAction<OrchestratorRun[]>>;
+  setActiveOrchRunId?: React.Dispatch<React.SetStateAction<string>>;
+  setLoadingOrchRun?: React.Dispatch<React.SetStateAction<boolean>>;
   setActiveWorkspace: React.Dispatch<React.SetStateAction<string>>;
   setActiveModel: React.Dispatch<React.SetStateAction<string>>;
   setActiveEffort: React.Dispatch<React.SetStateAction<string>>;
@@ -122,6 +124,8 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     setPendingPlan,
     setUsage,
     setOrchestratorRuns,
+    setActiveOrchRunId,
+    setLoadingOrchRun,
     setActiveWorkspace,
     setActiveModel,
     setActiveEffort,
@@ -255,6 +259,19 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
         if (nextWs) setActiveWorkspace(nextWs);
       }
       evaluateAndEmitHubNotification(ev);
+    }
+    return;
+  }
+
+  if (ev.event === 'orchestrator/run/deleted') {
+    const deletedId = sanitizeSingleLine(String(p.run_id ?? p.runId ?? ''));
+    if (deletedId) {
+      setOrchestratorRuns((prev) => prev.filter((r) => r.id !== deletedId));
+      if (activeOrchRunRef.current === deletedId) {
+        activeOrchRunRef.current = '';
+        setActiveOrchRunId?.((cur) => (cur === deletedId ? '' : cur));
+        setLoadingOrchRun?.(false);
+      }
     }
     return;
   }

@@ -166,6 +166,11 @@ const en = {
   orchResetRoles: 'Auto defaults',
   orchRetryRun: 'Retry',
   orchCleanupWorktree: 'Cleanup worktree',
+  orchDeleteRun: 'Delete run',
+  orchDeleteConfirmTitle: 'Delete Orchestrator run?',
+  orchDeleteConfirmMsg:
+    'Permanently remove this Orchestrator run record from history. Its isolated worktree (if any) will also be removed, while your workspace files and source chat remain untouched.',
+  orchDeletedToast: 'Orchestrator run deleted',
   orchFollowUpPlaceholder: 'Send follow-up instruction to this pipeline…',
   orchReplan: 'Replan',
   orchSendFollowUp: 'Follow up',
@@ -579,6 +584,11 @@ const vi: typeof en = {
   orchResetRoles: 'Tự động',
   orchRetryRun: 'Chạy lại',
   orchCleanupWorktree: 'Dọn worktree',
+  orchDeleteRun: 'Xóa phiên',
+  orchDeleteConfirmTitle: 'Xóa phiên Điều phối?',
+  orchDeleteConfirmMsg:
+    'Xóa vĩnh viễn lịch sử phiên Điều phối này. Worktree cách ly (nếu còn) cũng sẽ bị dọn, còn mã nguồn trong workspace và cuộc trò chuyện gốc vẫn được giữ nguyên.',
+  orchDeletedToast: 'Đã xóa phiên Điều phối',
   orchFollowUpPlaceholder: 'Gửi chỉ dẫn tiếp nối cho pipeline này…',
   orchReplan: 'Lập plan lại',
   orchSendFollowUp: 'Gửi tiếp',

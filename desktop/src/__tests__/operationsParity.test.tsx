@@ -275,6 +275,17 @@ describe('Đợt 2 Host Operations Parity UI Contracts', () => {
     });
     await screen.findByText('Sync Pass Live');
 
+    // Confirmed delete run from panel + live orchestrator/run/deleted event.
+    fireEvent.click(screen.getByRole('button', { name: t.orchDeleteRun }));
+    const confirmDeleteBtns = screen.getAllByRole('button', { name: t.orchDeleteRun });
+    fireEvent.click(confirmDeleteBtns[confirmDeleteBtns.length - 1]);
+    await waitFor(() => {
+      expect(client.call).toHaveBeenCalledWith('orchestrator/run/delete', { run_id: 'orch_0123456789abcdef' });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('Sync Pass Live')).toBeNull();
+    });
+
     // Switch to Roles sub-tab and save canonical role map
     fireEvent.click(screen.getByRole('button', { name: t.orchRolesTab }));
     await screen.findByText('planner');
