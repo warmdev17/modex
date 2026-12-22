@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.112] - 2026-12-22
+
+### Added
+- **Vibe Code Studio — Reference Mode & Style Inspect (#228):** Added an SSRF-hardened reference proxy (`internal/webui/preview_reference.go`), Reference Mode switcher, DOM/computed-style inspection, circle-to-annotate capture, and structured `InputPart` payloads across Desktop and Android Preview Studio, plus a 1-click **Reference** shortcut in Desktop Orchestrator mode.
+- **End-to-end Orchestrator run deletion (`orchestrator/run/delete`, #229):** Added atomic `RunStore.Delete` with rollback on disk write failure, terminal-only `Runner.Delete` guards with safe isolated worktree cleanup (tolerating already-deleted workspace directories), step-thread hiding preservation, live `orchestrator/run/deleted` event sync, and confirmed delete flows across Desktop (`OrchestratorView`, `Sidebar`, `OrchestratorPanel`), Android (`OrchestratorPane`, `SessionsScreen` terminal rows, auto-exit to chat), and TUI (`/delete`, `/orch delete`, `/orch` overview).
+
+### Fixed
+- **Android attachment preview cache cap & update APK pruning (#227):** Added a 50 MiB true-LRU cap on the `RemoteFiles` preview cache, stale/installed update APK and `.part` cleanup in `AppUpdater`, and low-priority startup cache pruning in `ConnectionService`.
+- **Desktop duplicate `PreviewStudioPane` zombie leak (#228):** Prefixed sibling keys (`terminal:`, `preview:`, `inspector:`) in `desktop/src/App.tsx` fixing a React 19 `key="local"` collision on splitter toggles, deduplicated Orchestrator annotation text, and guarded double-clicks on **Ask agent to start dev server**.
+- **CI flake elimination (#227):** Stabilized Claude subagent wakeup and supervisor heartbeat lease race tests.
+
 ## [v0.1.0-dev.111] - 2026-12-22
 
 ### Added
