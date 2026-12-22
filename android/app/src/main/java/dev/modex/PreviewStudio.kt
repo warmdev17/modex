@@ -215,9 +215,13 @@ internal fun PreviewStudioPane(
 ) {
     val palette = LocalModexPalette.current
     val tunnelPortKey = activeTunnel?.localPort
+    var studioMode by remember { mutableStateOf(PreviewStudioMode.LIVE) }
+    val isRefMode = studioMode == PreviewStudioMode.REFERENCE
     var showTargetSheet by remember { mutableStateOf(false) }
     var viewportPreset by remember { mutableStateOf(PreviewViewportPreset.MOBILE) }
     val hostState = remember { PreviewWebViewHostState() }
+    val refHostState = remember { PreviewWebViewHostState() }
+    val refState = remember { PreviewReferenceUiState() }
     val tunnelState = remember(tunnelPortKey) {
         PreviewTunnelUiState(
             initialUrl = activeTunnel?.initialUrl.orEmpty(),
@@ -227,12 +231,101 @@ internal fun PreviewStudioPane(
     }
     val latestTunnelPortKey by rememberUpdatedState(tunnelPortKey)
     val latestTunnelState by rememberUpdatedState(tunnelState)
+    val latestStudioMode by rememberUpdatedState(studioMode)
 
     fun dismissAnnotation() {
         if (annotationSending) return
-        tunnelState.capturedBitmap = null
-        tunnelState.capturedInspectedElement = null
+        if (isRefMode) {
+            refState.capturedBitmap = null
+            refState.capturedInspectedElement = null
+        } else {
+            tunnelState.capturedBitmap = null
+            tunnelState.capturedInspectedElement = null
+        }
         onClearAnnotationError()
+    }
+
+    fun openReferenceUrl(raw: String) {
+        val normalized = normalizeReferenceUrlInput(raw)
+        if (normalized == null) {
+            refState.urlError = trNow(
+                "Enter a valid public https:// URL (e.g. linear.app).",
+                "Nhập URL https:// công khai hợp lệ (vd: linear.app).",
+            )
+            return
+        }
+        refState.urlError = ""
+        refState.pageError = ""
+        refState.blockedNotice = ""
+        refState.inspectedElement = null
+        refState.inspectNotice = ""
+        refState.pageCommitted = false
+        refState.consecutiveRenderCrashes = 0
+        refState.loadProgress = 0
+        refState.activeUrl = normalized
+        refState.currentUrl = normalized
+        refState.urlInput = normalized
+        refState.showUrlBar = false
+        refState.sessionNonce++
+        refState.recentUrls = (listOf(normalized) + refState.recentUrls.filterNot { it == normalized }).take(6)
+    }
+
+    fun startReferenceCapture(elementToAttach: PreviewInspectedElement?) {
+        val view = refHostState.webViewRef ?: return
+        if (refState.capturing || refState.activeUrl.isBlank()) return
+        val expectedNonce = refState.sessionNonce
+        val gen = ++refState.captureGen
+        refState.capturing = true
+        refState.capturedPageUrl = refState.currentUrl.ifBlank { refState.activeUrl }
+        refState.capturedViewport = formatPreviewViewportTag(
+            viewWidthPx = view.width,
+            viewHeightPx = view.height,
+            density = view.resources.displayMetrics.density,
+            preset = viewportPreset,
+        )
+        refState.capturedInspectedElement = elementToAttach?.copy(isReference = true)
+        view.postOnAnimation {
+            if (refHostState.paneDisposed || latestStudioMode != PreviewStudioMode.REFERENCE ||
+                refState.sessionNonce != expectedNonce || refState.captureGen != gen
+            ) return@postOnAnimation
+            view.post {
+                if (refHostState.paneDisposed || latestStudioMode != PreviewStudioMode.REFERENCE ||
+                    refState.sessionNonce != expectedNonce || refState.captureGen != gen
+                ) return@post
+                captureWebViewBitmap(view) { bmp ->
+                    if (refHostState.paneDisposed || latestStudioMode != PreviewStudioMode.REFERENCE ||
+                        refState.sessionNonce != expectedNonce || refState.captureGen != gen
+                    ) {
+                        bmp?.recycle()
+                        return@captureWebViewBitmap
+                    }
+                    refState.capturing = false
+                    if (bmp != null) {
+                        refState.inspectMode = false
+                        refState.capturedBitmap = bmp
+                        onClearAnnotationError()
+                    } else {
+                        refState.capturedInspectedElement = null
+                        refState.pageError = trNow(
+                            "Could not capture the reference frame. Wait for the page to render and try again.",
+                            "Không thể chụp khung hình tham khảo. Hãy đợi trang hiển thị rồi thử lại.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun triggerReferenceReload() {
+        refState.pageError = ""
+        refState.blockedNotice = ""
+        refState.inspectedElement = null
+        refState.inspectNotice = ""
+        refState.pageCommitted = false
+        refState.consecutiveRenderCrashes = 0
+        refState.loadProgress = 0
+        val view = refHostState.webViewRef
+        if (view != null) reloadFreshPreview(view) else refState.webViewRecreateNonce++
     }
 
     fun startCapture(elementToAttach: PreviewInspectedElement?) {
@@ -329,8 +422,11 @@ internal fun PreviewStudioPane(
     DisposableEffect(Unit) {
         onDispose {
             hostState.paneDisposed = true
+            refHostState.paneDisposed = true
             latestTunnelState.capturedBitmap = null
             latestTunnelState.capturedInspectedElement = null
+            refState.capturedBitmap = null
+            refState.capturedInspectedElement = null
         }
     }
 
@@ -350,28 +446,40 @@ internal fun PreviewStudioPane(
 
     BackHandler(enabled = true) {
         when {
-            tunnelState.capturedBitmap != null -> if (!annotationSending) dismissAnnotation()
-            tunnelState.inspectMode -> {
+            isRefMode && refState.capturedBitmap != null -> if (!annotationSending) dismissAnnotation()
+            isRefMode && refState.inspectMode -> {
+                refState.inspectMode = false
+                refState.inspectedElement = null
+                refState.inspectNotice = ""
+            }
+            isRefMode && refState.showUrlBar -> {
+                refState.showUrlBar = false
+                refState.urlError = ""
+            }
+            isRefMode && refHostState.webViewRef?.canGoBack() == true -> refHostState.webViewRef?.goBack()
+            !isRefMode && tunnelState.capturedBitmap != null -> if (!annotationSending) dismissAnnotation()
+            !isRefMode && tunnelState.inspectMode -> {
                 tunnelState.inspectMode = false
                 tunnelState.inspectedElement = null
                 tunnelState.inspectNotice = ""
             }
-            tunnelState.showRouteBar -> {
+            !isRefMode && tunnelState.showRouteBar -> {
                 tunnelState.showRouteBar = false
                 tunnelState.routeError = ""
             }
-            hostState.webViewRef?.canGoBack() == true -> hostState.webViewRef?.goBack()
+            !isRefMode && hostState.webViewRef?.canGoBack() == true -> hostState.webViewRef?.goBack()
             else -> onBackToChat()
         }
     }
 
-    val activeAnnotateBitmap = tunnelState.capturedBitmap
+    val activeAnnotateBitmap = if (isRefMode) refState.capturedBitmap else tunnelState.capturedBitmap
     val remoteDisplayUrl = activeTunnel?.let { tunnel ->
         rewritePreviewUrlToRemote(tunnelState.currentLocalUrl, tunnel.localPort, tunnel.target)
     }.orEmpty()
     val compactHeaderPath = activeTunnel?.let { tunnel ->
         formatCompactPreviewPath(remoteDisplayUrl, tunnel.target)
     }.orEmpty()
+    val refCompactUrl = formatCompactReferenceUrl(refState.currentUrl.ifBlank { refState.activeUrl })
     val studioDesc = tr("Preview studio", "Bản xem trước")
 
     Box(Modifier.fillMaxSize()) {
@@ -382,6 +490,9 @@ internal fun PreviewStudioPane(
                 activeTunnel = activeTunnel,
                 compactHeaderPath = compactHeaderPath,
                 codeUpdated = codeUpdated,
+                mode = studioMode,
+                referenceCompactUrl = refCompactUrl,
+                referenceActive = refState.activeUrl.isNotBlank(),
                 onBack = onBackToChat,
                 onToggleRouteBar = {
                     val nextOpen = !tunnelState.showRouteBar
@@ -399,16 +510,68 @@ internal fun PreviewStudioPane(
                     }
                 },
                 onReload = {
-                    onMarkReloaded()
-                    triggerFreshReload()
+                    if (isRefMode) {
+                        triggerReferenceReload()
+                    } else {
+                        onMarkReloaded()
+                        triggerFreshReload()
+                    }
                 },
                 onOpenTargets = {
                     showTargetSheet = true
                     if (connected) onRefreshTargets()
                 },
+                onToggleReferenceUrlBar = {
+                    val nextOpen = !refState.showUrlBar
+                    refState.showUrlBar = nextOpen
+                    refState.urlError = ""
+                    if (nextOpen) {
+                        refState.inspectMode = false
+                        refState.urlInput = refState.currentUrl.ifBlank { refState.activeUrl }
+                    }
+                },
             )
 
-            if (tunnelState.showRouteBar && activeTunnel != null) {
+            PreviewStudioModeBar(
+                mode = studioMode,
+                onSelectMode = { next ->
+                    studioMode = next
+                    if (next == PreviewStudioMode.REFERENCE) {
+                        showTargetSheet = false
+                    }
+                },
+            )
+
+            if (isRefMode && refState.showUrlBar) {
+                PreviewStudioRouteBar(
+                    canGoBack = refState.canGoBack,
+                    canGoForward = refState.canGoForward,
+                    routeInput = refState.urlInput,
+                    routeError = refState.urlError,
+                    placeholderText = "https://linear.app",
+                    barDescription = tr("Reference URL bar", "Thanh URL tham khảo"),
+                    inputDescription = tr("Reference URL input", "Ô nhập URL tham khảo"),
+                    onGoBack = {
+                        if (refHostState.webViewRef?.canGoBack() == true) {
+                            refState.inspectedElement = null
+                            refHostState.webViewRef?.goBack()
+                        }
+                    },
+                    onGoForward = {
+                        if (refHostState.webViewRef?.canGoForward() == true) {
+                            refState.inspectedElement = null
+                            refHostState.webViewRef?.goForward()
+                        }
+                    },
+                    onRouteInputChange = {
+                        refState.urlInput = it
+                        if (refState.urlError.isNotEmpty()) refState.urlError = ""
+                    },
+                    onSubmitRoute = { openReferenceUrl(refState.urlInput) },
+                )
+            }
+
+            if (!isRefMode && tunnelState.showRouteBar && activeTunnel != null) {
                 PreviewStudioRouteBar(
                     canGoBack = tunnelState.canGoBack,
                     canGoForward = tunnelState.canGoForward,
@@ -434,30 +597,51 @@ internal fun PreviewStudioPane(
                 )
             }
 
-            PreviewStudioStatusBanners(
-                activeTunnel = activeTunnel,
-                loadProgress = tunnelState.loadProgress,
-                tunnelConnecting = tunnelConnecting,
-                codeUpdated = codeUpdated,
-                blockedNotice = tunnelState.blockedNotice,
-                pageError = tunnelState.pageError,
-                targetsError = targetsError,
-                showTargetSheet = showTargetSheet,
-                consoleErrorCount = tunnelState.consoleErrors.size,
-                networkErrorCount = tunnelState.networkErrors.size,
-                onReloadUpdated = {
-                    onMarkReloaded()
-                    triggerFreshReload()
-                },
-                onDismissCodeUpdated = onMarkReloaded,
-                onDismissBlockedNotice = { tunnelState.blockedNotice = "" },
-                onRetryPage = { triggerFreshReload() },
-                onOpenTargets = {
-                    showTargetSheet = true
-                    if (connected) onRefreshTargets()
-                },
-                onOpenIssues = { tunnelState.showIssuesDialog = true },
-            )
+            if (isRefMode) {
+                PreviewStudioStatusBanners(
+                    activeTunnel = null,
+                    loadProgress = refState.loadProgress,
+                    tunnelConnecting = false,
+                    codeUpdated = false,
+                    blockedNotice = refState.blockedNotice,
+                    pageError = refState.pageError,
+                    targetsError = "",
+                    showTargetSheet = false,
+                    consoleErrorCount = 0,
+                    networkErrorCount = 0,
+                    onReloadUpdated = {},
+                    onDismissCodeUpdated = {},
+                    onDismissBlockedNotice = { refState.blockedNotice = "" },
+                    onRetryPage = { triggerReferenceReload() },
+                    onOpenTargets = { refState.showUrlBar = true },
+                    onOpenIssues = {},
+                )
+            } else {
+                PreviewStudioStatusBanners(
+                    activeTunnel = activeTunnel,
+                    loadProgress = tunnelState.loadProgress,
+                    tunnelConnecting = tunnelConnecting,
+                    codeUpdated = codeUpdated,
+                    blockedNotice = tunnelState.blockedNotice,
+                    pageError = tunnelState.pageError,
+                    targetsError = targetsError,
+                    showTargetSheet = showTargetSheet,
+                    consoleErrorCount = tunnelState.consoleErrors.size,
+                    networkErrorCount = tunnelState.networkErrors.size,
+                    onReloadUpdated = {
+                        onMarkReloaded()
+                        triggerFreshReload()
+                    },
+                    onDismissCodeUpdated = onMarkReloaded,
+                    onDismissBlockedNotice = { tunnelState.blockedNotice = "" },
+                    onRetryPage = { triggerFreshReload() },
+                    onOpenTargets = {
+                        showTargetSheet = true
+                        if (connected) onRefreshTargets()
+                    },
+                    onOpenIssues = { tunnelState.showIssuesDialog = true },
+                )
+            }
 
             Box(
                 Modifier
@@ -465,9 +649,45 @@ internal fun PreviewStudioPane(
                     .fillMaxWidth()
                     .clipToBounds()
                     .background(palette.crust)
-                    .onSizeChanged { hostState.webViewportSize = it },
+                    .onSizeChanged {
+                        if (isRefMode) refHostState.webViewportSize = it
+                        else hostState.webViewportSize = it
+                    },
             ) {
                 when {
+                    isRefMode && refState.activeUrl.isBlank() -> {
+                        PreviewReferenceEmptyCard(
+                            urlInput = refState.urlInput,
+                            urlError = refState.urlError,
+                            recentUrls = refState.recentUrls,
+                            onUrlInputChange = {
+                                refState.urlInput = it
+                                if (refState.urlError.isNotEmpty()) refState.urlError = ""
+                            },
+                            onOpenUrl = ::openReferenceUrl,
+                        )
+                    }
+                    isRefMode -> {
+                        PreviewReferenceWebViewSurface(
+                            refState = refState,
+                            hostState = refHostState,
+                            viewportPreset = viewportPreset,
+                        )
+                        if (refState.inspectMode && activeAnnotateBitmap == null && !refState.capturing) {
+                            PreviewElementInspectOverlay(
+                                activePort = refState.sessionNonce,
+                                viewportPreset = viewportPreset,
+                                workspace = "",
+                                connected = connected,
+                                tunnelState = tunnelState,
+                                hostState = refHostState,
+                                annotationSending = annotationSending,
+                                onAnnotateElement = { el -> startReferenceCapture(el) },
+                                isReferenceMode = true,
+                                refState = refState,
+                            )
+                        }
+                    }
                     tunnelConnecting || (targetsLoading && activeTunnel == null) -> {
                         PreviewStudioConnectingCard(tunnelConnecting = tunnelConnecting)
                     }
@@ -503,6 +723,7 @@ internal fun PreviewStudioPane(
                                 showTargetSheet = true
                                 if (connected) onRefreshTargets()
                             },
+                            onOpenReference = { studioMode = PreviewStudioMode.REFERENCE },
                         )
                     }
                     else -> {
@@ -531,51 +752,68 @@ internal fun PreviewStudioPane(
 
             PreviewStudioBottomBar(
                 viewportPreset = viewportPreset,
-                tunnelActive = activeTunnel != null,
-                tunnelConnecting = tunnelConnecting,
+                tunnelActive = if (isRefMode) refState.activeUrl.isNotBlank() else activeTunnel != null,
+                tunnelConnecting = if (isRefMode) false else tunnelConnecting,
                 connected = connected,
-                inspectMode = tunnelState.inspectMode,
-                capturing = tunnelState.capturing,
+                inspectMode = if (isRefMode) refState.inspectMode else tunnelState.inspectMode,
+                capturing = if (isRefMode) refState.capturing else tunnelState.capturing,
                 annotationSending = annotationSending,
                 onSelectViewport = { viewportPreset = it },
                 onToggleInspect = {
-                    val next = !tunnelState.inspectMode
-                    tunnelState.inspectMode = next
-                    if (next) {
-                        tunnelState.showRouteBar = false
-                        tunnelState.routeError = ""
+                    if (isRefMode) {
+                        val next = !refState.inspectMode
+                        refState.inspectMode = next
+                        if (next) {
+                            refState.showUrlBar = false
+                            refState.urlError = ""
+                        } else {
+                            refState.inspectedElement = null
+                            refState.inspectNotice = ""
+                        }
                     } else {
-                        tunnelState.inspectedElement = null
-                        tunnelState.inspectNotice = ""
+                        val next = !tunnelState.inspectMode
+                        tunnelState.inspectMode = next
+                        if (next) {
+                            tunnelState.showRouteBar = false
+                            tunnelState.routeError = ""
+                        } else {
+                            tunnelState.inspectedElement = null
+                            tunnelState.inspectNotice = ""
+                        }
                     }
                 },
-                onAnnotate = { startCapture(tunnelState.inspectedElement) },
+                onAnnotate = {
+                    if (isRefMode) startReferenceCapture(refState.inspectedElement)
+                    else startCapture(tunnelState.inspectedElement)
+                },
             )
         }
 
         if (activeAnnotateBitmap != null) {
             PreviewAnnotationOverlay(
                 bitmap = activeAnnotateBitmap,
-                workspace = workspace,
-                inspectedElement = tunnelState.capturedInspectedElement,
-                consoleErrors = tunnelState.consoleErrors,
-                networkErrors = tunnelState.networkErrors,
+                workspace = if (isRefMode) "" else workspace,
+                inspectedElement = if (isRefMode) refState.capturedInspectedElement else tunnelState.capturedInspectedElement,
+                consoleErrors = if (isRefMode) emptyList() else tunnelState.consoleErrors,
+                networkErrors = if (isRefMode) emptyList() else tunnelState.networkErrors,
                 connected = connected,
                 sending = annotationSending,
                 error = annotationError,
+                isReference = isRefMode,
                 onCancel = ::dismissAnnotation,
                 onSend = { strokes, comment, voiceTranscript, includedConsole, includedNetwork, attachedElement ->
                     onSendAnnotation(
                         PreviewAnnotationSubmission(
                             bitmap = activeAnnotateBitmap,
                             strokes = strokes,
-                            viewport = tunnelState.capturedViewport,
-                            pageUrl = tunnelState.capturedPageUrl,
+                            viewport = if (isRefMode) refState.capturedViewport else tunnelState.capturedViewport,
+                            pageUrl = if (isRefMode) refState.capturedPageUrl else tunnelState.capturedPageUrl,
                             comment = comment,
                             voiceTranscript = voiceTranscript,
-                            consoleErrors = includedConsole,
-                            networkErrors = includedNetwork,
+                            consoleErrors = if (isRefMode) emptyList() else includedConsole,
+                            networkErrors = if (isRefMode) emptyList() else includedNetwork,
                             inspectedElement = attachedElement,
+                            isReference = isRefMode,
                         ),
                     )
                 },

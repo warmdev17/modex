@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock, FolderGit2, MessageSquare, Workflow } from 'lucide-react';
+import { Clock, FolderGit2, Globe, MessageSquare, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -40,6 +40,7 @@ interface OrchestratorViewProps {
   onRefresh: () => void;
   onOpenRoles: () => void;
   onOpenPreview?: () => void;
+  onOpenReference?: () => void;
   onOpenGit?: () => void;
   onOpenCheckpoints?: () => void;
   onBackToSourceChat?: (threadId: string) => void;
@@ -106,6 +107,7 @@ export function OrchestratorView({
   onRefresh,
   onOpenRoles,
   onOpenPreview,
+  onOpenReference,
   onOpenGit,
   onOpenCheckpoints,
   onBackToSourceChat,
@@ -391,6 +393,12 @@ export function OrchestratorView({
                   <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onOpenPreview} disabled={!connected}>
                     <ChatGlyph name="preview" size={12} />
                     <span>{t.preview}</span>
+                  </button>
+                )}
+                {previewSupported && onOpenReference && (
+                  <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onOpenReference} disabled={!connected}>
+                    <Globe size={12} />
+                    <span>{t.previewModeReference}</span>
                   </button>
                 )}
                 {onOpenGit && (

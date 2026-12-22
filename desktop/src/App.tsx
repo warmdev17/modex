@@ -17,7 +17,7 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { FileViewerModal } from './components/FileViewerModal';
 import { ProjectModal } from './components/ProjectModal';
-import type { AttachmentItem, FileViewerTarget } from './lib/types';
+import type { AttachmentItem, FileViewerTarget, PreviewStudioMode } from './lib/types';
 import { InAppNotificationBanner } from './components/InAppNotificationBanner';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
@@ -63,6 +63,7 @@ export function App() {
   const [activeFileTabIdx, setActiveFileTabIdx] = useState(0);
   const [fileViewerSplitPct, setFileViewerSplitPct] = useState(48);
   const [fileViewerMaximized, setFileViewerMaximized] = useState(false);
+  const [previewModeReq, setPreviewModeReq] = useState<{ mode: PreviewStudioMode; nonce: number } | null>(null);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef(store.messages);
   messagesRef.current = store.messages;
@@ -226,7 +227,7 @@ export function App() {
     connected: store.hubStatus.connected,
     previewSupported: store.previewSupported,
     activeHostId: store.activeHostId,
-    activeThreadId: store.activeThreadId,
+    activeThreadId: inspectorThreadId,
     effectiveWorkspace,
     previewTurnCompletedNonce: store.previewTurnCompletedNonce,
     messagesRef,
@@ -574,6 +575,14 @@ export function App() {
                   store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'orch' }));
                 }}
                 onOpenPreview={store.previewSupported ? () => previewCtrl.setPreviewOpen(true) : undefined}
+                onOpenReference={
+                  store.previewSupported
+                    ? () => {
+                        setPreviewModeReq((cur) => ({ mode: 'reference', nonce: (cur?.nonce ?? 0) + 1 }));
+                        previewCtrl.setPreviewOpen(true);
+                      }
+                    : undefined
+                }
                 onOpenGit={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'git' }))}
                 onOpenCheckpoints={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'checkpoints' }))}
                 onBackToSourceChat={(threadId) => {
@@ -746,7 +755,7 @@ export function App() {
           </div>
 
           <TerminalDrawer
-            key={store.activeHostId}
+            key={`terminal:${store.activeHostId}`}
             t={store.t}
             open={store.prefs.terminalOpen}
             client={store.client}
@@ -838,7 +847,7 @@ export function App() {
         )}
 
         <PreviewStudioPane
-          key={store.activeHostId}
+          key={`preview:${store.activeHostId}`}
           t={store.t}
           open={previewCtrl.previewOpen}
           client={store.client}
@@ -850,6 +859,7 @@ export function App() {
           widthPct={previewCtrl.previewSplitPct}
           closeSignal={previewCtrl.previewCloseSig}
           openRequest={previewCtrl.previewOpenReq}
+          requestedMode={previewModeReq}
           onConsumeOpenRequest={() => previewCtrl.setPreviewOpenReq(null)}
           onToggleMaximize={() => previewCtrl.setPreviewMaximized((v) => !v)}
           onClosePane={() => {
@@ -868,7 +878,7 @@ export function App() {
                 );
                 return Promise.resolve(false);
               }
-              return store.sendOrchestratorFollowUp(activeOrchRun.id, displayText, false, parts);
+              return store.sendOrchestratorFollowUp(activeOrchRun.id, '', false, parts);
             }
             return store.sendStructuredParts({ parts, displayText, attachments: [att] });
           }}
@@ -892,7 +902,7 @@ export function App() {
 
         {store.prefs.inspectorOpen && (
           <InspectorPane
-            key={store.activeHostId}
+            key={`inspector:${store.activeHostId}`}
             t={store.t}
             tab={store.prefs.inspectorTab}
             onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}

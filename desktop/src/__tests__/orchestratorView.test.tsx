@@ -700,4 +700,43 @@ describe('First-class Orchestrator UI components', () => {
     expect(activeId).toBe('');
     expect(loading).toBe(false);
   });
+
+  it('OrchestratorView renders Reference button when previewSupported and calls onOpenReference', () => {
+    const onOpenReference = vi.fn();
+    const run: OrchestratorRun = {
+      id: 'orch-ref-btn',
+      workspace: '/repo/modex',
+      title: 'Ref test run',
+      goal: 'Test reference button',
+      status: 'completed',
+      steps: [],
+    };
+    render(
+      <OrchestratorView
+        t={t}
+        client={null}
+        run={run}
+        loading={false}
+        actionBusy={false}
+        connected={true}
+        decisions={[]}
+        previewSupported={true}
+        onRefresh={() => undefined}
+        onOpenRoles={() => undefined}
+        onOpenPreview={() => undefined}
+        onOpenReference={onOpenReference}
+        onOpenStepThread={() => undefined}
+        onApproveGate={() => undefined}
+        onCancelRun={() => undefined}
+        onRetryRun={() => undefined}
+        onSendFollowUp={async () => true}
+        onCleanupWorktree={() => undefined}
+        onDecisionResolved={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+    const refBtn = screen.getByRole('button', { name: t.previewModeReference });
+    fireEvent.click(refBtn);
+    expect(onOpenReference).toHaveBeenCalledTimes(1);
+  });
 });

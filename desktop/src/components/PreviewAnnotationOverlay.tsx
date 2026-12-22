@@ -5,6 +5,7 @@ import {
   buildPreviewAnnotationParts,
   composeAnnotatedCanvasBlob,
   computeAnnotationBounds,
+  formatElementStylesSummary,
   formatLocalPreviewDisplayText,
   formatNetworkErrorSummary,
   inspectedElementDisplayTitle,
@@ -18,6 +19,7 @@ import type {
   PreviewConsoleError,
   PreviewInspectedElement,
   PreviewNetworkError,
+  PreviewStudioMode,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -32,6 +34,8 @@ interface PreviewAnnotationOverlayProps {
   inspectedElement: PreviewInspectedElement | null;
   consoleErrors: PreviewConsoleError[];
   networkErrors: PreviewNetworkError[];
+  mode?: PreviewStudioMode;
+  captureFallback?: boolean;
   onClose: () => void;
   onSendAnnotation: (parts: InputPart[], displayText: string, attachment: AttachmentItem) => Promise<boolean>;
 }
@@ -71,9 +75,12 @@ export function PreviewAnnotationOverlay({
   inspectedElement,
   consoleErrors,
   networkErrors,
+  mode = 'live',
+  captureFallback = false,
   onClose,
   onSendAnnotation,
 }: PreviewAnnotationOverlayProps) {
+  const isRef = mode === 'reference';
   const [imageSrc, setImageSrc] = useState(initialImageSrc);
   const [strokes, setStrokes] = useState<PreviewAnnotationStroke[]>([]);
   const [activeStroke, setActiveStroke] = useState<PreviewAnnotationStroke | null>(null);
@@ -82,7 +89,7 @@ export function PreviewAnnotationOverlay({
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [dictating, setDictating] = useState(false);
   const [attachedElement, setAttachedElement] = useState<PreviewInspectedElement | null>(inspectedElement);
-  const totalIssues = consoleErrors.length + networkErrors.length;
+  const totalIssues = isRef ? 0 : consoleErrors.length + networkErrors.length;
   const [includeIssues, setIncludeIssues] = useState(totalIssues > 0);
   const [userToggledIssues, setUserToggledIssues] = useState(false);
   const [sending, setSending] = useState(false);
@@ -291,8 +298,8 @@ export function PreviewAnnotationOverlay({
       const file = new File([blob], filename, { type: blob.type || 'image/png' });
       const uploaded = await client.uploadAttachment(file);
       const bounds = computeAnnotationBounds(strokes);
-      const cMsgs = includeIssues ? consoleErrors.map((e) => e.message) : [];
-      const nMsgs = includeIssues ? networkErrors.map(formatNetworkErrorSummary) : [];
+      const cMsgs = !isRef && includeIssues ? consoleErrors.map((e) => e.message) : [];
+      const nMsgs = !isRef && includeIssues ? networkErrors.map(formatNetworkErrorSummary) : [];
       const payload = {
         uploadedPath: uploaded.path,
         pageUrl,
@@ -304,6 +311,7 @@ export function PreviewAnnotationOverlay({
         networkErrors: nMsgs,
         inspectedElement: attachedElement,
         workspace,
+        mode,
       };
       const parts = buildPreviewAnnotationParts(payload);
       const displayText = formatLocalPreviewDisplayText(payload);
@@ -320,14 +328,17 @@ export function PreviewAnnotationOverlay({
     }
   };
 
+  const overlayTitle = isRef ? t.previewRefAnnotateTitle : t.previewAnnotate;
+
   return (
-    <div className="mx-preview-annotate-overlay" role="dialog" aria-modal="true" aria-label={t.previewAnnotate}>
+    <div className="mx-preview-annotate-overlay" role="dialog" aria-modal="true" aria-label={overlayTitle}>
       <div className="mx-preview-annotate-bar">
         <button type="button" className="mx-btn mx-btn-sm" disabled={sending} onClick={onClose}>
           <ChatGlyph name="close" size={13} />
           <span>{t.cancel}</span>
         </button>
-        <strong style={{ fontSize: 13 }}>{t.previewAnnotate}</strong>
+        {isRef && <span className="mx-ref-badge">{t.previewRefBadge}</span>}
+        <strong style={{ fontSize: 13 }}>{overlayTitle}</strong>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
           {hasDisplayMedia && (
             <button
@@ -429,10 +440,23 @@ export function PreviewAnnotationOverlay({
           </div>
 
           {attachedElement && (
-            <span className="mx-pill" style={{ gap: 6 }}>
-              <span className="mono" style={{ fontSize: 11.5 }}>
+            <span className="mx-pill" style={{ gap: 6, maxWidth: '100%' }}>
+              {isRef && attachedElement.styles?.backgroundColor && (
+                <span className="mx-ref-swatch" style={{ backgroundColor: attachedElement.styles.backgroundColor }} />
+              )}
+              {isRef && attachedElement.styles?.color && (
+                <span className="mx-ref-swatch" style={{ backgroundColor: attachedElement.styles.color }} />
+              )}
+              <span className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {inspectedElementDisplayTitle(attachedElement)}
-                {attachedElement.source ? ` (${shortenInspectSource(attachedElement.source, workspace)})` : ''}
+                {isRef
+                  ? (() => {
+                      const summary = formatElementStylesSummary(attachedElement.styles);
+                      return summary ? ` · ${summary}` : '';
+                    })()
+                  : attachedElement.source
+                    ? ` (${shortenInspectSource(attachedElement.source, workspace)})`
+                    : ''}
               </span>
               <button
                 type="button"
@@ -446,7 +470,7 @@ export function PreviewAnnotationOverlay({
             </span>
           )}
 
-          {totalIssues > 0 && (
+          {!isRef && totalIssues > 0 && (
             <button
               type="button"
               className={`mx-pill ${includeIssues ? 'active' : ''}`}
@@ -481,6 +505,10 @@ export function PreviewAnnotationOverlay({
           )}
         </div>
 
+        {isRef && captureFallback && (
+          <div className="mx-preview-capture-hint">{t.previewRefCaptureFallbackHint}</div>
+        )}
+
         {error && (
           <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '4px 8px', borderRadius: 6, background: 'var(--mx-error-container)' }}>
             {error}
@@ -491,7 +519,7 @@ export function PreviewAnnotationOverlay({
           <input
             type="text"
             className="mx-input"
-            placeholder={t.previewAnnotateNotePlaceholder}
+            placeholder={isRef ? t.previewRefAnnotatePlaceholder : t.previewAnnotateNotePlaceholder}
             value={comment}
             disabled={sending}
             onChange={(e) => setComment(e.target.value)}

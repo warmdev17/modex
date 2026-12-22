@@ -489,7 +489,8 @@ internal class PreviewStateHolder(
         val sendGen = ++annotationGeneration
         val bounds = computeAnnotationBounds(submission.strokes)
         val normalizedElement = submission.inspectedElement?.let { el ->
-            el.copy(source = shortenInspectSource(el.source, originWorkspace))
+            if (submission.isReference) el.copy(isReference = true)
+            else el.copy(source = shortenInspectSource(el.source, originWorkspace))
         }
         annotationSending = true
         annotationError = ""
@@ -522,9 +523,10 @@ internal class PreviewStateHolder(
                     bounds = bounds,
                     comment = submission.comment,
                     voiceTranscript = submission.voiceTranscript,
-                    consoleErrors = submission.consoleErrors,
-                    networkErrors = submission.networkErrors,
+                    consoleErrors = if (submission.isReference) emptyList() else submission.consoleErrors,
+                    networkErrors = if (submission.isReference) emptyList() else submission.networkErrors,
                     inspectedElement = normalizedElement,
+                    isReference = submission.isReference,
                 )
                 val parts = buildPreviewAnnotationParts(payload)
                 val displayText = formatLocalPreviewDisplayText(payload)
@@ -593,7 +595,8 @@ internal class PreviewStateHolder(
         val originConnGen = host.connectionGeneration()
         val bounds = computeAnnotationBounds(submission.strokes)
         val normalizedElement = submission.inspectedElement?.let { el ->
-            el.copy(source = shortenInspectSource(el.source, originWorkspace))
+            if (submission.isReference) el.copy(isReference = true)
+            else el.copy(source = shortenInspectSource(el.source, originWorkspace))
         }
         annotationSending = true
         annotationError = ""
@@ -628,9 +631,10 @@ internal class PreviewStateHolder(
                     bounds = bounds,
                     comment = submission.comment,
                     voiceTranscript = submission.voiceTranscript,
-                    consoleErrors = submission.consoleErrors,
-                    networkErrors = submission.networkErrors,
+                    consoleErrors = if (submission.isReference) emptyList() else submission.consoleErrors,
+                    networkErrors = if (submission.isReference) emptyList() else submission.networkErrors,
                     inspectedElement = normalizedElement,
+                    isReference = submission.isReference,
                 )
                 val parts = buildPreviewAnnotationParts(payload)
                 host.onSetOrchestratorActionBusy(true)

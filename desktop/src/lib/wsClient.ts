@@ -649,6 +649,23 @@ export class ModexWSClient {
     return this.apiJson<PreviewTunnelSession & { active: boolean }>('/api/preview/status');
   }
 
+  openReferencePreview(req: { url: string }): Promise<import('./types').PreviewReferenceSession> {
+    return this.apiJson<import('./types').PreviewReferenceSession>('/api/preview/reference/open', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  closeReferencePreview(): Promise<{ ok: boolean }> {
+    return this.apiJson<{ ok: boolean }>('/api/preview/reference/close', {
+      method: 'POST',
+    });
+  }
+
+  referencePreviewStatus(): Promise<import('./types').PreviewReferenceSession & { active: boolean }> {
+    return this.apiJson<import('./types').PreviewReferenceSession & { active: boolean }>('/api/preview/reference/status');
+  }
+
   getConfig(): Promise<ClientConfigBundle> {
     return this.apiJson<ClientConfigBundle>('/api/config');
   }

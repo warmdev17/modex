@@ -34,9 +34,64 @@ internal data class PreviewTarget(
         }
 }
 
+internal enum class PreviewStudioMode {
+    LIVE,
+    REFERENCE,
+}
+
 internal enum class PreviewViewportPreset(val label: String, val wireTag: String) {
     MOBILE("Mobile", "mobile"),
     DESKTOP("Desktop", "desktop"),
+}
+
+internal val REFERENCE_QUICK_SITES = listOf(
+    "https://linear.app",
+    "https://stripe.com",
+    "https://vercel.com",
+    "https://tailwindcss.com",
+)
+
+internal data class PreviewElementStyles(
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val color: String = "",
+    val backgroundColor: String = "",
+    val backgroundImage: String = "",
+    val fontFamily: String = "",
+    val fontSize: String = "",
+    val fontWeight: String = "",
+    val lineHeight: String = "",
+    val letterSpacing: String = "",
+    val borderRadius: String = "",
+    val border: String = "",
+    val padding: String = "",
+    val boxShadow: String = "",
+    val display: String = "",
+    val gap: String = "",
+) {
+    fun formatSummary(): String = buildList {
+        if (widthPx > 0 && heightPx > 0) add("${widthPx}x${heightPx}px")
+        val typo = listOfNotNull(
+            fontFamily.takeIf { it.isNotBlank() },
+            fontSize.takeIf { it.isNotBlank() },
+            fontWeight.takeIf { it.isNotBlank() }?.let { "w$it" },
+        ).joinToString(" ")
+        if (typo.isNotEmpty()) add("font: $typo")
+        if (lineHeight.isNotBlank()) add("lh: $lineHeight")
+        if (letterSpacing.isNotBlank()) add("ls: $letterSpacing")
+        if (color.isNotBlank()) add("color: $color")
+        if (backgroundColor.isNotBlank()) add("bg: $backgroundColor")
+        if (backgroundImage.isNotBlank()) add("bg-img: $backgroundImage")
+        if (borderRadius.isNotBlank()) add("radius: $borderRadius")
+        if (border.isNotBlank()) add("border: $border")
+        if (padding.isNotBlank()) add("pad: $padding")
+        if (boxShadow.isNotBlank()) add("shadow: $boxShadow")
+        if (display.isNotBlank()) {
+            add(if (gap.isNotBlank()) "layout: $display gap $gap" else "layout: $display")
+        } else if (gap.isNotBlank()) {
+            add("gap: $gap")
+        }
+    }.joinToString(" · ")
 }
 
 internal data class PreviewTunnel(
@@ -103,9 +158,12 @@ internal data class PreviewInspectedElement(
     val source: String = "",
     val textSnippet: String = "",
     val bounds: NormalizedBounds,
+    val styles: PreviewElementStyles? = null,
+    val isReference: Boolean = false,
 ) {
     val displayTitle: String
         get() = when {
+            isReference && tag.isNotBlank() -> "<$tag>"
             component.isNotBlank() -> "<$component />"
             selector.isNotBlank() -> selector
             tag.isNotBlank() -> "<$tag>"
@@ -129,6 +187,7 @@ internal data class PreviewAnnotationPayload(
     val consoleErrors: List<String> = emptyList(),
     val networkErrors: List<String> = emptyList(),
     val inspectedElement: PreviewInspectedElement? = null,
+    val isReference: Boolean = false,
 )
 
 internal data class PreviewAnnotationSubmission(
@@ -141,6 +200,7 @@ internal data class PreviewAnnotationSubmission(
     val consoleErrors: List<String> = emptyList(),
     val networkErrors: List<String> = emptyList(),
     val inspectedElement: PreviewInspectedElement? = null,
+    val isReference: Boolean = false,
 )
 
 private const val MAX_CONSOLE_ERRORS = 10
@@ -148,9 +208,20 @@ private const val MAX_CONSOLE_ERROR_CHARS = 240
 private const val MAX_NETWORK_ERRORS = 10
 private const val MAX_NETWORK_ERROR_CHARS = 240
 private const val MAX_PREVIEW_PATH_CHARS = 384
+private const val MAX_REFERENCE_URL_CHARS = 2048
 private const val MAX_ANNOTATION_EDGE_PX = 1440
 private const val MAX_PNG_BYTES = 2 * 1024 * 1024
 private const val DEFAULT_ANNOTATION_FALLBACK = "Inspect the highlighted region in the preview screenshot."
+private const val DEFAULT_REFERENCE_FALLBACK =
+    "Use the highlighted UI region in this external reference screenshot as visual design inspiration for our app."
+private const val REFERENCE_FRAMING_PREFIX =
+    "External UI design reference (NOT the user's local app — use the highlighted element/layout strictly as visual/style inspiration; do not search the local codebase for this URL or selector)."
+private val REF_SCHEME_PREFIX_REGEX = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+private val IPV4_LITERAL_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+private val NUMERIC_OR_HEX_HOST_REGEX = Regex("^(?:0x[0-9a-f]+|\\d+)$", RegexOption.IGNORE_CASE)
+private val OCTAL_OR_HEX_IPV4_SEG_REGEX = Regex("^(?:0x[0-9a-f]+|0\\d+|\\d+)$", RegexOption.IGNORE_CASE)
+private val CSS_HEX_COLOR_REGEX = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+private val CSS_RGB_COLOR_REGEX = Regex("^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9.]+))?\\s*\\)$", RegexOption.IGNORE_CASE)
 internal const val DESKTOP_VIEWPORT_WIDTH_CSS = 1280
 internal const val ASK_AGENT_START_APP_PROMPT =
     "Start the local dev server for this project in the background on a localhost port and tell me the URL when it is ready."
@@ -279,6 +350,163 @@ internal fun isLocalDeviceHost(host: String): Boolean {
     return clean in setOf("127.0.0.1", "localhost", "::1", "0.0.0.0", "::") ||
         clean.startsWith("127.") ||
         clean.endsWith(".localhost")
+}
+
+private fun isBlockedIPv4Literal(host: String): Boolean {
+    val m = IPV4_LITERAL_REGEX.matchEntire(host) ?: return false
+    val parts = m.groupValues.drop(1)
+    if (parts.any { it.length > 1 && it.startsWith("0") }) return true
+    val octets = parts.map { it.toIntOrNull() ?: return true }
+    if (octets.any { it !in 0..255 }) return true
+    val (a, b, c) = octets
+    return a == 0 ||
+        a == 10 ||
+        a == 127 ||
+        a >= 224 ||
+        (a == 100 && b in 64..127) ||
+        (a == 169 && b == 254) ||
+        (a == 172 && b in 16..31) ||
+        (a == 192 && b == 168) ||
+        (a == 192 && b == 0 && (c == 0 || c == 2)) ||
+        (a == 198 && (b == 18 || b == 19)) ||
+        (a == 198 && b == 51 && c == 100) ||
+        (a == 203 && b == 0 && c == 113)
+}
+
+internal fun isBlockedReferenceHost(rawHost: String): Boolean {
+    val host = rawHost.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
+    if (host.isEmpty()) return true
+    if (host == "localhost" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host.endsWith(".home.arpa") ||
+        host.endsWith(".lan") ||
+        host.endsWith(".localdomain")
+    ) {
+        return true
+    }
+    if (':' in host) return true
+    if (NUMERIC_OR_HEX_HOST_REGEX.matches(host)) return true
+    if (IPV4_LITERAL_REGEX.matches(host)) return isBlockedIPv4Literal(host)
+    val labels = host.split('.')
+    if (labels.size == 4 && labels.all { OCTAL_OR_HEX_IPV4_SEG_REGEX.matches(it) }) return true
+    if ('.' !in host) return true
+    return false
+}
+
+internal fun normalizeReferenceUrlInput(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_REFERENCE_URL_CHARS || trimmed.any { it.code <= 0x20 || it.code == 0x7f }) {
+        return null
+    }
+    val candidate = when {
+        "://" in trimmed -> trimmed
+        trimmed.startsWith("//") || REF_SCHEME_PREFIX_REGEX.containsMatchIn(trimmed) -> return null
+        else -> "https://$trimmed"
+    }
+    return try {
+        val uri = URI(candidate)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "https" || uri.userInfo != null) return null
+        if (uri.port != -1 && uri.port != 443) return null
+        val host = uri.host.orEmpty().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
+        if (isBlockedReferenceHost(host)) return null
+        val path = uri.rawPath.orEmpty().ifEmpty { "/" }
+        val query = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        "https://$host$path$query"
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal fun isAllowedReferenceNavigation(url: String?): Boolean =
+    url != null && normalizeReferenceUrlInput(url) != null
+
+internal fun isAllowedReferenceSubresource(url: String?, isForMainFrame: Boolean): Boolean {
+    if (url.isNullOrBlank() || url.any { it.isISOControl() }) return false
+    if (isBlockedPreviewSubresourceScheme(url)) return false
+    if (isForMainFrame) return isAllowedReferenceNavigation(url)
+    return try {
+        val uri = URI(url)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme == "data" || scheme == "blob") return true
+        if (scheme != "https" && scheme != "wss") return false
+        val host = uri.host.orEmpty()
+        if (host.isBlank() || uri.userInfo != null) return false
+        !isBlockedReferenceHost(host)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+internal fun formatCompactReferenceUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return ""
+    return try {
+        val uri = URI(trimmed)
+        val host = uri.host.orEmpty().removePrefix("www.")
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+        val suffix = if ((path.isEmpty() || path == "/") && query.isEmpty()) "" else "$path$query"
+        "$host$suffix".take(80)
+    } catch (_: Exception) {
+        trimmed.removePrefix("https://").removePrefix("http://").take(80)
+    }
+}
+
+internal fun formatBlockedReferenceNotice(
+    rawUrl: String?,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
+    val clean = rawUrl.orEmpty().replace(Regex("[\\r\\n\\t\\u0000-\\u001F\\u007F]+"), "").trim()
+    val fallbackTarget = trNow("blocked URL", "URL bị chặn", lang)
+    val target = try {
+        val uri = URI(clean)
+        val host = uri.host?.trim()?.take(60)
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)?.take(24)
+        when {
+            !host.isNullOrBlank() -> host
+            !scheme.isNullOrBlank() -> "$scheme:"
+            else -> fallbackTarget
+        }
+    } catch (_: Exception) {
+        fallbackTarget
+    }
+    return trNow(
+        "Blocked unsafe link in reference mode: $target",
+        "Đã chặn liên kết không an toàn trong chế độ tham khảo: $target",
+        lang,
+    )
+}
+
+internal fun parseCssColorArgb(raw: String): Long? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    CSS_HEX_COLOR_REGEX.matchEntire(trimmed)?.let { m ->
+        val hex = m.groupValues[1]
+        val full = if (hex.length == 3) {
+            "${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}"
+        } else {
+            hex
+        }
+        val rgb = full.toLongOrNull(16) ?: return null
+        return 0xFF000000L or rgb
+    }
+    CSS_RGB_COLOR_REGEX.matchEntire(trimmed)?.let { m ->
+        val r = (m.groupValues[1].toIntOrNull() ?: return null).coerceIn(0, 255)
+        val g = (m.groupValues[2].toIntOrNull() ?: return null).coerceIn(0, 255)
+        val b = (m.groupValues[3].toIntOrNull() ?: return null).coerceIn(0, 255)
+        val aStr = m.groupValues.getOrNull(4).orEmpty()
+        val aFloat = if (aStr.isEmpty()) 1f else (aStr.toFloatOrNull() ?: return null)
+        if (aFloat <= 0f) return null
+        val a = (aFloat.coerceIn(0f, 1f) * 255f).roundToInt()
+        return ((a.toLong() and 0xFFL) shl 24) or
+            ((r.toLong() and 0xFFL) shl 16) or
+            ((g.toLong() and 0xFFL) shl 8) or
+            (b.toLong() and 0xFFL)
+    }
+    return null
 }
 
 internal fun parsePreviewPortInput(raw: String): Int? {
@@ -841,6 +1069,129 @@ internal fun buildElementInspectScript(normX: Float, normY: Float): String {
     """.trimIndent()
 }
 
+internal fun buildReferenceElementInspectScript(normX: Float, normY: Float): String {
+    val nx = String.format(Locale.US, "%.4f", normX.coerceIn(0f, 1f))
+    val ny = String.format(Locale.US, "%.4f", normY.coerceIn(0f, 1f))
+    return """
+        (function(){
+          try {
+            var vv = window.visualViewport;
+            var vw = (vv && vv.width > 0) ? vv.width : (window.innerWidth || document.documentElement.clientWidth || 1);
+            var vh = (vv && vv.height > 0) ? vv.height : (window.innerHeight || document.documentElement.clientHeight || 1);
+            var ox = (vv && typeof vv.offsetLeft === 'number') ? vv.offsetLeft : 0;
+            var oy = (vv && typeof vv.offsetTop === 'number') ? vv.offsetTop : 0;
+            var cx = ox + ($nx) * vw;
+            var cy = oy + ($ny) * vh;
+            var el = document.elementFromPoint(cx, cy);
+            if (!el || el === document.documentElement || el === document.body) return null;
+            var rect = el.getBoundingClientRect();
+            if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+
+            function cleanText(s, maxLen) {
+              return String(s || '').replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+            }
+            function normalizeColor(raw) {
+              var s = String(raw || '').trim();
+              if (!s || s === 'transparent') return '';
+              var m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+              if (!m) return cleanText(s, 40);
+              var a = m[4] === undefined ? 1 : parseFloat(m[4]);
+              if (isNaN(a) || a <= 0) return '';
+              var r = Math.max(0, Math.min(255, parseInt(m[1], 10) || 0));
+              var g = Math.max(0, Math.min(255, parseInt(m[2], 10) || 0));
+              var b = Math.max(0, Math.min(255, parseInt(m[3], 10) || 0));
+              function hex2(n) { return (n < 16 ? '0' : '') + n.toString(16).toUpperCase(); }
+              if (a < 1) return s;
+              return '#' + hex2(r) + hex2(g) + hex2(b);
+            }
+            function firstTwoFonts(raw) {
+              var parts = String(raw || '').split(',');
+              var out = [];
+              for (var i = 0; i < parts.length && out.length < 2; i++) {
+                var f = parts[i].trim().replace(/^["']|["']$/g, '');
+                if (f) out.push(f);
+              }
+              return cleanText(out.join(', '), 60);
+            }
+            function nonZero(val) {
+              var s = cleanText(val, 48);
+              if (!s || s === '0px' || s === '0' || s === 'none' || s === 'normal') return '';
+              return s;
+            }
+            function buildSelector(node) {
+              var parts = [];
+              var cur = node;
+              for (var depth = 0; depth < 4 && cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement; depth++) {
+                var tag = (cur.tagName || '').toLowerCase();
+                if (!tag) break;
+                if (cur.id && /^[A-Za-z_][A-Za-z0-9_:-]{0,40}$/.test(cur.id)) { parts.unshift(tag + '#' + cur.id); break; }
+                var seg = tag;
+                if (typeof cur.className === 'string' && cur.className.trim()) {
+                  var cls = cur.className.trim().split(/\s+/).filter(function(c){ return c.length > 0 && c.length <= 32 && /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(c); }).slice(0, 2);
+                  if (cls.length) seg += '.' + cls.join('.');
+                }
+                if (cur.parentElement) {
+                  var same = 0, idx = 1, sibs = cur.parentElement.children;
+                  for (var i = 0; i < sibs.length; i++) {
+                    if (sibs[i].tagName === cur.tagName) { same++; if (sibs[i] === cur) idx = same; }
+                  }
+                  if (same > 1) seg += ':nth-of-type(' + idx + ')';
+                }
+                parts.unshift(seg);
+                cur = cur.parentElement;
+              }
+              return parts.join(' > ');
+            }
+
+            var cs = window.getComputedStyle(el);
+            var bgImg = '';
+            if (cs && cs.backgroundImage && cs.backgroundImage.indexOf('gradient(') >= 0) {
+              bgImg = cleanText(cs.backgroundImage, 120);
+            }
+            var border = '';
+            if (cs && cs.borderTopWidth && cs.borderTopWidth !== '0px' && cs.borderTopStyle && cs.borderTopStyle !== 'none') {
+              border = cleanText(cs.borderTopWidth + ' ' + cs.borderTopStyle + ' ' + normalizeColor(cs.borderTopColor), 64);
+            }
+            var bx = Math.max(0, Math.min(0.99, (rect.left - ox) / vw));
+            var by = Math.max(0, Math.min(0.99, (rect.top - oy) / vh));
+            var br = Math.max(bx + 0.01, Math.min(1, (rect.right - ox) / vw));
+            var bb = Math.max(by + 0.01, Math.min(1, (rect.bottom - oy) / vh));
+            var snippet = cleanText(el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || '', 80);
+
+            return JSON.stringify({
+              tag: cleanText((el.tagName || '').toLowerCase(), 24),
+              selector: cleanText(buildSelector(el), 180),
+              component: '',
+              source: '',
+              textSnippet: snippet,
+              isReference: true,
+              styles: {
+                widthPx: Math.round(rect.width),
+                heightPx: Math.round(rect.height),
+                color: cs ? normalizeColor(cs.color) : '',
+                backgroundColor: cs ? normalizeColor(cs.backgroundColor) : '',
+                backgroundImage: bgImg,
+                fontFamily: cs ? firstTwoFonts(cs.fontFamily) : '',
+                fontSize: cs ? cleanText(cs.fontSize, 24) : '',
+                fontWeight: cs ? cleanText(cs.fontWeight, 16) : '',
+                lineHeight: cs ? nonZero(cs.lineHeight) : '',
+                letterSpacing: cs ? nonZero(cs.letterSpacing) : '',
+                borderRadius: cs ? nonZero(cs.borderRadius) : '',
+                border: border,
+                padding: cs ? nonZero(cs.padding) : '',
+                boxShadow: cs ? nonZero(cleanText(cs.boxShadow, 120)) : '',
+                display: cs ? cleanText(cs.display, 24) : '',
+                gap: cs ? nonZero(cs.gap) : ''
+              },
+              bounds: { x: bx, y: by, w: Math.max(0.01, br - bx), h: Math.max(0.01, bb - by) }
+            });
+          } catch (e) {
+            return null;
+          }
+        })();
+    """.trimIndent()
+}
+
 private fun cleanInlineField(raw: String, maxLen: Int): String =
     raw.replace(CONTROL_CHARS_REGEX, " ").replace(MULTI_SPACE_REGEX, " ").trim().take(maxLen)
 
@@ -873,6 +1224,28 @@ internal fun parseInspectedElementJson(rawEvaluateResult: String?): PreviewInspe
         val component = cleanInlineField(obj.optCleanString("component", trim = false), 80)
         val source = cleanInlineField(obj.optCleanString("source", trim = false), 200)
         val textSnippet = cleanInlineField(obj.optCleanString("textSnippet", trim = false), 80)
+        val isReference = obj.optBoolean("isReference", false)
+        val styles = obj.optJSONObject("styles")?.let { st ->
+            val parsedStyles = PreviewElementStyles(
+                widthPx = st.optDouble("widthPx", 0.0).takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 0,
+                heightPx = st.optDouble("heightPx", 0.0).takeIf { it.isFinite() && it > 0 }?.roundToInt() ?: 0,
+                color = cleanInlineField(st.optCleanString("color", trim = false), 40),
+                backgroundColor = cleanInlineField(st.optCleanString("backgroundColor", trim = false), 40),
+                backgroundImage = cleanInlineField(st.optCleanString("backgroundImage", trim = false), 120),
+                fontFamily = cleanInlineField(st.optCleanString("fontFamily", trim = false), 60),
+                fontSize = cleanInlineField(st.optCleanString("fontSize", trim = false), 24),
+                fontWeight = cleanInlineField(st.optCleanString("fontWeight", trim = false), 16),
+                lineHeight = cleanInlineField(st.optCleanString("lineHeight", trim = false), 24),
+                letterSpacing = cleanInlineField(st.optCleanString("letterSpacing", trim = false), 24),
+                borderRadius = cleanInlineField(st.optCleanString("borderRadius", trim = false), 48),
+                border = cleanInlineField(st.optCleanString("border", trim = false), 64),
+                padding = cleanInlineField(st.optCleanString("padding", trim = false), 48),
+                boxShadow = cleanInlineField(st.optCleanString("boxShadow", trim = false), 120),
+                display = cleanInlineField(st.optCleanString("display", trim = false), 24),
+                gap = cleanInlineField(st.optCleanString("gap", trim = false), 24),
+            )
+            parsedStyles.takeIf { it.formatSummary().isNotEmpty() }
+        }
         if (tag.isEmpty() && selector.isEmpty() && component.isEmpty()) return null
         PreviewInspectedElement(
             tag = tag,
@@ -881,6 +1254,8 @@ internal fun parseInspectedElementJson(rawEvaluateResult: String?): PreviewInspe
             source = source,
             textSnippet = textSnippet,
             bounds = NormalizedBounds(left, top, clampedW, clampedH),
+            styles = styles,
+            isReference = isReference,
         )
     } catch (_: Exception) {
         null
@@ -978,6 +1353,22 @@ internal fun appendNetworkError(
 }
 
 internal fun formatInspectedElementLine(element: PreviewInspectedElement, workspace: String = ""): String {
+    if (element.isReference) {
+        return buildString {
+            append("Reference element: ")
+            append(element.displayTitle)
+            if (element.selector.isNotEmpty() && element.selector != element.displayTitle) {
+                append(" · selector: ${element.selector}")
+            }
+            if (element.textSnippet.isNotEmpty()) {
+                append(" · text: \"${element.textSnippet}\"")
+            }
+            val styleSummary = element.styles?.formatSummary().orEmpty()
+            if (styleSummary.isNotEmpty()) {
+                append("\nComputed styles: $styleSummary")
+            }
+        }
+    }
     val shortSource = shortenInspectSource(element.source, workspace)
     val head = buildString {
         append("Target element: ")
@@ -999,6 +1390,18 @@ internal fun shouldMarkPreviewUpdatedAfterRestore(
 ): Boolean = hasActiveTunnel && (outcome.filesAdded + outcome.filesModified + outcome.filesDeleted) > 0
 
 private fun annotationContextText(payload: PreviewAnnotationPayload): String {
+    if (payload.isReference) {
+        val lines = buildList {
+            add(REFERENCE_FRAMING_PREFIX)
+            val el = payload.inspectedElement
+            if (el != null) {
+                add(formatInspectedElementLine(if (el.isReference) el else el.copy(isReference = true)))
+            } else if (payload.comment.trim().isEmpty() && payload.voiceTranscript.trim().isEmpty()) {
+                add(DEFAULT_REFERENCE_FALLBACK)
+            }
+        }
+        return lines.joinToString("\n\n")
+    }
     val lines = buildList {
         payload.inspectedElement?.let { el ->
             add(formatInspectedElementLine(el))
@@ -1043,6 +1446,7 @@ internal fun buildPreviewAnnotationParts(payload: PreviewAnnotationPayload): JSO
     val annotation = JSONObject()
         .put("type", "annotation")
         .put("path", payload.uploadedPath)
+    if (payload.isReference) annotation.put("kind", "reference")
     if (contextNote.isNotEmpty()) annotation.put("text", contextNote)
     val cleanUrl = payload.pageUrl.trim().filter { !it.isISOControl() }.take(512)
     if (cleanUrl.isNotEmpty()) annotation.put("url", cleanUrl)
@@ -1080,7 +1484,7 @@ internal fun formatLocalPreviewDisplayText(payload: PreviewAnnotationPayload): S
     }
     val effectiveBounds = payload.bounds ?: payload.inspectedElement?.bounds
     val header = buildString {
-        append("[Visual annotation")
+        append(if (payload.isReference) "[UI Reference annotation" else "[Visual annotation")
         val cleanUrl = payload.pageUrl.trim()
         if (cleanUrl.isNotEmpty()) append(" url=$cleanUrl")
         effectiveBounds?.let { b ->
