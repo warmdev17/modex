@@ -95,18 +95,53 @@ internal fun formatIssuesChipLabel(
 }
 
 @Composable
+internal fun PreviewStudioModeBar(
+    mode: PreviewStudioMode,
+    onSelectMode: (PreviewStudioMode) -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(palette.base)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        ModexSegmentedControl(
+            options = listOf(
+                PreviewStudioMode.LIVE to tr("Live App", "App đang chạy"),
+                PreviewStudioMode.REFERENCE to tr("Reference", "Tham khảo"),
+            ),
+            selected = mode,
+            onSelect = onSelectMode,
+            compact = true,
+        )
+    }
+    HorizontalDivider(color = palette.hairline)
+}
+
+@Composable
 internal fun PreviewStudioHeaderBar(
     activeTunnel: PreviewTunnel?,
     compactHeaderPath: String,
     codeUpdated: Boolean,
+    mode: PreviewStudioMode = PreviewStudioMode.LIVE,
+    referenceCompactUrl: String = "",
+    referenceActive: Boolean = false,
     onBack: () -> Unit,
     onToggleRouteBar: () -> Unit,
     onReload: () -> Unit,
     onOpenTargets: () -> Unit,
+    onToggleReferenceUrlBar: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
+    val isRef = mode == PreviewStudioMode.REFERENCE
     val backToChatDesc = tr("Back to chat", "Quay lại cuộc trò chuyện")
-    val toggleRouteBarDesc = tr("Toggle route bar", "Ẩn/hiện thanh đường dẫn")
+    val toggleRouteBarDesc = if (isRef) {
+        tr("Toggle reference URL bar", "Ẩn/hiện thanh URL tham khảo")
+    } else {
+        tr("Toggle route bar", "Ẩn/hiện thanh đường dẫn")
+    }
+    val headerClickable = if (isRef) referenceActive else activeTunnel != null
     // Compact 56dp header matching ChatHeader & DESIGN.md.
     Row(
         Modifier
@@ -127,40 +162,73 @@ internal fun PreviewStudioHeaderBar(
                 .weight(1f)
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = activeTunnel != null, onClick = onToggleRouteBar)
+                .clickable(enabled = headerClickable, onClick = if (isRef) onToggleReferenceUrlBar else onToggleRouteBar)
                 .padding(horizontal = 6.dp, vertical = 4.dp)
                 .semantics {
-                    if (activeTunnel != null) contentDescription = toggleRouteBarDesc
+                    if (headerClickable) contentDescription = toggleRouteBarDesc
                 },
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                activeTunnel?.target?.displayLabel ?: tr("Preview Studio", "Bản xem trước"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (isRef) {
+                    Surface(
+                        color = palette.surface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                    ) {
+                        Text(
+                            "REF",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    if (isRef) {
+                        referenceCompactUrl.ifBlank { tr("UI Reference", "Tham khảo giao diện") }
+                    } else {
+                        activeTunnel?.target?.displayLabel ?: tr("Preview Studio", "Bản xem trước")
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    compactHeaderPath.ifBlank { tr("Loopback tunnel over SSH", "Đường hầm cục bộ qua SSH") },
+                    if (isRef) {
+                        if (referenceActive) {
+                            tr("External HTTPS · tap to change URL", "HTTPS bên ngoài · chạm để đổi URL")
+                        } else {
+                            tr("Read-only external reference", "Trang tham khảo chỉ đọc")
+                        }
+                    } else {
+                        compactHeaderPath.ifBlank { tr("Loopback tunnel over SSH", "Đường hầm cục bộ qua SSH") }
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = if (activeTunnel != null) palette.accent else palette.subtext,
+                    color = if (headerClickable) palette.accent else palette.subtext,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (activeTunnel != null) {
+                if (headerClickable) {
                     ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 12.dp)
                 }
             }
         }
 
-        if (activeTunnel != null) {
+        if (headerClickable) {
             IconButton(
                 onClick = onReload,
                 modifier = Modifier.size(48.dp),
@@ -169,9 +237,9 @@ internal fun PreviewStudioHeaderBar(
                     ChatGlyph(
                         ChatIcon.Refresh,
                         description = tr("Reload preview", "Tải lại bản xem trước"),
-                        color = if (codeUpdated) palette.success else palette.text,
+                        color = if (!isRef && codeUpdated) palette.success else palette.text,
                     )
-                    if (codeUpdated) {
+                    if (!isRef && codeUpdated) {
                         Box(
                             Modifier
                                 .size(7.dp)
@@ -185,7 +253,7 @@ internal fun PreviewStudioHeaderBar(
         }
 
         FilledTonalButton(
-            onClick = onOpenTargets,
+            onClick = if (isRef) onToggleReferenceUrlBar else onOpenTargets,
             shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = palette.surface,
@@ -195,7 +263,7 @@ internal fun PreviewStudioHeaderBar(
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Text(
-                tr("Servers", "Máy chủ"),
+                if (isRef) tr("URL", "URL") else tr("Servers", "Máy chủ"),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -211,14 +279,17 @@ internal fun PreviewStudioRouteBar(
     canGoForward: Boolean,
     routeInput: String,
     routeError: String,
+    placeholderText: String = "/route",
+    barDescription: String? = null,
+    inputDescription: String? = null,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onRouteInputChange: (String) -> Unit,
     onSubmitRoute: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val routeBarDesc = tr("Preview route bar", "Thanh đường dẫn xem trước")
-    val routeInputDesc = tr("Preview route input", "Ô nhập đường dẫn xem trước")
+    val routeBarDesc = barDescription ?: tr("Preview route bar", "Thanh đường dẫn xem trước")
+    val routeInputDesc = inputDescription ?: tr("Preview route input", "Ô nhập đường dẫn xem trước")
     Column(
         Modifier
             .fillMaxWidth()
@@ -268,7 +339,7 @@ internal fun PreviewStudioRouteBar(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            "/route",
+                            placeholderText,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         )
                     },
