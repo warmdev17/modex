@@ -1129,16 +1129,24 @@ func TestAsyncSubagentRound1EdgeCases(t *testing.T) {
 		r.onResult(c, fakeClient, resultEnvelope{Subtype: "success"})
 		r.handleSystemEvent(c, fakeClient, json.RawMessage(`{"type":"system","subtype":"task_notification","task_id":"task_late","tool_use_id":"tu_late","status":"completed","summary":"done"}`))
 
-		// Wait for grace timer to expire and settle turn-late.
+		// Wait for grace timer to expire, settle turn-late, and emit turn/completed.
 		deadline := time.Now().Add(2 * time.Second)
+		settled := false
 		for time.Now().Before(deadline) {
 			r.mu.Lock()
-			done := c.active == ""
+			inactive := c.active == ""
 			r.mu.Unlock()
-			if done {
+			mu.Lock()
+			emitted := completedCt >= 1
+			mu.Unlock()
+			if inactive && emitted {
+				settled = true
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
+		}
+		if !settled {
+			t.Fatalf("timed out waiting for grace timer to settle turn-late")
 		}
 
 		// Late autonomous wake-up arrives AFTER grace expiry -> must be adopted into cc-steer-* turn!
