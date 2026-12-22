@@ -103,6 +103,29 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun pruneInstalledUpdateApksRemovesStaleAndPartFilesWhileKeepingNewerAndKeepTarget() {
+        val updatesDir = tmp.newFolder("app-updates")
+        val olderApk = File(updatesDir, "modex-0.1.0-dev.110.apk").apply { writeText("old") }
+        val installedApk = File(updatesDir, "modex-0.1.0-dev.111.apk").apply { writeText("cur") }
+        val partFile = File(updatesDir, "modex-0.1.0-dev.112.apk.part").apply { writeText("part") }
+        val newerApk = File(updatesDir, "modex-0.1.0-dev.112.apk").apply { writeText("new") }
+        val keptApk = File(updatesDir, "modex-0.1.0-dev.110-preview.1.apk").apply { writeText("keep") }
+
+        val deleted = pruneInstalledUpdateApks(
+            updatesDir = updatesDir,
+            installedVersionName = "0.1.0-dev.111",
+            installedVersionCode = 1021L,
+            keepFileName = keptApk.name,
+        )
+        assertEquals(3, deleted)
+        assertFalse(olderApk.exists())
+        assertFalse(installedApk.exists())
+        assertFalse(partFile.exists())
+        assertTrue(newerApk.exists())
+        assertTrue(keptApk.exists())
+    }
+
+    @Test
     fun parseLatestAndroidReleaseSkipsDraftsAndSelectsHighestMatchingApk() {
         val json = """
         [

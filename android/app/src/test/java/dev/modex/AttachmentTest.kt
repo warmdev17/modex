@@ -418,4 +418,36 @@ class AttachmentTest {
         assertEquals(1, state.drafts["thr-1"].orEmpty().size)
         assertEquals(0, state.pendingUploadCountFor("thr-1"))
     }
+
+    @Test fun attachmentPreviewCachePrunesLeastRecentlyUsedTo50MiBCapAndHonorsKeepDir() {
+        assertEquals(50L * 1024L * 1024L, ATTACHMENT_PREVIEW_CACHE_MAX_BYTES)
+        val root = java.nio.file.Files.createTempDirectory("modex-preview-lru").toFile()
+        try {
+            val dirA = java.io.File(root, "a").apply { mkdirs() }
+            val dirB = java.io.File(root, "b").apply { mkdirs() }
+            val dirC = java.io.File(root, "c").apply { mkdirs() }
+            val chunk = ByteArray(20 * 1024)
+            val fileA = java.io.File(dirA, "a.bin").apply { writeBytes(chunk) }
+            val fileB = java.io.File(dirB, "b.bin").apply { writeBytes(chunk) }
+            val fileC = java.io.File(dirC, "c.bin").apply { writeBytes(chunk) }
+
+            // Initially a is oldest, b is middle, c is newest. Touch a so b becomes LRU.
+            touchAttachmentPreviewEntry(dirA, fileA, nowMs = 1_000L)
+            touchAttachmentPreviewEntry(dirB, fileB, nowMs = 2_000L)
+            touchAttachmentPreviewEntry(dirC, fileC, nowMs = 3_000L)
+            touchAttachmentPreviewEntry(dirA, fileA, nowMs = 4_000L)
+
+            pruneAttachmentPreviewCache(root, maxBytes = 45L * 1024L)
+            assertTrue("Touched entry a must survive LRU eviction", dirA.exists())
+            assertFalse("Least-recently-used entry b must be evicted", dirB.exists())
+            assertTrue("Recent entry c must survive LRU eviction", dirC.exists())
+
+            // keepDir must survive even when its own size exceeds maxBytes.
+            pruneAttachmentPreviewCache(root, keepDir = dirA, maxBytes = 10L * 1024L)
+            assertTrue("keepDir a must never be deleted", dirA.exists())
+            assertFalse("Older non-kept entry c must be evicted", dirC.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

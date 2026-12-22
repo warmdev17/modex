@@ -71,6 +71,30 @@ internal data class AppReleaseInfo(
 internal fun parseAndroidVersionCode(raw: String): Long? =
     raw.trim().toLongOrNull()?.takeIf { it > 0L }
 
+internal fun pruneInstalledUpdateApks(
+    updatesDir: File,
+    installedVersionName: String,
+    installedVersionCode: Long,
+    keepFileName: String = "",
+): Int {
+    if (!updatesDir.isDirectory) return 0
+    var deleted = 0
+    updatesDir.listFiles().orEmpty().forEach { file ->
+        if (!file.isFile) return@forEach
+        if (keepFileName.isNotEmpty() && file.name == keepFileName) return@forEach
+        val shouldDelete = when {
+            file.name.endsWith(".part") -> true
+            file.name.startsWith("modex-") && file.name.endsWith(".apk") -> {
+                val ver = file.name.removePrefix("modex-").removeSuffix(".apk")
+                !isNewerAndroidRelease(installedVersionName, installedVersionCode, "v$ver")
+            }
+            else -> false
+        }
+        if (shouldDelete && file.delete()) deleted++
+    }
+    return deleted
+}
+
 internal data class AppUpdateUiState(
     val installedVersion: String = "",
     val installedVersionCode: Long = 0L,
@@ -561,6 +585,14 @@ internal class AppUpdateManager internal constructor(
                 if (!isActive) return@launch
                 val hasUpdate = isNewerAndroidRelease(verName, verCode, resolvedLatest.tagName, resolvedLatest.versionCode)
                 val updatesDir = File(host.cacheDir, APP_UPDATES_DIR)
+                if (state.phase != AppUpdatePhase.DOWNLOADING && state.phase != AppUpdatePhase.VERIFYING) {
+                    pruneInstalledUpdateApks(
+                        updatesDir = updatesDir,
+                        installedVersionName = verName,
+                        installedVersionCode = verCode,
+                        keepFileName = if (hasUpdate) resolvedLatest.apkAssetName else "",
+                    )
+                }
                 val readyApk = File(updatesDir, resolvedLatest.apkAssetName)
                 val readyApkFileExists = readyApk.isFile
                 val canInstall = if (hasUpdate && readyApkFileExists) host.canRequestPackageInstalls() else false

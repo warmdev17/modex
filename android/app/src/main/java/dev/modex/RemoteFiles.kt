@@ -138,6 +138,50 @@ internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action:
 internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment =
     withAttachmentUploadChannel(state) { sftp, root, winHost -> uploadAttachmentOnChannel(sftp, root, name, input, progress, winHost) }
 
+internal const val ATTACHMENT_PREVIEW_CACHE_MAX_BYTES = 50L * 1024L * 1024L
+
+internal fun touchAttachmentPreviewEntry(
+    directory: java.io.File,
+    file: java.io.File,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    runCatching { file.setLastModified(nowMs) }
+    runCatching { directory.setLastModified(nowMs) }
+}
+
+internal fun pruneAttachmentPreviewCache(
+    cacheDir: java.io.File,
+    keepDir: java.io.File? = null,
+    maxBytes: Long = ATTACHMENT_PREVIEW_CACHE_MAX_BYTES,
+) {
+    if (!cacheDir.isDirectory) return
+    val entries = cacheDir.listFiles().orEmpty()
+    val stats = entries.map { entry ->
+        var size = 0L
+        var lastUsed = entry.lastModified()
+        if (entry.isDirectory) {
+            entry.walkTopDown().forEach { node ->
+                val m = node.lastModified()
+                if (m > lastUsed) lastUsed = m
+                if (node.isFile) size += node.length()
+            }
+        } else if (entry.isFile) {
+            size = entry.length()
+        }
+        Triple(entry, size, lastUsed)
+    }
+    var total = stats.sumOf { it.second }
+    if (total <= maxBytes) return
+    stats.asSequence()
+        .filter { (entry, _, _) -> keepDir == null || entry != keepDir }
+        .sortedBy { it.third }
+        .forEach { (entry, size, _) ->
+            if (total > maxBytes && entry.deleteRecursively()) {
+                total -= size
+            }
+        }
+}
+
 internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.File, host: String, checkCancelled: () -> Unit = {}): java.io.File = withFiles { sftp ->
     checkCancelled()
     val path = literalSftpPath(toSftpPath(file.path))
@@ -146,15 +190,16 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
     val key = java.security.MessageDigest.getInstance("SHA-256").digest((host + "\n" + file.path + "\n" + attrs.mTime + "\n" + attrs.size).toByteArray()).joinToString("") { "%02x".format(it) }
     val directory = java.io.File(cache, key).apply { mkdirs() }
     val target = java.io.File(directory, attachmentName(file.name))
-    if (target.isFile && target.length() == attrs.size) return@withFiles target
+    if (target.isFile && target.length() == attrs.size) {
+        touchAttachmentPreviewEntry(directory, target)
+        return@withFiles target
+    }
     val partial = java.io.File(directory, ".download")
     try {
         sftp.get(path).use { input -> partial.outputStream().use { copyAttachment(input, it, limit = MAX_PREVIEW_DOWNLOAD_BYTES, progress = { checkCancelled() }) } }
         check(partial.length() == attrs.size && partial.renameTo(target))
-        var total = cache.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        cache.listFiles().orEmpty().filter { it != directory }.sortedBy { it.lastModified() }.forEach {
-            if (total > 100L * 1024 * 1024) { val size = it.walkTopDown().filter { f -> f.isFile }.sumOf { f -> f.length() }; if (it.deleteRecursively()) total -= size }
-        }
+        touchAttachmentPreviewEntry(directory, target)
+        pruneAttachmentPreviewCache(cache, keepDir = directory)
         target
     } catch (e: Exception) { partial.delete(); throw e }
 }
