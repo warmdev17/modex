@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -153,8 +154,12 @@ type Server struct {
 	pendingHostLink   *pendingHostLinkState
 	cloudPollInterval time.Duration
 
-	previewMu     sync.Mutex
-	activePreview *previewTunnel
+	previewMu           sync.Mutex
+	activePreview       *previewTunnel
+	activeRefPreview    *referencePreviewSession
+	refTestDialer       func(ctx context.Context, network, addr string) (net.Conn, error)
+	refAllowTestTargets bool
+	refTestTLSConfig    func(host string) *tls.Config
 
 	mediaTicketMu    sync.Mutex
 	mediaTickets     map[string]mediaTicket
@@ -418,6 +423,9 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/preview/open", s.requireAuth(s.handleOpenPreview))
 	mux.HandleFunc("POST /api/preview/close", s.requireAuth(s.handleClosePreview))
 	mux.HandleFunc("GET /api/preview/status", s.requireAuth(s.handlePreviewStatus))
+	mux.HandleFunc("POST /api/preview/reference/open", s.requireAuth(s.handleOpenReferencePreview))
+	mux.HandleFunc("POST /api/preview/reference/close", s.requireAuth(s.handleCloseReferencePreview))
+	mux.HandleFunc("GET /api/preview/reference/status", s.requireAuth(s.handleReferencePreviewStatus))
 	mux.HandleFunc("GET /api/ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
 	mux.HandleFunc("GET /api/attachment-preview", s.requireAuth(s.handleAttachmentPreview))
@@ -498,6 +506,7 @@ func (s *Server) Close() {
 		s.notifyDisp.Close()
 	}
 	s.closeActivePreview()
+	s.closeActiveReferencePreview()
 	s.clearMediaTickets()
 	_ = s.shutdownHTTP()
 	_ = s.listener.Close()
