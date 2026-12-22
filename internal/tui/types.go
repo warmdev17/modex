@@ -863,7 +863,7 @@ type HostUpdateApplyInfo struct {
 
 // PendingConfirmAction holds an explicit user confirmation request for OverlayConfirmAction.
 type PendingConfirmAction struct {
-	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup" | "orch_cancel" | "snippet_delete"
+	Kind      string // "takeover" | "stash_drop" | "host_update_apply" | "account_delete" | "orch_cleanup" | "orch_delete" | "orch_cancel" | "snippet_delete"
 	Title     string
 	Subtitle  string
 	Agent     string
@@ -899,6 +899,7 @@ type orchActionMsg struct {
 	toast        string
 	reload       bool
 	openRunID    string
+	deletedRunID string
 	restoreDraft string
 	run          *OrchRunSummary
 	err          error

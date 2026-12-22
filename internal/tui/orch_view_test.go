@@ -677,3 +677,95 @@ func TestOrchWorktreeStepRepoWorkspaceReconnectAndStageSlicing(t *testing.T) {
 		t.Fatalf("expected computeOrchStageStates to slice after user follow-up, got %+v", fuStages)
 	}
 }
+
+func TestOrchDeleteFlowsAndLiveDeletedEvent(t *testing.T) {
+	fake := newFakeHubTransport("inst-orch-del")
+	defer fake.Close()
+
+	var deletedIDs []string
+	fake.handler = func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "orchestrator/run/delete":
+			rid, _ := params["run_id"].(string)
+			deletedIDs = append(deletedIDs, rid)
+			return json.RawMessage(`{"deleted":true,"run_id":"` + rid + `"}`), nil
+		case "orchestrator/run/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		case "orchestrator/config/get":
+			return json.RawMessage(`{"roles":[]}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	m.hub = fake
+	m.connected = true
+	m.width = 110
+	m.height = 36
+
+	// 1. /delete inside active Orchestrator view rejects active and awaiting-gate runs.
+	m.orchRuns = []OrchRunSummary{sampleTUIOrchRun("orch_active", "running")}
+	m.activeOrchRunID = "orch_active"
+	m.comp.SetText("/delete")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay == OverlayConfirmAction || !strings.Contains(m.noticeText, "Stop or wait") {
+		t.Fatalf("expected /delete rejected for active run, overlay=%v notice=%q", m.overlay, m.noticeText)
+	}
+
+	m.orchRuns = []OrchRunSummary{sampleTUIOrchRun("orch_gate", "awaiting_plan_approval")}
+	m.activeOrchRunID = "orch_gate"
+	m.comp.SetText("/delete")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay == OverlayConfirmAction || !strings.Contains(m.noticeText, "Stop or wait") {
+		t.Fatalf("expected /delete rejected for awaiting-gate run, overlay=%v notice=%q", m.overlay, m.noticeText)
+	}
+
+	// 2. /delete on terminal run opens confirmation, dispatches delete, clears active view and lastExitedSession.
+	m.orchRuns = []OrchRunSummary{sampleTUIOrchRun("orch_term", "failed")}
+	m.activeOrchRunID = "orch_term"
+	m.lastExitedSession = &tuiLastSessionEntry{OrchRunID: "orch_term"}
+	m.comp.SetText("/delete")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "orch_delete" || m.confirmAction.Target != "orch_term" {
+		t.Fatalf("expected /delete confirm overlay for orch_term, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	_, delCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, msg := range runTeaBatchAndCollect(delCmd) {
+		m.Update(msg)
+	}
+	if len(deletedIDs) != 1 || deletedIDs[0] != "orch_term" {
+		t.Fatalf("expected orchestrator/run/delete orch_term, got %v", deletedIDs)
+	}
+	if m.activeOrchRunID != "" || len(m.orchRuns) != 0 || m.lastExitedSession != nil {
+		t.Fatalf("expected active view, run list, and lastExitedSession cleared; active=%q runs=%d last=%+v", m.activeOrchRunID, len(m.orchRuns), m.lastExitedSession)
+	}
+
+	// 3. /orch delete <id> opens confirmation; /orch delete <id> confirm dispatches directly.
+	m.comp.SetText("/orch delete orch_cli")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != OverlayConfirmAction || m.confirmAction == nil || m.confirmAction.Kind != "orch_delete" || m.confirmAction.Target != "orch_cli" {
+		t.Fatalf("expected /orch delete confirm overlay, got overlay=%v action=%+v", m.overlay, m.confirmAction)
+	}
+	m.overlay = OverlayNone
+	m.confirmAction = nil
+	m.comp.SetText("/orch delete orch_cli confirm")
+	_, directCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, msg := range runTeaBatchAndCollect(directCmd) {
+		m.Update(msg)
+	}
+	if len(deletedIDs) != 2 || deletedIDs[1] != "orch_cli" {
+		t.Fatalf("expected direct /orch delete confirm dispatch, got %v", deletedIDs)
+	}
+
+	// 4. Live orchestrator/run/deleted event removes run and exits active view cleanly.
+	m.orchRuns = []OrchRunSummary{sampleTUIOrchRun("orch_ev", "completed")}
+	m.activeOrchRunID = "orch_ev"
+	m.handleHubEvent(supervisor.HubEvent{
+		Event:  "orchestrator/run/deleted",
+		Params: json.RawMessage(`{"run_id":"orch_ev","workspace":"/repo/modex"}`),
+	})
+	if m.activeOrchRunID != "" || len(m.orchRuns) != 0 {
+		t.Fatalf("expected live deleted event to clear active run and list; active=%q runs=%d", m.activeOrchRunID, len(m.orchRuns))
+	}
+}

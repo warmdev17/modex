@@ -292,6 +292,35 @@ export function useOrchestratorController({
     [clientRef, pushToast],
   );
 
+  const deleteOrchestratorRun = useCallback(
+    async (runId: string): Promise<boolean> => {
+      const c = clientRef.current;
+      if (!c || !runId) return false;
+      const gen = ++orchActionGenRef.current;
+      setOrchActionBusy(true);
+      try {
+        await c.call('orchestrator/run/delete', { run_id: runId });
+        if (gen !== orchActionGenRef.current) return false;
+        setOrchestratorRuns((prev) => prev.filter((r) => r.id !== runId));
+        setActiveOrchRunId((cur) => (cur === runId ? '' : cur));
+        if (activeOrchRunRef.current === runId) {
+          activeOrchRunRef.current = '';
+          setLoadingOrchRun(false);
+        }
+        pushToast('Orchestrator run deleted');
+        return true;
+      } catch (err) {
+        if (gen === orchActionGenRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Delete orchestrator run failed', true);
+        }
+        return false;
+      } finally {
+        if (gen === orchActionGenRef.current) setOrchActionBusy(false);
+      }
+    },
+    [clientRef, pushToast],
+  );
+
   return {
     orchestratorRuns,
     setOrchestratorRuns,
@@ -314,5 +343,6 @@ export function useOrchestratorController({
     retryOrchestratorRun,
     sendOrchestratorFollowUp,
     cleanupOrchestratorWorktree,
+    deleteOrchestratorRun,
   };
 }

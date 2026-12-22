@@ -689,6 +689,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
         onSuccess: () -> Unit = {},
     ) = orchestratorState.sendFollowUp(runId, message, replan, onSuccess)
     fun cleanupOrchestratorWorktree(runId: String) = orchestratorState.cleanupWorktree(runId)
+    fun deleteOrchestratorRun(runId: String) = orchestratorState.deleteRun(runId)
 
     internal fun dispatchNotificationDecision(
         decisionId: String,

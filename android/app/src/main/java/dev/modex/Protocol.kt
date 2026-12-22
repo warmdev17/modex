@@ -77,7 +77,7 @@ internal data class BackendCapabilities(
         "orchestrator/config/get", "orchestrator/config/set" -> orchestratorConfig
         "orchestrator/run/start", "orchestrator/run/list", "orchestrator/run/get",
         "orchestrator/run/approve", "orchestrator/run/cancel", "orchestrator/run/retry",
-        "orchestrator/run/followup", "orchestrator/run/cleanup" -> orchestratorRuns
+        "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete" -> orchestratorRuns
         else -> true
     }
 

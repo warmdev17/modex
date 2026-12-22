@@ -7,6 +7,7 @@ import { OrchestratorView } from '../components/OrchestratorView';
 import { PreviewStudioPane } from '../components/PreviewStudioPane';
 import { Sidebar } from '../components/Sidebar';
 import { stringsFor } from '../i18n/strings';
+import { dispatchHubEvent, type HubEventDeps } from '../state/hubEventReducer';
 import type { DecisionItem, OrchestratorRun, PendingPlanItem, SessionItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -321,7 +322,8 @@ describe('First-class Orchestrator UI components', () => {
     fireEvent.click(cleanupConfirmBtns[cleanupConfirmBtns.length - 1]);
     expect(onCleanupWorktree).toHaveBeenCalledTimes(1);
 
-    // Failed run exposes Retry button.
+    // Failed run exposes Retry and Delete run buttons.
+    const onDeleteRun = vi.fn().mockResolvedValue(true);
     rerender(
       <OrchestratorView
         t={t}
@@ -339,12 +341,18 @@ describe('First-class Orchestrator UI components', () => {
         onRetryRun={onRetryRun}
         onSendFollowUp={onSendFollowUp}
         onCleanupWorktree={onCleanupWorktree}
+        onDeleteRun={onDeleteRun}
         onDecisionResolved={onResolved}
         onToast={() => undefined}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: t.orchRetryRun }));
     expect(onRetryRun).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: t.orchDeleteRun }));
+    const deleteConfirmBtns = screen.getAllByRole('button', { name: t.orchDeleteRun });
+    fireEvent.click(deleteConfirmBtns[deleteConfirmBtns.length - 1]);
+    expect(onDeleteRun).toHaveBeenCalledTimes(1);
   });
 
   it('NewOrchestratorModal submits skip flags and DecisionPanel shows Run with Orchestrator conditionally', async () => {
@@ -623,6 +631,74 @@ describe('First-class Orchestrator UI components', () => {
       />,
     );
     expect((screen.getByPlaceholderText('Multi-agent pipeline goal…') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('Sidebar shows confirmed delete action only for terminal Orchestrator runs', async () => {
+    const onDeleteOrch = vi.fn().mockResolvedValue(true);
+    const activeRun = sampleRun({ id: 'run-active', title: 'Running Pipe', status: 'running' });
+    const termRun = sampleRun({ id: 'run-done', title: 'Finished Pipe', status: 'failed' });
+
+    render(
+      <Sidebar
+        t={t}
+        client={null}
+        projects={[]}
+        sessions={[]}
+        orchestratorRuns={[activeRun, termRun]}
+        orchestratorSupported
+        activeThreadId=""
+        activeOrchRunId="run-done"
+        showArchived={false}
+        expandedProjects={[]}
+        hostname="host"
+        versionStr="0.1.0"
+        onSetShowArchived={() => undefined}
+        onToggleProject={() => undefined}
+        onNewChat={() => undefined}
+        onNewProject={() => undefined}
+        onSelectSession={() => undefined}
+        onDeleteOrchestratorRun={onDeleteOrch}
+        onRefresh={() => undefined}
+        onToast={() => undefined}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: `${t.orchDeleteRun}: Running Pipe` })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `${t.orchDeleteRun}: Finished Pipe` }));
+    const confirmBtns = screen.getAllByRole('button', { name: t.orchDeleteRun });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+    await waitFor(() => expect(onDeleteOrch).toHaveBeenCalledWith('run-done'));
+  });
+
+  it('dispatchHubEvent removes deleted run and clears activeOrchRunId on orchestrator/run/deleted', () => {
+    let runs = [sampleRun({ id: 'run-1', status: 'failed' }), sampleRun({ id: 'run-2', status: 'completed' })];
+    let activeId = 'run-1';
+    let loading = true;
+    const activeOrchRunRef = { current: 'run-1' };
+
+    const deps = {
+      activeOrchRunRef,
+      setOrchestratorRuns: (updater: React.SetStateAction<OrchestratorRun[]>) => {
+        runs = typeof updater === 'function' ? updater(runs) : updater;
+      },
+      setActiveOrchRunId: (updater: React.SetStateAction<string>) => {
+        activeId = typeof updater === 'function' ? updater(activeId) : updater;
+      },
+      setLoadingOrchRun: (updater: React.SetStateAction<boolean>) => {
+        loading = typeof updater === 'function' ? updater(loading) : updater;
+      },
+    } as unknown as HubEventDeps;
+
+    dispatchHubEvent(
+      { seq: 1, event: 'orchestrator/run/deleted', params: { run_id: 'run-1', workspace: '/repo/modex' } },
+      {} as ModexWSClient,
+      deps,
+    );
+
+    expect(runs.map((r) => r.id)).toEqual(['run-2']);
+    expect(activeOrchRunRef.current).toBe('');
+    expect(activeId).toBe('');
+    expect(loading).toBe(false);
   });
 
   it('OrchestratorView renders Reference button when previewSupported and calls onOpenReference', () => {

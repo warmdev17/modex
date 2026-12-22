@@ -24,6 +24,7 @@ class OrchestratorRunModelTest {
         assertTrue(caps.supports("orchestrator/run/retry"))
         assertTrue(caps.supports("orchestrator/run/followup"))
         assertTrue(caps.supports("orchestrator/run/cleanup"))
+        assertTrue(caps.supports("orchestrator/run/delete"))
 
         val oldCaps = BackendCapabilities.fromReady(
             JSONObject().put("backend", "codex").put("capabilities", JSONArray(listOf("agent_accounts"))),
@@ -388,5 +389,81 @@ class OrchestratorRunModelTest {
         assertEquals(2, run.steps[0].attachments.size)
         assertEquals(OrchestratorStepAttachment("/tmp/shot.png", "image"), run.steps[0].attachments[0])
         assertEquals(OrchestratorStepAttachment("/work/app/notes.txt", "file"), run.steps[0].attachments[1])
+    }
+
+    @Test
+    fun deleteRunResponseAndDeletedEventRemoveRunAndClearActiveScopes() {
+        var nextReqId = 1L
+        val sent = mutableListOf<Triple<Long, String, JSONObject>>()
+        var previewCleared = 0
+        var checkpointCleared = 0
+        val holder = OrchestratorStateHolder(
+            isConnected = { true },
+            backendCapabilities = {
+                BackendCapabilities.LegacyCodex.copy(orchestratorRuns = true)
+            },
+            selectedThread = { "" },
+            selectedWorkspace = { "/work/repo" },
+            sessionAgent = { CODEX_AGENT },
+            onRequest = { method, params, _ ->
+                val id = nextReqId++
+                sent.add(Triple(id, method, params))
+                id
+            },
+            onPruneSessionThreads = {},
+            onLeaveSessionOnAccountSwitch = {},
+            onRefreshThreadsAfterAccountSwitch = {},
+            onResetCatalogueCache = {},
+            onRefreshAgentsCatalogue = {},
+            onLoadRoleModels = { _, _ -> },
+            onBindOrchestratorScope = {},
+            onClearPreviewRunId = { previewCleared++ },
+            onClearCheckpointRunId = { checkpointCleared++ },
+            onFailPreviewAnnotation = {},
+            onMarkPreviewAnnotationSent = {},
+            onOrchestratorRunUpdatedEvent = { _, _ -> },
+        )
+
+        val run1 = JSONObject()
+            .put("id", "orch_1111111111111111")
+            .put("workspace", "/work/repo")
+            .put("status", "failed")
+            .put("updated_at", 200L)
+        val run2 = JSONObject()
+            .put("id", "orch_2222222222222222")
+            .put("workspace", "/work/repo")
+            .put("status", "completed")
+            .put("updated_at", 100L)
+
+        holder.onEvent("orchestrator/run/updated", JSONObject().put("run", run1))
+        holder.onEvent("orchestrator/run/updated", JSONObject().put("run", run2))
+        holder.openRun("orch_1111111111111111")
+        sent.clear()
+
+        holder.deleteRun("orch_1111111111111111")
+        assertEquals(1, sent.size)
+        assertEquals("orchestrator/run/delete", sent[0].second)
+        assertEquals("orch_1111111111111111", sent[0].third.getString("run_id"))
+        assertTrue(holder.orchestratorRunActionBusy)
+
+        val req = holder.takeRequest(sent[0].first)
+        holder.applyResponse(
+            "orchestrator/run/delete",
+            req,
+            JSONObject().put("result", JSONObject().put("deleted", true).put("run_id", "orch_1111111111111111")),
+        )
+        assertFalse(holder.orchestratorRunActionBusy)
+        assertEquals(listOf("orch_2222222222222222"), holder.orchestratorRuns.map { it.id })
+        assertEquals("", holder.activeOrchestratorRunId)
+        assertEquals(1, previewCleared)
+        assertEquals(1, checkpointCleared)
+
+        // Event-driven deletion removes remaining run even without RPC initiated by this client.
+        holder.openRun("orch_2222222222222222")
+        holder.onEvent("orchestrator/run/deleted", JSONObject().put("run_id", "orch_2222222222222222"))
+        assertTrue(holder.orchestratorRuns.isEmpty())
+        assertEquals("", holder.activeOrchestratorRunId)
+        assertEquals(2, previewCleared)
+        assertEquals(2, checkpointCleared)
     }
 }

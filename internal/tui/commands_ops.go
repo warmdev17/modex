@@ -447,6 +447,32 @@ func (m *Model) orchRunActionWithFeedbackCmd(method, runID, approveAction, feedb
 	}
 }
 
+func (m *Model) orchRunDeleteCmd(runID string) tea.Cmd {
+	hub := m.hub
+	hostGen := m.hostGen
+	ctx := m.ctx
+	cleanRunID := strings.TrimSpace(runID)
+	if hub == nil {
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errHubReconnecting} }
+	}
+	if cleanRunID == "" {
+		return func() tea.Msg { return orchActionMsg{hostGen: hostGen, err: errors.New("run_id is required")} }
+	}
+	return func() tea.Msg {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if _, err := hub.Call(octx, "orchestrator/run/delete", map[string]any{"run_id": cleanRunID}); err != nil {
+			return orchActionMsg{hostGen: hostGen, err: err}
+		}
+		return orchActionMsg{
+			hostGen:      hostGen,
+			toast:        "Deleted orchestrator run " + cleanRunID,
+			deletedRunID: cleanRunID,
+			reload:       true,
+		}
+	}
+}
+
 func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
 	hub := m.hub
 	hostGen := m.hostGen

@@ -375,6 +375,7 @@ export function App() {
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
       onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
+      onDeleteOrchestratorRun={(runId) => store.deleteOrchestratorRun(runId)}
       onNewOrchestratorRun={() => setOrchModalOpen(true)}
       onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
       onRefresh={() => void store.refreshAll()}
@@ -603,6 +604,7 @@ export function App() {
                   store.sendOrchestratorFollowUp(store.activeOrchRunId, msg, replan)
                 }
                 onCleanupWorktree={() => store.cleanupOrchestratorWorktree(store.activeOrchRunId)}
+                onDeleteRun={() => store.deleteOrchestratorRun(store.activeOrchRunId)}
                 onDecisionResolved={store.dismissDecision}
                 onToast={store.pushToast}
               />

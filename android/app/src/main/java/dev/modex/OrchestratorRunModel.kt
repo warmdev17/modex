@@ -541,6 +541,7 @@ internal data class OrchestratorWorkspaceState(
     val onRetryRun: (String) -> Unit = {},
     val onSendFollowUp: (runId: String, message: String, replan: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
     val onCleanupWorktree: (String) -> Unit = {},
+    val onDeleteRun: (String) -> Unit = {},
     val onBindRunScope: (String) -> Unit = {},
     val onClearScopes: () -> Unit = {},
 )

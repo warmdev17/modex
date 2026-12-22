@@ -52,6 +52,7 @@ interface OrchestratorViewProps {
   onRetryRun: () => Promise<void> | void;
   onSendFollowUp: (message: string, replan: boolean) => Promise<boolean>;
   onCleanupWorktree: () => Promise<void> | void;
+  onDeleteRun?: () => Promise<boolean | void> | void;
   onDecisionResolved: (decisionId: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -118,6 +119,7 @@ export function OrchestratorView({
   onRetryRun,
   onSendFollowUp,
   onCleanupWorktree,
+  onDeleteRun,
   onDecisionResolved,
   onToast,
 }: OrchestratorViewProps) {
@@ -127,7 +129,7 @@ export function OrchestratorView({
   const [gateFeedback, setGateFeedback] = useState('');
   const [followUpText, setFollowUpText] = useState('');
   const [followUpReplan, setFollowUpReplan] = useState(false);
-  const [confirmMode, setConfirmMode] = useState<'stop' | 'reject_gate' | 'cleanup' | null>(null);
+  const [confirmMode, setConfirmMode] = useState<'stop' | 'reject_gate' | 'cleanup' | 'delete' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const runId = run?.id ?? '';
@@ -782,6 +784,17 @@ export function OrchestratorView({
                     <span>{t.orchCleanupWorktree}</span>
                   </button>
                 )}
+                {onDeleteRun && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-danger"
+                    disabled={!connected || actionBusy}
+                    onClick={() => setConfirmMode('delete')}
+                  >
+                    <ChatGlyph name="delete" size={12} />
+                    <span>{t.orchDeleteRun}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -855,6 +868,21 @@ export function OrchestratorView({
         onConfirm={() => {
           setConfirmMode(null);
           void onCleanupWorktree();
+        }}
+        onCancel={() => !actionBusy && setConfirmMode(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmMode === 'delete'}
+        title={t.orchDeleteConfirmTitle}
+        message={t.orchDeleteConfirmMsg}
+        confirmLabel={t.orchDeleteRun}
+        cancelLabel={t.cancel}
+        danger
+        busy={actionBusy}
+        onConfirm={() => {
+          setConfirmMode(null);
+          void onDeleteRun?.();
         }}
         onCancel={() => !actionBusy && setConfirmMode(null)}
       />

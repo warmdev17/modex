@@ -876,6 +876,67 @@ func (r *Runner) Cleanup(ctx context.Context, runID string) (Run, error) {
 	return cloneRun(latest), nil
 }
 
+// Delete removes a terminal orchestrator run record after best-effort cleanup of its
+// isolated worktree. It refuses active, awaiting-gate, transitioning, or cleaning runs.
+func (r *Runner) Delete(ctx context.Context, runID string) (Run, error) {
+	if r == nil || r.store == nil {
+		return Run{}, errors.New("orchestrator runner unavailable")
+	}
+	if !ValidRunID(runID) {
+		return Run{}, errors.New("invalid orchestrator run id")
+	}
+	r.mu.Lock()
+	if _, busy := r.active[runID]; busy {
+		r.mu.Unlock()
+		return Run{}, errors.New("cannot delete an active orchestrator run; cancel it first")
+	}
+	if r.transitioning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run is currently transitioning; try again")
+	}
+	if r.cleaning[runID] {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator worktree cleanup already in progress")
+	}
+	cur, ok := r.store.Get(runID)
+	if !ok {
+		r.mu.Unlock()
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	if !cur.Status.IsTerminal() {
+		r.mu.Unlock()
+		return Run{}, errors.New("only completed, failed, or cancelled runs can be deleted; cancel it first")
+	}
+	r.transitioning[runID] = true
+	r.cleaning[runID] = true
+	ws := cur.Workspace
+	wtPath := cur.WorktreePath
+	r.mu.Unlock()
+
+	defer func() {
+		r.mu.Lock()
+		delete(r.transitioning, runID)
+		delete(r.cleaning, runID)
+		r.mu.Unlock()
+	}()
+
+	if strings.TrimSpace(wtPath) != "" {
+		if err := CleanupWorktree(ctx, r.stateDir, ws, wtPath); err != nil {
+			return Run{}, err
+		}
+	}
+
+	deleted, ok, err := r.store.Delete(runID)
+	if err != nil {
+		return Run{}, err
+	}
+	if !ok {
+		return Run{}, errors.New("orchestrator run not found")
+	}
+	r.emitDeleted(deleted)
+	return deleted, nil
+}
+
 // OnWorkspaceRestored invalidates stale review diff baselines after a workspace checkpoint restore.
 func (r *Runner) OnWorkspaceRestored(runID string) {
 	if r == nil || !ValidRunID(runID) {

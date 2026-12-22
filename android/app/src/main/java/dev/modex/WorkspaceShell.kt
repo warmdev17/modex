@@ -693,9 +693,18 @@ private fun WorkspaceNavigationEffects(
         }
     }
     val latestCurrentPane by rememberUpdatedState(ui.currentPane)
+    var prevActiveOrchRunId by remember(host) { mutableStateOf(orchestratorWorkspace.activeRunId) }
     LaunchedEffect(orchestratorWorkspace.activeRunId) {
+        val clearedActiveRun = prevActiveOrchRunId.isNotBlank() && orchestratorWorkspace.activeRunId.isBlank()
+        prevActiveOrchRunId = orchestratorWorkspace.activeRunId
         val inOrchScope = latestCurrentPane == WorkspacePane.ORCHESTRATOR || (latestCurrentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR)
-        if (inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
+        if (inOrchScope) {
+            ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false
+            if (clearedActiveRun) {
+                ui.previewOriginPane = WorkspacePane.CHAT
+                ui.currentPane = WorkspacePane.CHAT
+            }
+        }
     }
     var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
     LaunchedEffect(selected) {

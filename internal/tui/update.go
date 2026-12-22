@@ -1180,6 +1180,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.showNotice("Orchestrator action failed: "+msg.err.Error(), true)
 		}
+		if msg.deletedRunID != "" {
+			m.removeOrchRun(msg.deletedRunID)
+		}
 		if msg.run != nil {
 			if strings.TrimSpace(msg.run.Workspace) != "" && m.activeOrchRunID == msg.run.ID {
 				m.repoWorkspace = msg.run.Workspace
