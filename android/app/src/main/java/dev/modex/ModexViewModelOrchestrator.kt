@@ -12,6 +12,7 @@ internal data class AccountOrchestratorRequest(
     val revision: Long,
     val agent: String = "",
     val accountId: String = "",
+    val runId: String = "",
     val onSuccess: (() -> Unit)? = null,
     val fromPreviewAnnotation: Boolean = false,
 )
@@ -464,6 +465,29 @@ internal class OrchestratorStateHolder(
         } ?: run { orchestratorRunActionBusy = false }
     }
 
+    fun deleteRun(runId: String) {
+        val cleanId = runId.trim()
+        if (!isConnected() || !backendCapabilities().orchestratorRuns || cleanId.isBlank() || orchestratorRunActionBusy) return
+        val rev = ++orchestratorRunRevision
+        orchestratorRunActionBusy = true
+        orchestratorRunError = ""
+        onRequest("orchestrator/run/delete", JSONObject().put("run_id", cleanId), "")?.let {
+            requests[it] = AccountOrchestratorRequest("orchestrator/run/delete", connectionGeneration, rev, runId = cleanId)
+        } ?: run { orchestratorRunActionBusy = false }
+    }
+
+    private fun removeDeletedRun(runId: String) {
+        val cleanId = runId.trim()
+        if (cleanId.isEmpty()) return
+        orchestratorRuns = orchestratorRuns.filterNot { it.id == cleanId }
+        if (activeOrchestratorRunId == cleanId) {
+            activeOrchestratorRunId = ""
+            orchestratorRunLoading = false
+            onClearPreviewRunId()
+            onClearCheckpointRunId()
+        }
+    }
+
     private fun upsertRun(run: OrchestratorRun) {
         val next = orchestratorRuns.toMutableList()
         val idx = next.indexOfFirst { it.id == run.id }
@@ -511,6 +535,7 @@ internal class OrchestratorStateHolder(
                     "orchestrator/run/retry",
                     "orchestrator/run/followup",
                     "orchestrator/run/cleanup",
+                    "orchestrator/run/delete",
                 )
         }
         if (!active) return
@@ -611,6 +636,11 @@ internal class OrchestratorStateHolder(
                 readOrchestratorRun(result.optJSONObject("run"))?.let(::upsertRun)
                 orchestratorRunError = ""
             }
+            "orchestrator/run/delete" -> {
+                val deletedId = result.optString("run_id").trim().ifBlank { req!!.runId }
+                removeDeletedRun(deletedId)
+                orchestratorRunError = ""
+            }
             "orchestrator/run/start", "orchestrator/run/followup" -> {
                 val updated = readOrchestratorRun(result.optJSONObject("run"))
                 if (updated != null) {
@@ -670,6 +700,12 @@ internal class OrchestratorStateHolder(
                 val prevRun = orchestratorRuns.firstOrNull { it.id == updated.id }
                 upsertRun(updated)
                 onOrchestratorRunUpdatedEvent(updated, prevRun)
+            }
+        }
+        if (event == "orchestrator/run/deleted" && caps.orchestratorRuns) {
+            val deletedId = params.optString("run_id").trim().ifBlank { params.optString("runId").trim() }
+            if (deletedId.isNotEmpty()) {
+                removeDeletedRun(deletedId)
             }
         }
     }

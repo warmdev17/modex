@@ -30,7 +30,7 @@ private val UNCERTAIN_WRITE_METHODS = setOf(
     "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
     "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
     "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
-    "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup",
+    "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete",
 )
 
 internal data class HubReconnectPlan(

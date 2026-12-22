@@ -95,6 +95,7 @@ internal fun SessionsScreen(
     viewingOrchestratorPane: Boolean = false,
     hiddenThreadIds: Set<String> = emptySet(),
     onOpenOrchestratorRun: (String) -> Unit = {},
+    onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val haptic = LocalHapticFeedback.current
@@ -104,6 +105,7 @@ internal fun SessionsScreen(
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     var confirmDisconnect by remember(host) { mutableStateOf(false) }
+    var deletingOrchRun by remember(host) { mutableStateOf<OrchestratorRun?>(null) }
     val searchFocus = remember { FocusRequester() }
     var showAllOrchestratorRuns by rememberSaveable(host) { mutableStateOf(false) }
     BackHandler(enabled = backEnabled) {
@@ -250,6 +252,19 @@ internal fun SessionsScreen(
                                 }
                                 if (run.isActive) {
                                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                                } else if (run.isTerminal) {
+                                    val deleteRunDesc = tr("Delete run", "Xóa phiên")
+                                    IconButton(
+                                        onClick = { deletingOrchRun = run },
+                                        enabled = connected,
+                                        modifier = Modifier.size(48.dp).semantics { contentDescription = deleteRunDesc },
+                                    ) {
+                                        ChatGlyph(
+                                            ChatIcon.Delete,
+                                            color = palette.subtext,
+                                            glyphSize = 18.dp,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -803,6 +818,39 @@ internal fun SessionsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDisconnect = false }) { Text(tr("Cancel", "Hủy")) }
+            },
+        )
+    }
+    deletingOrchRun?.let { target ->
+        ModexAlertDialog(
+            onDismissRequest = { deletingOrchRun = null },
+            title = { Text(tr("Delete Orchestrator run?", "Xóa phiên Điều phối?")) },
+            text = {
+                Text(
+                    tr(
+                        "Permanently remove \"${target.title.ifBlank { target.goal }.ifBlank { target.id }}\" from history? Its isolated worktree (if any) will also be removed, while your workspace files and source chat remain untouched.",
+                        "Xóa vĩnh viễn \"${target.title.ifBlank { target.goal }.ifBlank { target.id }}\" khỏi lịch sử? Worktree cách ly (nếu còn) cũng sẽ bị dọn, còn mã nguồn trong workspace và cuộc trò chuyện gốc vẫn được giữ nguyên.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deletingOrchRun = null
+                        onDeleteOrchestratorRun(target.id)
+                    },
+                ) {
+                    Text(
+                        tr("Delete run", "Xóa phiên"),
+                        color = palette.danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingOrchRun = null }) {
+                    Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                }
             },
         )
     }

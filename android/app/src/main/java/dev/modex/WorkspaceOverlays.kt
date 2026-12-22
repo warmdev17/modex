@@ -454,6 +454,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
                 ui.currentPane = WorkspacePane.ORCHESTRATOR
                 orchestratorWorkspace.onOpenRun(runId)
             },
+            onDeleteOrchestratorRun = orchestratorWorkspace.onDeleteRun,
         )
     }
 }
@@ -1236,6 +1237,7 @@ internal fun WorkspaceOrchestratorPaneHost(
             if (activeRun != null) orchestratorWorkspace.onSendFollowUp(activeRun.id, message, replan, onSuccess)
         },
         onCleanupWorktree = { if (activeRun != null) orchestratorWorkspace.onCleanupWorktree(activeRun.id) },
+        onDeleteRun = { if (activeRun != null) orchestratorWorkspace.onDeleteRun(activeRun.id) },
         onOpenStepConversation = { step ->
             if (activeRun != null) {
                 orchestratorWorkspace.onOpenStepConversation(

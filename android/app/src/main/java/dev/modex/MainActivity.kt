@@ -631,6 +631,7 @@ internal fun HostWorkspace(
                     )
                 },
                 onCleanupWorktree = vm::cleanupOrchestratorWorktree,
+                onDeleteRun = vm::deleteOrchestratorRun,
                 onBindRunScope = vm::bindOrchestratorScope,
                 onClearScopes = vm::clearOrchestratorScopes,
             ),

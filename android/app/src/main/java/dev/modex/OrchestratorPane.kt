@@ -53,6 +53,7 @@ internal fun OrchestratorPane(
     onRetryRun: () -> Unit,
     onSendFollowUp: (message: String, replan: Boolean, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     onCleanupWorktree: () -> Unit,
+    onDeleteRun: () -> Unit = {},
     onOpenStepConversation: (OrchestratorRunStep) -> Unit = {},
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
@@ -828,58 +829,79 @@ internal fun OrchestratorPane(
             ) {
                 val canRetry = run.status == OrchestratorRunStatus.FAILED || run.status == OrchestratorRunStatus.CANCELLED
                 val hasWorktree = run.worktreePath.isNotBlank()
-                if (canRetry || hasWorktree) {
-                    val fontScale = LocalDensity.current.fontScale
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val stackActions = canRetry && hasWorktree && (maxWidth < 360.dp || fontScale > 1.15f)
-                        @Composable
-                        fun retryBtn(btnModifier: Modifier) {
-                            OutlinedButton(
-                                enabled = connected && !actionBusy,
-                                onClick = onRetryRun,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = btnModifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    tr("Retry run", "Chạy lại"),
-                                    color = palette.accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                val actionCount = (if (canRetry) 1 else 0) + (if (hasWorktree) 1 else 0) + 1
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val stackActions = actionCount > 2 || (actionCount == 2 && (maxWidth < 360.dp || fontScale > 1.15f))
+                    @Composable
+                    fun retryBtn(btnModifier: Modifier) {
+                        OutlinedButton(
+                            enabled = connected && !actionBusy,
+                            onClick = onRetryRun,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = btnModifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                tr("Retry run", "Chạy lại"),
+                                color = palette.accent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        @Composable
-                        fun cleanupBtn(btnModifier: Modifier) {
-                            OutlinedButton(
-                                enabled = connected && !actionBusy,
-                                onClick = onCleanupWorktree,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(0.5.dp, palette.hairline),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = btnModifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    tr("Clean up worktree", "Dọn worktree"),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    }
+                    @Composable
+                    fun cleanupBtn(btnModifier: Modifier) {
+                        OutlinedButton(
+                            enabled = connected && !actionBusy,
+                            onClick = onCleanupWorktree,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = btnModifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                tr("Clean up worktree", "Dọn worktree"),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        if (stackActions) {
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                retryBtn(Modifier.fillMaxWidth())
-                                cleanupBtn(Modifier.fillMaxWidth())
-                            }
-                        } else {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (canRetry) retryBtn(Modifier.weight(1f))
-                                if (hasWorktree) cleanupBtn(Modifier.weight(1f))
-                            }
+                    }
+                    @Composable
+                    fun deleteBtn(btnModifier: Modifier) {
+                        OutlinedButton(
+                            enabled = connected && !actionBusy,
+                            onClick = { pendingCancelMode = "delete_run" },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = btnModifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                tr("Delete run", "Xóa phiên"),
+                                color = palette.danger,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (stackActions) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (canRetry) retryBtn(Modifier.fillMaxWidth())
+                            if (hasWorktree) cleanupBtn(Modifier.fillMaxWidth())
+                            deleteBtn(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (canRetry) retryBtn(Modifier.weight(1f))
+                            if (hasWorktree) cleanupBtn(Modifier.weight(1f))
+                            deleteBtn(Modifier.weight(1f))
                         }
                     }
                 }
@@ -998,7 +1020,39 @@ internal fun OrchestratorPane(
         }
     }
 
-    if (pendingCancelMode != null) {
+    if (pendingCancelMode == "delete_run") {
+        ModexAlertDialog(
+            onDismissRequest = { pendingCancelMode = null },
+            title = { Text(tr("Delete Orchestrator run?", "Xóa phiên Điều phối?")) },
+            text = {
+                Text(
+                    tr(
+                        "Permanently remove this Orchestrator run record from history. Its isolated worktree (if any) will also be removed, while your workspace files and source chat remain untouched.",
+                        "Xóa vĩnh viễn lịch sử phiên Điều phối này. Worktree cách ly (nếu còn) cũng sẽ bị dọn, còn mã nguồn trong workspace và cuộc trò chuyện gốc vẫn được giữ nguyên.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingCancelMode = null
+                        onDeleteRun()
+                    },
+                ) {
+                    Text(
+                        tr("Delete run", "Xóa phiên"),
+                        color = palette.danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCancelMode = null }) {
+                    Text(tr("Cancel", "Hủy"), color = palette.subtext)
+                }
+            },
+        )
+    } else if (pendingCancelMode != null) {
         ModexAlertDialog(
             onDismissRequest = { pendingCancelMode = null },
             title = { Text(tr("Stop Orchestrator run?", "Dừng phiên Điều phối?")) },
