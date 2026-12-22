@@ -36,12 +36,35 @@ internal fun nextUnexpectedDropState(
     else -> false
 }
 
+internal const val BACKGROUND_IDLE_SLEEP_DELAY_MS = 180_000L
+
+internal fun canSleepBackgroundSession(
+    appInForeground: Boolean,
+    idleSleepEnabled: Boolean,
+    connected: Boolean,
+    hasRunningTurns: Boolean,
+    hasActiveOrchestratorRuns: Boolean,
+    hasPendingDecisions: Boolean,
+    hasInFlightRequests: Boolean,
+    hasActiveAttachments: Boolean,
+    hasActiveHostOps: Boolean = false,
+): Boolean = !appInForeground &&
+    idleSleepEnabled &&
+    connected &&
+    !hasRunningTurns &&
+    !hasActiveOrchestratorRuns &&
+    !hasPendingDecisions &&
+    !hasInFlightRequests &&
+    !hasActiveAttachments &&
+    !hasActiveHostOps
+
 internal fun shouldRecoverSessionOnForeground(
     reconnectAllowed: Boolean,
     manualDisconnect: Boolean,
     hadUnexpectedDrop: Boolean,
     reconnecting: Boolean,
-): Boolean = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting)
+    sleptForBackgroundIdle: Boolean = false,
+): Boolean = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting || sleptForBackgroundIdle)
 
 internal fun shouldSuppressTransportError(closed: Boolean, abortedByProbe: Boolean): Boolean =
     closed && !abortedByProbe

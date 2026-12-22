@@ -75,7 +75,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() {
-        (application as ModexApplication).appInForeground = true
+        (application as ModexApplication).apply {
+            appInForeground = true
+            sessions.values.forEach { it.onAppForegrounded() }
+        }
         super.onStart()
     }
 
@@ -108,7 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as ModexApplication).apply {
             appInForeground = false
-            sessions.values.forEach { it.flushDraftsAsync() }
+            sessions.values.forEach { it.onAppBackgrounded() }
         }
         super.onStop()
     }

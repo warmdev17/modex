@@ -62,6 +62,14 @@ internal class HostOpsHolder(
         hostDoctorState = hostDoctorController.state
     }
 
+    fun isBusyForBackground(): Boolean =
+        hostReloadState.acting ||
+            hostReloadState.status?.draining == true ||
+            hostReloadState.status?.committing == true ||
+            hostUpdateState.updating ||
+            hostStorageState.cleaning ||
+            hostDoctorState.loading
+
     fun onHostDrainingObserved() {
         if (!isConnected()) return
         val cur = hostReloadState

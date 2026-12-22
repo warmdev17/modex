@@ -115,6 +115,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var threadsUpdatedRefreshJob: Job? = null
     internal var pendingThreadsUpdatedRefresh = false
     internal var hadUnexpectedDrop = false
+    internal var sleptForBackgroundIdle = false
+    internal var backgroundSleepJob: Job? = null
     internal var connectFailure by mutableStateOf(""); internal set
     var error by mutableStateOf(""); internal set
     var threads by mutableStateOf(listOf<String>()); internal set
@@ -161,6 +163,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
             manualDisconnect = manualDisconnect,
             hadUnexpectedDrop = hadUnexpectedDrop,
             reconnecting = reconnecting,
+            sleptForBackgroundIdle = sleptForBackgroundIdle,
         )
 
     internal val agentConversation = AgentConversation()
@@ -458,6 +461,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val sentAttachmentPaths = mutableMapOf<Long, Pair<String, Set<String>>>()
     internal var saveDirty = false
     internal var saveUrgent = false
+    internal var saveJobUrgent = false
+    internal var saveWriting = false
+    internal var saveJobSeq = 0L
 
     init {
         (application as ModexApplication).apply { sessions[storageName] = this@ModexViewModel; if (storageName == "host") session = this@ModexViewModel }
@@ -473,6 +479,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal fun cacheVisibleHistory() = cacheVisibleHistoryImpl()
     internal suspend fun attachmentFile(file: Attachment): File = attachmentFileImpl(file)
     internal fun onNetworkChanged() = onNetworkChangedImpl()
+    internal fun onAppForegrounded() = onAppForegroundedImpl()
+    internal fun onAppBackgrounded() = onAppBackgroundedImpl()
     fun foreground() = foregroundImpl()
     fun forget() = forgetImpl()
     fun importKey(bytes: ByteArray) = importKeyImpl(bytes)
@@ -709,6 +717,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     ) = notificationRouter.dispatchReply(threadId, text, workspace, agent, queuedCardJson, queuedQuestionId, callback)
 
     override fun onCleared() {
+        cancelBackgroundIdleSleepImpl()
         cancelExternalThreadsRefreshImpl()
         rpcQueue?.close()
         rpcQueue = null
