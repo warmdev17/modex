@@ -258,7 +258,7 @@ internal fun HostWorkspace(
         )
     }
     if (createProjectBrowseOpen) RemoteFilePicker(
-        createProjectBrowseStart, vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
+        createProjectBrowseStart, vm.attachments.directory, vm.attachments.browsing, vm.attachments.error, vm.connected,
         0, { vm.attachments.browse(it) }, {}, { createProjectBrowseOpen = false },
         onChooseDirectory = { path ->
             createProjectPickedFolder = path
@@ -269,7 +269,7 @@ internal fun HostWorkspace(
         retryPath = vm.attachments.attemptedPath,
     )
     if (projectBrowser) RemoteFilePicker(
-        "~", vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
+        "~", vm.attachments.directory, vm.attachments.browsing, vm.attachments.error, vm.connected,
         0, { vm.attachments.browse(it) }, {}, { projectBrowser = false },
         onChooseDirectory = { path -> projectFolder = path; projectNameInput = projectName(path); projectBrowser = false },
         onCreateDirectory = vm.attachments::createDirectory,
@@ -285,8 +285,8 @@ internal fun HostWorkspace(
         dismissButton = { TextButton(onClick = { projectFolder = "" }) { Text(tr("Cancel", "Hủy"), color = LocalModexPalette.current.subtext) } },
     )
     if (remoteThread.isNotEmpty()) RemoteFilePicker(
-        vm.attachments.directoryFor(remoteThread), vm.attachments.directory, vm.attachments.working, vm.attachments.error, vm.connected,
-        MAX_ATTACHMENTS - vm.attachments.drafts[remoteThread].orEmpty().size, { vm.attachments.browse(it, remoteThread) },
+        vm.attachments.directoryFor(remoteThread), vm.attachments.directory, vm.attachments.browsing, vm.attachments.error, vm.connected,
+        (MAX_ATTACHMENTS - vm.attachments.drafts[remoteThread].orEmpty().size - vm.attachments.pendingUploadCountFor(remoteThread)).coerceAtLeast(0), { vm.attachments.browse(it, remoteThread) },
         { files -> files.forEach { vm.attachments.addRemote(remoteThread, it) }; remoteThread = "" }, { remoteThread = "" },
         retryPath = vm.attachments.attemptedPath,
         onPreview = { remotePreview = Attachment(it.path, it.name, attachmentKind(it.name), it.size) },

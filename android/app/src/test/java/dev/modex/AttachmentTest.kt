@@ -304,4 +304,118 @@ class AttachmentTest {
             fileB.delete()
         }
     }
+
+    @Test fun queuedUploadHelpersEnforceCapAndFormatDynamicProgress() {
+        assertTrue(canQueueAttachments(existingDraftCount = 2, queuedForThreadCount = 3, incomingCount = 3))
+        assertFalse(canQueueAttachments(existingDraftCount = 2, queuedForThreadCount = 3, incomingCount = 4))
+        assertFalse(canQueueAttachments(existingDraftCount = 8, queuedForThreadCount = 0, incomingCount = 1))
+
+        assertTrue(formatUploadBatchProgress("a.jpg", 1, 1).contains("a.jpg"))
+        assertFalse(formatUploadBatchProgress("a.jpg", 1, 1).contains("(1/1)"))
+        assertTrue(formatUploadBatchProgress("a.jpg", 1, 3).contains("(1/3)"))
+        assertTrue(formatUploadBatchProgress("a.jpg", 2, 3, 2048L).contains("(2/3) · 2 KiB"))
+        assertTrue(formatUploadBatchProgress("a.jpg", 1, 1, 4096L).contains("4 KiB"))
+    }
+
+    @Test fun queuedUploadsDrainDynamicallyAddedItemsHandlePartialErrorsAndCleanupOnDrop() = runBlocking {
+        // 1. Items added while the first upload is in flight drain in FIFO order with dynamic denominator.
+        val queue = ArrayDeque(listOf("a.jpg"))
+        var total = 1
+        val progressSeen = mutableListOf<String>()
+        val uploaded = mutableListOf<String>()
+        val finished = mutableListOf<String>()
+        val cleanErr = runQueuedAttachmentUploads(
+            takeNext = {
+                val next = if (queue.isEmpty()) null else queue.removeFirst()
+                next?.let { it to total }
+            },
+            remainingQueuedCount = { queue.size },
+            clearRemaining = { queue.toList().also { queue.clear() } },
+            isStillValid = { true },
+            isTransportError = { false },
+            itemLabel = { it },
+            uploadOne = { completedSoFar, _, name ->
+                if (name == "a.jpg") {
+                    // User selects two more photos while a.jpg is uploading.
+                    queue.addLast("b.jpg")
+                    queue.addLast("c.jpg")
+                    total += 2
+                }
+                progressSeen += "(${completedSoFar + 1}/$total)"
+                Attachment("/att/$name", name, "image", 10)
+            },
+            onUploaded = { _, att -> uploaded += att.name },
+            onItemFinished = { finished += it },
+        )
+        assertEquals("", cleanErr)
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), uploaded)
+        assertEquals(listOf("(1/3)", "(2/3)", "(3/3)"), progressSeen)
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), finished)
+
+        // 2. Per-file failure skips only the bad file; transport drop drains & finishes remaining items.
+        val queue2 = ArrayDeque(listOf("ok.jpg", "bad.mp4", "drop.jpg", "queued1.jpg", "queued2.jpg"))
+        val uploaded2 = mutableListOf<String>()
+        val finished2 = mutableListOf<String>()
+        var connected = true
+        val partialErr = runQueuedAttachmentUploads(
+            takeNext = {
+                val next = if (queue2.isEmpty()) null else queue2.removeFirst()
+                next?.let { it to 5 }
+            },
+            remainingQueuedCount = { queue2.size },
+            clearRemaining = { queue2.toList().also { queue2.clear() } },
+            isStillValid = { connected },
+            isTransportError = { it is IOException },
+            itemLabel = { it },
+            uploadOne = { _, _, name ->
+                when (name) {
+                    "bad.mp4" -> throw IllegalArgumentException("too big")
+                    "drop.jpg" -> {
+                        connected = false
+                        throw IOException("SFTP dropped")
+                    }
+                    else -> Attachment("/att/$name", name, "image", 10)
+                }
+            },
+            onUploaded = { _, att -> uploaded2 += att.name },
+            onItemFinished = { finished2 += it },
+        )
+        assertEquals(listOf("ok.jpg"), uploaded2)
+        assertTrue(partialErr.contains("1 of 5"))
+        // Every queued item must receive onItemFinished so keepAlive references never leak.
+        assertEquals(setOf("ok.jpg", "bad.mp4", "drop.jpg", "queued1.jpg", "queued2.jpg"), finished2.toSet())
+        assertTrue(queue2.isEmpty())
+
+        // 3. Per-file error alone (no disconnect) finishes remaining queued items and reports summary.
+        val queue3 = ArrayDeque(listOf("good1.jpg", "oversize.mp4", "good2.jpg"))
+        val uploaded3 = mutableListOf<String>()
+        val err3 = runQueuedAttachmentUploads(
+            takeNext = {
+                val next = if (queue3.isEmpty()) null else queue3.removeFirst()
+                next?.let { it to 3 }
+            },
+            remainingQueuedCount = { queue3.size },
+            clearRemaining = { queue3.toList().also { queue3.clear() } },
+            isStillValid = { true },
+            isTransportError = { false },
+            itemLabel = { it },
+            uploadOne = { _, _, name ->
+                if (name == "oversize.mp4") throw IllegalArgumentException("limit")
+                Attachment("/att/$name", name, attachmentKind(name), 10)
+            },
+            onUploaded = { _, att -> uploaded3 += att.name },
+        )
+        assertEquals(listOf("good1.jpg", "good2.jpg"), uploaded3)
+        assertTrue(err3.contains("2 of 3") && err3.contains("oversize.mp4"))
+    }
+
+    @Test fun attachmentStateAllowsAddRemoteWhenNotBrowsingAndTracksWorkingFlag() {
+        val state = AttachmentState(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined), { null }, { null })
+        assertFalse(state.uploading)
+        assertFalse(state.browsing)
+        assertFalse(state.working)
+        state.addRemote("thr-1", RemoteFile("notes.txt", "/work/notes.txt", false, 128))
+        assertEquals(1, state.drafts["thr-1"].orEmpty().size)
+        assertEquals(0, state.pendingUploadCountFor("thr-1"))
+    }
 }

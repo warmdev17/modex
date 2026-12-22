@@ -353,13 +353,6 @@ internal fun PromptComposer(
 
     fun handlePastedImages(uris: List<Uri>, fallbackMime: String?, keepAlive: Any?) {
         if (uris.isEmpty()) return
-        if (callbacks.attachmentWorking) {
-            voiceNotice = trNow(
-                "Wait for the current upload to finish before pasting another image.",
-                "Chờ tải lên hiện tại hoàn tất trước khi dán ảnh khác.",
-            )
-            return
-        }
         if (!callbacks.attachEnabled) {
             voiceNotice = trNow(
                 "Image attachments are unavailable in this conversation.",
