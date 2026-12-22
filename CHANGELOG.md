@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.110] - 2026-12-22
+
+### Added
+- **Desktop Tauri v2 native shell, local host controls & phone QR pairing (#222):** Added a system tray with persisted `close_to_tray`, single-instance focus handoff, persisted window state, native file/folder/confirm dialogs, OS opener and `modex://` deep links, local host stop/restart/logs controls (`endpoint.json` PID tracking and private `local-host.log`), QR phone pairing modal & `/api/pair/*` endpoints (`pair.RenderSVG`), and cross-OS orchestrator alerts (`ActivationURI` click handling).
+- **Cross-client default agent & per-agent default model configuration (#221):** Added `default_agent` and per-agent `default_models` in shared `~/.config/modex/config.json`, TUI `/model default` & `/agent default` commands plus `Ctrl+S`/`Ctrl+X` picker shortcuts, Desktop Home/picker controls with startup race guard, and Android `AppPreferences` persistence plus empty-chat auto-create session on Send (`pendingAutoSend`).
+- **Android background idle auto-sleep & power controls (#223):** Added the bilingual *"Sleep idle connections in background"* Settings toggle (enabled by default) that disconnects idle hosts after 3 minutes in the background to stop `ConnectionService` and allow Android Doze while keeping active turns, orchestrator runs, pending decisions, uploads, and host ops alive and silently reconnecting on return.
+
+### Fixed
+- **Android background battery drain (#223):** Coalesced activity-aware keepalives (`25s` foreground / `45s` background attach heartbeat, `35s` foreground / `50s` background relay ping with `110s` read timeout, disabled redundant JSch `serverAliveInterval` over Relay, raised Direct SSH `serverAliveInterval` to `45s`), woke keepalives immediately on foreground transitions, and throttled streaming AES-GCM + `fd.sync()` snapshot persistence (`4s` foreground / `10s` background streaming, `200ms` urgent).
+- **Antigravity live subagent status (#217):** Added a 30s subagent startup grace preventing premature `ENOENT` → `completed` transitions, preserved `unknown` on unobserved child completions, cached parent transcript scans by `(path, size, modTimeNano)`, and added `SubagentTimelineFixTest`.
+- **Cross-client Batch 1 UX polish (#218, #219, #220, #221, #222):** Desktop added `ErrorBoundary`, drag-drop guard, persistent per-thread drafts/attachments, `Escape` shortcuts, `ToastBanner` dismiss, smooth `jumpToBottom`, Home **Refresh agents**, macOS `Cmd+` labels, and default agent badge overflow fix. Android added OS-shade-aware notification tint, ANR-safe Direct Reply timeout, offline read-only cached chat, expanded file link parsing, image pan bounds + double-tap reset, and IME-safe scrollable `New chat` button. CLI/TUI added agent-neutral `modex service install`, removed unchanged-pane Alt+Tab `ClearScreen` flicker, added clickable `http(s)://` links, and added one-shot local host auto-start + `/host start`.
+- **Cross-OS CI reliability (#222):** Removed unused `pnpm` cache setup from GoReleaser packaging jobs (`verify.yml`, `release.yml`) and eliminated reload `ECONNRESET`/`EPIPE`/`EOF`, CLI reply race, `relayclient` LIFO teardown hang, and `webui` startup race flakes.
+
 ## [v0.1.0-dev.109] - 2026-12-21
 
 ### Added
