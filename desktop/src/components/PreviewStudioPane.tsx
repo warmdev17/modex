@@ -23,7 +23,7 @@ import {
   sanitizePreviewPath,
   shortenInspectSource,
 } from '../lib/previewModel';
-import type { Dict } from '../i18n/strings';
+import type { Dict, Lang } from '../i18n/strings';
 import type {
   AttachmentItem,
   InputPart,
@@ -45,6 +45,7 @@ export interface PreviewOpenRequest {
 
 interface PreviewStudioPaneProps {
   t: Dict;
+  lang?: Lang;
   open: boolean;
   client: ModexWSClient | null;
   connected: boolean;
@@ -89,6 +90,7 @@ function makePlaceholderPreviewImage(title: string, routePath: string): string {
 
 export function PreviewStudioPane({
   t,
+  lang = 'en',
   open,
   client,
   connected,
@@ -1295,6 +1297,7 @@ export function PreviewStudioPane({
       {annotateState && (
         <PreviewAnnotationOverlay
           t={t}
+          lang={lang}
           client={client}
           connected={connected}
           workspace={workspace}

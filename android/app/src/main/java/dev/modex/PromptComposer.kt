@@ -61,9 +61,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextLayoutResult
@@ -124,6 +126,8 @@ internal fun PromptComposer(
     onClearAttachmentError: () -> Unit = {},
     sendOriginalMedia: Boolean = false,
     onToggleSendOriginalMedia: (Boolean) -> Unit = {},
+    voiceLanguage: VoiceLanguage = LocalVoiceLanguage.current,
+    onChangeVoiceLanguage: (VoiceLanguage) -> Unit = {},
     attachEnabled: Boolean, removeEnabled: Boolean, onPhotos: () -> Unit, onPhoneFiles: () -> Unit, onRemoteFiles: () -> Unit,
     onPasteImages: (List<Uri>, String?, Any?) -> Unit = { _, _, _ -> },
     onRemove: (String) -> Unit,
@@ -143,6 +147,7 @@ internal fun PromptComposer(
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
+    val appLang = LocalAppLanguage.current
     val markdownOutput = remember(palette, syntax) { MarkdownComposerOutputTransformation(palette, syntax) }
     var addSheetOpen by remember { mutableStateOf(false) }
     val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
@@ -217,17 +222,42 @@ internal fun PromptComposer(
         }
     }
 
+    val currentDraftKey by rememberUpdatedState(draftKey)
+    var pendingVoiceDraftKey by remember { mutableStateOf<String?>(null) }
+
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val originDraftKey = pendingVoiceDraftKey
+        pendingVoiceDraftKey = null
+        if (originDraftKey != null && originDraftKey != currentDraftKey) {
+            return@rememberLauncherForActivityResult
+        }
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotBlank()) {
                 voiceNotice = ""
                 val base = textState.text.toString()
-                val next = if (base.isBlank()) spoken else base.trimEnd() + " " + spoken
+                val next = appendVoiceTranscript(base, spoken)
                 updateEditor(next, TextRange(next.length))
                 runCatching { focus.requestFocus() }
+            } else {
+                voiceNotice = trNow("Didn't catch any speech.", "Không nghe rõ giọng nói.", appLang)
             }
         }
+    }
+
+    val triggerVoice: () -> Unit = {
+        voiceNotice = ""
+        pendingVoiceDraftKey = currentDraftKey
+        val intent = buildVoiceRecognizerIntent(
+            promptText = trNow("Speak your prompt", "Nói lời nhắc của bạn", appLang),
+            voiceLanguage = voiceLanguage,
+            appLang = appLang,
+        )
+        runCatching { voiceLauncher.launch(intent) }
+            .onFailure {
+                pendingVoiceDraftKey = null
+                voiceNotice = trNow("Voice input is unavailable on this device.", "Nhập bằng giọng nói không khả dụng trên thiết bị này.", appLang)
+            }
     }
 
     val atQuery = referenceQuery(currentText, currentSelection.start, currentSelection.end)
@@ -588,14 +618,6 @@ internal fun PromptComposer(
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
-        val triggerVoice: () -> Unit = {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Speak your prompt", "Nói lời nhắc của bạn"))
-            }
-            runCatching { voiceLauncher.launch(intent) }
-                .onFailure { voiceNotice = trNow("Voice input is unavailable on this device.", "Nhập bằng giọng nói không khả dụng trên thiết bị này.") }
-        }
         val composerCorner by animateDpAsState(if (expanded) 18.dp else 26.dp, tween(220, easing = FastOutSlowInEasing), label = "composerCorner")
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
@@ -665,7 +687,12 @@ internal fun PromptComposer(
                         }
                     }
                 }
-                if (voiceNotice.isNotEmpty()) Text(voiceNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                if (voiceNotice.isNotEmpty()) Text(
+                    voiceNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
                 // never unmounts, reparents, or shifts the text field's slot/focus node.
@@ -836,6 +863,35 @@ internal fun PromptComposer(
                                 }
                             }
                         }
+                        if (hasContent || busy) {
+                            val micInteraction = remember { MutableInteractionSource() }
+                            val micPressed by micInteraction.collectModexPressedAsState(expanded)
+                            val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
+                            val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
+                            Box(
+                                Modifier.size(48.dp)
+                                    .clickable(
+                                        interactionSource = micInteraction,
+                                        indication = null,
+                                        enabled = expanded,
+                                        role = Role.Button,
+                                        onClick = triggerVoice,
+                                    )
+                                    .semantics { contentDescription = voiceInputDesc },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    color = micContainer,
+                                    contentColor = palette.text,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        ChatGlyph(ChatIcon.Mic, color = palette.text)
+                                    }
+                                }
+                            }
+                        }
                         ComposerPrimaryCircleButton(
                             hasContent = hasContent,
                             busy = busy,
@@ -866,6 +922,9 @@ internal fun PromptComposer(
             clipboardHasImage = hasClipImage,
             sendOriginalMedia = sendOriginalMedia,
             onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+            voiceLanguage = voiceLanguage,
+            onVoice = triggerVoice,
+            onCycleVoiceLanguage = { onChangeVoiceLanguage(voiceLanguage.next()) },
             onPasteClipboard = ::pasteImagesFromClipboard,
             onPhotos = onPhotos,
             onPhoneFiles = onPhoneFiles,

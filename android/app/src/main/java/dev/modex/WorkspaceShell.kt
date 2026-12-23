@@ -1135,6 +1135,8 @@ private fun WorkspaceMainScaffold(
             onClearAttachmentError = composer.onClearAttachmentError,
             sendOriginalMedia = composer.sendOriginalMedia,
             onToggleSendOriginalMedia = composer.onToggleSendOriginalMedia,
+            voiceLanguage = composer.voiceLanguage ?: LocalVoiceLanguage.current,
+            onChangeVoiceLanguage = composer.onChangeVoiceLanguage,
             attachEnabled = attachmentsEnabled && connected && selected.isNotBlank() && !chat.steerSending,
             removeEnabled = connected && selected.isNotBlank() && !chat.steerSending,
             onPhotos = composer.onPhotos, onPhoneFiles = composer.onPhoneFiles, onRemoteFiles = composer.onRemoteFiles,

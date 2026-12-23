@@ -727,6 +727,7 @@ export function App() {
             {!store.activeOrchRunId && (
               <Composer
                 t={store.t}
+                lang={store.prefs.lang}
                 client={store.client}
                 activeThreadId={store.activeThreadId}
                 activeAgent={effectiveAgent}
@@ -876,6 +877,7 @@ export function App() {
         <PreviewStudioPane
           key={`preview:${store.activeHostId}`}
           t={store.t}
+          lang={store.prefs.lang}
           open={previewCtrl.previewOpen}
           client={store.client}
           connected={store.hubStatus.connected}

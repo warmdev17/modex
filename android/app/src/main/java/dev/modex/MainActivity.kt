@@ -60,7 +60,10 @@ class MainActivity : ComponentActivity() {
             SideEffect {
                 applyThemeEdgeToEdge(activePalette)
             }
-            CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
+            CompositionLocalProvider(
+                LocalAppLanguage provides resolvedLanguage,
+                LocalVoiceLanguage provides app.appPrefs.voiceLanguage,
+            ) {
                 ModexTheme(palette = activePalette, syntax = activeSyntax) {
                     Surface(Modifier.fillMaxSize()) { ConnectionHome() }
                 }
@@ -386,6 +389,7 @@ internal fun HostWorkspace(
                 attachmentProgress = vm.attachments.progress,
                 attachmentError = vm.attachments.error.ifBlank { vm.promptDrafts.error },
                 sendOriginalMedia = appPrefs?.sendOriginalMedia ?: false,
+                voiceLanguage = appPrefs?.voiceLanguage,
                 workspaceFiles = vm.workspaceFiles.files,
                 workspaceFilesLoading = vm.workspaceFiles.loading,
                 workspaceFilesStatus = vm.workspaceFiles.status,
@@ -428,6 +432,7 @@ internal fun HostWorkspace(
                     vm.promptDrafts.clearError()
                 },
                 onToggleSendOriginalMedia = { enabled -> appPrefs?.updateSendOriginalMedia(enabled) },
+                onChangeVoiceLanguage = { next -> appPrefs?.updateVoiceLanguage(next) },
                 loadAttachment = vm::attachmentFile,
                 onQueryWorkspaceFiles = vm::queryWorkspaceFiles,
                 onAttachWorkspaceFile = { file ->

@@ -65,8 +65,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -93,6 +95,7 @@ internal fun PreviewAnnotationOverlay(
 ) {
     val palette = LocalModexPalette.current
     val lang = LocalAppLanguage.current
+    val voiceLanguage = LocalVoiceLanguage.current
     val strokePalette = remember(palette, lang) {
         listOf(
             palette.danger to trNow("Red", "Đỏ", lang),
@@ -119,7 +122,9 @@ internal fun PreviewAnnotationOverlay(
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotBlank()) {
                 voiceNotice = ""
-                voiceTranscript = if (voiceTranscript.isBlank()) spoken else "$voiceTranscript $spoken"
+                voiceTranscript = appendVoiceTranscript(voiceTranscript, spoken)
+            } else {
+                voiceNotice = trNow("Didn't catch any speech.", "Không nghe rõ giọng nói.", lang)
             }
         }
     }
@@ -245,12 +250,13 @@ internal fun PreviewAnnotationOverlay(
                     onCommentChange = { comment = it },
                     onStartVoice = {
                         voiceNotice = ""
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, trNow("Describe the visual change", "Mô tả thay đổi giao diện"))
-                        }
+                        val intent = buildVoiceRecognizerIntent(
+                            promptText = trNow("Describe the visual change", "Mô tả thay đổi giao diện", lang),
+                            voiceLanguage = voiceLanguage,
+                            appLang = lang,
+                        )
                         runCatching { voiceLauncher.launch(intent) }.onFailure {
-                            voiceNotice = trNow("Voice dictation is unavailable on this device.", "Thiết bị này không hỗ trợ nhập giọng nói.")
+                            voiceNotice = trNow("Voice dictation is unavailable on this device.", "Thiết bị này không hỗ trợ nhập giọng nói.", lang)
                         }
                     },
                     canSend = connected && !sending &&
@@ -378,6 +384,7 @@ private fun PreviewAnnotationDock(
                     error.ifBlank { voiceNotice },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (error.isNotBlank()) palette.danger else palette.subtext,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 

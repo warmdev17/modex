@@ -32,6 +32,8 @@ internal fun resolveAppLanguage(
 
 internal val LocalAppLanguage = compositionLocalOf { resolveAppLanguage(AppLanguage.SYSTEM) }
 
+internal val LocalVoiceLanguage = compositionLocalOf { VoiceLanguage.AUTO }
+
 internal object ModexI18n {
     @Volatile
     private var preference: AppLanguage = AppLanguage.SYSTEM
@@ -151,6 +153,8 @@ internal class AppPreferences(app: Context) {
     private val store = app.getSharedPreferences("modex-app-prefs", Context.MODE_PRIVATE)
     var language by mutableStateOf(AppLanguage.fromCode(store.getString("language", AppLanguage.SYSTEM.code)))
         private set
+    var voiceLanguage by mutableStateOf(VoiceLanguage.fromCode(store.getString("voice_language", VoiceLanguage.AUTO.code)))
+        private set
     var autoSuggestPreview by mutableStateOf(store.getBoolean("auto_suggest_preview", true))
         private set
     var sendOriginalMedia by mutableStateOf(store.getBoolean("send_original_media", false))
@@ -227,6 +231,11 @@ internal class AppPreferences(app: Context) {
         ModexI18n.setPreference(next)
         language = next
         store.edit().putString("language", next.code).apply()
+    }
+
+    fun updateVoiceLanguage(next: VoiceLanguage) {
+        voiceLanguage = next
+        store.edit().putString("voice_language", next.code).apply()
     }
 
     fun updateAutoSuggestPreview(enabled: Boolean) {

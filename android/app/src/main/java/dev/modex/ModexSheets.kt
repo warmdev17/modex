@@ -571,6 +571,9 @@ internal fun AddToMessageSheet(
     clipboardHasImage: Boolean = false,
     sendOriginalMedia: Boolean = false,
     onToggleSendOriginalMedia: (Boolean) -> Unit = {},
+    voiceLanguage: VoiceLanguage = LocalVoiceLanguage.current,
+    onVoice: (() -> Unit)? = null,
+    onCycleVoiceLanguage: (() -> Unit)? = null,
     onPasteClipboard: () -> Unit = {},
     onPhotos: () -> Unit,
     onPhoneFiles: () -> Unit,
@@ -581,6 +584,7 @@ internal fun AddToMessageSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val appLang = LocalAppLanguage.current
     ModexBottomSheet(title = tr("Add to message", "Thêm vào tin nhắn"), onDismiss = onDismiss) {
         SheetGroupCard(label = tr("Attach", "Đính kèm")) {
             if (clipboardHasImage) {
@@ -660,6 +664,24 @@ internal fun AddToMessageSheet(
                         enabled = commandsEnabled,
                         showChevron = true,
                         onClick = { onDismiss(); onCommands() },
+                    )
+                }
+            }
+        }
+        if (onVoice != null) {
+            SheetGroupCard(label = tr("Voice", "Giọng nói")) {
+                SheetActionRow(
+                    icon = ChatIcon.Mic,
+                    title = tr("Voice input", "Nhập giọng nói"),
+                    subtitle = tr("Speak to append to your prompt", "Nói để thêm vào lời nhắc"),
+                    onClick = { onDismiss(); onVoice() },
+                )
+                if (onCycleVoiceLanguage != null) {
+                    HorizontalDivider(color = palette.hairline)
+                    SheetActionRow(
+                        title = tr("Voice language", "Ngôn ngữ giọng nói"),
+                        subtitle = voiceLanguage.displayLabel(appLang),
+                        onClick = onCycleVoiceLanguage,
                     )
                 }
             }
