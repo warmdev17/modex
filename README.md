@@ -7,7 +7,7 @@
 <p align="center">A Zero-Trust cross-device cockpit for driving Codex, Claude Code, OpenCode, and Antigravity on your own machine from native Android, a borderless Bubble Tea TUI &amp; scriptable JSON CLI, or Tauri v2 Desktop — all synced live over SSH or self-hosted Cloud Relay.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.113"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.113-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.114"><img alt="Latest preview" src="https://img.shields.io/badge/preview-v0.1.0--dev.114-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#runtime-support"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -36,7 +36,7 @@ Instead of squinting at raw terminal panes on a tiny screen—or losing context 
 
 ## Download
 
-Download **Modex Desktop** (all-in-one installers with built-in local host for Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), the signed **Android APK** (`dev.modex`, Android 8.0 / API 26+), or prebuilt headless binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.113 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.113), or browse the [interactive showcase page](https://modex.io.vn/).
+Download **Modex Desktop** (all-in-one installers with built-in local host for Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), the signed **Android APK** (`dev.modex`, Android 8.0 / API 26+), or prebuilt headless binaries (`modex`, `modex-host`, `modex-cloud`) from the [v0.1.0-dev.114 GitHub pre-release](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.114), or browse the [interactive showcase page](https://modex.io.vn/).
 
 ## Quick start
 

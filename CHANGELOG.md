@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.114] - 2026-12-23
+
+### Added
+- **Modex Desktop in-app SHA-256 verified updater (#233):** Added authenticated `/api/desktop/update/{check,download}` endpoints (`internal/selfupdate/desktop.go`, `internal/webui/desktop_update.go`) with constant-time SHA-256 verification against `checksums.txt`/`SHA256SUMS.txt`, private `0700` cache directory guards, symlink-safe atomic rename, Tauri `open_downloaded_installer` verifier (including Windows verbatim path normalization), and Settings → Host `DesktopUpdateCard` plus a Sidebar update badge.
+- **Voice-to-Prompt dictation with bilingual locale controls (#234):** Added continuous/interim Web Speech API dictation in Desktop `Composer` and `PreviewAnnotationOverlay` (`lib/speech.ts`: `Auto / VI / EN`, IME composition buffering, `resultIndex` deduplication, `Stopping…` timeout guard, abort-on-send/thread-switch) and Android `VoicePrompt.kt` (`LocalVoiceLanguage`, Settings & `AddToMessageSheet` controls, expanded companion Mic button, cross-thread `draftKey` guard, and polite live-region notices).
+- **Zero-Trust Skills & MCP Servers Manager (#235):** Added secret-redacting `internal/extensions` discovery and atomic symlink-preserving toggle across Codex (`config.toml`), Claude Code (`.claude.json` per-project `disabledMcpServers` with symlinked workspace matching), OpenCode (`opencode.json`), Antigravity (`mcp_config.json`), and workspace/global `SKILL.md` directories, exposed via OOB `extensions/{list,mcp/toggle,skill/toggle}` RPCs (`IsRegular()` FIFO guards, drain admission) with Desktop Settings **Skills & MCP** tab and Android `HostSettings` **Skills & MCP** bottom sheet.
+
 ## [v0.1.0-dev.113] - 2026-12-23
 
 ### Fixed
