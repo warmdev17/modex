@@ -17,7 +17,7 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { FileViewerModal } from './components/FileViewerModal';
 import { ProjectModal } from './components/ProjectModal';
-import type { AttachmentItem, FileViewerTarget, PreviewStudioMode } from './lib/types';
+import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
 import { InAppNotificationBanner } from './components/InAppNotificationBanner';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ToastBanner } from './components/ToastBanner';
@@ -56,6 +56,9 @@ export function App() {
   const [orchInspectorNonce, setOrchInspectorNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateCheck | null>(null);
+  const desktopUpdateCheckedClientRef = useRef<object | null>(null);
+  const desktopUpdateManualSeqRef = useRef(0);
   const [incomingPairUri, setIncomingPairUri] = useState('');
   const [takeoverBusy, setTakeoverBusy] = useState(false);
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
@@ -319,6 +322,28 @@ export function App() {
   }, [store.prefs.closeToTray]);
 
   useEffect(() => {
+    const activeClient = store.client;
+    if (!activeClient || !store.hubStatus.connected || desktopUpdateCheckedClientRef.current === activeClient) return;
+    let cancelled = false;
+    const manualSeq = desktopUpdateManualSeqRef.current;
+    void activeClient
+      .checkDesktopUpdate()
+      .then((res) => {
+        if (cancelled) return;
+        desktopUpdateCheckedClientRef.current = activeClient;
+        if (desktopUpdateManualSeqRef.current === manualSeq) {
+          setDesktopUpdate(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) desktopUpdateCheckedClientRef.current = activeClient;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [store.client, store.hubStatus.connected]);
+
+  useEffect(() => {
     return subscribeDeepLinks((uri) => {
       if (/^modex:\/\/pair\b/i.test(uri)) {
         setIncomingPairUri(uri);
@@ -369,6 +394,8 @@ export function App() {
       expandedProjects={store.prefs.expandedProjects}
       hostname={store.hostname}
       versionStr={store.versionStr}
+      desktopUpdateVersion={desktopUpdate?.update_available ? desktopUpdate.latest_version : undefined}
+      onOpenDesktopUpdate={() => openSettingsModal('host')}
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
       onNewChat={() => store.resetToHome()}
@@ -1039,6 +1066,11 @@ export function App() {
         onInsertSnippet={(body, snipName) => {
           store.setDraftText(body);
           store.pushToast(`${store.t.snippetInsertedToast}: /${snipName}`);
+        }}
+        desktopUpdate={desktopUpdate}
+        onDesktopUpdateChecked={(info) => {
+          desktopUpdateManualSeqRef.current++;
+          setDesktopUpdate(info);
         }}
         onClose={() => setSettingsOpen(false)}
         onToast={store.pushToast}

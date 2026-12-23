@@ -7,6 +7,8 @@ import type {
   CloudHostLinkResponse,
   CloudLoginStatusResponse,
   CloudStatusResponse,
+  DesktopUpdateCheck,
+  DesktopUpdateDownloadResult,
   EditorChoice,
   FilePreviewMeta,
   HostListResponse,
@@ -505,6 +507,39 @@ export class ModexWSClient {
 
   getLocalHostLogs(lines = 120): Promise<LocalHostLogsResponse> {
     return this.apiJson<LocalHostLogsResponse>(`/api/local-host/logs?lines=${encodeURIComponent(String(lines))}`);
+  }
+
+  async checkDesktopUpdate(opts?: { force?: boolean; format?: string }): Promise<DesktopUpdateCheck> {
+    const qs = new URLSearchParams();
+    if (opts?.force) qs.set('force', '1');
+    if (opts?.format) qs.set('format', opts.format);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 25_000);
+    try {
+      return await this.apiJson<DesktopUpdateCheck>(`/api/desktop/update/check${suffix}`, {
+        signal: ctrl.signal,
+      });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async downloadDesktopUpdate(opts?: { version?: string; format?: string }): Promise<DesktopUpdateDownloadResult> {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 190_000);
+    try {
+      return await this.apiJson<DesktopUpdateDownloadResult>('/api/desktop/update/download', {
+        method: 'POST',
+        body: JSON.stringify({
+          version: opts?.version || undefined,
+          format: opts?.format || undefined,
+        }),
+        signal: ctrl.signal,
+      });
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   startPhonePair(req: {

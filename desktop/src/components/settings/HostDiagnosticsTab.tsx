@@ -2,9 +2,11 @@ import { Download, HardDrive, Laptop, Play, RotateCw, ScrollText, ShieldCheck, S
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Skeleton, SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
+import { DesktopUpdateCard } from './DesktopUpdateCard';
 import type { Dict } from '../../i18n/strings';
 import { isTauriRuntime } from '../../lib/bridgeConfig';
 import { openExternalUrl } from '../../lib/tauriNative';
+import type { DesktopUpdateCheck } from '../../lib/types';
 import type { ModexWSClient } from '../../lib/wsClient';
 import { fmtBytes } from './SettingsControls';
 import type { HostDiagnosticsController } from './useHostDiagnostics';
@@ -14,9 +16,20 @@ interface HostDiagnosticsTabProps {
   client: ModexWSClient | null;
   activeHostId?: string;
   diag: HostDiagnosticsController;
+  desktopUpdate?: DesktopUpdateCheck | null;
+  onDesktopUpdateChecked?: (info: DesktopUpdateCheck) => void;
+  onToast?: (msg: string, isError?: boolean) => void;
 }
 
-export function HostDiagnosticsTab({ t, client, activeHostId = 'local', diag }: HostDiagnosticsTabProps) {
+export function HostDiagnosticsTab({
+  t,
+  client,
+  activeHostId = 'local',
+  diag,
+  desktopUpdate = null,
+  onDesktopUpdateChecked,
+  onToast,
+}: HostDiagnosticsTabProps) {
   const {
     doctor,
     loadingDoctor,
@@ -310,6 +323,14 @@ export function HostDiagnosticsTab({ t, client, activeHostId = 'local', diag }: 
           </div>
         )}
       </div>
+
+      <DesktopUpdateCard
+        t={t}
+        client={client}
+        initialInfo={desktopUpdate}
+        onChecked={onDesktopUpdateChecked}
+        onToast={onToast ?? (() => undefined)}
+      />
 
       <div className="mx-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
