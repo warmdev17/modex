@@ -123,7 +123,7 @@ class SiteIntegrityTests(unittest.TestCase):
         )
 
     def test_release_tag_consistency_and_js_syntax(self):
-        current_release = "v0.1.0-dev.112"
+        current_release = "v0.1.0-dev.113"
         html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
         inspector = _SiteHTMLInspector()
         inspector.feed(html)
