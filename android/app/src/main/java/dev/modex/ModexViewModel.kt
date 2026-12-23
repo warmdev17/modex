@@ -393,6 +393,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val hostStorageState: HostStorageUiState get() = hostOps.hostStorageState
     internal val hostUpdateState: HostUpdateUiState get() = hostOps.hostUpdateState
     internal val hostDoctorState: HostDoctorUiState get() = hostOps.hostDoctorState
+    internal val hostExtensionsState: HostExtensionsUiState get() = hostOps.hostExtensionsState
     val orchestratorError: String get() = orchestratorState.orchestratorError
     internal val orchestratorRuns: List<OrchestratorRun> get() = orchestratorState.orchestratorRuns
     val activeOrchestratorRunId: String get() = orchestratorState.activeOrchestratorRunId
@@ -626,6 +627,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun checkHostUpdate() = hostOps.checkHostUpdate()
     internal fun applyHostUpdate(version: String = "", reload: Boolean = true) = hostOps.applyHostUpdate(version, reload)
     fun runHostDoctor(noNetwork: Boolean = false) = hostOps.runHostDoctor(noNetwork)
+    fun refreshHostExtensions() = hostOps.refreshHostExtensions(selectedWorkspace)
+    fun toggleHostMcp(id: String, enabled: Boolean) = hostOps.toggleHostMcp(id, enabled, selectedWorkspace)
+    fun toggleHostSkill(id: String, enabled: Boolean) = hostOps.toggleHostSkill(id, enabled, selectedWorkspace)
 
     fun refreshAgentAccounts(refresh: Boolean = false) = orchestratorState.refreshAgentAccounts(refresh)
     fun createAgentAccount(agent: String, label: String) = orchestratorState.createAgentAccount(agent, label)

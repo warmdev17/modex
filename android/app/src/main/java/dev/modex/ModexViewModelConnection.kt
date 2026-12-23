@@ -565,6 +565,7 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
     hostOps.resetHostDoctorState()
+    hostOps.resetHostExtensionsState()
     invalidateSessionRequestsImpl()
     failPendingNotificationCallbacksImpl("Background idle sleep")
     leaveSessionImpl()
@@ -673,6 +674,7 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
         hostOps.resetHostStorageState()
         hostOps.resetHostUpdateState()
         hostOps.resetHostDoctorState()
+        hostOps.resetHostExtensionsState()
     }
     config = value; savedConnection = value; error = ""; schedulePersistImpl(urgent = true)
     getApplication<ModexApplication>().apply {
@@ -791,6 +793,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             hostOps.resetHostStorageState()
                             hostOps.resetHostUpdateState()
                             hostOps.resetHostDoctorState()
+                            hostOps.resetHostExtensionsState()
                             if (isHostDrainingError(error)) error = ""
                             val resumeThread = reconnectPlan.resumeThread
                             if (resumeThread.isEmpty()) reconnectThread = ""
@@ -906,6 +909,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                 hostOps.resetHostStorageState()
                 hostOps.resetHostUpdateState()
                 hostOps.resetHostDoctorState()
+                hostOps.resetHostExtensionsState()
                 if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                 hadUnexpectedDrop = nextUnexpectedDropState(
                     wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -973,6 +977,7 @@ internal fun ModexViewModel.disconnectImpl() {
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
     hostOps.resetHostDoctorState()
+    hostOps.resetHostExtensionsState()
     invalidateSessionRequestsImpl(); failPendingNotificationCallbacksImpl("Disconnected"); leaveSessionImpl(); current?.close(); schedulePersistImpl(urgent = true)
     getApplication<ModexApplication>().stopConnectionServiceIfIdle()
 }

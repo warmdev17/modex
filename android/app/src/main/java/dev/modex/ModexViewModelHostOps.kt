@@ -38,6 +38,10 @@ internal class HostOpsHolder(
     var hostDoctorState by mutableStateOf(hostDoctorController.state)
         private set
 
+    private val hostExtensionsController = HostExtensionsStateController()
+    var hostExtensionsState by mutableStateOf(hostExtensionsController.state)
+        private set
+
     fun resetHostReloadState() {
         hostReloadJob?.cancel()
         hostReloadJob = null
@@ -62,13 +66,19 @@ internal class HostOpsHolder(
         hostDoctorState = hostDoctorController.state
     }
 
+    fun resetHostExtensionsState() {
+        hostExtensionsController.reset()
+        hostExtensionsState = hostExtensionsController.state
+    }
+
     fun isBusyForBackground(): Boolean =
         hostReloadState.acting ||
             hostReloadState.status?.draining == true ||
             hostReloadState.status?.committing == true ||
             hostUpdateState.updating ||
             hostStorageState.cleaning ||
-            hostDoctorState.loading
+            hostDoctorState.loading ||
+            hostExtensionsState.togglingIds.isNotEmpty()
 
     fun onHostDrainingObserved() {
         if (!isConnected()) return
@@ -355,5 +365,31 @@ internal class HostOpsHolder(
     fun applyHostDoctorResponse(id: Long, frame: JSONObject) {
         hostDoctorController.onResponse(id, isConnected(), frame)
         hostDoctorState = hostDoctorController.state
+    }
+
+    fun refreshHostExtensions(workspace: String) {
+        hostExtensionsController.beginList(workspace, isConnected()) { params ->
+            onRequest("extensions/list", params, "host-extensions")
+        }
+        hostExtensionsState = hostExtensionsController.state
+    }
+
+    fun toggleHostMcp(itemId: String, enabled: Boolean, workspace: String) {
+        hostExtensionsController.beginToggleMcp(itemId, enabled, workspace, isConnected()) { params ->
+            onRequest("extensions/mcp/toggle", params, "host-extensions")
+        }
+        hostExtensionsState = hostExtensionsController.state
+    }
+
+    fun toggleHostSkill(itemId: String, enabled: Boolean, workspace: String) {
+        hostExtensionsController.beginToggleSkill(itemId, enabled, workspace, isConnected()) { params ->
+            onRequest("extensions/skill/toggle", params, "host-extensions")
+        }
+        hostExtensionsState = hostExtensionsController.state
+    }
+
+    fun applyHostExtensionsResponse(id: Long, method: String, frame: JSONObject) {
+        hostExtensionsController.onResponse(id, method, isConnected(), frame)
+        hostExtensionsState = hostExtensionsController.state
     }
 }

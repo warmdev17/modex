@@ -1,0 +1,402 @@
+package extensions
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCodexTOMLParsingAndSurgicalToggle(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(codexDir, "config.toml")
+	orig := "# top comment\r\n" +
+		"[mcp_servers.gitnexus]\r\n" +
+		"command = \"/usr/sbin/gitnexus\"\r\n" +
+		"args = [\"--token=SUPER_SECRET_TOKEN\"]\r\n" +
+		"\r\n" +
+		"[mcp_servers.gitnexus.env]\r\n" +
+		"API_KEY = \"SUPER_SECRET_TOKEN\"\r\n" +
+		"\r\n" +
+		"[mcp_servers.\"my-docs\"]\r\n" +
+		"url = \"https://user:pass@api.example.com/secret/path?api_key=TOP_SECRET\"\r\n" +
+		"enabled = false # parked by user\r\n" +
+		"\r\n" +
+		"[mcp_servers.\"my-docs\".tools.search]\r\n" +
+		"enabled = true\r\n"
+	if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{HomeDir: home}
+	list, warns := ListMCPServers(opts)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 codex MCP servers, got %d (%+v)", len(list), list)
+	}
+
+	// Verify secret redaction across marshaled JSON output.
+	rawJSON, err := json.Marshal(List(opts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rawJSON)
+	for _, secret := range []string{"SUPER_SECRET_TOKEN", "TOP_SECRET", "pass", "/secret/path"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("secret %q leaked in JSON snapshot: %s", secret, text)
+		}
+	}
+
+	byName := map[string]MCPServer{}
+	for _, s := range list {
+		byName[s.Name] = s
+	}
+	if gn := byName["gitnexus"]; !gn.Enabled || !gn.HasEnv || gn.Summary != "gitnexus" {
+		t.Fatalf("unexpected gitnexus summary: %+v", gn)
+	}
+	if md := byName["my-docs"]; md.Enabled || md.Summary != "https://api.example.com" {
+		t.Fatalf("unexpected my-docs summary: %+v", md)
+	}
+
+	// Insert enabled = false into gitnexus section.
+	res, err := ToggleMCP(opts, "codex:user:gitnexus", false)
+	if err != nil {
+		t.Fatalf("ToggleMCP gitnexus off: %v", err)
+	}
+	if res.Item.Enabled {
+		t.Fatalf("expected gitnexus disabled, got %+v", res.Item)
+	}
+
+	// Flip existing enabled = false -> enabled = true preserving comment and CRLF.
+	res2, err := ToggleMCP(opts, "codex:user:my-docs", true)
+	if err != nil {
+		t.Fatalf("ToggleMCP my-docs on: %v", err)
+	}
+	if !res2.Item.Enabled {
+		t.Fatalf("expected my-docs enabled, got %+v", res2.Item)
+	}
+
+	updatedBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := string(updatedBytes)
+	if !strings.Contains(updated, "\r\n") {
+		t.Fatalf("expected CRLF line endings preserved:\n%s", updated)
+	}
+	if !strings.Contains(updated, "enabled = true # parked by user") {
+		t.Fatalf("expected inline comment preserved:\n%s", updated)
+	}
+	if !strings.Contains(updated, "[mcp_servers.\"my-docs\".tools.search]\r\nenabled = true") {
+		t.Fatalf("expected sub-table untouched:\n%s", updated)
+	}
+}
+
+func TestJSONRuntimesAntigravitySymlinkOpenCodeAndClaude(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// OpenCode config with large numeric value preserved by UseNumber.
+	ocDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(ocDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ocPath := filepath.Join(ocDir, "opencode.json")
+	if err := os.WriteFile(ocPath, []byte(`{"mcp":{"gitnexus":{"type":"local","command":["/usr/bin/gitnexus","--secret=TOP_SECRET"],"environment":{"TOK":"SUPER_SECRET_TOKEN"}}},"bigId":9007199254740993}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Antigravity symlink pointing to shared config.
+	realDir := filepath.Join(home, ".gemini", "config")
+	linkDir := filepath.Join(home, ".gemini", "antigravity")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realPath := filepath.Join(realDir, "mcp_config.json")
+	linkPath := filepath.Join(linkDir, "mcp_config.json")
+	if err := os.WriteFile(realPath, []byte(`{"mcpServers":{"gitnexus":{"command":"npx","args":["-y","--key=SUPER_SECRET_TOKEN"],"headers":{"Authorization":"Bearer TOP_SECRET"}}},"keep":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realPath, linkPath); err != nil {
+		t.Skipf("symlink unavailable in test env: %v", err)
+	}
+
+	// Claude Code config.
+	claudePath := filepath.Join(home, ".claude.json")
+	if err := os.WriteFile(claudePath, []byte(`{"mcpServers":{"brave":{"type":"stdio","command":"npx","args":["--key=TOP_SECRET"],"env":{"KEY":"SUPER_SECRET_TOKEN"}}},"userID":"keep-me","projects":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without workspace, Claude server is immutable.
+	noWsList, _ := ListMCPServers(Options{HomeDir: home})
+	for _, s := range noWsList {
+		if s.Runtime == "claude" && s.Mutable {
+			t.Fatalf("expected claude server immutable without workspace: %+v", s)
+		}
+	}
+
+	opts := Options{HomeDir: home, Workspace: ws}
+	rawJSON, _ := json.Marshal(List(opts))
+	for _, secret := range []string{"SUPER_SECRET_TOKEN", "TOP_SECRET"} {
+		if strings.Contains(string(rawJSON), secret) {
+			t.Fatalf("secret %q leaked: %s", secret, string(rawJSON))
+		}
+	}
+
+	// Toggle OpenCode off and confirm large int preserved.
+	if res, err := ToggleMCP(opts, "opencode:user:gitnexus", false); err != nil || res.Item.Enabled {
+		t.Fatalf("toggle opencode failed: res=%+v err=%v", res, err)
+	}
+	ocUpdated, _ := os.ReadFile(ocPath)
+	if !strings.Contains(string(ocUpdated), "9007199254740993") {
+		t.Fatalf("expected exact large integer preserved:\n%s", string(ocUpdated))
+	}
+
+	// Toggle Antigravity off and confirm symlink preserved.
+	if res, err := ToggleMCP(opts, "antigravity:user:gitnexus", false); err != nil || res.Item.Enabled {
+		t.Fatalf("toggle antigravity failed: res=%+v err=%v", res, err)
+	}
+	linfo, err := os.Lstat(linkPath)
+	if err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected antigravity mcp_config.json symlink to remain intact: err=%v mode=%v", err, linfo.Mode())
+	}
+	agyReal, _ := os.ReadFile(realPath)
+	if !strings.Contains(string(agyReal), `"disabled": true`) || !strings.Contains(string(agyReal), `"keep": true`) {
+		t.Fatalf("unexpected antigravity target file:\n%s", string(agyReal))
+	}
+
+	// Toggle Claude off per workspace and back on.
+	if res, err := ToggleMCP(opts, "claude:user:brave", false); err != nil || res.Item.Enabled {
+		t.Fatalf("toggle claude off failed: res=%+v err=%v", res, err)
+	}
+	if res, err := ToggleMCP(opts, "claude:user:brave", true); err != nil || !res.Item.Enabled {
+		t.Fatalf("toggle claude on failed: res=%+v err=%v", res, err)
+	}
+	claudeUpdated, _ := os.ReadFile(claudePath)
+	if !strings.Contains(string(claudeUpdated), `"userID": "keep-me"`) {
+		t.Fatalf("expected unrelated claude.json keys preserved:\n%s", string(claudeUpdated))
+	}
+}
+
+func TestSkillsDiscoveryToggleSymlinksAndTraversalGuards(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "proj")
+	sharedRoot := filepath.Join(home, ".agents", "skills")
+	claudeRoot := filepath.Join(home, ".claude", "skills")
+	for _, d := range []string{
+		filepath.Join(sharedRoot, "real-skill"),
+		filepath.Join(sharedRoot, "conflict-skill"),
+		filepath.Join(sharedRoot, ".system"),
+		claudeRoot,
+		ws,
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	front := "---\nname: Real Skill\ndescription: \"Helps test things\"\n---\n# Body\n"
+	if err := os.WriteFile(filepath.Join(sharedRoot, "real-skill", "SKILL.md"), []byte(front), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedRoot, ".system", "SKILL.md"), []byte(front), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedRoot, "conflict-skill", "SKILL.md"), []byte(front), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedRoot, "conflict-skill", "SKILL.md.disabled"), []byte(front), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hasSymlink := os.Symlink(filepath.Join(sharedRoot, "real-skill"), filepath.Join(claudeRoot, "alias-skill")) == nil
+
+	opts := Options{HomeDir: home, Workspace: ws}
+	skills, warns := ListSkills(opts)
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	byID := map[string]SkillItem{}
+	for _, s := range skills {
+		byID[s.ID] = s
+	}
+	if _, hidden := byID["shared:.system"]; hidden {
+		t.Fatalf("hidden .system skill must be skipped: %+v", byID)
+	}
+	if rs, ok := byID["shared:real-skill"]; !ok || !rs.Enabled || !rs.Mutable || rs.Name != "Real Skill" || rs.Description != "Helps test things" {
+		t.Fatalf("unexpected real-skill: %+v", rs)
+	}
+	if cs, ok := byID["shared:conflict-skill"]; !ok || cs.Mutable {
+		t.Fatalf("expected conflict-skill immutable: %+v", cs)
+	}
+	if hasSymlink {
+		if as, ok := byID["claude:alias-skill"]; !ok || as.Mutable || !as.Symlink {
+			t.Fatalf("expected alias-skill immutable symlink: %+v", as)
+		}
+		if _, err := ToggleSkill(opts, "claude:alias-skill", false); err == nil {
+			t.Fatal("expected symlink skill toggle to fail")
+		}
+	}
+
+	// Atomic toggle off and back on.
+	resOff, err := ToggleSkill(opts, "shared:real-skill", false)
+	if err != nil || resOff.Item.Enabled {
+		t.Fatalf("toggle skill off failed: res=%+v err=%v", resOff, err)
+	}
+	if _, err := os.Stat(filepath.Join(sharedRoot, "real-skill", "SKILL.md.disabled")); err != nil {
+		t.Fatalf("expected SKILL.md.disabled: %v", err)
+	}
+	resOn, err := ToggleSkill(opts, "shared:real-skill", true)
+	if err != nil || !resOn.Item.Enabled {
+		t.Fatalf("toggle skill on failed: res=%+v err=%v", resOn, err)
+	}
+
+	// Traversal & invalid ID rejection.
+	for _, badID := range []string{"shared:../etc", "shared:.system", "unknown:foo", "shared:a/b", "badid"} {
+		if _, err := ToggleSkill(opts, badID, false); err == nil {
+			t.Fatalf("expected error for invalid skill id %q", badID)
+		}
+	}
+}
+
+func TestExtensionsSecurityAndEdgeCases(t *testing.T) {
+	home := t.TempDir()
+	realWs := filepath.Join(t.TempDir(), "real-repo")
+	linkWs := filepath.Join(t.TempDir(), "link-repo")
+	if err := os.MkdirAll(realWs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hasSymlink := os.Symlink(realWs, linkWs) == nil
+
+	// 1. Codex: [[hooks]] terminator, quoted "enabled", multi-line string containing fake header/key,
+	//    and shell-style command string redaction.
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codexPath := filepath.Join(codexDir, "config.toml")
+	codexOrig := "[mcp_servers.alpha.env]\n" +
+		"TOKEN = \"SUPER_SECRET\"\n\n" +
+		"[mcp_servers.alpha]\n" +
+		"command = \"npx -y some-pkg --token=LEAKED_FLAG\"\n" +
+		"note = \"\"\"\n" +
+		"[mcp_servers.fake]\n" +
+		"enabled = false\n" +
+		"\"\"\"\n\n" +
+		"[[hooks]]\n" +
+		"enabled = true\n\n" +
+		"[mcp_servers.quoted]\n" +
+		"\"enabled\" = false\n" +
+		"command = \"/usr/bin/my-mcp\"\n"
+	if err := os.WriteFile(codexPath, []byte(codexOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. OpenCode: URL containing & must not be HTML-escaped on write; trailing JSON rejected.
+	ocDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(ocDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ocPath := filepath.Join(ocDir, "opencode.json")
+	if err := os.WriteFile(ocPath, []byte(`{"mcp":{"docs":{"type":"remote","url":"https://api.example.com/mcp?a=1&b=2"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Symlinked skills root directory must be read-only.
+	realSkills := filepath.Join(home, ".agents", "skills", "shared-one")
+	if err := os.MkdirAll(realSkills, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realSkills, "SKILL.md"), []byte("---\nname: Shared One\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexSkillsRoot := filepath.Join(home, ".codex", "skills")
+	rootSymlinked := os.Symlink(filepath.Join(home, ".agents", "skills"), codexSkillsRoot) == nil
+
+	// 4. Claude Code project keyed by realWs even if opened via linkWs.
+	claudePath := filepath.Join(home, ".claude.json")
+	claudeJSON := `{"mcpServers":{"brave":{"type":"stdio","command":"npx"}},"projects":{"` + filepath.ToSlash(realWs) + `":{"mcpServers":{"proj-mcp":{"type":"stdio","command":"node"}},"disabledMcpServers":[]}}}`
+	if err := os.WriteFile(claudePath, []byte(claudeJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := Options{HomeDir: home, Workspace: realWs}
+	if hasSymlink {
+		opts.Workspace = linkWs
+	}
+	snap := List(opts)
+	rawSnap, _ := json.Marshal(snap)
+	if strings.Contains(string(rawSnap), "LEAKED_FLAG") || strings.Contains(string(rawSnap), "SUPER_SECRET") {
+		t.Fatalf("secret leaked in snapshot: %s", string(rawSnap))
+	}
+
+	byID := map[string]MCPServer{}
+	for _, m := range snap.MCPServers {
+		byID[m.ID] = m
+	}
+	if a, ok := byID["codex:user:alpha"]; !ok || !a.Enabled || !a.HasEnv || a.Summary != "npx" {
+		t.Fatalf("unexpected alpha: %+v", a)
+	}
+	if _, fakeFound := byID["codex:user:fake"]; fakeFound {
+		t.Fatalf("fake header inside multiline string must be ignored: %+v", byID)
+	}
+	if q, ok := byID["codex:user:quoted"]; !ok || q.Enabled {
+		t.Fatalf("expected quoted enabled=false respected: %+v", q)
+	}
+	if pm, ok := byID["claude:project:proj-mcp"]; !ok || !pm.Mutable {
+		t.Fatalf("expected Claude project MCP found across symlinked workspace: %+v", pm)
+	}
+
+	// Toggle alpha off; [[hooks]] must stay enabled = true.
+	if _, err := ToggleMCP(opts, "codex:user:alpha", false); err != nil {
+		t.Fatalf("toggle alpha off: %v", err)
+	}
+	codexAfter, _ := os.ReadFile(codexPath)
+	if !strings.Contains(string(codexAfter), "[[hooks]]\nenabled = true") {
+		t.Fatalf("[[hooks]] section must remain untouched:\n%s", string(codexAfter))
+	}
+	// Toggle quoted on; must not insert duplicate key.
+	if _, err := ToggleMCP(opts, "codex:user:quoted", true); err != nil {
+		t.Fatalf("toggle quoted on: %v", err)
+	}
+	codexAfter2, _ := os.ReadFile(codexPath)
+	if strings.Count(string(codexAfter2), "enabled = ") < 2 || strings.Contains(string(codexAfter2), `"enabled"`) {
+		t.Fatalf("expected quoted enabled line replaced in place:\n%s", string(codexAfter2))
+	}
+
+	// OpenCode write preserves literal '&' without \u0026 escaping.
+	if _, err := ToggleMCP(opts, "opencode:user:docs", false); err != nil {
+		t.Fatalf("toggle opencode docs: %v", err)
+	}
+	ocAfter, _ := os.ReadFile(ocPath)
+	if !strings.Contains(string(ocAfter), "a=1&b=2") || strings.Contains(string(ocAfter), `\u0026`) {
+		t.Fatalf("expected unescaped URL query in opencode.json:\n%s", string(ocAfter))
+	}
+	if _, err := decodeJSONObject([]byte(`{"a":1} trailing`)); err == nil {
+		t.Fatal("expected trailing JSON data rejected")
+	}
+
+	// Symlinked skills root must be read-only.
+	if rootSymlinked {
+		if _, err := ToggleSkill(opts, "codex:shared-one", false); err == nil {
+			t.Fatal("expected toggle inside symlinked skills root rejected")
+		}
+		for _, sk := range snap.Skills {
+			if sk.ID == "codex:shared-one" && (sk.Mutable || !sk.Symlink) {
+				t.Fatalf("expected codex:shared-one immutable symlink: %+v", sk)
+			}
+		}
+	}
+}

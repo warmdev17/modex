@@ -1471,7 +1471,7 @@ func ServeEventsWithInterceptor(ctx context.Context, in io.Reader, cwd string, c
 			go func(c bridge.Command) { defer control.Done(); handle(c) }(cmd)
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || bridge.IsGitReadMethod(cmd.Method) || bridge.IsWorktreeReadMethod(cmd.Method) {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || bridge.IsExtensionsMethod(cmd.Method) || bridge.IsGitReadMethod(cmd.Method) || bridge.IsWorktreeReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				control.Add(1)

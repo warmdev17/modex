@@ -29,6 +29,7 @@ import { LayoutTab } from './settings/LayoutTab';
 import { ShortcutsTab } from './settings/ShortcutsTab';
 import { SnippetsTab } from './settings/SnippetsTab';
 import { NotificationsTab } from './settings/NotificationsTab';
+import { ExtensionsTab } from './settings/ExtensionsTab';
 import { HostDiagnosticsTab } from './settings/HostDiagnosticsTab';
 import { useHostDiagnostics } from './settings/useHostDiagnostics';
 
@@ -39,6 +40,7 @@ export type SettingsTab =
   | 'snippets'
   | 'notifications'
   | 'accounts'
+  | 'extensions'
   | 'hosts'
   | 'host';
 
@@ -308,6 +310,7 @@ export function SettingsModal({
                   ['snippets', t.snippetsTab],
                   ['notifications', t.notificationsTab],
                   ['accounts', t.accountsTab],
+                  ['extensions', t.extensionsTab],
                   ['hosts', t.hostsTab],
                   ['host', 'Host'],
                 ] as Array<[SettingsTab, string]>
@@ -408,6 +411,15 @@ export function SettingsModal({
               workspace={workspace}
               onAccountsChanged={onAccountsChanged}
               onSubDialogOpenChange={setAccountsSubDialogOpen}
+              onToast={onToast}
+            />
+          ) : tab === 'extensions' ? (
+            <ExtensionsTab
+              key={`${activeHostId}:${workspace}`}
+              t={t}
+              client={client}
+              workspace={workspace}
+              active={open && tab === 'extensions'}
               onToast={onToast}
             />
           ) : tab === 'hosts' ? (

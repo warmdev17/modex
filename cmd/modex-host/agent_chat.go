@@ -312,6 +312,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 				AgyBin:      agy,
 			}, doctorGate, cmd, hostDoctorDeps{})
 		}
+		if bridge.IsExtensionsMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleExtensionsCommand(cwd, cmd, extensionsDeps{})
+		}
 		if bridge.IsGitReadMethod(cmd.Method) {
 			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
 			if admitErr != nil {
