@@ -327,7 +327,11 @@ func TestExtensionsSecurityAndEdgeCases(t *testing.T) {
 
 	// 4. Claude Code project keyed by realWs even if opened via linkWs.
 	claudePath := filepath.Join(home, ".claude.json")
-	claudeJSON := `{"mcpServers":{"brave":{"type":"stdio","command":"npx"}},"projects":{"` + filepath.ToSlash(realWs) + `":{"mcpServers":{"proj-mcp":{"type":"stdio","command":"node"}},"disabledMcpServers":[]}}}`
+	realWsJSON, err := json.Marshal(realWs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeJSON := `{"mcpServers":{"brave":{"type":"stdio","command":"npx"}},"projects":{` + string(realWsJSON) + `:{"mcpServers":{"proj-mcp":{"type":"stdio","command":"node"}},"disabledMcpServers":[]}}}`
 	if err := os.WriteFile(claudePath, []byte(claudeJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}

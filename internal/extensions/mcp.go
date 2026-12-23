@@ -425,10 +425,39 @@ func resolveClaudeProjectKey(projs map[string]any, ws string) string {
 	if _, ok := projs[ws]; ok {
 		return ws
 	}
+	if slashWs := filepath.ToSlash(ws); slashWs != ws {
+		if _, ok := projs[slashWs]; ok {
+			return slashWs
+		}
+	}
+	evalWs := ""
 	if resolved, err := filepath.EvalSymlinks(ws); err == nil {
-		resolved = filepath.Clean(resolved)
-		if _, ok := projs[resolved]; ok {
-			return resolved
+		evalWs = filepath.Clean(resolved)
+		if _, ok := projs[evalWs]; ok {
+			return evalWs
+		}
+		if slashEval := filepath.ToSlash(evalWs); slashEval != evalWs {
+			if _, ok := projs[slashEval]; ok {
+				return slashEval
+			}
+		}
+	}
+	if evalWs != "" {
+		evalWsSlash := filepath.ToSlash(evalWs)
+		keys := make([]string, 0, len(projs))
+		for k := range projs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			kClean := filepath.Clean(filepath.FromSlash(k))
+			evalK := kClean
+			if resolved, err := filepath.EvalSymlinks(kClean); err == nil {
+				evalK = filepath.Clean(resolved)
+			}
+			if evalK == evalWs || filepath.ToSlash(evalK) == evalWsSlash {
+				return k
+			}
 		}
 	}
 	return ws
