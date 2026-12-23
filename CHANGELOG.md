@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.115] - 2026-12-24
+
+### Added
+- **Android Full-Pill design system & guard (#237):** Migrated Android buttons and `ModexSegmentedControl` to `CircleShape` Full-Pill controls with soft concentric corners (`10dp` chips/badges, `14dp` inputs/pickers, `16dp` cards, `20dp` dialogs, `22dp` bottom sheets), removed raw Material 3 button/chip imports across 9 files plus explicit `10dp` button overrides, updated `DESIGN.md` and `AGENTS.md`, and enforced compliance with `ModexDesignSystemGuardTest`.
+- **Connected-host `HostSettings` 5-mode bottom bar (#237):** Replaced static `Save host` / `Connect` buttons with context-aware modes (`DISCONNECTED`, `CONNECTING`, `CONNECTED_CLEAN`, `CONNECTED_NAME_ONLY`, `CONNECTED_DIRTY_CONN`), hiding `Connect` while connected, pinning `Disconnect`/`Cancel`, shortening Vietnamese `"Lưu & nối lại"` with tighter pill padding, and guarding `Save` / `Save & reconnect` transitions.
+
+### Changed
+- **Skills & MCP canonical deduplication & YAML block scalar support (#237):** Deduplicated symlink aliases onto their canonical target directory with merged `scopes` and mutable-first sorting (keeping strict `ToggleSkill` symlink containment), parsed YAML 1.2 block scalars (`>-`, `>`, `|-`, `|`, empty+indented, trailing `#` comments) with word-boundary `…` truncation, added Desktop/Android multi-scope filters and 2-line description clamps separating scope/reason metadata, improved disabled switch contrast, and aligned Android's `Skills & MCP` card with `Host health`.
+- **Compact 1-line landscape chat header & clean composer dock (#237):** Returned completed `Worked` durations to the transcript, hid the idle collapsed composer status bar (`0 dp`), moved Mode / custom primary-agent pills into the expanded composer toolbar (`>= 48dp` touch targets, `expanded`-gated), moved idle `Agents` to the portrait header, and added a 1-line landscape header prioritizing title width while deduplicating running `Agents N`.
+- **SFTP download & export parity (#237):** Raised `MAX_PREVIEW_DOWNLOAD_BYTES` from `20 MiB` to `100 MiB` (matching upload limit) and `ATTACHMENT_PREVIEW_CACHE_MAX_BYTES` from `50 MiB` to `150 MiB`.
+
 ## [v0.1.0-dev.114] - 2026-12-23
 
 ### Added
