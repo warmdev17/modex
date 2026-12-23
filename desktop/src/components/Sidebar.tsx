@@ -29,6 +29,8 @@ interface SidebarProps {
   expandedProjects: string[];
   hostname: string;
   versionStr: string;
+  desktopUpdateVersion?: string;
+  onOpenDesktopUpdate?: () => void;
   onSetShowArchived: (val: boolean) => void;
   onToggleProject: (projectId: string) => void;
   onNewChat: () => void;
@@ -76,6 +78,8 @@ export function Sidebar({
   expandedProjects,
   hostname,
   versionStr,
+  desktopUpdateVersion,
+  onOpenDesktopUpdate,
   onSetShowArchived,
   onToggleProject,
   onNewChat,
@@ -596,6 +600,26 @@ export function Sidebar({
         <span className="mono tabular" style={{ fontSize: 11, flexShrink: 0 }}>
           {(versionStr || 'modex').replace(/\(([0-9a-f]{7})[0-9a-f]{7,}\)/gi, '($1)')}
         </span>
+        {desktopUpdateVersion && onOpenDesktopUpdate && (
+          <button
+            type="button"
+            className="mx-pill"
+            data-testid="sidebar-desktop-update-badge"
+            onClick={onOpenDesktopUpdate}
+            style={{
+              height: 20,
+              fontSize: 10,
+              padding: '0 6px',
+              flexShrink: 0,
+              color: 'var(--mx-accent)',
+              borderColor: 'var(--mx-accent)',
+              cursor: 'pointer',
+            }}
+            title={`${t.desktopUpdateAvailableBadge}: ${desktopUpdateVersion}`}
+          >
+            {t.desktopUpdateAvailableBadge}
+          </button>
+        )}
       </div>
 
       {menuState && (

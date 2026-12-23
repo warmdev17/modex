@@ -29,6 +29,7 @@ import (
 	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/relayclient"
 	"github.com/warmdev/modex/internal/remotehub"
+	"github.com/warmdev/modex/internal/selfupdate"
 	"github.com/warmdev/modex/internal/supervisor"
 	"github.com/warmdev/modex/internal/version"
 )
@@ -158,6 +159,13 @@ type Server struct {
 	activePreview       *previewTunnel
 	activeRefPreview    *referencePreviewSession
 	refTestDialer       func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	desktopUpdateMu          sync.Mutex
+	desktopUpdateGen         uint64
+	desktopUpdateCache       map[string]cachedDesktopUpdate
+	desktopUpdateDownloading bool
+	desktopCheckFn           func(context.Context, selfupdate.DesktopCheckOptions) (selfupdate.DesktopCheckResult, error)
+	desktopDownloadFn        func(context.Context, selfupdate.DesktopDownloadOptions) (selfupdate.DesktopDownloadResult, error)
 	refAllowTestTargets bool
 	refTestTLSConfig    func(host string) *tls.Config
 
@@ -385,6 +393,8 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/info", s.requireAuth(s.handleInfo))
+	mux.HandleFunc("GET /api/desktop/update/check", s.requireAuth(s.handleDesktopUpdateCheck))
+	mux.HandleFunc("POST /api/desktop/update/download", s.requireAuth(s.handleDesktopUpdateDownload))
 	mux.HandleFunc("GET /api/local-host/status", s.requireAuth(s.handleLocalHostStatus))
 	mux.HandleFunc("POST /api/local-host/start", s.requireAuth(s.handleStartLocalHost))
 	mux.HandleFunc("POST /api/local-host/stop", s.requireAuth(s.handleStopLocalHost))

@@ -69,6 +69,12 @@ export async function setTauriCloseToTray(enabled: boolean): Promise<void> {
   }
 }
 
+export async function openDownloadedInstaller(path: string, revealOnly = false): Promise<boolean> {
+  if (!isTauriRuntime() || !path.trim()) return false;
+  await invoke('open_downloaded_installer', { path, revealOnly });
+  return true;
+}
+
 export function subscribeDeepLinks(handler: (uri: string) => void): () => void {
   if (!isTauriRuntime()) return () => {};
   let disposed = false;

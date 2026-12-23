@@ -14,6 +14,7 @@ import type { ThemeMode } from '../theme/catalog';
 import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/useModexStore';
 import type { Dict, Lang } from '../i18n/strings';
 import type {
+  DesktopUpdateCheck,
   HostProfile,
   HostSaveInput,
   HostTestResult,
@@ -89,6 +90,8 @@ interface SettingsModalProps {
   onSaveSnippet?: (input: { name: string; title?: string; description?: string; body: string; tags?: string[] }) => Promise<PromptSnippet>;
   onDeleteSnippet?: (name: string) => Promise<boolean>;
   onInsertSnippet?: (body: string, snippetName: string) => void;
+  desktopUpdate?: DesktopUpdateCheck | null;
+  onDesktopUpdateChecked?: (info: DesktopUpdateCheck) => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -136,6 +139,8 @@ export function SettingsModal({
   onSaveSnippet,
   onDeleteSnippet,
   onInsertSnippet,
+  desktopUpdate = null,
+  onDesktopUpdateChecked,
   onClose,
   onToast,
 }: SettingsModalProps) {
@@ -427,7 +432,15 @@ export function SettingsModal({
               onToast={onToast}
             />
           ) : (
-            <HostDiagnosticsTab t={t} client={client} activeHostId={activeHostId} diag={hostDiag} />
+            <HostDiagnosticsTab
+              t={t}
+              client={client}
+              activeHostId={activeHostId}
+              diag={hostDiag}
+              desktopUpdate={desktopUpdate}
+              onDesktopUpdateChecked={onDesktopUpdateChecked}
+              onToast={onToast}
+            />
           )}
         </div>
       </div>

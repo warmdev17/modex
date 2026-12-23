@@ -916,3 +916,31 @@ export interface CloudHostLinkResponse {
   error?: string;
   local_relay: LocalRelayLinkInfo;
 }
+
+export interface DesktopUpdateCheck {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  is_dev_build: boolean;
+  prerelease: boolean;
+  release_url: string;
+  published_at?: string;
+  release_notes?: string;
+  asset_name?: string;
+  asset_size?: number;
+  platform: string;
+  supported: boolean;
+  available_formats?: string[];
+  selected_format?: string;
+}
+
+export interface DesktopUpdateDownloadResult {
+  version: string;
+  asset_name: string;
+  format: string;
+  file_path: string;
+  sha256: string;
+  size: number;
+  release_url?: string;
+  install_hint: string;
+}

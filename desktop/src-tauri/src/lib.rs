@@ -9,6 +9,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_opener::OpenerExt;
 
 const MAX_DEEP_LINK_QUEUE: usize = 16;
 const MAX_DEEP_LINK_LEN: usize = 4096;
@@ -425,6 +426,80 @@ fn set_close_to_tray(enabled: bool, state: State<'_, TrayBehavior>) {
     state.close_to_tray.store(enabled, Ordering::SeqCst);
 }
 
+pub fn simplify_windows_verbatim_path(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn validate_desktop_installer_path(raw_path: &str, cache_root: &Path) -> Result<PathBuf, String> {
+    if raw_path.is_empty()
+        || raw_path.trim() != raw_path
+        || raw_path.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err("invalid installer path".to_string());
+    }
+    let root_meta = std::fs::symlink_metadata(cache_root)
+        .map_err(|e| format!("installer cache directory unavailable: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("installer cache directory must be a real directory".to_string());
+    }
+    let canon_root = cache_root
+        .canonicalize()
+        .map_err(|e| format!("installer cache directory unavailable: {e}"))?;
+    let canon_file = Path::new(raw_path)
+        .canonicalize()
+        .map_err(|e| format!("installer file not found: {e}"))?;
+    if canon_file.parent() != Some(canon_root.as_path()) {
+        return Err("refusing to open installer outside the desktop update cache".to_string());
+    }
+    if !canon_file.is_file() {
+        return Err("installer path is not a regular file".to_string());
+    }
+    let name = canon_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid installer filename".to_string())?;
+    let allowed_suffixes = [".dmg", "-setup.exe", ".deb", ".rpm", ".tar.gz"];
+    if !name.starts_with("modex-desktop_") || !allowed_suffixes.iter().any(|s| name.ends_with(s)) {
+        return Err("refusing to open unexpected file type".to_string());
+    }
+    Ok(canon_file)
+}
+
+#[tauri::command]
+fn open_downloaded_installer(
+    app: tauri::AppHandle,
+    path: String,
+    reveal_only: Option<bool>,
+) -> Result<(), String> {
+    let cache_root = app
+        .path()
+        .cache_dir()
+        .map_err(|e| format!("cannot resolve OS cache directory: {e}"))?
+        .join("modex")
+        .join("desktop-updates");
+    let valid = validate_desktop_installer_path(&path, &cache_root)?;
+    if reveal_only.unwrap_or(false) {
+        app.opener()
+            .reveal_item_in_dir(&valid)
+            .map_err(|e| format!("could not reveal installer folder: {e}"))
+    } else {
+        let open_target = if cfg!(windows) {
+            simplify_windows_verbatim_path(&valid.to_string_lossy())
+        } else {
+            valid.to_string_lossy().into_owned()
+        };
+        app.opener()
+            .open_path(open_target, None::<&str>)
+            .map_err(|e| format!("could not open installer: {e}"))
+    }
+}
+
 #[tauri::command]
 fn take_pending_deep_links(state: State<'_, DeepLinkQueue>) -> Vec<String> {
     state.take_all()
@@ -495,7 +570,8 @@ pub fn run() {
             restart_bridge,
             focus_main_window,
             set_close_to_tray,
-            take_pending_deep_links
+            take_pending_deep_links,
+            open_downloaded_installer
         ])
         .build(tauri::generate_context!())
         .expect("error building Modex Desktop application");
@@ -605,5 +681,66 @@ mod tests {
         append_stderr_tail(&mut buf, "final line");
         assert!(buf.ends_with("final line"));
         assert!(buf.len() <= 1100);
+    }
+
+    #[test]
+    fn validates_desktop_installer_path_strictly() {
+        let unique = format!(
+            "modex-installer-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let cache = root.join("cache");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let good = cache.join("modex-desktop_0.1.0-dev.114_linux_amd64.deb");
+        std::fs::write(&good, b"deb").unwrap();
+        let ok = validate_desktop_installer_path(&good.to_string_lossy(), &cache).unwrap();
+        assert_eq!(ok, good.canonicalize().unwrap());
+
+        let wrong_ext = cache.join("modex-desktop_0.1.0-dev.114_linux_amd64.sh");
+        std::fs::write(&wrong_ext, b"echo hi").unwrap();
+        assert!(validate_desktop_installer_path(&wrong_ext.to_string_lossy(), &cache).is_err());
+
+        let wrong_prefix = cache.join("evil.deb");
+        std::fs::write(&wrong_prefix, b"deb").unwrap();
+        assert!(validate_desktop_installer_path(&wrong_prefix.to_string_lossy(), &cache).is_err());
+
+        let external = outside.join("modex-desktop_0.1.0-dev.114_linux_amd64.deb");
+        std::fs::write(&external, b"deb").unwrap();
+        assert!(validate_desktop_installer_path(&external.to_string_lossy(), &cache).is_err());
+
+        let traversal = cache.join("../outside/modex-desktop_0.1.0-dev.114_linux_amd64.deb");
+        assert!(validate_desktop_installer_path(&traversal.to_string_lossy(), &cache).is_err());
+
+        let nested = cache.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_file = nested.join("modex-desktop_0.1.0-dev.114_linux_amd64.deb");
+        std::fs::write(&nested_file, b"deb").unwrap();
+        assert!(validate_desktop_installer_path(&nested_file.to_string_lossy(), &cache).is_err());
+
+        assert!(validate_desktop_installer_path("", &cache).is_err());
+        assert!(validate_desktop_installer_path(&format!(" {}", good.to_string_lossy()), &cache).is_err());
+        assert_eq!(simplify_windows_verbatim_path(r"\\?\C:\Users\me\AppData\modex-desktop_x.exe"), r"C:\Users\me\AppData\modex-desktop_x.exe");
+        assert_eq!(simplify_windows_verbatim_path(r"\\?\UNC\srv\share\x.exe"), r"\\srv\share\x.exe");
+
+        #[cfg(unix)]
+        {
+            let link = cache.join("modex-desktop_0.1.0-dev.114_linux_amd64.rpm");
+            std::os::unix::fs::symlink(&external, &link).unwrap();
+            assert!(validate_desktop_installer_path(&link.to_string_lossy(), &cache).is_err());
+
+            let symlink_root = root.join("cache-link");
+            std::os::unix::fs::symlink(&cache, &symlink_root).unwrap();
+            assert!(validate_desktop_installer_path(&good.to_string_lossy(), &symlink_root).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
