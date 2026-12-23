@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -1370,6 +1371,52 @@ private fun WorkspaceChatHeaderAndBanners(
                     TextButton(onClick = { ui.showTakeover = true }, enabled = connected && !chat.historyLoading) {
                         Text(tr("Take over on phone", "Tiếp quản trên điện thoại"))
                     }
+                }
+            }
+        }
+    }
+    var slowReconnect by remember { mutableStateOf(false) }
+    LaunchedEffect(connected, connection.connecting, connection.reconnecting, connection.connectAttemptSeq) {
+        if (connected || (!connection.connecting && !connection.reconnecting)) {
+            slowReconnect = false
+        } else {
+            slowReconnect = false
+            delay(4_000L)
+            slowReconnect = true
+        }
+    }
+    val onRetryNow = connection.onReconnect
+    if (shouldShowReconnectNowBanner(
+            connected = connected,
+            connecting = connection.connecting,
+            reconnecting = connection.reconnecting,
+            errorBlank = connection.error.isBlank(),
+            slowElapsed = slowReconnect,
+        ) && onRetryNow != null
+    ) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (connection.reconnecting && !connection.connecting) {
+                        tr("Waiting to reconnect…", "Đang chờ kết nối lại…")
+                    } else {
+                        tr("Taking longer than usual to connect…", "Kết nối lâu hơn bình thường…")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                )
+                TextButton(onClick = onRetryNow, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(tr("Retry now", "Thử lại ngay"), color = palette.accent)
                 }
             }
         }

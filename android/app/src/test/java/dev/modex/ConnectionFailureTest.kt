@@ -93,14 +93,17 @@ class ConnectionFailureTest {
     }
     @Test fun autoReconnectBoundedToForegroundAndTransientDrops() {
         assertEquals(500L, nextAutoReconnectDelayMs(0))
-        assertEquals(1_500L, nextAutoReconnectDelayMs(1))
-        assertEquals(3_000L, nextAutoReconnectDelayMs(2))
-        assertEquals(5_000L, nextAutoReconnectDelayMs(3))
-        assertEquals(8_000L, nextAutoReconnectDelayMs(4))
-        assertEquals(10_000L, nextAutoReconnectDelayMs(5))
-        assertEquals(15_000L, nextAutoReconnectDelayMs(6))
-        assertEquals(15_000L, nextAutoReconnectDelayMs(7))
-        assertNull(nextAutoReconnectDelayMs(8))
+        assertEquals(1_000L, nextAutoReconnectDelayMs(1))
+        assertEquals(2_000L, nextAutoReconnectDelayMs(2))
+        assertEquals(3_000L, nextAutoReconnectDelayMs(3))
+        assertEquals(5_000L, nextAutoReconnectDelayMs(4))
+        assertEquals(8_000L, nextAutoReconnectDelayMs(5))
+        assertEquals(8_000L, nextAutoReconnectDelayMs(6))
+        assertEquals(10_000L, nextAutoReconnectDelayMs(7))
+        assertEquals(10_000L, nextAutoReconnectDelayMs(8))
+        assertEquals(10_000L, nextAutoReconnectDelayMs(9))
+        assertNull(nextAutoReconnectDelayMs(10))
+        assertTrue(AUTO_RECONNECT_DELAYS_MS.maxOrNull()!! <= 10_000L)
         assertTrue(AUTO_RECONNECT_DELAYS_MS.sum() >= 55_000L)
 
         assertTrue(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = true, attempt = 0))
@@ -112,9 +115,11 @@ class ConnectionFailureTest {
         assertFalse(shouldAutoReconnect(appInForeground = true, reconnectAllowed = true, manualDisconnect = false, wasConnectedOrRetrying = true, retryable = false, attempt = 0))
     }
     @Test fun probeAbortDoesNotSuppressRetryableFailureAndFatalErrorsClearRecovery() {
-        // Deliberate close() suppresses ConnectionFailure; probe abort must throw so auto-reconnect runs.
+        // Deliberate close() suppresses ConnectionFailure; probe or timeout abort must throw so auto-reconnect runs.
         assertTrue(shouldSuppressTransportError(closed = true, abortedByProbe = false))
+        assertTrue(shouldSuppressTransportError(closed = true, abortedByProbe = false, abortedByTimeout = false))
         assertFalse(shouldSuppressTransportError(closed = true, abortedByProbe = true))
+        assertFalse(shouldSuppressTransportError(closed = true, abortedByProbe = false, abortedByTimeout = true))
         assertFalse(shouldSuppressTransportError(closed = false, abortedByProbe = false))
 
         // Transient drop sets unexpected-drop recovery flag; fatal/security failure clears it.
@@ -148,5 +153,33 @@ class ConnectionFailureTest {
         assertTrue(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = true, reconnecting = false))
         assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = false, hadUnexpectedDrop = false, reconnecting = false))
         assertFalse(shouldRecoverSessionOnForeground(reconnectAllowed = true, manualDisconnect = true, hadUnexpectedDrop = true, reconnecting = true))
+    }
+
+    @Test fun networkHandoffAndRetryControlsBehavePredictably() {
+        // Network handoff restarts an in-flight connect only in foreground and outside cooldown.
+        assertTrue(shouldRestartConnectingOnNetworkChange(true, false, true, true, false, 2_500L))
+        assertTrue(shouldRestartConnectingOnNetworkChange(true, false, true, true, false, -5L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(true, false, true, true, false, 2_499L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(false, false, true, true, false, 5_000L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(true, true, false, true, false, 5_000L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(true, false, false, true, false, 5_000L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(true, false, true, false, false, 5_000L))
+        assertFalse(shouldRestartConnectingOnNetworkChange(true, false, true, true, true, 5_000L))
+
+        // Retry banner appears immediately during backoff sleep, after slowElapsed while dialing, never over errors or connected.
+        assertTrue(shouldShowReconnectNowBanner(connected = false, connecting = false, reconnecting = true, errorBlank = true, slowElapsed = false))
+        assertFalse(shouldShowReconnectNowBanner(connected = false, connecting = true, reconnecting = false, errorBlank = true, slowElapsed = false))
+        assertFalse(shouldShowReconnectNowBanner(connected = false, connecting = true, reconnecting = true, errorBlank = true, slowElapsed = false))
+        assertFalse(shouldShowReconnectNowBanner(connected = false, connecting = false, reconnecting = false, errorBlank = true, slowElapsed = true))
+        assertTrue(shouldShowReconnectNowBanner(connected = false, connecting = true, reconnecting = false, errorBlank = true, slowElapsed = true))
+        assertTrue(shouldShowReconnectNowBanner(connected = false, connecting = true, reconnecting = true, errorBlank = true, slowElapsed = true))
+        assertFalse(shouldShowReconnectNowBanner(connected = false, connecting = false, reconnecting = true, errorBlank = false, slowElapsed = true))
+        assertFalse(shouldShowReconnectNowBanner(connected = true, connecting = false, reconnecting = false, errorBlank = true, slowElapsed = true))
+
+        // Cloud host row kicks reconnect immediately only while waiting in backoff sleep.
+        assertTrue(shouldKickCloudHostReconnect(connected = false, connecting = false, reconnecting = true))
+        assertFalse(shouldKickCloudHostReconnect(connected = false, connecting = true, reconnecting = true))
+        assertFalse(shouldKickCloudHostReconnect(connected = true, connecting = false, reconnecting = false))
+        assertFalse(shouldKickCloudHostReconnect(connected = false, connecting = false, reconnecting = false))
     }
 }

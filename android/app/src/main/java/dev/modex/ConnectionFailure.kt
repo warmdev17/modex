@@ -6,9 +6,9 @@ internal class ConnectionFailure(
     val retryable: Boolean = false,
 ) : Exception(message)
 
-// Spans 58s total across 8 foreground attempts so Wi-Fi/5G handoffs, brief dead zones, and
-// legacy 15s supervisor stalePreemptAfter windows recover seamlessly without infinite retries.
-internal val AUTO_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_500L, 3_000L, 5_000L, 8_000L, 10_000L, 15_000L, 15_000L)
+// Faster early retries with a 10s ceiling across 10 foreground attempts (57.5s total) so handoffs
+// recover promptly without 15s silent waits or infinite retry loops.
+internal val AUTO_RECONNECT_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L, 3_000L, 5_000L, 8_000L, 8_000L, 10_000L, 10_000L, 10_000L)
 
 internal fun nextAutoReconnectDelayMs(attempt: Int): Long? =
     AUTO_RECONNECT_DELAYS_MS.getOrNull(attempt)
@@ -66,8 +66,44 @@ internal fun shouldRecoverSessionOnForeground(
     sleptForBackgroundIdle: Boolean = false,
 ): Boolean = reconnectAllowed && !manualDisconnect && (hadUnexpectedDrop || reconnecting || sleptForBackgroundIdle)
 
-internal fun shouldSuppressTransportError(closed: Boolean, abortedByProbe: Boolean): Boolean =
-    closed && !abortedByProbe
+internal fun shouldSuppressTransportError(
+    closed: Boolean,
+    abortedByProbe: Boolean,
+    abortedByTimeout: Boolean = false,
+): Boolean = closed && !abortedByProbe && !abortedByTimeout
+
+internal const val NETWORK_HANDOFF_RESTART_COOLDOWN_MS = 2_500L
+
+internal fun shouldRestartConnectingOnNetworkChange(
+    appInForeground: Boolean,
+    connected: Boolean,
+    connecting: Boolean,
+    reconnectAllowed: Boolean,
+    manualDisconnect: Boolean,
+    elapsedSinceLastRestartMs: Long,
+    cooldownMs: Long = NETWORK_HANDOFF_RESTART_COOLDOWN_MS,
+): Boolean = appInForeground &&
+    !connected &&
+    connecting &&
+    reconnectAllowed &&
+    !manualDisconnect &&
+    (elapsedSinceLastRestartMs < 0L || elapsedSinceLastRestartMs >= cooldownMs)
+
+internal fun shouldShowReconnectNowBanner(
+    connected: Boolean,
+    connecting: Boolean,
+    reconnecting: Boolean,
+    errorBlank: Boolean,
+    slowElapsed: Boolean,
+): Boolean = !connected &&
+    errorBlank &&
+    ((reconnecting && !connecting) || ((connecting || reconnecting) && slowElapsed))
+
+internal fun shouldKickCloudHostReconnect(
+    connected: Boolean,
+    connecting: Boolean,
+    reconnecting: Boolean,
+): Boolean = !connected && reconnecting && !connecting
 
 // Classify locally; never display raw SSH errors, stderr, keys or endpoint tokens.
 internal fun connectionFailure(stage: String, error: Exception, stderr: String = ""): ConnectionFailure {

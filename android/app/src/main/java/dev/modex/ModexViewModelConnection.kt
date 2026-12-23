@@ -391,12 +391,15 @@ internal suspend fun ModexViewModel.attachmentFileImpl(file: Attachment): File =
     transport?.downloadAttachment(file, cache, host.toString(), currentCoroutineContext().let { job -> { job.ensureActive() } }) ?: error("Reconnect to open this attachment.")
 }
 
-internal fun ModexViewModel.cancelAutoReconnectImpl() {
+internal fun ModexViewModel.cancelAutoReconnectImpl(
+    stopServiceIfIdle: Boolean = true,
+    resetAttempts: Boolean = true,
+) {
     autoReconnectJob?.cancel()
     autoReconnectJob = null
-    autoReconnectAttempts = 0
+    if (resetAttempts) autoReconnectAttempts = 0
     reconnecting = false
-    getApplication<ModexApplication>().stopConnectionServiceIfIdle()
+    if (stopServiceIfIdle) getApplication<ModexApplication>().stopConnectionServiceIfIdle()
 }
 
 internal fun ModexViewModel.probeActiveTransportImpl(timeoutMs: Long, refreshAfter: Boolean) {
@@ -424,15 +427,63 @@ internal fun ModexViewModel.probeActiveTransportImpl(timeoutMs: Long, refreshAft
     }
 }
 
+internal fun ModexViewModel.detachConnectingTransportImpl() {
+    val stale = transport
+    transport = null
+    rpcQueue?.close()
+    rpcQueue = null
+    connecting = false
+    stale?.close()
+}
+
+internal fun ModexViewModel.retryConnectNowImpl(value: Connection? = savedConnection) {
+    if (connected) return
+    val target = value ?: savedConnection ?: return
+    val recovering = reconnecting || hadUnexpectedDrop || sleptForBackgroundIdle
+    cancelBackgroundIdleSleepImpl()
+    cancelAutoReconnectImpl(stopServiceIfIdle = false)
+    if (connecting || transport != null) {
+        detachConnectingTransportImpl()
+    }
+    hadUnexpectedDrop = false
+    sleptForBackgroundIdle = false
+    error = ""
+    if (recovering) reconnecting = true
+    connectInternalImpl(target, fromAutoReconnect = recovering)
+}
+
 internal fun ModexViewModel.onNetworkChangedImpl() {
     if (!getApplication<ModexApplication>().appInForeground) return
     if (connected) {
-        probeActiveTransportImpl(timeoutMs = 4_000L, refreshAfter = false)
+        probeActiveTransportImpl(timeoutMs = 5_000L, refreshAfter = false)
         return
     }
-    if (!connecting && shouldRecoverOnForeground) {
+    if (connecting) {
+        val nowNs = System.nanoTime()
+        val elapsedMs = lastNetworkRestartAtNs?.let { (nowNs - it) / 1_000_000L } ?: Long.MAX_VALUE
+        if (shouldRestartConnectingOnNetworkChange(
+                appInForeground = true,
+                connected = false,
+                connecting = true,
+                reconnectAllowed = reconnectAllowed,
+                manualDisconnect = manualDisconnect,
+                elapsedSinceLastRestartMs = elapsedMs,
+            )
+        ) {
+            savedConnection?.let { saved ->
+                lastNetworkRestartAtNs = nowNs
+                val recovering = reconnecting || hadUnexpectedDrop || sleptForBackgroundIdle
+                cancelAutoReconnectImpl(stopServiceIfIdle = false, resetAttempts = false)
+                detachConnectingTransportImpl()
+                if (recovering) reconnecting = true
+                connectInternalImpl(saved, fromAutoReconnect = recovering)
+            }
+        }
+        return
+    }
+    if (shouldRecoverOnForeground) {
         savedConnection?.let { saved ->
-            cancelAutoReconnectImpl()
+            cancelAutoReconnectImpl(stopServiceIfIdle = false)
             reconnecting = true
             connectInternalImpl(saved, fromAutoReconnect = true)
         }
@@ -528,7 +579,7 @@ internal fun ModexViewModel.foregroundImpl() {
     transport?.notifyForegroundChanged()
     if (connected) {
         // Actively probe half-open sockets before firing observe() so blackholed tunnels recover fast.
-        probeActiveTransportImpl(timeoutMs = 3_500L, refreshAfter = true)
+        probeActiveTransportImpl(timeoutMs = 5_000L, refreshAfter = true)
         return
     }
     if (reconnectAllowed && !connected && !connecting) {
@@ -651,6 +702,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
     invalidateSessionRequestsImpl()
     leaveSessionImpl()
     config = value; savedConnection = value; reconnectAllowed = true; manualDisconnect = false; error = ""; connecting = true
+    connectAttemptSeq++
     if (fromAutoReconnect) reconnecting = true
     backendCapabilities = BackendCapabilities.LegacyCodex
     try {

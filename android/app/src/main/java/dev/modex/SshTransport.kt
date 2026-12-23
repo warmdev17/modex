@@ -211,6 +211,7 @@ internal fun validateImportedKey(key: ByteArray): String? {
 
 internal const val ATTACH_HEARTBEAT_FOREGROUND_MS = 25_000L
 internal const val ATTACH_HEARTBEAT_BACKGROUND_MS = 45_000L
+internal const val CONNECT_HANDSHAKE_TIMEOUT_MS = 20_000L
 
 internal fun nextAttachHeartbeatDelayMs(
     appInForeground: Boolean,
@@ -236,6 +237,10 @@ class SshTransport {
     private val inboundSignal = Object()
     private val heartbeatWake = Object()
     private val writeLock = Any()
+    private val handshakeLock = Object()
+    // 0 = pending, 1 = done/closed, 2 = timed out
+    private var handshakeState = 0
+    @Volatile private var abortedByTimeout = false
 
     internal fun notifyForegroundChanged() {
         synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
@@ -259,9 +264,18 @@ class SshTransport {
         onFrame: (JSONObject) -> Unit,
         clientId: String = "",
         isForeground: () -> Boolean = { true },
+        handshakeTimeoutMs: Long = CONNECT_HANDSHAKE_TIMEOUT_MS,
+        relayProxyFactory: (Connection, () -> Boolean, () -> Unit) -> RelayProxy = { cfg, fg, onReady ->
+            RelayProxy(config = cfg, isForeground = fg, onTunnelReady = onReady)
+        },
     ) {
+        synchronized(handshakeLock) {
+            handshakeState = if (closed) 1 else 0
+            abortedByTimeout = false
+        }
         var stage = "config"
         var heartbeat: Thread? = null
+        var handshakeWatchdog: Thread? = null
         var lastAttachStderr = ""
         try {
             require(config.isValid()) { INVALID_CONNECTION }
@@ -303,9 +317,37 @@ class SshTransport {
                     ssh.serverAliveCountMax = 2
                 }
                 check(!closed)
+                val openThread = Thread.currentThread()
+                val effectiveHandshakeTimeoutMs = handshakeTimeoutMs.coerceAtLeast(100L)
+                val handshakeDeadlineNs = System.nanoTime() + effectiveHandshakeTimeoutMs * 1_000_000L
+                handshakeWatchdog = Thread({
+                    try {
+                        var timedOutNow = false
+                        synchronized(handshakeLock) {
+                            while (handshakeState == 0) {
+                                val remMs = (handshakeDeadlineNs - System.nanoTime()) / 1_000_000L
+                                if (remMs <= 0L) {
+                                    handshakeState = 2
+                                    abortedByTimeout = true
+                                    timedOutNow = true
+                                    // Mark closed + interrupt under handshakeLock so post-hello/finally
+                                    // completion can never race with a late openThread.interrupt().
+                                    closed = true
+                                    openThread.interrupt()
+                                    break
+                                }
+                                handshakeLock.wait(remMs)
+                            }
+                        }
+                        if (timedOutNow) {
+                            close()
+                        }
+                    } catch (_: InterruptedException) {
+                    }
+                }, "modex-ssh-handshake-timeout").apply { isDaemon = true; start() }
                 if (useRelay) {
                     stage = "relay"
-                    val proxy = RelayProxy(config = config, isForeground = isForeground, onTunnelReady = { stage = "ssh" })
+                    val proxy = relayProxyFactory(config, isForeground) { stage = "ssh" }
                     relayProxy = proxy
                     check(!closed)
                     ssh.setProxy(proxy)
@@ -400,6 +442,17 @@ class SshTransport {
                     }
                 }
                 journal.hello(first)
+                synchronized(handshakeLock) {
+                    if (handshakeState == 0) {
+                        handshakeState = 1
+                        handshakeLock.notifyAll()
+                    }
+                }
+                handshakeWatchdog.interrupt()
+                if (abortedByTimeout) {
+                    Thread.interrupted()
+                    throw java.net.SocketTimeoutException("Connection handshake timed out")
+                }
                 stage = "stream"
                 lastOutboundAtMs.set(System.currentTimeMillis())
                 heartbeat = Thread({
@@ -430,6 +483,13 @@ class SshTransport {
                     onFrame(frame)
                 }
             } finally {
+                synchronized(handshakeLock) {
+                    if (handshakeState == 0) {
+                        handshakeState = 1
+                        handshakeLock.notifyAll()
+                    }
+                }
+                handshakeWatchdog?.interrupt()
                 synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
                 heartbeat?.interrupt()
                 synchronized(inboundSignal) { inboundSignal.notifyAll() }
@@ -445,10 +505,21 @@ class SshTransport {
         } catch (error: ConnectionFailure) {
             throw error
         } catch (error: Exception) {
-            if (shouldSuppressTransportError(closed, abortedByProbe)) return
+            val timedOut = abortedByTimeout
+            if (timedOut) {
+                synchronized(handshakeLock) {
+                    // Synchronizing with the watchdog ensures any openThread.interrupt() already happened.
+                    Thread.interrupted()
+                }
+            }
+            if (shouldSuppressTransportError(closed, abortedByProbe, timedOut)) return
             val effectiveStage = if (abortedByProbe) "stream" else stage
-            val cause = if (error is AttachAttemptException) (error.cause as? Exception ?: error) else error
-            val stderr = (error as? AttachAttemptException)?.stderr ?: lastAttachStderr
+            val cause = when {
+                timedOut && !abortedByProbe -> java.net.SocketTimeoutException("Connection handshake timed out")
+                error is AttachAttemptException -> error.cause as? Exception ?: error
+                else -> error
+            }
+            val stderr = if (timedOut && !abortedByProbe) "" else ((error as? AttachAttemptException)?.stderr ?: lastAttachStderr)
             throw connectionFailure(effectiveStage, cause, stderr)
         }
     }
@@ -464,29 +535,36 @@ class SshTransport {
 
     internal fun probeAlive(timeoutMs: Long = 4_000L): Boolean {
         if (closed) return false
+        val startedNs = System.nanoTime()
         val proxy = relayProxy
         if (proxy != null) {
-            if (!proxy.probeAlive(timeoutMs) || !sendHeartbeat()) {
-                abortUnexpectedly()
+            val edgeBudgetMs = minOf(timeoutMs / 2, 2_000L).coerceAtLeast(100L)
+            if (!proxy.probeAlive(edgeBudgetMs)) {
+                if (!closed) abortUnexpectedly()
                 return false
             }
-            return true
         }
+        val effectiveTimeoutMs = if (proxy != null) {
+            (timeoutMs - (System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(100L)
+        } else {
+            timeoutMs.coerceAtLeast(100L)
+        }
+        if (closed) return false
         val before = inboundFrames.get()
         val sendFailed = java.util.concurrent.atomic.AtomicBoolean(false)
-        // Dispatch a lightweight status probe asynchronously so a wedged Direct SSH send buffer
+        // Dispatch a lightweight status probe asynchronously so a wedged Direct SSH or Relay send buffer
         // cannot block past timeoutMs; reply id 2147483645 is ignored by ModexViewModel.applyResponse.
         Thread({
             val ok = runCatching {
                 send(JSONObject().put("id", DIRECT_PROBE_COMMAND_ID).put("method", "status").put("params", JSONObject()))
                 true
             }.getOrDefault(false)
-            if (!ok) {
+            if (!ok && !closed) {
                 sendFailed.set(true)
                 abortUnexpectedly()
             }
         }, "modex-ssh-probe").apply { isDaemon = true; start() }
-        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(100L) * 1_000_000L
+        val deadline = System.nanoTime() + effectiveTimeoutMs * 1_000_000L
         synchronized(inboundSignal) {
             while (!closed && !sendFailed.get() && inboundFrames.get() == before) {
                 val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
@@ -500,11 +578,11 @@ class SshTransport {
             }
         }
         if (closed || sendFailed.get()) {
-            if (!abortedByProbe && sendFailed.get()) abortUnexpectedly()
+            if (!abortedByProbe && !closed && sendFailed.get()) abortUnexpectedly()
             return false
         }
         if (inboundFrames.get() > before) return true
-        abortUnexpectedly()
+        if (!closed) abortUnexpectedly()
         return false
     }
 
@@ -675,6 +753,12 @@ class SshTransport {
 
     fun close() {
         closed = true
+        synchronized(handshakeLock) {
+            if (handshakeState == 0) {
+                handshakeState = 1
+                handshakeLock.notifyAll()
+            }
+        }
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
         synchronized(heartbeatWake) { heartbeatWake.notifyAll() }
         val activeProxy = relayProxy
