@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,17 @@ import (
 )
 
 func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
+	formats := selfupdate.DesktopFormatsForPlatform(runtime.GOOS, runtime.GOARCH)
+	if len(formats) == 0 {
+		t.Skipf("no official desktop installer format for %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+	testFormat := formats[0]
+	testPlatform := runtime.GOOS + "/" + runtime.GOARCH
+	testAsset, err := selfupdate.DesktopAssetName("v0.1.0-dev.114", runtime.GOOS, runtime.GOARCH, testFormat)
+	if err != nil {
+		t.Fatalf("DesktopAssetName: %v", err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv, err := NewServer(ctx, Config{
@@ -34,10 +46,10 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 			LatestVersion:    "v0.1.0-dev.114",
 			UpdateAvailable:  true,
 			Supported:        true,
-			Platform:         "linux/amd64",
-			AvailableFormats: []string{"deb", "rpm", "tar.gz"},
+			Platform:         testPlatform,
+			AvailableFormats: formats,
 			SelectedFormat:   opts.Format,
-			AssetName:        "modex-desktop_0.1.0-dev.114_linux_amd64.deb",
+			AssetName:        testAsset,
 			ReleaseURL:       "https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.114",
 		}, nil
 	}
@@ -54,8 +66,8 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 		return selfupdate.DesktopDownloadResult{
 			Version:     opts.Version,
 			Format:      opts.Format,
-			AssetName:   "modex-desktop_0.1.0-dev.114_linux_amd64.deb",
-			FilePath:    "/tmp/modex-desktop_0.1.0-dev.114_linux_amd64.deb",
+			AssetName:   testAsset,
+			FilePath:    "/tmp/" + testAsset,
 			SHA256:      "abc123",
 			Size:        42,
 			InstallHint: "Install with dpkg",
@@ -97,12 +109,12 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 		return out
 	}
 
-	c1 := doCheck("?format=deb")
-	c2 := doCheck("?format=deb")
-	if checks.Load() != 1 || c1.LatestVersion != "v0.1.0-dev.114" || c2.SelectedFormat != "deb" {
+	c1 := doCheck("?format=" + testFormat)
+	c2 := doCheck("?format=" + testFormat)
+	if checks.Load() != 1 || c1.LatestVersion != "v0.1.0-dev.114" || c2.SelectedFormat != testFormat {
 		t.Fatalf("expected cached check=1, got %d", checks.Load())
 	}
-	_ = doCheck("?format=deb&force=1")
+	_ = doCheck("?format=" + testFormat + "&force=1")
 	if checks.Load() != 2 {
 		t.Fatalf("expected force=1 check=2, got %d", checks.Load())
 	}
@@ -119,8 +131,9 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 		t.Fatalf("expected 400 for invalid format, got %d", invalidFmtResp.StatusCode)
 	}
 
+	dlBody := `{"version":"v0.1.0-dev.114","format":"` + testFormat + `"}`
 	// Unauthenticated download rejected.
-	unauthDlReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/desktop/update/download", bytes.NewBufferString(`{"version":"v0.1.0-dev.114","format":"deb"}`))
+	unauthDlReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/desktop/update/download", bytes.NewBufferString(dlBody))
 	unauthDlResp, err := http.DefaultClient.Do(unauthDlReq)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +158,7 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 	// Single-flight guard returns 409 for concurrent download.
 	done := make(chan int, 1)
 	go func() {
-		req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/desktop/update/download", bytes.NewBufferString(`{"version":"v0.1.0-dev.114","format":"deb"}`))
+		req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/desktop/update/download", bytes.NewBufferString(dlBody))
 		req.Header.Set("Authorization", authHeader)
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -161,7 +174,7 @@ func TestDesktopUpdateEndpointsAuthCacheAndSingleFlight(t *testing.T) {
 		t.Fatal("first download did not start")
 	}
 
-	conflictReq := httptest.NewRequest(http.MethodPost, "/api/desktop/update/download", bytes.NewBufferString(`{"version":"v0.1.0-dev.114","format":"deb"}`))
+	conflictReq := httptest.NewRequest(http.MethodPost, "/api/desktop/update/download", bytes.NewBufferString(dlBody))
 	conflictRec := httptest.NewRecorder()
 	srv.handleDesktopUpdateDownload(conflictRec, conflictReq)
 	if conflictRec.Code != http.StatusConflict {
