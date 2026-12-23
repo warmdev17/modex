@@ -306,6 +306,22 @@ internal fun SettingsContent(
                         notifier.ensureChannels()
                     },
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Text(
+                    tr("Voice dictation language", "Ngôn ngữ nhập giọng nói"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text,
+                )
+                ModexSegmentedControl(
+                    options = listOf(
+                        VoiceLanguage.AUTO to tr("Auto", "Tự động"),
+                        VoiceLanguage.VI to "Tiếng Việt",
+                        VoiceLanguage.EN to "English",
+                    ),
+                    selected = appPrefs.voiceLanguage,
+                    onSelect = appPrefs::updateVoiceLanguage,
+                )
             }
         }
 

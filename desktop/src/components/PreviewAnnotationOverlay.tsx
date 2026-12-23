@@ -11,7 +11,15 @@ import {
   inspectedElementDisplayTitle,
   shortenInspectSource,
 } from '../lib/previewModel';
-import type { Dict } from '../i18n/strings';
+import type { Dict, Lang } from '../i18n/strings';
+import {
+  appendVoiceTranscript,
+  cancelSpeechRecognition,
+  getSpeechRecognitionCtor,
+  loadVoiceLangPref,
+  resolveSpeechLocale,
+  type SpeechRecognitionInstance,
+} from '../lib/speech';
 import type {
   AttachmentItem,
   InputPart,
@@ -25,6 +33,7 @@ import type { ModexWSClient } from '../lib/wsClient';
 
 interface PreviewAnnotationOverlayProps {
   t: Dict;
+  lang?: Lang;
   client: ModexWSClient | null;
   connected: boolean;
   workspace: string;
@@ -47,25 +56,9 @@ const STROKE_COLORS = [
   { hex: '#A6E3A1', label: 'Green' },
 ];
 
-type SpeechRecCtor = new () => {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort?: () => void;
-};
-
-function getSpeechRecCtor(): SpeechRecCtor | null {
-  const w = window as unknown as { SpeechRecognition?: SpeechRecCtor; webkitSpeechRecognition?: SpeechRecCtor };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
-
 export function PreviewAnnotationOverlay({
   t,
+  lang = 'en',
   client,
   connected,
   workspace,
@@ -99,21 +92,24 @@ export function PreviewAnnotationOverlay({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const activeStrokeRef = useRef<PreviewAnnotationStroke | null>(null);
-  const speechRecRef = useRef<InstanceType<SpeechRecCtor> | null>(null);
+  const speechRecRef = useRef<SpeechRecognitionInstance | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const cancelAnnotationVoice = () => {
+    const rec = speechRecRef.current;
+    speechRecRef.current = null;
+    cancelSpeechRecognition(rec);
+    setDictating(false);
+  };
 
   useEffect(() => {
     return () => {
-      try {
-        speechRecRef.current?.abort?.();
-        speechRecRef.current?.stop?.();
-      } catch {
-        // Ignore cleanup errors
-      }
-      speechRecRef.current = null;
+      cancelAnnotationVoice();
     };
   }, []);
 
-  const hasSpeechRec = useMemo(() => (typeof window !== 'undefined' ? Boolean(getSpeechRecCtor()) : false), []);
+  const hasSpeechRec = useMemo(() => (typeof window !== 'undefined' ? Boolean(getSpeechRecognitionCtor()) : false), []);
   const hasDisplayMedia = useMemo(
     () => typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia),
     [],
@@ -254,33 +250,67 @@ export function PreviewAnnotationOverlay({
   };
 
   const handleVoiceDictate = () => {
-    const Ctor = getSpeechRecCtor();
-    if (!Ctor || dictating) return;
+    if (dictating || speechRecRef.current) {
+      cancelAnnotationVoice();
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    setError('');
     try {
       const rec = new Ctor();
-      rec.lang = 'en-US';
+      let lastFinalIdx = -1;
+      rec.lang = resolveSpeechLocale(lang, loadVoiceLangPref());
+      rec.continuous = false;
       rec.interimResults = false;
       rec.maxAlternatives = 1;
       speechRecRef.current = rec;
       setDictating(true);
       rec.onresult = (ev) => {
-        const spoken = String(ev.results?.[0]?.[0]?.transcript ?? '').trim();
-        if (spoken) {
-          setVoiceTranscript((cur) => (cur ? `${cur} ${spoken}` : spoken));
+        if (speechRecRef.current !== rec) return;
+        const startIdx = typeof ev.resultIndex === 'number' && ev.resultIndex >= 0 ? ev.resultIndex : 0;
+        const parts: string[] = [];
+        for (let i = startIdx; i < ev.results.length; i += 1) {
+          const res = ev.results[i];
+          if (res?.isFinal === false || i <= lastFinalIdx) continue;
+          const text = String(res?.[0]?.transcript ?? '').trim();
+          if (!text) continue;
+          lastFinalIdx = i;
+          parts.push(text);
+        }
+        if (parts.length > 0) {
+          const spoken = parts.join(' ');
+          setVoiceTranscript((cur) => appendVoiceTranscript(cur, spoken));
         }
       };
-      rec.onerror = () => {
-        if (speechRecRef.current === rec) speechRecRef.current = null;
+      rec.onerror = (ev) => {
+        if (speechRecRef.current !== rec) return;
+        speechRecRef.current = null;
         setDictating(false);
+        const code = String(ev?.error ?? '').trim();
+        if (code === 'aborted') return;
+        const dict = tRef.current;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          setError(dict.voicePermissionDenied);
+        } else if (code === 'audio-capture') {
+          setError(dict.voiceNoMicrophone);
+        } else if (code === 'no-speech') {
+          setError(dict.voiceNoSpeech);
+        } else if (code === 'network') {
+          setError(dict.voiceNetworkError);
+        } else {
+          setError(dict.voiceError);
+        }
       };
       rec.onend = () => {
-        if (speechRecRef.current === rec) speechRecRef.current = null;
+        if (speechRecRef.current !== rec) return;
+        speechRecRef.current = null;
         setDictating(false);
       };
       rec.start();
     } catch {
-      speechRecRef.current = null;
-      setDictating(false);
+      cancelAnnotationVoice();
+      setError(tRef.current.voiceError);
     }
   };
 
@@ -291,6 +321,7 @@ export function PreviewAnnotationOverlay({
 
   const handleSend = async () => {
     if (!canSend || !client) return;
+    cancelAnnotationVoice();
     setSending(true);
     setError('');
     try {
@@ -496,7 +527,7 @@ export function PreviewAnnotationOverlay({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 18, height: 18 }}
-                aria-label="Clear voice note"
+                aria-label={t.voiceClearNote}
                 onClick={() => setVoiceTranscript('')}
               >
                 <ChatGlyph name="close" size={11} />
@@ -534,7 +565,8 @@ export function PreviewAnnotationOverlay({
             <button
               type="button"
               className={`mx-btn mx-btn-icon mx-btn-outlined`}
-              aria-label="Voice note"
+              aria-label={dictating ? t.voiceStop : t.voiceDictate}
+              aria-pressed={dictating}
               disabled={sending}
               onClick={handleVoiceDictate}
             >

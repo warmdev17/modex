@@ -443,6 +443,19 @@ const en = {
   pairSuccessTitle: 'Phone paired successfully',
   pairFailed: 'Failed starting phone pairing session.',
   copyFailed: 'Could not copy to clipboard',
+  voiceDictate: 'Voice dictation',
+  voiceStop: 'Stop voice dictation',
+  voiceStopping: 'Stopping…',
+  voiceListening: 'Listening…',
+  voiceClearNote: 'Clear voice note',
+  voiceLangAuto: 'Auto',
+  voiceLangCycleHint: 'Switch dictation language',
+  voiceUnsupportedToast: 'Voice dictation needs Chromium/WebView2 speech support (unavailable in this webview). Use Modex Web in Chrome/Edge or Android.',
+  voicePermissionDenied: 'Microphone permission denied. Allow mic access and try again.',
+  voiceNoMicrophone: 'No microphone detected on this device.',
+  voiceNoSpeech: 'No speech detected.',
+  voiceNetworkError: 'Speech recognition needs a network connection in this browser.',
+  voiceError: 'Voice dictation failed. Please try again.',
 };
 
 const vi: typeof en = {
@@ -888,6 +901,19 @@ const vi: typeof en = {
   pairSuccessTitle: 'Ghép nối điện thoại thành công',
   pairFailed: 'Không thể khởi tạo phiên ghép nối điện thoại.',
   copyFailed: 'Không thể chép vào clipboard',
+  voiceDictate: 'Nhập bằng giọng nói',
+  voiceStop: 'Dừng nhập giọng nói',
+  voiceStopping: 'Đang dừng…',
+  voiceListening: 'Đang nghe…',
+  voiceClearNote: 'Xóa ghi chú giọng nói',
+  voiceLangAuto: 'Tự động',
+  voiceLangCycleHint: 'Đổi ngôn ngữ giọng nói',
+  voiceUnsupportedToast: 'Nhập giọng nói cần bộ nhận dạng Chromium/WebView2 (chưa hỗ trợ trên webview này). Hãy dùng Modex Web trên Chrome/Edge hoặc Android.',
+  voicePermissionDenied: 'Quyền micro bị từ chối. Hãy cấp quyền micro rồi thử lại.',
+  voiceNoMicrophone: 'Không tìm thấy micro trên thiết bị này.',
+  voiceNoSpeech: 'Không phát hiện giọng nói.',
+  voiceNetworkError: 'Nhận dạng giọng nói cần kết nối mạng trên trình duyệt này.',
+  voiceError: 'Nhập giọng nói gặp lỗi. Hãy thử lại.',
 };
 
 export type Dict = typeof en;

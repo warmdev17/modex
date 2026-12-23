@@ -4,10 +4,23 @@ import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
-import type { Dict } from '../i18n/strings';
+import type { Dict, Lang } from '../i18n/strings';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
+import {
+  appendVoiceTranscript,
+  cancelSpeechRecognition,
+  getSpeechRecognitionCtor,
+  isSpeechRecognitionSupported,
+  loadVoiceLangPref,
+  nextVoiceLangPref,
+  resolveSpeechLocale,
+  saveVoiceLangPref,
+  voiceLangShortLabel,
+  type SpeechRecognitionInstance,
+  type VoiceLangPref,
+} from '../lib/speech';
 import type {
   AgentInfo,
   AttachmentItem,
@@ -26,6 +39,7 @@ import type { ModexWSClient } from '../lib/wsClient';
 
 interface ComposerProps {
   t: Dict;
+  lang?: Lang;
   client: ModexWSClient | null;
   activeThreadId: string;
   activeAgent: string;
@@ -163,6 +177,7 @@ function ComposerImageTile({
 
 export function Composer({
   t,
+  lang = 'en',
   client,
   activeThreadId,
   activeAgent,
@@ -231,6 +246,216 @@ export function Composer({
   const resizeRafRef = useRef<number | null>(null);
   const lastHeightRef = useRef<number>(0);
 
+  const [dictating, setDictating] = useState(false);
+  const [stoppingVoice, setStoppingVoice] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [voiceLang, setVoiceLang] = useState<VoiceLangPref>(() => loadVoiceLangPref());
+  const voiceLangRef = useRef<VoiceLangPref>(voiceLang);
+  voiceLangRef.current = voiceLang;
+  const speechRecRef = useRef<SpeechRecognitionInstance | null>(null);
+  const activeThreadIdRef = useRef(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+  const dictateThreadIdRef = useRef('');
+  const stoppingVoiceRef = useRef(false);
+  const stopTimeoutRef = useRef<number | null>(null);
+  const voiceRestartTimerRef = useRef<number | null>(null);
+  const voiceStartGenRef = useRef(0);
+  const pendingVoicePartsRef = useRef<string[]>([]);
+  const onChangeDraftRef = useRef(onChangeDraft);
+  onChangeDraftRef.current = onChangeDraft;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const speechSupported = isSpeechRecognitionSupported();
+
+  const clearVoiceTimers = () => {
+    if (stopTimeoutRef.current !== null) {
+      window.clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = null;
+    }
+    if (voiceRestartTimerRef.current !== null) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = null;
+    }
+  };
+
+  const cancelDictation = () => {
+    voiceStartGenRef.current += 1;
+    clearVoiceTimers();
+    const rec = speechRecRef.current;
+    speechRecRef.current = null;
+    dictateThreadIdRef.current = '';
+    stoppingVoiceRef.current = false;
+    pendingVoicePartsRef.current = [];
+    cancelSpeechRecognition(rec);
+    setDictating(false);
+    setStoppingVoice(false);
+    setInterimTranscript('');
+  };
+
+  const stopDictation = () => {
+    if (stoppingVoiceRef.current) {
+      cancelDictation();
+      return;
+    }
+    const rec = speechRecRef.current;
+    if (!rec) {
+      cancelDictation();
+      return;
+    }
+    stoppingVoiceRef.current = true;
+    setStoppingVoice(true);
+    setInterimTranscript('');
+    if (stopTimeoutRef.current !== null) {
+      window.clearTimeout(stopTimeoutRef.current);
+    }
+    stopTimeoutRef.current = window.setTimeout(() => {
+      if (speechRecRef.current === rec && stoppingVoiceRef.current) {
+        cancelDictation();
+      }
+    }, 1500);
+    try {
+      rec.stop();
+    } catch {
+      cancelDictation();
+    }
+  };
+
+  const startDictation = (langOverride?: VoiceLangPref, expectedGen?: number) => {
+    if (expectedGen !== undefined && expectedGen !== voiceStartGenRef.current) return;
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      onToastRef.current(tRef.current.voiceUnsupportedToast, true);
+      return;
+    }
+    cancelDictation();
+    try {
+      const rec = new Ctor();
+      let lastFinalIdx = -1;
+      rec.lang = resolveSpeechLocale(langRef.current, langOverride ?? voiceLangRef.current);
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      speechRecRef.current = rec;
+      dictateThreadIdRef.current = activeThreadIdRef.current;
+      stoppingVoiceRef.current = false;
+      setDictating(true);
+      setStoppingVoice(false);
+      setInterimTranscript('');
+
+      rec.onresult = (ev) => {
+        if (speechRecRef.current !== rec || dictateThreadIdRef.current !== activeThreadIdRef.current) return;
+        const startIdx = typeof ev.resultIndex === 'number' && ev.resultIndex >= 0 ? ev.resultIndex : 0;
+        const finalParts: string[] = [];
+        const interimParts: string[] = [];
+        for (let i = startIdx; i < ev.results.length; i += 1) {
+          const res = ev.results[i];
+          const text = String(res?.[0]?.transcript ?? '').trim();
+          if (!text) continue;
+          if (res?.isFinal) {
+            if (i <= lastFinalIdx) continue;
+            lastFinalIdx = i;
+            finalParts.push(text);
+          } else if (!stoppingVoiceRef.current) {
+            interimParts.push(text);
+          }
+        }
+        if (finalParts.length > 0) {
+          const chunk = finalParts.join(' ');
+          if (isComposingRef.current) {
+            pendingVoicePartsRef.current.push(chunk);
+          } else {
+            const next = appendVoiceTranscript(latestDraftRef.current, chunk);
+            if (syncTimerRef.current !== null) {
+              window.clearTimeout(syncTimerRef.current);
+              syncTimerRef.current = null;
+            }
+            latestDraftRef.current = next;
+            lastSyncedRef.current = next;
+            setLocalDraft(next);
+            onChangeDraftRef.current(next);
+          }
+        }
+        if (!stoppingVoiceRef.current) {
+          setInterimTranscript(interimParts.join(' ').trim());
+        }
+      };
+
+      rec.onerror = (ev) => {
+        if (speechRecRef.current !== rec) return;
+        const wasStopping = stoppingVoiceRef.current;
+        clearVoiceTimers();
+        speechRecRef.current = null;
+        dictateThreadIdRef.current = '';
+        stoppingVoiceRef.current = false;
+        setDictating(false);
+        setStoppingVoice(false);
+        setInterimTranscript('');
+        if (wasStopping) return;
+        const code = String(ev?.error ?? '').trim();
+        if (code === 'aborted') return;
+        const dict = tRef.current;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          onToastRef.current(dict.voicePermissionDenied, true);
+        } else if (code === 'audio-capture') {
+          onToastRef.current(dict.voiceNoMicrophone, true);
+        } else if (code === 'no-speech') {
+          onToastRef.current(dict.voiceNoSpeech);
+        } else if (code === 'network') {
+          onToastRef.current(dict.voiceNetworkError, true);
+        } else {
+          onToastRef.current(dict.voiceError, true);
+        }
+      };
+
+      rec.onend = () => {
+        if (speechRecRef.current !== rec) return;
+        clearVoiceTimers();
+        speechRecRef.current = null;
+        dictateThreadIdRef.current = '';
+        stoppingVoiceRef.current = false;
+        setDictating(false);
+        setStoppingVoice(false);
+        setInterimTranscript('');
+      };
+
+      rec.start();
+    } catch {
+      cancelDictation();
+      onToastRef.current(tRef.current.voiceError, true);
+    }
+  };
+
+  const handleCycleVoiceLang = () => {
+    const next = nextVoiceLangPref(voiceLangRef.current);
+    voiceLangRef.current = next;
+    setVoiceLang(next);
+    saveVoiceLangPref(next);
+    if (dictating || speechRecRef.current) {
+      cancelDictation();
+      const gen = voiceStartGenRef.current;
+      voiceRestartTimerRef.current = window.setTimeout(() => {
+        voiceRestartTimerRef.current = null;
+        startDictation(next, gen);
+      }, 60);
+    }
+  };
+
+  useEffect(() => {
+    if ((pendingTurn || stoppingTurn) && (speechRecRef.current || dictating)) {
+      cancelDictation();
+    }
+  }, [pendingTurn, stoppingTurn, dictating]);
+
+  useEffect(() => {
+    return () => {
+      cancelDictation();
+    };
+  }, []);
+
   const commitDraftNow = (next: string) => {
     if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
@@ -271,6 +496,9 @@ export function Composer({
     prevThreadIdRef.current = activeThreadId;
     if (threadChanged) {
       isComposingRef.current = false;
+      if (speechRecRef.current || dictateThreadIdRef.current) {
+        cancelDictation();
+      }
     }
     if (!threadChanged && draftText === lastSyncedRef.current) return;
     if (!threadChanged && isComposingRef.current) {
@@ -622,6 +850,7 @@ export function Composer({
 
   const submitOrLocal = () => {
     if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
+    cancelDictation();
     const current = latestDraftRef.current;
     if (current.trim().startsWith('/')) {
       const res = applyLocalSlashCommand(current);
@@ -745,7 +974,15 @@ export function Composer({
             }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
-              const next = e.currentTarget.value;
+              let next = e.currentTarget.value;
+              if (pendingVoicePartsRef.current.length > 0) {
+                const queued = pendingVoicePartsRef.current.splice(0).join(' ');
+                next = appendVoiceTranscript(next, queued);
+                latestDraftRef.current = next;
+                setDismissedPopupKey(null);
+                commitDraftNow(next);
+                return;
+              }
               latestDraftRef.current = next;
               setDismissedPopupKey(null);
               setLocalDraft(next);
@@ -821,6 +1058,47 @@ export function Composer({
               }
             }}
           />
+
+          {dictating && (
+            <div className="mx-voice-bar">
+              <span className="mx-voice-dot" aria-hidden="true" />
+              <span className="mx-voice-text" aria-live="off">
+                {stoppingVoice ? t.voiceStopping : interimTranscript || t.voiceListening}
+              </span>
+              <button
+                type="button"
+                className="mx-voice-lang-btn"
+                onClick={handleCycleVoiceLang}
+                title={t.voiceLangCycleHint}
+                aria-label={`${t.voiceLangCycleHint}: ${voiceLangShortLabel(voiceLang, lang)}`}
+              >
+                {voiceLangShortLabel(voiceLang, lang)}
+              </button>
+              <button
+                type="button"
+                className="mx-voice-stop-btn"
+                onClick={stopDictation}
+                title={t.voiceStop}
+                aria-label={t.voiceStop}
+              >
+                <ChatGlyph name="stop" size={11} />
+              </button>
+            </div>
+          )}
+          <span
+            role="status"
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              overflow: 'hidden',
+              clip: 'rect(0 0 0 0)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {stoppingVoice ? t.voiceStopping : dictating ? t.voiceListening : ''}
+          </span>
 
           <div className="mx-composer-bottom">
             <div className="mx-composer-left">
@@ -950,6 +1228,24 @@ export function Composer({
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className={`mx-composer-circle-btn mx-voice-btn ${dictating ? 'listening' : ''} ${!speechSupported ? 'unsupported' : ''}`}
+                disabled={stoppingTurn || pendingTurn}
+                onClick={() => (dictating ? stopDictation() : startDictation())}
+                title={dictating ? t.voiceStop : speechSupported ? t.voiceDictate : t.voiceUnsupportedToast}
+                aria-label={
+                  dictating
+                    ? t.voiceStop
+                    : speechSupported
+                      ? t.voiceDictate
+                      : `${t.voiceDictate} — ${t.unavailable}`
+                }
+                aria-pressed={speechSupported ? dictating : undefined}
+              >
+                <ChatGlyph name="mic" size={16} />
+              </button>
+
               {isBusy && (
                 <button
                   type="button"
