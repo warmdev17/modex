@@ -163,7 +163,7 @@ internal suspend fun <T> exportAttachment(
     cleanup: (T) -> Unit,
     checkCancellation: () -> Unit = {},
 ): T = withContext(Dispatchers.IO) {
-    require(source.length() <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File exceeds 20 MiB." }
+    require(source.length() <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File exceeds 100 MiB." }
     val destination = create()
     try {
         checkCancellation()
@@ -257,7 +257,7 @@ internal suspend fun saveOrReuseAttachmentInDownloads(
     source: File,
     name: String,
 ): AttachmentDownloadResult = withContext(Dispatchers.IO) {
-    require(source.length() <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File exceeds 20 MiB." }
+    require(source.length() <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File exceeds 100 MiB." }
     val sanitizedName = attachmentName(name)
     val expectedSize = source.length()
     val fallbackMime = attachmentMime(name)
