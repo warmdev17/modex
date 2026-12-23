@@ -649,13 +649,24 @@ internal fun HostWorkspace(
             onBack = { if (initiallyEditing || vm.savedConnection == null) onHome() else connectionSettings = false },
             onHome = onHome,
             onSubmit = { name, connection, connect ->
+                val wasConnected = vm.connected
                 if (vm.configure(connection)) {
                     onName(name)
                     if (connect) {
-                        onConnect(connection)
-                        if (vm.connected) connectionSettings = false
-                        else if (vm.connecting) openAfterConnect = true
-                    } else onHome()
+                        if (wasConnected) {
+                            if (vm.connected) vm.disconnect()
+                            openAfterConnect = true
+                            onConnect(connection)
+                        } else {
+                            onConnect(connection)
+                            if (vm.connected) connectionSettings = false
+                            else if (vm.connecting) openAfterConnect = true
+                        }
+                    } else if (wasConnected) {
+                        if (!vm.connected) onHome() else connectionSettings = false
+                    } else {
+                        onHome()
+                    }
                 }
                 null
             },

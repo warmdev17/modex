@@ -310,10 +310,10 @@ internal fun ModexTheme(
         MaterialTheme(
             colorScheme = scheme,
             shapes = Shapes(
-                small = RoundedCornerShape(8.dp),
-                medium = RoundedCornerShape(10.dp),
-                large = RoundedCornerShape(14.dp),
-                extraLarge = RoundedCornerShape(18.dp),
+                small = RoundedCornerShape(10.dp),
+                medium = RoundedCornerShape(14.dp),
+                large = RoundedCornerShape(16.dp),
+                extraLarge = RoundedCornerShape(22.dp),
             ),
         ) {
             CompositionLocalProvider(

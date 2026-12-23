@@ -9,7 +9,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonElevation
@@ -86,7 +86,7 @@ internal fun InteractionSource.collectModexPressedAsState(enabled: Boolean = tru
  * flashing ripple with an instant, shape-bounded color shift (or content dim on borderless
  * text/icon controls) on press.
  */
-private val ModexButtonShape = RoundedCornerShape(10.dp)
+private val ModexButtonShape = CircleShape
 
 @Composable
 internal fun Button(

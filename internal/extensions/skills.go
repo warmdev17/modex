@@ -50,10 +50,17 @@ func resolveSkillRootDir(home, ws, scope string) (string, bool) {
 	return "", false
 }
 
-// ListSkills discovers SKILL.md entries across workspace and global runtime roots.
+// ListSkills discovers SKILL.md entries across workspace and global runtime roots,
+// deduplicating symlink aliases onto their canonical target directory.
 func ListSkills(opts Options) ([]SkillItem, []string) {
 	home, ws := resolveOptions(opts)
-	var out []SkillItem
+	type skillGroup struct {
+		items  []SkillItem
+		scopes []string
+		seen   map[string]bool
+	}
+	groups := make(map[string]*skillGroup)
+	var groupOrder []string
 	var warnings []string
 
 	for _, root := range skillRootsForOptions(home, ws) {
@@ -81,19 +88,114 @@ func ListSkills(opts Options) ([]SkillItem, []string) {
 			}
 			skillDir := filepath.Join(root.dir, dirName)
 			item, ok := inspectSkillDir(home, ws, root.scope, dirName, skillDir, rootSymlink)
-			if ok {
-				out = append(out, item)
+			if !ok {
+				continue
+			}
+			canonKey := filepath.Clean(skillDir)
+			if resolved, rerr := filepath.EvalSymlinks(skillDir); rerr == nil && resolved != "" {
+				canonKey = filepath.Clean(resolved)
+			}
+			grp := groups[canonKey]
+			if grp == nil {
+				grp = &skillGroup{seen: make(map[string]bool)}
+				groups[canonKey] = grp
+				groupOrder = append(groupOrder, canonKey)
+			}
+			grp.items = append(grp.items, item)
+			if !grp.seen[item.Scope] {
+				grp.seen[item.Scope] = true
+				grp.scopes = append(grp.scopes, item.Scope)
 			}
 		}
 	}
 
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Scope != out[j].Scope {
-			return out[i].Scope < out[j].Scope
+	out := make([]SkillItem, 0, len(groups))
+	for _, key := range groupOrder {
+		grp := groups[key]
+		bestIdx := 0
+		for i := 1; i < len(grp.items); i++ {
+			if betterCanonicalSkill(grp.items[i], grp.items[bestIdx]) {
+				bestIdx = i
+			}
 		}
-		return out[i].Name < out[j].Name
+		chosen := grp.items[bestIdx]
+		if chosen.Symlink && len(grp.items) > 0 &&
+			(chosen.ImmutableReason == "" || strings.Contains(strings.ToLower(chosen.ImmutableReason), "symlink")) {
+			// All entries in this group are symlinks pointing outside managed skill folders.
+			chosen.Mutable = false
+			chosen.ImmutableReason = "External symlink — managed outside Modex skill folders"
+		}
+		scopes := make([]string, len(grp.scopes))
+		copy(scopes, grp.scopes)
+		sort.SliceStable(scopes, func(i, j int) bool {
+			if scopes[i] == chosen.Scope {
+				return true
+			}
+			if scopes[j] == chosen.Scope {
+				return false
+			}
+			pi, pj := scopePriority(scopes[i]), scopePriority(scopes[j])
+			if pi != pj {
+				return pi < pj
+			}
+			return scopes[i] < scopes[j]
+		})
+		chosen.Scopes = scopes
+		out = append(out, chosen)
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Mutable != out[j].Mutable {
+			return out[i].Mutable
+		}
+		pi, pj := scopePriority(out[i].Scope), scopePriority(out[j].Scope)
+		if pi != pj {
+			return pi < pj
+		}
+		ni, nj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].ID < out[j].ID
 	})
 	return out, warnings
+}
+
+func scopePriority(scope string) int {
+	switch scope {
+	case "workspace":
+		return 0
+	case "workspace-codex":
+		return 1
+	case "workspace-claude":
+		return 2
+	case "shared":
+		return 3
+	case "codex":
+		return 4
+	case "claude":
+		return 5
+	case "opencode":
+		return 6
+	case "antigravity":
+		return 7
+	default:
+		return 99
+	}
+}
+
+func betterCanonicalSkill(candidate, current SkillItem) bool {
+	if candidate.Symlink != current.Symlink {
+		return !candidate.Symlink
+	}
+	if candidate.Mutable != current.Mutable {
+		return candidate.Mutable
+	}
+	pc, pcur := scopePriority(candidate.Scope), scopePriority(current.Scope)
+	if pc != pcur {
+		return pc < pcur
+	}
+	return candidate.ID < current.ID
 }
 
 func inspectSkillDir(home, ws, scope, dirName, skillDir string, rootSymlink bool) (SkillItem, bool) {
@@ -217,7 +319,12 @@ func readSkillFrontmatter(path string) (name, description string) {
 		return "", ""
 	}
 	front := rest[:end]
-	for _, line := range strings.Split(front, "\n") {
+	lines := strings.Split(front, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -228,7 +335,36 @@ func readSkillFrontmatter(path string) (name, description string) {
 		}
 		key := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
 		val := strings.TrimSpace(trimmed[colon+1:])
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+		fromBlockScalar := isYAMLBlockScalar(val)
+		if fromBlockScalar || val == "" {
+			var parts []string
+			j := i + 1
+			for j < len(lines) {
+				next := lines[j]
+				nt := strings.TrimSpace(next)
+				if nt == "" {
+					j++
+					continue
+				}
+				if !strings.HasPrefix(next, " ") && !strings.HasPrefix(next, "\t") {
+					break
+				}
+				// Skip YAML comments and nested mapping entries when folding an empty scalar value.
+				if !fromBlockScalar && (strings.HasPrefix(nt, "#") || looksLikeYAMLMappingEntry(nt)) {
+					j++
+					continue
+				}
+				parts = append(parts, nt)
+				j++
+			}
+			if len(parts) > 0 {
+				val = strings.Join(parts, " ")
+				i = j - 1
+			} else if fromBlockScalar {
+				val = ""
+			}
+		}
+		if !fromBlockScalar && len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			val = val[1 : len(val)-1]
 		}
 		switch key {
@@ -238,11 +374,60 @@ func readSkillFrontmatter(path string) (name, description string) {
 			}
 		case "description":
 			if description == "" {
-				description = sanitizeText(val, 256)
+				description = truncateWords(val, 220)
 			}
 		}
 	}
 	return name, description
+}
+
+func isYAMLBlockScalar(val string) bool {
+	if val == "" {
+		return false
+	}
+	if val[0] != '|' && val[0] != '>' {
+		return false
+	}
+	rest := val[1:]
+	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
+		// Trailing YAML comment requires whitespace before '#'.
+		if idx == 0 || (rest[idx-1] != ' ' && rest[idx-1] != '\t') {
+			return false
+		}
+		rest = rest[:idx]
+	}
+	rest = strings.TrimSpace(rest)
+	switch len(rest) {
+	case 0:
+		return true
+	case 1:
+		c := rest[0]
+		return c == '-' || c == '+' || (c >= '1' && c <= '9')
+	case 2:
+		a, b := rest[0], rest[1]
+		return ((a == '-' || a == '+') && b >= '1' && b <= '9') ||
+			(a >= '1' && a <= '9' && (b == '-' || b == '+'))
+	default:
+		return false
+	}
+}
+
+func looksLikeYAMLMappingEntry(trimmedLine string) bool {
+	colon := strings.IndexByte(trimmedLine, ':')
+	if colon <= 0 {
+		return false
+	}
+	if colon+1 < len(trimmedLine) && trimmedLine[colon+1] != ' ' && trimmedLine[colon+1] != '\t' {
+		return false
+	}
+	key := trimmedLine[:colon]
+	for _, r := range key {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // ToggleSkill atomically renames SKILL.md <-> SKILL.md.disabled inside a validated non-symlink skill dir.

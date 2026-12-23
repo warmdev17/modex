@@ -103,7 +103,7 @@ internal fun HostUpdateCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = palette.mantle,
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = modifier.fillMaxWidth(),

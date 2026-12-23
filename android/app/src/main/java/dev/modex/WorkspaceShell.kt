@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -933,11 +935,14 @@ private fun WorkspaceMainScaffold(
         val syntax = LocalSyntaxPalette.current
         val appLang = LocalAppLanguage.current
         val keyboard = LocalSoftwareKeyboardController.current
+        val headerAgentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") }
+        val onOpenAgents = { keyboard?.hide(); ui.showAgentActivity = true }
         WorkspaceChatHeaderAndBanners(
             ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
             hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
             activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
             agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
+            agentCount = headerAgentCount, onAgentActivity = onOpenAgents,
             onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
         )
 
@@ -1082,16 +1087,15 @@ private fun WorkspaceMainScaffold(
             }
             else -> null
         }
-        val work = when {
-            running -> {
-                val promptWork = activeWork?.let { promptEntry ->
-                    reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
-                }
-                val resolvedStart = chat.activeTurnStartedAtMs ?: promptWork?.startedAtMs
-                (promptWork ?: ChatEntry(id = chat.activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = chat.activeTurnId))
-                    .copy(status = "inProgress", startedAtMs = resolvedStart)
+        val work = if (running) {
+            val promptWork = activeWork?.let { promptEntry ->
+                reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
             }
-            else -> completedWork
+            val resolvedStart = chat.activeTurnStartedAtMs ?: promptWork?.startedAtMs
+            (promptWork ?: ChatEntry(id = chat.activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = chat.activeTurnId))
+                .copy(status = "inProgress", startedAtMs = resolvedStart)
+        } else {
+            null
         }
         val isEmptyChat = selected.isBlank()
         val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
@@ -1189,14 +1193,31 @@ private fun WorkspaceMainScaffold(
             } else {
                 sessionCapabilities.planMode && modeActionEnabled
             },
+            modeNeedsCollapsedSurface = if (isEmptyChat) {
+                emptyChatCapabilities.planMode && ui.emptyChatPlanMode
+            } else when {
+                showAgyModeControl -> {
+                    val cur = agyMode?.current.orEmpty()
+                    (cur.isNotBlank() && cur != "default") || runtime.agyModeChanging || agyModeNeedsAttention
+                }
+                usesNamedModes && selected.isNotBlank() -> {
+                    val cur = runtime.sessionStatus?.mode.orEmpty()
+                    (cur.isNotBlank() && cur != "default") || runtime.modeChanging || runtime.modeUncertain
+                }
+                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> {
+                    val cur = runtime.sessionStatus?.mode.orEmpty()
+                    cur == "plan" || runtime.modeChanging || runtime.modeUncertain
+                }
+                else -> false
+            },
             agyModeControl = when {
                 isEmptyChat -> null
-                showAgyModeControl -> ({
-                    AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected) {
+                showAgyModeControl -> ({ isActive ->
+                    AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
                         keyboard?.hide(); ui.showAgyMode = true
                     }
                 })
-                usesNamedModes && selected.isNotBlank() -> ({
+                usesNamedModes && selected.isNotBlank() -> ({ isActive ->
                     val activeModeId = runtime.sessionStatus?.mode.orEmpty()
                     val label = when {
                         runtime.modeChanging -> tr("Changing agent…", "Đang đổi tác nhân…")
@@ -1204,7 +1225,7 @@ private fun WorkspaceMainScaffold(
                         activeModeId.isBlank() && runtime.sessionStatus?.availableModes.isNullOrEmpty() -> tr("Agent", "Tác nhân")
                         else -> primaryAgentLabel(runtime.sessionStatus, activeModeId)
                     }
-                    val available = modeActionEnabled && !runtime.modeChanging
+                    val available = isActive && modeActionEnabled && !runtime.modeChanging
                     val modeInteraction = remember { MutableInteractionSource() }
                     val modePressed by modeInteraction.collectModexPressedAsState(available)
                     val modeStateDesc = when {
@@ -1213,8 +1234,21 @@ private fun WorkspaceMainScaffold(
                         activeModeId.isNotBlank() -> tr("Primary agent $label", "Tác nhân chính $label")
                         else -> tr("Primary agent unavailable", "Tác nhân chính không khả dụng")
                     }
-                    Row(
-                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    val isPlanNamed = activeModeId == "plan"
+                    val chipBg = when {
+                        runtime.modeUncertain -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        isPlanNamed -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        else -> palette.surface
+                    }
+                    val chipBorder = when {
+                        runtime.modeUncertain -> palette.danger.copy(alpha = 0.45f)
+                        isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
+                        else -> softHairline(palette)
+                    }
+                    Box(
+                        Modifier
+                            .widthIn(min = 48.dp)
+                            .heightIn(min = 48.dp)
                             .clickable(
                                 interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
                                 onClick = {
@@ -1226,25 +1260,36 @@ private fun WorkspaceMainScaffold(
                                     }
                                 },
                             )
-                            .alpha(if (modePressed && available) 0.52f else 1f)
-                            .padding(horizontal = 8.dp)
                             .semantics { stateDescription = modeStateDesc },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = when {
-                                !available -> palette.subtext
-                                runtime.modeUncertain -> palette.danger
-                                activeModeId == "plan" -> palette.planAccent
-                                else -> palette.accent
-                            },
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
+                            border = BorderStroke(0.5.dp, chipBorder),
+                            modifier = Modifier.heightIn(min = 38.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = when {
+                                        !available -> palette.subtext.copy(alpha = 0.65f)
+                                        runtime.modeUncertain -> palette.danger
+                                        isPlanNamed -> palette.planAccent
+                                        else -> palette.text
+                                    },
+                                )
+                            }
+                        }
                     }
                 })
                 else -> null
@@ -1255,8 +1300,8 @@ private fun WorkspaceMainScaffold(
             },
             onModeRefresh = runtime.onSessionStatus,
             work = work, workAction = workAction,
-            agentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") },
-            onAgentActivity = { keyboard?.hide(); ui.showAgentActivity = true },
+            agentCount = headerAgentCount,
+            onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
         ) { liveText ->
             if (isEmptyChat) {
@@ -1295,70 +1340,197 @@ private fun WorkspaceChatHeaderAndBanners(
     agentLabel: String,
     status: String,
     usesSessionOptions: Boolean,
+    agentCount: Int?,
+    onAgentActivity: () -> Unit,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val config = LocalConfiguration.current
+    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
     val selected = sessions.selected
     val connected = connection.connected
     val sessionCapabilities = runtime.sessionCapabilities
     val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
     val openSessionStatusDesc = tr("Open session status", "Mở trạng thái phiên")
     val connectionMenuDesc = tr("Connection menu", "Menu kết nối")
+    val headerTitle = if (activeDraftThread.isBlank()) "modex" else sessions.titles[activeDraftThread] ?: tr("Conversation", "Cuộc trò chuyện")
+    val subtitle = buildList {
+        if (activeProjectName.isNotBlank()) add(activeProjectName)
+        else if (connection.onHome != null && connection.host.isNotBlank()) add(connection.host)
+        if (!connected || connection.connecting || connection.reconnecting || chat.historyLoading || chat.busy) add(status)
+    }.joinToString(" · ").ifBlank { if (connection.onHome != null) "${connection.host} · $agentLabel" else agentLabel }
+    val subtitleColor = when {
+        connected -> palette.subtext
+        connection.connecting || connection.reconnecting -> palette.accent
+        else -> palette.danger
+    }
+    val hasStatusSummary = sessionCapabilities.sessionStatus && selected.isNotBlank() &&
+        (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
-        Column(
-            Modifier.weight(1f)
-                .padding(horizontal = 8.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
-            horizontalAlignment = Alignment.CenterHorizontally,
+    if (compactLandscape) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Back,
+                description = openSessionsDesc,
+                onClick = onOpenSessions,
+                buttonSize = 48.dp,
+                circleSize = 34.dp,
+                glyphSize = 18.dp,
+            )
+            Row(
+                Modifier.weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                    .padding(horizontal = 4.dp)
+                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
                 Text(
-                    if (activeDraftThread.isBlank()) "modex" else sessions.titles[activeDraftThread] ?: tr("Conversation", "Cuộc trò chuyện"),
-                    style = MaterialTheme.typography.titleMedium,
+                    headerTitle,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 260.dp),
                 )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        "· $subtitle",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subtitleColor,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
-            val subtitle = buildList {
-                if (activeProjectName.isNotBlank()) add(activeProjectName)
-                else if (connection.onHome != null && connection.host.isNotBlank()) add(connection.host)
-                if (!connected || connection.connecting || connection.reconnecting || chat.historyLoading || chat.busy) add(status)
-            }.joinToString(" · ").ifBlank { if (connection.onHome != null) "${connection.host} · $agentLabel" else agentLabel }
-            Text(
-                subtitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
-                color = when {
-                    connected -> palette.subtext
-                    connection.connecting || connection.reconnecting -> palette.accent
-                    else -> palette.danger
-                },
+            if (hasStatusSummary) {
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { onOpenSessionSheet(true) }
+                        .padding(horizontal = 2.dp)
+                        .semantics { contentDescription = openSessionStatusDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.surface,
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                    ) {
+                        Text(
+                            headerStatusSummary(runtime.sessionStatus),
+                            maxLines = 1,
+                            softWrap = false,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (agentCount != null) {
+                val active = agentCount > 0
+                val agentsLabel = if (active) tr("Agents $agentCount", "Agent $agentCount") else tr("Agents", "Agent")
+                Box(
+                    Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clickable(role = Role.Button, onClick = onAgentActivity)
+                        .padding(horizontal = 2.dp)
+                        .semantics { contentDescription = agentsLabel },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (active) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f) else palette.surface,
+                        border = BorderStroke(0.5.dp, if (active) palette.accent.copy(alpha = 0.45f) else softHairline(palette)),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Activity, color = if (active) palette.accent else palette.subtext, glyphSize = 14.dp)
+                            if (active) {
+                                Text(
+                                    agentCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            ModexHeaderCircleButton(
+                icon = ChatIcon.More,
+                description = connectionMenuDesc,
+                onClick = { onOpenSessionSheet(false) },
+                buttonSize = 48.dp,
+                circleSize = 34.dp,
+                glyphSize = 18.dp,
             )
-            if (sessionCapabilities.sessionStatus && selected.isNotBlank() &&
-                (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
+            Column(
+                Modifier.weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                    Text(
+                        headerTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    headerStatusSummary(runtime.sessionStatus),
+                    subtitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
+                    color = subtitleColor,
+                )
+                if (hasStatusSummary) {
+                    Text(
+                        headerStatusSummary(runtime.sessionStatus),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                    )
+                }
+            }
+            if (agentCount == 0) {
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.Activity,
+                    description = tr("Agents", "Agent"),
+                    onClick = onAgentActivity,
                 )
             }
+            ModexHeaderCircleButton(icon = ChatIcon.More, description = connectionMenuDesc, onClick = { onOpenSessionSheet(false) })
         }
-        ModexHeaderCircleButton(icon = ChatIcon.More, description = connectionMenuDesc, onClick = { onOpenSessionSheet(false) })
     }
     HorizontalDivider(color = palette.hairline)
     if (connection.error.isNotBlank()) {

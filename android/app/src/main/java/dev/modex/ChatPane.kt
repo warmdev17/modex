@@ -400,7 +400,7 @@ internal fun ChatPane(
                             } else null
                             ChatTranscriptEntry(
                                 entry = entry,
-                                showWork = entry !== completedWork,
+                                showWork = true,
                                 loadAttachment = loadAttachment,
                                 onPreview = onPreview,
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,

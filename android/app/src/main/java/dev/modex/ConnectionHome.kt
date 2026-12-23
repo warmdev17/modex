@@ -91,7 +91,7 @@ private fun CloudHostSkeletonCard(palette: ModexPalette) {
     val loadingLabel = tr("Loading linked computers", "Đang tải danh sách máy tính đã liên kết")
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.semantics { contentDescription = loadingLabel },
     ) {
@@ -645,7 +645,7 @@ internal fun ConnectionHome() {
                                     item(key = "cloud-error") {
                                         Surface(
                                             color = palette.mantle,
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(16.dp),
                                             border = BorderStroke(0.5.dp, softHairline(palette)),
                                         ) {
                                             Column(
@@ -678,7 +678,7 @@ internal fun ConnectionHome() {
                                 }
                                 CloudHostsSectionState.EMPTY -> {
                                     item(key = "cloud-empty") {
-                                        Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
+                                        Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
                                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                                 Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
@@ -691,7 +691,7 @@ internal fun ConnectionHome() {
                             items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
                                 val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
                                 val vm = linkedProfile?.let { manager.controller(it.id) }
-                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
+                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
@@ -775,7 +775,7 @@ internal fun ConnectionHome() {
                             val vm = manager.controller(host.id)
                             val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
-                            Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+                            Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {

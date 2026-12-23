@@ -97,16 +97,10 @@ internal fun Instrumentation.nativeSessionControlsSmoke() {
         while (!defaultMode.isClickable) defaultMode = defaultMode.parent ?: error("Default has no click action")
         val modeBounds = Rect().also(defaultMode::getBoundsInScreen)
         check(modeBounds.height() >= (48 * activity.resources.displayMetrics.density).toInt() - 1) {
-            "Compact mode lost its 48 dp touch area: $modeBounds"
+            "Mode pill lost its 48 dp touch area: $modeBounds"
         }
-        val timeBounds = Rect().also(await("Worked · 12s")::getBoundsInScreen)
-        check(timeBounds.left > modeBounds.right && modeBounds.centerY() in timeBounds.top until timeBounds.bottom) {
-            "Worked time is not beside the mode: $timeBounds, mode $modeBounds"
-        }
-        val inputRight = Rect().also(await("Message input container")::getBoundsInScreen).right
-        check(inputRight - timeBounds.right in 0..(16 * activity.resources.displayMetrics.density).toInt()) {
-            "Worked time is not at the right of the composer: $timeBounds, input right $inputRight"
-        }
+        // Completed work durations remain in the transcript (no idle Worked block above composer).
+        await("Worked · 12s")
         check(nodes("Worked · 12s").size == 1) { "Latest work duration is duplicated" }
         await("Worked · 4s")
         await("Context 12% · 1,200 / 10,000")
@@ -127,7 +121,7 @@ internal fun Instrumentation.nativeSessionControlsSmoke() {
         modePointer(MotionEvent.ACTION_DOWN)
         try {
             Thread.sleep(300)
-            check(beforePress.contentEquals(modePixels())) { "Mode gets a highlight while pressed" }
+            check(!beforePress.contentEquals(modePixels())) { "Mode pill should show flat tonal press feedback" }
         } finally {
             modePointer(MotionEvent.ACTION_UP)
         }
@@ -143,7 +137,9 @@ internal fun Instrumentation.nativeSessionControlsSmoke() {
         check(sendColor == 0xf5c2e7) { "Plan Send is not Catppuccin pink: ${sendColor.toString(16)}" }
         val modeRect = Rect().also(await("Plan")::getBoundsInScreen)
         val composerRect = Rect().also(await("Message input container")::getBoundsInScreen)
-        check(modeRect.bottom <= composerRect.top) { "Mode label remains inside composer border" }
+        check(modeRect.top >= composerRect.top && modeRect.bottom <= composerRect.bottom) {
+            "Expanded mode pill should sit inside composer container: mode=$modeRect composer=$composerRect"
+        }
         shot("native-controls-plan.png")
         touch("Plan"); await("Changing mode…")
         check(modeChanges == listOf("plan", "default")) { "Second tap did not request Default" }

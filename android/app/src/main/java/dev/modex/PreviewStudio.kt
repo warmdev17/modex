@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,7 +85,6 @@ internal fun PreviewReadyCard(
             }
             FilledTonalButton(
                 onClick = onOpen,
-                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = palette.surface,
                     contentColor = palette.accent,
@@ -162,7 +159,6 @@ internal fun PreviewActiveBar(
             }
             FilledTonalButton(
                 onClick = onOpen,
-                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = palette.surface,
                     contentColor = if (codeUpdated) palette.success else palette.accent,
