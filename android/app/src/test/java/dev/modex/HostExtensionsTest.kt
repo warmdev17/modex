@@ -165,4 +165,49 @@ class HostExtensionsTest {
         assertFalse(ctrl.state.unsupported)
         assertEquals(null, ctrl.state.snapshot)
     }
+
+    @Test
+    fun skillScopesPriorityAndSubtitleFormattingAvoidDuplicateSymlinkText() {
+        val merged = parseHostSkillItem(
+            JSONObject()
+                .put("id", "shared:my-skill")
+                .put("name", "My Skill")
+                .put("description", "Drives app windows")
+                .put("scope", "shared")
+                .put("scopes", JSONArray().put("shared").put("claude").put("SHARED").put("antigravity"))
+                .put("enabled", true)
+                .put("mutable", true)
+                .put("symlink", false),
+        )!!
+        assertEquals(listOf("shared", "claude", "antigravity"), merged.effectiveScopes())
+        assertEquals(
+            "Shared · Claude · Antigravity",
+            formatSkillMetadata(merged, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Drives app windows · Shared · Claude · Antigravity",
+            formatSkillSubtitle(merged, ResolvedLanguage.EN),
+        )
+
+        val legacy = parseHostSkillItem(
+            JSONObject()
+                .put("id", "claude:ext")
+                .put("name", "Ext")
+                .put("description", "External helper")
+                .put("scope", "claude")
+                .put("enabled", true)
+                .put("mutable", false)
+                .put("symlink", true)
+                .put("immutable_reason", "External symlink — managed outside Modex skill folders"),
+        )!!
+        assertEquals(listOf("claude"), legacy.effectiveScopes())
+        val subtitle = formatSkillSubtitle(legacy, ResolvedLanguage.EN)
+        assertEquals("External helper · External symlink — managed outside Modex skill folders", subtitle)
+        assertEquals(1, Regex("symlink", RegexOption.IGNORE_CASE).findAll(subtitle).count())
+
+        assertTrue(extensionScopeSortOrder("workspace") < extensionScopeSortOrder("shared"))
+        assertTrue(extensionScopeSortOrder("shared") < extensionScopeSortOrder("codex"))
+        assertTrue(extensionScopeSortOrder("codex") < extensionScopeSortOrder("claude"))
+        assertTrue(extensionScopeSortOrder("claude") < extensionScopeSortOrder("antigravity"))
+    }
 }

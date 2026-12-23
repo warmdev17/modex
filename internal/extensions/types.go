@@ -37,8 +37,9 @@ type SkillItem struct {
 	Name            string `json:"name"`
 	DirName         string `json:"dir_name"`
 	Description     string `json:"description"`
-	Scope           string `json:"scope"`
-	Enabled         bool   `json:"enabled"`
+	Scope           string   `json:"scope"`
+	Scopes          []string `json:"scopes,omitempty"`
+	Enabled         bool     `json:"enabled"`
 	Mutable         bool   `json:"mutable"`
 	ImmutableReason string `json:"immutable_reason,omitempty"`
 	Symlink         bool   `json:"symlink"`
@@ -135,6 +136,31 @@ func sanitizeText(raw string, maxLen int) string {
 		n--
 	}
 	return strings.TrimSpace(s[:n])
+}
+
+func truncateWords(raw string, maxLen int) string {
+	s := sanitizeText(raw, maxLen+64)
+	if len(s) <= maxLen {
+		return s
+	}
+	const ellipsis = "…"
+	limit := maxLen - len(ellipsis)
+	if limit <= 0 {
+		return ellipsis
+	}
+	n := limit
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	prefix := s[:n]
+	if idx := strings.LastIndexByte(prefix, ' '); idx >= limit/2 {
+		prefix = prefix[:idx]
+	}
+	prefix = strings.TrimRight(prefix, " ,;:-·/")
+	if prefix == "" {
+		return strings.TrimSpace(s[:n]) + ellipsis
+	}
+	return prefix + ellipsis
 }
 
 func sanitizeCommandSummary(cmd string) string {

@@ -201,6 +201,8 @@ class AttachmentTest {
     }
 
     @Test fun batchUploadContinuesPastPerFileErrorsAndSurfacesMidBatchDisconnect() = runBlocking {
+        assertEquals(MAX_FILE_ATTACHMENT_BYTES, MAX_PREVIEW_DOWNLOAD_BYTES)
+        assertEquals(100L * 1024 * 1024, MAX_PREVIEW_DOWNLOAD_BYTES)
         // 1. Per-file error on item #2 must NOT abort items #3 and #4.
         val uploaded = mutableListOf<String>()
         val partialError = runAttachmentUploadBatch(
@@ -209,7 +211,7 @@ class AttachmentTest {
             isTransportError = { false },
             itemLabel = { it },
             uploadOne = { _, name ->
-                if (name == "huge.mp4") throw IllegalArgumentException("File exceeds 20 MiB.")
+                if (name == "huge.mp4") throw IllegalArgumentException("File exceeds 100 MiB.")
                 Attachment("/att/$name", name, attachmentKind(name), 100)
             },
             onUploaded = { uploaded += it.name },
@@ -419,8 +421,8 @@ class AttachmentTest {
         assertEquals(0, state.pendingUploadCountFor("thr-1"))
     }
 
-    @Test fun attachmentPreviewCachePrunesLeastRecentlyUsedTo50MiBCapAndHonorsKeepDir() {
-        assertEquals(50L * 1024L * 1024L, ATTACHMENT_PREVIEW_CACHE_MAX_BYTES)
+    @Test fun attachmentPreviewCachePrunesLeastRecentlyUsedTo150MiBCapAndHonorsKeepDir() {
+        assertEquals(150L * 1024L * 1024L, ATTACHMENT_PREVIEW_CACHE_MAX_BYTES)
         val root = java.nio.file.Files.createTempDirectory("modex-preview-lru").toFile()
         try {
             val dirA = java.io.File(root, "a").apply { mkdirs() }

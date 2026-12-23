@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 internal const val MAX_IMAGE_ATTACHMENT_BYTES = 20L * 1024 * 1024
 internal const val MAX_FILE_ATTACHMENT_BYTES = 100L * 1024 * 1024
-internal const val MAX_PREVIEW_DOWNLOAD_BYTES = 20L * 1024 * 1024
+internal const val MAX_PREVIEW_DOWNLOAD_BYTES = 100L * 1024 * 1024
 internal const val MAX_RAW_UPLOAD_INPUT_BYTES = 500L * 1024 * 1024
 internal const val MAX_ATTACHMENTS = 8
 internal const val MAX_ANTIGRAVITY_ATTACHMENT_BYTES = 8L * 1024 * 1024

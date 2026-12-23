@@ -24,12 +24,16 @@ internal data class HostSkillItem(
     val dirName: String = "",
     val description: String = "",
     val scope: String = "",
+    val scopes: List<String> = emptyList(),
     val enabled: Boolean = true,
     val mutable: Boolean = false,
     val immutableReason: String = "",
     val symlink: Boolean = false,
     val source: String = "",
 )
+
+internal fun HostSkillItem.effectiveScopes(): List<String> =
+    if (scopes.isNotEmpty()) scopes else listOfNotNull(scope.takeIf { it.isNotBlank() })
 
 internal data class HostExtensionsSnapshot(
     val workspace: String = "",
@@ -89,12 +93,24 @@ internal fun parseHostSkillItem(obj: JSONObject): HostSkillItem? {
     val id = obj.optExtString("id", 256)
     val name = obj.optExtString("name", 128)
     if (id.isEmpty() || name.isEmpty()) return null
+    val scope = obj.optExtString("scope", 32).lowercase(Locale.ROOT)
+    val scopesArr = obj.optJSONArray("scopes")
+    val parsedScopes = buildList {
+        if (scopesArr != null) {
+            val seen = LinkedHashSet<String>()
+            for (i in 0 until scopesArr.length()) {
+                val sc = sanitizeExtensionField(scopesArr.optString(i, ""), 32).lowercase(Locale.ROOT)
+                if (sc.isNotEmpty() && seen.add(sc)) add(sc)
+            }
+        }
+    }
     return HostSkillItem(
         id = id,
         name = name,
         dirName = obj.optExtString("dir_name", 128),
         description = obj.optExtString("description", 256),
-        scope = obj.optExtString("scope", 32).lowercase(Locale.ROOT),
+        scope = scope,
+        scopes = parsedScopes,
         enabled = obj.optBoolean("enabled", true),
         mutable = obj.optBoolean("mutable", false),
         immutableReason = obj.optExtString("immutable_reason", 200),
@@ -140,6 +156,40 @@ internal fun parseHostExtensionsSnapshot(obj: JSONObject): HostExtensionsSnapsho
         warnings = warnings,
     )
 }
+
+internal fun extensionScopeSortOrder(scope: String): Int = when (scope) {
+    "workspace" -> 0
+    "workspace-codex" -> 1
+    "workspace-claude" -> 2
+    "shared" -> 3
+    "codex" -> 4
+    "claude" -> 5
+    "opencode" -> 6
+    "antigravity" -> 7
+    else -> 99
+}
+
+internal fun formatSkillMetadata(item: HostSkillItem, lang: ResolvedLanguage): String = buildList {
+    val allScopes = item.effectiveScopes()
+    if (allScopes.size > 1) {
+        add(allScopes.joinToString(" · ") { formatExtensionScopeLabel(it, lang) })
+    }
+    val reason = item.immutableReason.trim()
+    val reasonMentionsSymlink = reason.contains("symlink", ignoreCase = true)
+    if (item.symlink && !reasonMentionsSymlink) {
+        add("symlink")
+    }
+    if (!item.mutable && reason.isNotEmpty()) {
+        add(reason)
+    }
+}.joinToString(" · ")
+
+internal fun formatSkillSubtitle(item: HostSkillItem, lang: ResolvedLanguage): String = buildList {
+    val desc = item.description.trim()
+    if (desc.isNotEmpty()) add(desc)
+    val meta = formatSkillMetadata(item, lang)
+    if (meta.isNotEmpty()) add(meta)
+}.joinToString(" · ")
 
 internal fun formatExtensionScopeLabel(scope: String, lang: ResolvedLanguage): String = when (scope) {
     "workspace" -> trNow("Workspace", "Workspace", lang)

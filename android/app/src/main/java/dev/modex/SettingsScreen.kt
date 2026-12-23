@@ -168,7 +168,7 @@ internal fun SettingsContent(
         // 0. Connected Host section (Host-scoped Agents & Orchestrator)
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -276,7 +276,7 @@ internal fun SettingsContent(
         // 1. Language card
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -335,7 +335,7 @@ internal fun SettingsContent(
         val activeAccent = accentPresetById(appPrefs.accentId)
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -447,7 +447,7 @@ internal fun SettingsContent(
         val profile = appPrefs.experienceProfile
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -549,7 +549,7 @@ internal fun SettingsContent(
         // 2. Notifications card (Heads-up + In-App Banners + Test)
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -704,7 +704,7 @@ internal fun SettingsContent(
         // 3. Connection & Preview card
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -773,7 +773,7 @@ internal fun SettingsContent(
         // 5. Privacy & About card
         Surface(
             color = palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

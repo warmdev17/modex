@@ -242,8 +242,12 @@ func TestSkillsDiscoveryToggleSymlinksAndTraversalGuards(t *testing.T) {
 		t.Fatalf("expected conflict-skill immutable: %+v", cs)
 	}
 	if hasSymlink {
-		if as, ok := byID["claude:alias-skill"]; !ok || as.Mutable || !as.Symlink {
-			t.Fatalf("expected alias-skill immutable symlink: %+v", as)
+		if _, exists := byID["claude:alias-skill"]; exists {
+			t.Fatalf("expected symlink alias merged into canonical skill, got %+v", byID)
+		}
+		rs := byID["shared:real-skill"]
+		if !rs.Mutable || rs.Symlink || len(rs.Scopes) != 2 || rs.Scopes[0] != "shared" || rs.Scopes[1] != "claude" {
+			t.Fatalf("expected real-skill to carry merged scopes [shared claude]: %+v", rs)
 		}
 		if _, err := ToggleSkill(opts, "claude:alias-skill", false); err == nil {
 			t.Fatal("expected symlink skill toggle to fail")
@@ -392,15 +396,148 @@ func TestExtensionsSecurityAndEdgeCases(t *testing.T) {
 		t.Fatal("expected trailing JSON data rejected")
 	}
 
-	// Symlinked skills root must be read-only.
+	// Symlinked skills root merges into canonical shared entry while direct toggle stays rejected.
 	if rootSymlinked {
 		if _, err := ToggleSkill(opts, "codex:shared-one", false); err == nil {
 			t.Fatal("expected toggle inside symlinked skills root rejected")
 		}
+		foundShared := false
 		for _, sk := range snap.Skills {
-			if sk.ID == "codex:shared-one" && (sk.Mutable || !sk.Symlink) {
-				t.Fatalf("expected codex:shared-one immutable symlink: %+v", sk)
+			if sk.ID == "codex:shared-one" {
+				t.Fatalf("expected codex:shared-one deduplicated into shared:shared-one: %+v", sk)
 			}
+			if sk.ID == "shared:shared-one" {
+				foundShared = true
+				if !sk.Mutable || sk.Symlink || len(sk.Scopes) != 2 || sk.Scopes[0] != "shared" || sk.Scopes[1] != "codex" {
+					t.Fatalf("unexpected canonical shared:shared-one: %+v", sk)
+				}
+			}
+		}
+		if !foundShared {
+			t.Fatalf("expected shared:shared-one present in %+v", snap.Skills)
+		}
+	}
+}
+
+func TestSkillsFrontmatterBlockScalarsAndExternalSymlinkSorting(t *testing.T) {
+	home := t.TempDir()
+	extDir := filepath.Join(t.TempDir(), "external-plugin-skill")
+	sharedDir := filepath.Join(home, ".agents", "skills", "aaa-local")
+	claudeRoot := filepath.Join(home, ".claude", "skills")
+	agyRoot := filepath.Join(home, ".gemini", "config", "skills")
+	for _, d := range []string{extDir, sharedDir, claudeRoot, agyRoot} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	folded := "---\nname: Folded Skill\ndescription: >-\n  Drives the local app window\n  without stealing focus.\nmetadata:\n  name: Wrong Nested Name\n  description: Wrong Nested Desc\n---\n# Body\n"
+	if err := os.WriteFile(filepath.Join(sharedDir, "SKILL.md"), []byte(folded), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	literalLong := "---\nname: Literal Skill\ndescription: |\n  " + strings.Repeat("word ", 60) + "\n---\n"
+	if err := os.WriteFile(filepath.Join(extDir, "SKILL.md"), []byte(literalLong), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyIndentedDir := filepath.Join(home, ".codex", "skills", "empty-desc")
+	if err := os.MkdirAll(emptyIndentedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	emptyIndented := "---\nname: Indented Skill\ndescription:\n  First folded line\n  second line.\n---\n"
+	if err := os.WriteFile(filepath.Join(emptyIndentedDir, "SKILL.md"), []byte(emptyIndented), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	quotedDir := filepath.Join(home, ".codex", "skills", "quoted-desc")
+	if err := os.MkdirAll(quotedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(quotedDir, "SKILL.md"), []byte("---\nname: 'Quoted Skill'\ndescription: \"Single line value\"\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty block scalar should yield empty description rather than literal ">-".
+	blankBlockDir := filepath.Join(home, ".codex", "skills", "blank-block")
+	if err := os.MkdirAll(blankBlockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blankBlockDir, "SKILL.md"), []byte("---\nname: Blank Block\ndescription: >2- # note\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Literal text starting with '>' (e.g. ">2025") must NOT be misclassified as a block scalar.
+	literalArrowDir := filepath.Join(home, ".codex", "skills", "literal-arrow")
+	if err := os.MkdirAll(literalArrowDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(literalArrowDir, "SKILL.md"), []byte("---\nname: Literal Arrow\ndescription: >2025 release guide\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Quoted block scalar text keeps its literal quotes.
+	quotedBlockDir := filepath.Join(home, ".codex", "skills", "quoted-block")
+	if err := os.MkdirAll(quotedBlockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(quotedBlockDir, "SKILL.md"), []byte("---\nname: Quoted Block\ndescription: |-\n  \"Keep literal quotes\"\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hasExtLink := os.Symlink(extDir, filepath.Join(claudeRoot, "ext-skill")) == nil &&
+		os.Symlink(extDir, filepath.Join(agyRoot, "ext-skill")) == nil
+
+	skills, warns := ListSkills(Options{HomeDir: home})
+	if len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %v", warns)
+	}
+	byID := map[string]SkillItem{}
+	for _, sk := range skills {
+		byID[sk.ID] = sk
+	}
+
+	if got := byID["shared:aaa-local"]; got.Name != "Folded Skill" || got.Description != "Drives the local app window without stealing focus." {
+		t.Fatalf("unexpected folded skill: %+v", got)
+	}
+	if got := byID["codex:empty-desc"]; got.Description != "First folded line second line." {
+		t.Fatalf("unexpected indented skill: %+v", got)
+	}
+	if got := byID["codex:quoted-desc"]; got.Name != "Quoted Skill" || got.Description != "Single line value" {
+		t.Fatalf("unexpected quoted skill: %+v", got)
+	}
+	if got := byID["codex:blank-block"]; got.Description != "" {
+		t.Fatalf("expected empty description for blank block scalar, got %+v", got)
+	}
+	if got := byID["codex:literal-arrow"]; got.Description != ">2025 release guide" {
+		t.Fatalf("expected literal >2025 description preserved, got %+v", got)
+	}
+	if got := byID["codex:quoted-block"]; got.Description != "\"Keep literal quotes\"" {
+		t.Fatalf("expected literal quotes inside block scalar preserved, got %+v", got)
+	}
+
+	if hasExtLink {
+		extCount := 0
+		var extItem SkillItem
+		for _, sk := range skills {
+			if sk.Name == "Literal Skill" {
+				extCount++
+				extItem = sk
+			}
+		}
+		if extCount != 1 {
+			t.Fatalf("expected external symlink deduplicated to 1 row, got %d (%+v)", extCount, skills)
+		}
+		if extItem.Mutable || !extItem.Symlink || !strings.Contains(extItem.ImmutableReason, "External symlink") {
+			t.Fatalf("unexpected external symlink metadata: %+v", extItem)
+		}
+		if len(extItem.Scopes) != 2 || extItem.Scopes[0] != "claude" || extItem.Scopes[1] != "antigravity" {
+			t.Fatalf("unexpected external symlink scopes: %+v", extItem.Scopes)
+		}
+		if !strings.HasSuffix(extItem.Description, "…") || len(extItem.Description) > 220 {
+			t.Fatalf("expected word-boundary truncated description <= 220 bytes ending in ellipsis, got len=%d %q", len(extItem.Description), extItem.Description)
+		}
+		if last := skills[len(skills)-1]; last.ID != extItem.ID {
+			t.Fatalf("expected read-only external symlink sorted last after mutable skills, got last=%+v all=%+v", last, skills)
 		}
 	}
 }

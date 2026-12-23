@@ -138,7 +138,7 @@ internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action:
 internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment =
     withAttachmentUploadChannel(state) { sftp, root, winHost -> uploadAttachmentOnChannel(sftp, root, name, input, progress, winHost) }
 
-internal const val ATTACHMENT_PREVIEW_CACHE_MAX_BYTES = 50L * 1024L * 1024L
+internal const val ATTACHMENT_PREVIEW_CACHE_MAX_BYTES = 150L * 1024L * 1024L
 
 internal fun touchAttachmentPreviewEntry(
     directory: java.io.File,
@@ -186,7 +186,7 @@ internal fun SshTransport.downloadAttachment(file: Attachment, cache: java.io.Fi
     checkCancelled()
     val path = literalSftpPath(toSftpPath(file.path))
     val attrs = sftp.lstat(path)
-    require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File unavailable or over 20 MiB." }
+    require(attrs.isReg && !attrs.isLink && attrs.size <= MAX_PREVIEW_DOWNLOAD_BYTES) { "File unavailable or over 100 MiB." }
     val key = java.security.MessageDigest.getInstance("SHA-256").digest((host + "\n" + file.path + "\n" + attrs.mTime + "\n" + attrs.size).toByteArray()).joinToString("") { "%02x".format(it) }
     val directory = java.io.File(cache, key).apply { mkdirs() }
     val target = java.io.File(directory, attachmentName(file.name))

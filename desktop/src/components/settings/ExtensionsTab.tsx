@@ -31,6 +31,24 @@ function isUnsupportedHostError(msg: string): boolean {
   );
 }
 
+function skillScopes(item: HostSkillItem): string[] {
+  return item.scopes && item.scopes.length > 0 ? item.scopes : item.scope ? [item.scope] : [];
+}
+
+function scopePriority(scope: string): number {
+  switch (scope) {
+    case 'workspace': return 0;
+    case 'workspace-codex': return 1;
+    case 'workspace-claude': return 2;
+    case 'shared': return 3;
+    case 'codex': return 4;
+    case 'claude': return 5;
+    case 'opencode': return 6;
+    case 'antigravity': return 7;
+    default: return 99;
+  }
+}
+
 function formatScopeLabel(scope: string, t: Dict): string {
   switch (scope) {
     case 'workspace':
@@ -142,10 +160,15 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
     const keys = new Set<string>();
     if (segment === 'mcp') {
       mcpServers.forEach((m) => keys.add(m.runtime));
-    } else {
-      skills.forEach((s) => keys.add(s.scope));
+      return Array.from(keys).sort();
     }
-    return Array.from(keys).sort();
+    skills.forEach((s) => skillScopes(s).forEach((sc) => keys.add(sc)));
+    return Array.from(keys).sort((a, b) => {
+      const pa = scopePriority(a);
+      const pb = scopePriority(b);
+      if (pa !== pb) return pa - pb;
+      return a.localeCompare(b);
+    });
   }, [mcpServers, segment, skills]);
 
   const filteredMcp = useMemo(() => {
@@ -165,13 +188,14 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
   const filteredSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
     return skills.filter((s) => {
-      if (filterKey !== 'all' && s.scope !== filterKey) return false;
+      const scopes = skillScopes(s);
+      if (filterKey !== 'all' && !scopes.includes(filterKey)) return false;
       if (!q) return true;
       return (
         s.name.toLowerCase().includes(q) ||
         s.dir_name.toLowerCase().includes(q) ||
         s.description.toLowerCase().includes(q) ||
-        s.scope.toLowerCase().includes(q)
+        scopes.some((sc) => sc.toLowerCase().includes(q))
       );
     });
   }, [filterKey, search, skills]);
@@ -435,16 +459,27 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mx-text)' }}>{item.name}</span>
                         <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
-                          {formatScopeLabel(item.scope, t)}
+                          {skillScopes(item).map((sc) => formatScopeLabel(sc, t)).join(' · ')}
                         </span>
-                        {item.symlink && (
+                        {item.symlink && !item.immutable_reason?.toLowerCase().includes('symlink') && (
                           <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
                             {t.extensionsSymlinkBadge}
                           </span>
                         )}
                       </div>
                       {item.description && (
-                        <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', lineHeight: 1.35 }}>
+                        <div
+                          title={item.description}
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--mx-subtext)',
+                            lineHeight: 1.35,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
                           {item.description}
                         </div>
                       )}
@@ -456,7 +491,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                       type="button"
                       role="switch"
                       aria-checked={item.enabled}
-                      aria-label={`${item.name} (${item.scope})`}
+                      aria-label={`${item.name} (${skillScopes(item).join(', ')})`}
                       disabled={!item.mutable || busy}
                       className={`mx-switch ${item.enabled ? 'on' : ''}`}
                       onClick={() => void toggleSkill(item)}

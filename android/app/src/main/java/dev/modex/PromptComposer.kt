@@ -55,6 +55,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -117,6 +118,83 @@ private class ComposerCallbacks(
     var onSend: (String) -> Boolean,
 )
 
+internal fun isCompactLandscapeHeight(screenHeightDp: Int, screenWidthDp: Int): Boolean =
+    screenHeightDp in 1..499 && screenWidthDp > screenHeightDp
+
+internal fun shouldShowCollapsedComposerStatusBar(
+    workActive: Boolean,
+    runningAgents: Int,
+    modeNeedsSurface: Boolean,
+): Boolean = workActive || runningAgents > 0 || modeNeedsSurface
+
+@Composable
+private fun ComposerModePill(
+    label: String,
+    isPlan: Boolean,
+    isError: Boolean,
+    changing: Boolean,
+    enabled: Boolean,
+    stateDesc: String,
+    onClick: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState(enabled)
+    val bg = when {
+        isError -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        else -> palette.surface
+    }
+    val border = when {
+        isError -> palette.danger.copy(alpha = 0.45f)
+        isPlan -> palette.planAccent.copy(alpha = 0.45f)
+        else -> softHairline(palette)
+    }
+    val activeBg = if (pressed && enabled) pressedContainerColor(bg, palette) else bg
+    Box(
+        Modifier
+            .widthIn(min = 48.dp)
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { stateDescription = stateDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = activeBg,
+            border = BorderStroke(0.5.dp, border),
+            modifier = Modifier.heightIn(min = 38.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    color = when {
+                        !enabled -> palette.subtext.copy(alpha = 0.65f)
+                        isError -> palette.danger
+                        isPlan -> palette.planAccent
+                        else -> palette.text
+                    },
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun PromptComposer(
@@ -141,7 +219,8 @@ internal fun PromptComposer(
     workspaceFilesAvailable: Boolean, workspaceFiles: List<WorkspaceFile>, workspaceFilesLoading: Boolean,
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
-    agyModeControl: (@Composable () -> Unit)?,
+    modeNeedsCollapsedSurface: Boolean = false,
+    agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: (String) -> Boolean,
 ) {
@@ -497,58 +576,70 @@ internal fun PromptComposer(
         )
     }
 
-    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
-        // Mode + Worked timer (kept at bottom for long tasks) + Agent activity row
-        if (showMode || agyModeControl != null || work != null || agentCount != null) {
-            Row(Modifier.fillMaxWidth().padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                agyModeControl?.invoke()
-                val modeAvailable = modeEnabled && control.enabled
-                if (showMode) {
-                    val modeInteraction = remember { MutableInteractionSource() }
-                    val modePressed by modeInteraction.collectModexPressedAsState(modeAvailable)
-                    val modeStateDesc = if (mode == "plan") {
-                        tr("Plan mode enabled", "Đã bật chế độ Plan")
-                    } else if (mode == "default") {
-                        tr("Default mode enabled", "Đã bật chế độ mặc định")
-                    } else {
-                        tr("Mode unavailable", "Chế độ không khả dụng")
-                    }
-                    val modeLabel = when (control.label) {
-                        "Changing mode…" -> tr("Changing mode…", "Đang đổi chế độ…")
-                        "Mode unknown · Refresh" -> tr("Mode unknown · Refresh", "Chưa rõ chế độ · Làm mới")
-                        "Plan" -> tr("Plan", "Chế độ Plan")
-                        "Default" -> tr("Default", "Mặc định")
-                        "Enable Plan" -> tr("Enable Plan", "Bật Plan")
-                        else -> control.label
-                    }
-                    Row(
-                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clickable(
-                                interactionSource = modeInteraction, indication = null, enabled = modeAvailable, role = Role.Button,
-                                onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
-                            )
-                            .alpha(if (modePressed && modeAvailable) 0.52f else 1f)
-                            .padding(horizontal = 8.dp)
-                            .semantics { stateDescription = modeStateDesc },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                        Text(
-                            modeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (!modeAvailable) palette.subtext else if (control.refresh) palette.danger else modeColor,
+    val config = LocalConfiguration.current
+    val compactLandscape = isCompactLandscapeHeight(config.screenHeightDp, config.screenWidthDp)
+    val modeAvailable = modeEnabled && control.enabled
+    val modeStateDesc = if (mode == "plan") {
+        tr("Plan mode enabled", "Đã bật chế độ Plan")
+    } else if (mode == "default") {
+        tr("Default mode enabled", "Đã bật chế độ mặc định")
+    } else {
+        tr("Mode unavailable", "Chế độ không khả dụng")
+    }
+    val modeLabel = when (control.label) {
+        "Changing mode…" -> tr("Changing mode…", "Đang đổi chế độ…")
+        "Mode unknown · Refresh" -> tr("Mode unknown · Refresh", "Chưa rõ chế độ · Làm mới")
+        "Plan" -> tr("Plan", "Chế độ Plan")
+        "Default" -> tr("Default", "Mặc định")
+        "Enable Plan" -> tr("Enable Plan", "Bật Plan")
+        else -> control.label
+    }
+    val activeRunningAgents = agentCount ?: 0
+    val showStatusStrip = shouldShowCollapsedComposerStatusBar(
+        workActive = work != null,
+        runningAgents = if (compactLandscape) 0 else activeRunningAgents,
+        modeNeedsSurface = !expanded && modeNeedsCollapsedSurface && (showMode || agyModeControl != null),
+    )
+
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = if (compactLandscape) 4.dp else 10.dp)) {
+        // Active status strip: completely hidden (0 dp) when idle in Default mode with no running subagents.
+        if (showStatusStrip) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = if (compactLandscape) 4.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!expanded && modeNeedsCollapsedSurface) {
+                    if (agyModeControl != null) {
+                        agyModeControl(!expanded)
+                    } else if (showMode) {
+                        ComposerModePill(
+                            label = modeLabel,
+                            isPlan = mode == "plan",
+                            isError = control.refresh,
+                            changing = modeChanging,
+                            enabled = modeAvailable,
+                            stateDesc = modeStateDesc,
+                            onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                         )
                     }
                 }
-                if (work != null) Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                    WorkTimer(work, workAction)
-                } else if (agentCount != null) {
-                    Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
+                if (work != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.mantle,
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                    ) {
+                        WorkTimer(
+                            work,
+                            workAction,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
-                if (agentCount != null) {
-                    Spacer(Modifier.width(8.dp))
-                    AgentActivityButton(agentCount, onAgentActivity)
+                if (!compactLandscape && activeRunningAgents > 0) {
+                    AgentActivityButton(activeRunningAgents, onAgentActivity)
                 }
             }
         }
@@ -630,8 +721,8 @@ internal fun PromptComposer(
                 Modifier.fillMaxWidth().padding(
                     start = if (expanded) 12.dp else 6.dp,
                     end = if (expanded) 8.dp else 6.dp,
-                    top = if (expanded) 8.dp else 4.dp,
-                    bottom = if (expanded) 6.dp else 4.dp,
+                    top = if (expanded) 8.dp else if (compactLandscape) 2.dp else 4.dp,
+                    bottom = if (expanded) 6.dp else if (compactLandscape) 2.dp else 4.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
@@ -704,7 +795,13 @@ internal fun PromptComposer(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
                         cursorBrush = SolidColor(palette.accent),
                         outputTransformation = markdownOutput,
-                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = if (expanded) 6 else 2),
+                        lineLimits = TextFieldLineLimits.MultiLine(
+                            maxHeightInLines = if (compactLandscape) {
+                                if (expanded) 3 else 1
+                            } else {
+                                if (expanded) 6 else 2
+                            },
+                        ),
                         modifier = Modifier.fillMaxWidth()
                             .padding(
                                 start = if (expanded) 0.dp else 48.dp,
@@ -713,12 +810,12 @@ internal fun PromptComposer(
                             .contentReceiver(receiveContentListener)
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = if (compactLandscape) 38.dp else 44.dp)
                             .semantics { contentDescription = messageFieldDesc },
                         decorator = { inner ->
                             Box(
                                 Modifier.fillMaxWidth()
-                                    .padding(vertical = if (expanded) 6.dp else 10.dp)
+                                    .padding(vertical = if (compactLandscape && !expanded) 6.dp else if (expanded) 6.dp else 10.dp)
                                     .onGloballyPositioned { textCoords = it }
                                     .pointerInput(draftKey) {
                                         var lastTapTime = 0L
@@ -837,12 +934,17 @@ internal fun PromptComposer(
                                 ChatGlyph(ChatIcon.Attach, color = palette.text)
                             }
                         }
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Surface(
                                 onClick = onModel,
                                 enabled = expanded && modelEnabled,
                                 color = palette.surface,
-                                shape = RoundedCornerShape(18.dp),
+                                shape = CircleShape,
+                                border = BorderStroke(0.5.dp, softHairline(palette)),
                                 modifier = Modifier.heightIn(min = 38.dp).semantics { contentDescription = chooseModelDesc },
                             ) {
                                 Row(
@@ -857,10 +959,22 @@ internal fun PromptComposer(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext)
                                 }
+                            }
+                            if (agyModeControl != null) {
+                                agyModeControl(expanded)
+                            } else if (showMode) {
+                                ComposerModePill(
+                                    label = modeLabel,
+                                    isPlan = mode == "plan",
+                                    isError = control.refresh,
+                                    changing = modeChanging,
+                                    enabled = expanded && modeAvailable,
+                                    stateDesc = modeStateDesc,
+                                    onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
+                                )
                             }
                         }
                         if (hasContent || busy) {

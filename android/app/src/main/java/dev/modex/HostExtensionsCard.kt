@@ -14,12 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,7 +82,7 @@ internal fun HostExtensionsCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = palette.mantle,
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = modifier.fillMaxWidth(),
@@ -112,7 +110,7 @@ internal fun HostExtensionsCard(
                     )
                     Surface(
                         color = badgeColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
                         Text(
                             badgeLabel,
@@ -122,6 +120,17 @@ internal fun HostExtensionsCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
+                }
+                TextButton(
+                    onClick = onRefresh,
+                    enabled = !state.loading && !state.unsupported,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        tr("Refresh", "Làm mới"),
+                        softWrap = false,
+                    )
                 }
             }
 
@@ -162,27 +171,17 @@ internal fun HostExtensionsCard(
                 )
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            OutlinedButton(
+                onClick = { showSheet = true },
+                enabled = !state.unsupported,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    enabled = !state.loading && !state.unsupported,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Refresh", "Làm mới"), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Button(
-                    onClick = { showSheet = true },
-                    enabled = !state.unsupported,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Manage", "Quản lý"), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Text(
+                    tr("Manage Skills & MCP", "Quản lý Kỹ năng & MCP"),
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -208,7 +207,7 @@ private fun HostExtensionsSheet(
     val filterKeys = if (activeTab == ExtensionSheetTab.MCP) {
         mcpServers.map { it.runtime }.filter { it.isNotEmpty() }.distinct().sorted()
     } else {
-        skills.map { it.scope }.filter { it.isNotEmpty() }.distinct().sorted()
+        skills.flatMap { it.effectiveScopes() }.distinct().sortedBy(::extensionScopeSortOrder)
     }
 
     ModexBottomSheet(
@@ -241,7 +240,7 @@ private fun HostExtensionsSheet(
                     selected = filterKey == "all",
                     onClick = { filterKey = "all" },
                     label = { Text(tr("All", "Tất cả")) },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                         selectedLabelColor = palette.accent,
@@ -257,7 +256,7 @@ private fun HostExtensionsSheet(
                         selected = filterKey == key,
                         onClick = { filterKey = key },
                         label = { Text(label) },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                             selectedLabelColor = palette.accent,
@@ -312,7 +311,7 @@ private fun HostExtensionsSheet(
                 }
             }
         } else {
-            val filtered = skills.filter { filterKey == "all" || it.scope == filterKey }
+            val filtered = skills.filter { filterKey == "all" || filterKey in it.effectiveScopes() }
             if (filtered.isEmpty()) {
                 Text(
                     tr("No skills found in workspace or global runtime folders.", "Chưa tìm thấy kỹ năng nào trong workspace hoặc thư mục runtime."),
@@ -320,22 +319,58 @@ private fun HostExtensionsSheet(
                     color = palette.subtext,
                 )
             } else {
-                val grouped = filtered.groupBy { it.scope }
-                grouped.entries.sortedBy { it.key }.forEach { (scope, items) ->
+                val (mutableSkills, readOnlySkills) = filtered.partition { it.mutable }
+                val grouped = mutableSkills.groupBy { it.scope }
+                grouped.entries.sortedBy { extensionScopeSortOrder(it.key) }.forEach { (scope, items) ->
                     SheetGroupCard(label = formatExtensionScopeLabel(scope, appLang)) {
                         items.forEachIndexed { idx, item ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
-                            val subtitle = buildList {
-                                if (item.description.isNotBlank()) add(item.description)
-                                if (item.symlink) add(tr("symlink", "symlink"))
-                                if (!item.mutable && item.immutableReason.isNotBlank()) add(item.immutableReason)
-                            }.joinToString(" · ")
+                            val meta = formatSkillMetadata(item, appLang)
                             SheetSwitchRow(
                                 title = item.name,
-                                subtitle = subtitle.ifBlank { item.dirName },
+                                subtitle = item.description.ifBlank { item.dirName },
+                                subtitleMaxLines = 2,
+                                metadata = meta.takeIf { it.isNotEmpty() }?.let { metaText ->
+                                    {
+                                        Text(
+                                            metaText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
                                 checked = item.enabled,
-                                enabled = item.mutable && item.id !in state.togglingIds,
+                                enabled = item.id !in state.togglingIds,
                                 onCheckedChange = { next -> onToggleSkill(item.id, next) },
+                            )
+                        }
+                    }
+                }
+                if (readOnlySkills.isNotEmpty()) {
+                    SheetGroupCard(label = tr("Read-only", "Chỉ đọc")) {
+                        readOnlySkills.forEachIndexed { idx, item ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            val meta = formatSkillMetadata(item, appLang)
+                            SheetSwitchRow(
+                                title = item.name,
+                                subtitle = item.description.ifBlank { item.dirName },
+                                subtitleMaxLines = 2,
+                                metadata = meta.takeIf { it.isNotEmpty() }?.let { metaText ->
+                                    {
+                                        Text(
+                                            metaText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.warning,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                checked = item.enabled,
+                                enabled = false,
+                                onCheckedChange = {},
                             )
                         }
                     }

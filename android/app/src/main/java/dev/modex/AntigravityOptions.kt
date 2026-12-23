@@ -1,13 +1,16 @@
 package dev.modex
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -175,31 +178,56 @@ internal fun AntigravityModeButton(
         mode != null -> tr("Current execution mode", "Chế độ thực thi hiện tại")
         else -> tr("Execution mode unavailable", "Chế độ thực thi không khả dụng")
     }
-    Row(
-        Modifier.widthIn(min = 48.dp, max = 160.dp).heightIn(min = 48.dp)
+    val isPlan = mode?.current == "plan"
+    val chipColor = when {
+        needsAttention -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        else -> palette.surface
+    }
+    val chipBorder = when {
+        needsAttention -> palette.danger.copy(alpha = 0.45f)
+        isPlan -> palette.planAccent.copy(alpha = 0.45f)
+        else -> softHairline(palette)
+    }
+    val activeChipColor = if (pressed && buttonEnabled) pressedContainerColor(chipColor, palette) else chipColor
+    Box(
+        Modifier
+            .widthIn(min = 48.dp, max = 160.dp)
+            .heightIn(min = 48.dp)
             .clickable(
                 interactionSource = interaction, indication = null, role = Role.Button,
                 enabled = buttonEnabled, onClick = onClick,
             )
-            .alpha(if (pressed && buttonEnabled) 0.52f else 1f)
-            .padding(horizontal = 8.dp)
             .semantics {
                 stateDescription = stateDesc
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-        else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger)
-        Text(
-            label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-            color = when {
-                mode?.current == "plan" -> palette.planAccent
-                mode != null -> palette.accent
-                else -> palette.subtext
-            },
-        )
+        Surface(
+            shape = CircleShape,
+            color = activeChipColor,
+            border = BorderStroke(0.5.dp, chipBorder),
+            modifier = Modifier.heightIn(min = 38.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 14.dp)
+                Text(
+                    label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = when {
+                        needsAttention -> palette.danger
+                        isPlan -> palette.planAccent
+                        mode != null -> palette.text
+                        else -> palette.subtext
+                    },
+                )
+            }
+        }
     }
 }
 

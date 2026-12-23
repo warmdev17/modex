@@ -75,7 +75,7 @@ internal fun HostStorageCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         color = palette.mantle,
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = modifier.fillMaxWidth(),
@@ -420,7 +420,7 @@ internal fun HostStorageCleanupSheet(
 
             Surface(
                 color = if (palette.isDark) palette.surface else palette.mantle,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(0.5.dp, softHairline(palette)),
                 modifier = Modifier.fillMaxWidth(),
             ) {

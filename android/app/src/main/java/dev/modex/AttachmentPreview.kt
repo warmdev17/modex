@@ -213,7 +213,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { loadError = trNow("Could not load this attachment. Reconnect and check the file still exists and is at most 20 MiB.", "Không thể tải tệp đính kèm này. Hãy kết nối lại và kiểm tra tệp còn tồn tại và không quá 20 MiB.") }
+        catch (_: Exception) { loadError = trNow("Could not load this attachment. Reconnect and check the file still exists and is at most 100 MiB.", "Không thể tải tệp đính kèm này. Hãy kết nối lại và kiểm tra tệp còn tồn tại và không quá 100 MiB.") }
         finally { loading = false }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {

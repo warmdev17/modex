@@ -84,7 +84,7 @@ internal fun ModexAlertDialog(
         titleContentColor = titleContentColor,
         textContentColor = palette.text,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         icon = icon,
         title = {
             ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
@@ -105,13 +105,16 @@ internal fun ModexHeaderCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    buttonSize: Dp = 48.dp,
+    circleSize: Dp = 40.dp,
+    glyphSize: Dp = 20.dp,
 ) {
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
     Box(
         modifier
-            .size(48.dp)
+            .size(buttonSize)
             .clip(CircleShape)
             .clickable(
                 enabled = enabled,
@@ -126,13 +129,13 @@ internal fun ModexHeaderCircleButton(
         Surface(
             color = if (pressed && enabled) pressedContainerColor(palette.surface, palette) else palette.surface,
             shape = CircleShape,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(circleSize),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 ChatGlyph(
                     icon,
                     color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.5f),
-                    glyphSize = 20.dp,
+                    glyphSize = glyphSize,
                 )
             }
         }
@@ -155,7 +158,7 @@ internal fun <T> ModexSegmentedControl(
     val hairline = softHairline(palette)
     Surface(
         color = controlTrackColor(palette),
-        shape = RoundedCornerShape(10.dp),
+        shape = CircleShape,
         border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -174,7 +177,7 @@ internal fun <T> ModexSegmentedControl(
                         customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
                         else -> controlThumbColor(palette)
                     },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = CircleShape,
                     border = when {
                         customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
                         isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
@@ -267,7 +270,7 @@ internal fun ModexTextField(
             maxLines = maxLines,
             enabled = enabled,
             isError = isError,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = modexOutlinedTextFieldColors(),
             keyboardOptions = keyboardOptions,
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = label },
@@ -302,7 +305,7 @@ internal fun ModexPickerButton(
         enabled = enabled,
         color = containerColor,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
@@ -335,6 +338,9 @@ internal fun SheetSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
     enabled: Boolean = true,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
+    subtitleOverflow: TextOverflow = TextOverflow.Ellipsis,
+    metadata: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     Row(
@@ -349,15 +355,18 @@ internal fun SheetSwitchRow(
             Text(
                 title,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.6f),
+                color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.72f),
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.subtext,
+                    maxLines = subtitleMaxLines,
+                    overflow = subtitleOverflow,
                 )
             }
+            metadata?.invoke()
         }
         Switch(
             checked = checked,
@@ -369,6 +378,11 @@ internal fun SheetSwitchRow(
                 uncheckedThumbColor = palette.subtext,
                 uncheckedTrackColor = controlTrackColor(palette),
                 uncheckedBorderColor = softHairline(palette),
+                disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.92f),
+                disabledCheckedTrackColor = palette.accent.copy(alpha = 0.46f),
+                disabledUncheckedThumbColor = palette.subtext.copy(alpha = 0.75f),
+                disabledUncheckedTrackColor = controlTrackColor(palette).copy(alpha = 0.72f),
+                disabledUncheckedBorderColor = softHairline(palette).copy(alpha = 0.78f),
             ),
             modifier = Modifier.semantics { contentDescription = title },
         )
@@ -399,7 +413,7 @@ internal fun ModexBottomSheet(
         containerColor = palette.base,
         contentColor = palette.text,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
         dragHandle = {
             BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
         },
@@ -439,7 +453,7 @@ internal fun SheetErrorBox(message: String, modifier: Modifier = Modifier) {
     val palette = LocalModexPalette.current
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -469,7 +483,7 @@ internal fun SheetGroupCard(
         }
         Surface(
             color = if (palette.isDark) palette.surface else palette.mantle,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -710,7 +724,7 @@ internal fun WorkspaceFilePicker(
     } else emptyList()
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {

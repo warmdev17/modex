@@ -258,14 +258,16 @@ private fun Instrumentation.antigravityModePresentationChecks(host: BackendCapab
             }
         }
 
+        // Idle Default mode hides the collapsed status strip; expand the composer to access the mode pill.
+        check(node("Default") == null) { "Idle Default mode should not render a floating status block above composer" }
+        await("Worked · 12s")
+        tap("Message Codex", "expand composer to show mode pill")
         val modeRect = bounds(button("Default"))
-        val workRect = bounds(await("Worked · 12s"))
-        val agentsRect = bounds(await("Agents"))
-        check(modeRect.bottom <= bounds(await("Message input container")).top &&
-            modeRect.height() >= (48 * activity.resources.displayMetrics.density).toInt() - 1 &&
-            modeRect.right <= workRect.left && workRect.right <= agentsRect.left &&
-            modeRect.centerY() in workRect.top until workRect.bottom && modeRect.centerY() in agentsRect.top until agentsRect.bottom
-        ) { "Expected execution mode, Worked and Agents above the composer" }
+        val composerRect = bounds(await("Message input container"))
+        check(
+            modeRect.top >= composerRect.top && modeRect.bottom <= composerRect.bottom &&
+                modeRect.height() >= (48 * activity.resources.displayMetrics.density).toInt() - 1,
+        ) { "Expected execution mode pill inside expanded composer with 48 dp touch target: mode=$modeRect composer=$composerRect" }
         sendColor(0x89b4fa)
         tap("Default", "open mode picker")
         await("Execution mode")

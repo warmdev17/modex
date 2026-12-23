@@ -965,6 +965,7 @@ export interface HostSkillItem {
   dir_name: string;
   description: string;
   scope: string;
+  scopes?: string[];
   enabled: boolean;
   mutable: boolean;
   immutable_reason?: string;
