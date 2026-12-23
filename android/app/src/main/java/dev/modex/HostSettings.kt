@@ -66,6 +66,11 @@ internal fun HostSettings(
     onApplyHostUpdate: ((String, Boolean) -> Unit)? = null,
     hostDoctorState: HostDoctorUiState = HostDoctorUiState(),
     onRunHostDoctor: ((Boolean) -> Unit)? = null,
+    hostExtensionsState: HostExtensionsUiState = HostExtensionsUiState(),
+    selectedWorkspace: String = "",
+    onRefreshHostExtensions: (() -> Unit)? = null,
+    onToggleHostMcp: ((String, Boolean) -> Unit)? = null,
+    onToggleHostSkill: ((String, Boolean) -> Unit)? = null,
     onPairComplete: ((String, Connection, ByteArray, Boolean) -> String?)? = null,
 ) {
     val context = LocalContext.current
@@ -374,6 +379,30 @@ internal fun HostSettings(
                 HostDoctorCard(
                     state = hostDoctorState,
                     onRun = onRunHostDoctor,
+                )
+            }
+            if (
+                !newHost &&
+                connected &&
+                onRefreshHostExtensions != null &&
+                onToggleHostMcp != null &&
+                onToggleHostSkill != null
+            ) {
+                LaunchedEffect(connected, selectedWorkspace) {
+                    if (
+                        connected &&
+                        (hostExtensionsState.snapshot == null || hostExtensionsState.loadedWorkspace != selectedWorkspace.trim()) &&
+                        !hostExtensionsState.loading &&
+                        !hostExtensionsState.unsupported
+                    ) {
+                        onRefreshHostExtensions()
+                    }
+                }
+                HostExtensionsCard(
+                    state = hostExtensionsState,
+                    onRefresh = onRefreshHostExtensions,
+                    onToggleMcp = onToggleHostMcp,
+                    onToggleSkill = onToggleHostSkill,
                 )
             }
             OutlinedTextField(displayName, { displayName = it.take(80); nameError = "" }, label = { Text(if (newHost) tr("Display name (optional)", "Tên hiển thị (tùy chọn)") else tr("Host name", "Tên máy chủ")) },

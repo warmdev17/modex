@@ -219,6 +219,15 @@ func serveOpenCodeBridgeWithBinaryAndReady(ctx context.Context, p *opencode.Proc
 			}, doctorGate, cmd, hostDoctorDeps{})
 			return res, true, err
 		}
+		if bridge.IsExtensionsMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, true, admitErr
+			}
+			defer release()
+			res, err := handleExtensionsCommand(cwd, cmd, extensionsDeps{})
+			return res, true, err
+		}
 		if bridge.IsTermMethod(cmd.Method) {
 			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
 			if admitErr != nil {

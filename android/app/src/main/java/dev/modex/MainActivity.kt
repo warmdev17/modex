@@ -679,6 +679,11 @@ internal fun HostWorkspace(
             onApplyHostUpdate = vm::applyHostUpdate,
             hostDoctorState = vm.hostDoctorState,
             onRunHostDoctor = vm::runHostDoctor,
+            hostExtensionsState = vm.hostExtensionsState,
+            selectedWorkspace = vm.selectedWorkspace,
+            onRefreshHostExtensions = vm::refreshHostExtensions,
+            onToggleHostMcp = vm::toggleHostMcp,
+            onToggleHostSkill = vm::toggleHostSkill,
         )
     }
 }

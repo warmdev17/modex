@@ -68,6 +68,10 @@ internal fun ModexViewModel.applyResponseFrame(
         hostOps.applyHostDoctorResponse(id, frame)
         return
     }
+    if (operation.first in setOf("extensions/list", "extensions/mcp/toggle", "extensions/skill/toggle")) {
+        hostOps.applyHostExtensionsResponse(id, operation.first, frame)
+        return
+    }
     if (operation.first in setOf("preview/list", "preview/register", "preview/unregister")) {
         previewState.applyResponse(operation.first, previewState.takeRequest(id), frame)
         return

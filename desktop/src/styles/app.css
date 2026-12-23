@@ -1476,6 +1476,11 @@ textarea:focus-visible,
   transform: translateX(16px);
 }
 
+.mx-switch:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 /* Spinner */
 .mx-spin {
   animation: mx-spin 900ms linear infinite;

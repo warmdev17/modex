@@ -944,3 +944,49 @@ export interface DesktopUpdateDownloadResult {
   release_url?: string;
   install_hint: string;
 }
+
+export interface HostMcpServer {
+  id: string;
+  runtime: string;
+  name: string;
+  scope: string;
+  transport: string;
+  summary: string;
+  enabled: boolean;
+  mutable: boolean;
+  immutable_reason?: string;
+  source: string;
+  has_env: boolean;
+}
+
+export interface HostSkillItem {
+  id: string;
+  name: string;
+  dir_name: string;
+  description: string;
+  scope: string;
+  enabled: boolean;
+  mutable: boolean;
+  immutable_reason?: string;
+  symlink: boolean;
+  source: string;
+}
+
+export interface HostExtensionsSnapshot {
+  workspace: string;
+  mcp_servers: HostMcpServer[];
+  skills: HostSkillItem[];
+  warnings?: string[];
+}
+
+export interface HostMcpToggleResult {
+  item: HostMcpServer;
+  mcp_servers: HostMcpServer[];
+  note: string;
+}
+
+export interface HostSkillToggleResult {
+  item: HostSkillItem;
+  skills: HostSkillItem[];
+  note: string;
+}
