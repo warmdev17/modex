@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.113] - 2026-12-23
+
+### Fixed
+- **Android reconnect hang & silent backoff trap (#231):** Added a synchronized 20s hard handshake deadline (`handshakeLock` state machine in `SshTransport`) so stalled SSH/Relay attaches abort as retryable timeouts even while the Cloud Relay edge answers `OP_PING` with `OP_PONG`, upgraded Relay `probeAlive()` to verify end-to-end `modex-host` liveness within the caller's budget, restarted in-flight `connecting` dials on foreground network handoffs (monotonic 2.5s cooldown without resetting backoff attempts or thrashing `ConnectionService`), tuned backoff delays to 10 steps (`0.5s..10s`, `57.5s` total), added `retryConnectNow()` with a `connectAttemptSeq`-keyed tonal **Retry now** strip in Chat, and let tapping a Cloud host in backoff immediately bypass the wait timer.
+
 ## [v0.1.0-dev.112] - 2026-12-22
 
 ### Added
