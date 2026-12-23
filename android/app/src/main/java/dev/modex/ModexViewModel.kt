@@ -112,6 +112,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     var reconnecting by mutableStateOf(false); internal set
     internal var autoReconnectJob: Job? = null
     internal var autoReconnectAttempts = 0
+    var connectAttemptSeq by mutableIntStateOf(0); internal set
+    internal var lastNetworkRestartAtNs: Long? = null
     internal var threadsUpdatedRefreshJob: Job? = null
     internal var pendingThreadsUpdatedRefresh = false
     internal var hadUnexpectedDrop = false
@@ -486,6 +488,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun importKey(bytes: ByteArray) = importKeyImpl(bytes)
     fun configure(value: Connection): Boolean = configureImpl(value)
     fun connect(value: Connection) = connectImpl(value)
+    fun retryConnectNow(value: Connection? = savedConnection) = retryConnectNowImpl(value)
     fun prepareKeyImport() = prepareKeyImportImpl()
     fun disconnect() = disconnectImpl()
 

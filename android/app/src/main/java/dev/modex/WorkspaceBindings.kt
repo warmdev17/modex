@@ -22,6 +22,7 @@ internal data class WorkspaceConnectionBindings(
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val reconnecting: Boolean = false,
+    val connectAttemptSeq: Int = 0,
     val usingRelay: Boolean = false,
     val error: String = "",
     val takeoverSession: String = "",

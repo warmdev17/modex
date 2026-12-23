@@ -299,6 +299,7 @@ internal fun HostWorkspace(
                 connected = vm.connected,
                 connecting = vm.connecting,
                 reconnecting = vm.reconnecting,
+                connectAttemptSeq = vm.connectAttemptSeq,
                 usingRelay = vm.usingRelay,
                 error = vm.error,
                 takeoverSession = vm.takeoverThread,
@@ -306,7 +307,7 @@ internal fun HostWorkspace(
                 onDisconnect = vm::disconnect,
                 onHome = onHome,
                 onAppSettings = onOpenAppSettings,
-                onReconnect = vm.savedConnection?.let { saved -> { vm.connect(saved) } },
+                onReconnect = vm.savedConnection?.let { { vm.retryConnectNow() } },
                 onTakeover = vm::takeOver,
             ),
             sessions = WorkspaceSessionListBindings(

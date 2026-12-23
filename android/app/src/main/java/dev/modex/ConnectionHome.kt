@@ -742,6 +742,9 @@ internal fun ConnectionHome() {
                                                     cloudHostError = ""
                                                     if (linkedProfile != null && hostActive) {
                                                         editor = false; targetThread = ""; opened = linkedProfile.id
+                                                        if (shouldKickCloudHostReconnect(vm.connected, vm.connecting, vm.reconnecting)) {
+                                                            vm.retryConnectNow()
+                                                        }
                                                     } else {
                                                         cloud.prepareCloudHostConnection(ch, manager).fold(
                                                             onSuccess = { (profileId, connection) ->
