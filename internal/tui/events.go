@@ -521,10 +521,14 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			})
 			return m.ensureSpinnerCmd()
 		case "agentActivity":
+			m.upsertSubagentActivity(p.Item.ID, p.Item.Action, p.Item.Targets, p.Item.Status, true, isReplay)
+			if isSummaryAgentActivityID(p.Item.ID) {
+				return m.ensureSpinnerCmd()
+			}
 			title := parseAgentActivityTitle(p.Item.Action, p.Item.Targets)
 			m.appendToolEvent(ToolEvent{
 				ID:        normID,
-				Kind:      "tool",
+				Kind:      "agent",
 				Title:     firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "agent activity"),
 				Status:    "running",
 				StartedAt: now,
@@ -552,6 +556,12 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 			if status == "running" {
 				status = "completed"
 			}
+			if p.Item.Type == "agentActivity" {
+				m.upsertSubagentActivity(p.Item.ID, p.Item.Action, p.Item.Targets, p.Item.Status, false, isReplay)
+				if isSummaryAgentActivityID(p.Item.ID) {
+					return nil
+				}
+			}
 			if !m.completeToolEvent(normID, status, newTitle, p.Item.ExitCode) {
 				if isReplay && normID != "" && m.historyTools[normID] {
 					return nil
@@ -568,7 +578,7 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 					m.appendToolEvent(ToolEvent{ID: normID, Kind: "search", Title: singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), Status: status})
 				case "agentActivity":
 					if newTitle != "" {
-						m.appendToolEvent(ToolEvent{ID: normID, Kind: "tool", Title: newTitle, Status: status})
+						m.appendToolEvent(ToolEvent{ID: normID, Kind: "agent", Title: newTitle, Status: status})
 					}
 				}
 			}

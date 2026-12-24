@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
-import { formatWorkDuration } from '../lib/parsers';
+import { DEFAULT_VISIBLE_FINISHED_SUBAGENTS, formatWorkDuration } from '../lib/parsers';
 import type { DetailLevel, ToolEvent } from '../lib/types';
 
 interface ActivityStepsProps {
@@ -18,6 +18,7 @@ const KIND_LABELS: Record<ToolEvent['kind'], string> = {
   search: 'SEARCH',
   command: 'CMD',
   file: 'FILE',
+  agent: 'AGENT',
   tool: 'TOOL',
 };
 
@@ -31,11 +32,13 @@ function fmtDuration(ms?: number): string {
 export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProps) {
   const [expanded, setExpanded] = useState(false);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [showAllCompletedAgents, setShowAllCompletedAgents] = useState(false);
 
   useEffect(() => {
     if (detail === 'vibe') {
       setExpanded(false);
       setExpandedToolIds({});
+      setShowAllCompletedAgents(false);
     }
   }, [detail]);
 
@@ -44,6 +47,20 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
   const runningTool = [...tools].reverse().find((x) => x.status === 'running');
   const failedCount = tools.filter((x) => x.status === 'failed').length;
   const completedCount = tools.length - (runningTool ? 1 : 0);
+
+  const completedAgentIndices: number[] = [];
+  for (let i = 0; i < tools.length; i++) {
+    const tool = tools[i];
+    if (tool.kind === 'agent' && tool.status !== 'running' && tool.status !== 'failed') {
+      completedAgentIndices.push(i);
+    }
+  }
+  const canFoldAgents = completedAgentIndices.length > DEFAULT_VISIBLE_FINISHED_SUBAGENTS;
+  const hiddenAgentIndices =
+    canFoldAgents && !showAllCompletedAgents
+      ? new Set(completedAgentIndices.slice(0, completedAgentIndices.length - DEFAULT_VISIBLE_FINISHED_SUBAGENTS))
+      : null;
+  let emittedFoldControl = false;
 
   if (detail === 'vibe') {
     if (!runningTool && !streaming) return null;
@@ -93,10 +110,30 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
 
       {expanded && (
         <div className="mx-steps-list">
-          {tools.map((tool) => {
+          {tools.map((tool, toolIdx) => {
+            if (hiddenAgentIndices?.has(toolIdx)) {
+              if (emittedFoldControl) return null;
+              emittedFoldControl = true;
+              return (
+                <div key="__folded_completed_agents__" className="mx-step-fold-row">
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+                    {t.subagentsHiddenInline.replace('{count}', String(hiddenAgentIndices.size))}
+                  </span>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm"
+                    style={{ height: 22, fontSize: 11 }}
+                    onClick={() => setShowAllCompletedAgents(true)}
+                  >
+                    {t.subagentsShowMore.replace('{count}', String(hiddenAgentIndices.size))}
+                  </button>
+                </div>
+              );
+            }
+            const toolKey = tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`;
             const dur = fmtDuration(tool.durationMs);
             const hasDetail = Boolean(tool.detail && tool.detail.trim() && tool.detail.trim() !== tool.title.trim());
-            const detailOpen = hasDetail && Boolean(expandedToolIds[tool.id]);
+            const detailOpen = hasDetail && Object.prototype.hasOwnProperty.call(expandedToolIds, toolKey) && Boolean(expandedToolIds[toolKey]);
             const rowContent = (
               <>
                 <span style={{ marginTop: 2, flexShrink: 0 }}>
@@ -135,13 +172,13 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
             );
 
             return (
-              <div key={tool.id} style={{ display: 'flex', flexDirection: 'column' }}>
+              <div key={toolKey} style={{ display: 'flex', flexDirection: 'column' }}>
                 {hasDetail ? (
                   <button
                     type="button"
                     className="mx-step-toggle"
                     aria-expanded={detailOpen}
-                    onClick={() => toggleToolDetail(tool.id)}
+                    onClick={() => toggleToolDetail(toolKey)}
                   >
                     {rowContent}
                   </button>
@@ -168,6 +205,18 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
               </div>
             );
           })}
+          {canFoldAgents && showAllCompletedAgents && (
+            <div className="mx-step-fold-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm"
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setShowAllCompletedAgents(false)}
+              >
+                {t.subagentsHideOlder}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

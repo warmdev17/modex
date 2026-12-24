@@ -5,7 +5,7 @@ import { GitPanel } from './GitPanel';
 import { CheckpointsPanel } from './CheckpointsPanel';
 import { OrchestratorPanel } from './OrchestratorPanel';
 import type { Dict } from '../i18n/strings';
-import type { AgentInfo, InspectorTab, SessionGoal, SessionPermissionState, SessionUsage } from '../lib/types';
+import type { AgentInfo, InspectorTab, SessionGoal, SessionPermissionState, SessionUsage, SubagentItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface InspectorPaneProps {
@@ -14,6 +14,7 @@ interface InspectorPaneProps {
   onChangeTab: (tab: InspectorTab) => void;
   onClose: () => void;
   client: ModexWSClient | null;
+  connected?: boolean;
   activeThreadId: string;
   activeAgent: string;
   activeWorkspace: string;
@@ -24,6 +25,7 @@ interface InspectorPaneProps {
   activeMode: string;
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
+  subagents?: SubagentItem[];
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -44,6 +46,7 @@ export function InspectorPane({
   onChangeTab,
   onClose,
   client,
+  connected = true,
   activeThreadId,
   activeAgent,
   activeWorkspace,
@@ -54,6 +57,7 @@ export function InspectorPane({
   activeMode,
   permissionState,
   agents,
+  subagents = [],
   usage,
   loadingUsage = false,
   goal,
@@ -107,6 +111,7 @@ export function InspectorPane({
           <SessionInspector
             t={t}
             client={client}
+            connected={connected}
             activeThreadId={sessionThreadId}
             activeAgent={activeAgent}
             activeWorkspace={effectiveRepoWorkspace}
@@ -115,6 +120,7 @@ export function InspectorPane({
             activeMode={activeMode}
             permissionState={permissionState}
             agents={agents}
+            subagents={subagents}
             usage={usage}
             loadingUsage={loadingUsage}
             goal={goal}

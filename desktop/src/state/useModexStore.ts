@@ -6,6 +6,7 @@ import { resolveBridgeConfig } from '../lib/bridgeConfig';
 import type { NotificationClickPayload } from '../lib/notifications';
 import {
   decodeHistoryMessages,
+  extractSubagentsFromHistory,
   extractPendingPlanFromHistory,
   filterSidebarSessions,
   parseAgentsList,
@@ -37,6 +38,7 @@ import type {
   SessionPermissionState,
   SessionUsage,
   SlashCommand,
+  SubagentItem,
   TakeoverPrompt,
   ToastItem,
   EffortOption,
@@ -280,6 +282,7 @@ export function useModexStore() {
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [subagents, setSubagents] = useState<SubagentItem[]>([]);
   const [loadingCatalogue, setLoadingCatalogue] = useState<boolean>(true);
   const [loadingThread, setLoadingThread] = useState<boolean>(false);
   const [loadingUsage, setLoadingUsage] = useState<boolean>(false);
@@ -576,6 +579,7 @@ export function useModexStore() {
     orchCtrl.setLoadingOrchRun(false);
     setActiveThreadId('');
     setMessages([]);
+    setSubagents([]);
     setHistoryCursor(null);
     setActiveTurnId('');
     setTurnStartedAt(0);
@@ -616,6 +620,7 @@ export function useModexStore() {
       setActiveAgent(agent);
       setActiveWorkspace(ws);
       setMessages([]);
+      setSubagents([]);
       setHistoryCursor(null);
       notifCtrl.dismissNotificationsForTarget(threadId);
       setActiveTurnId('');
@@ -660,6 +665,7 @@ export function useModexStore() {
         const epochChanged = (threadTurnEpochRef.current.get(threadId) ?? 0) !== startTurnEpoch;
         const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
         setMessages(decoded);
+        setSubagents(extractSubagentsFromHistory(readRes.messages, turnId, true));
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
         if (!epochChanged) {
@@ -938,6 +944,7 @@ export function useModexStore() {
         setStoppingTurn,
         setTurnStartedAt,
         setMessages,
+        setSubagents,
         setPreviewCodeUpdatedNonce,
         setPreviewTurnCompletedNonce,
         resetToHome,
@@ -1444,6 +1451,7 @@ export function useModexStore() {
     setActiveTurnId,
     setRunningThreadIds,
     setMessages,
+    setSubagents,
     setHistoryCursor,
     setUsage,
     setLoadingUsage,
@@ -1631,6 +1639,7 @@ export function useModexStore() {
     permissionState,
     slashCommands,
     messages,
+    subagents,
     loadingCatalogue,
     loadingThread,
     loadingUsage,

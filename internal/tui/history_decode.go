@@ -17,9 +17,10 @@ type historyCommandAction struct {
 }
 
 type historyActivityTarget struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Status string `json:"status"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Status   string `json:"status"`
+	Openable *bool  `json:"openable"`
 }
 
 type historyWireMsg struct {
@@ -46,6 +47,7 @@ type historyWireMsg struct {
 			Path string `json:"path"`
 		} `json:"changes"`
 		Targets []historyActivityTarget `json:"targets"`
+		Live    bool                    `json:"live"`
 	} `json:"activity_item"`
 	Attachments []struct {
 		Path string `json:"path"`
@@ -184,10 +186,13 @@ func decodeHistoryMessages(items []historyWireMsg) []ChatMessage {
 				Status: normalizeToolStatus(m.Status, m.ExitCode),
 			})
 		case "agent_activity":
+			if isSummaryAgentActivityID(m.ID) {
+				continue
+			}
 			title := parseAgentActivityTitle(m.ActivityItem.Action, m.ActivityItem.Targets)
 			appendTool(ToolEvent{
 				ID:     normalizeAgentActivityID(m.ID, m.ActivityItem.Targets),
-				Kind:   "tool",
+				Kind:   "agent",
 				Title:  firstNonEmpty(singleLineTruncate(hubclient.SanitizeTerminalText(title), 120), "agent activity"),
 				Status: agentActivityStatus(m.Status, m.ActivityItem.Action, m.ActivityItem.Targets),
 			})
@@ -386,8 +391,17 @@ func normalizeToolStatus(raw string, exitCode *int) string {
 	}
 }
 
+func isSummaryAgentActivityID(rawID string) bool {
+	return strings.Contains(rawID, ":summary:") || strings.HasSuffix(strings.TrimSpace(rawID), ":summary")
+}
+
 func normalizeAgentActivityID(rawID string, targets []historyActivityTarget) string {
 	id := strings.TrimSpace(rawID)
+	if idx := strings.Index(id, ":summary:"); idx >= 0 {
+		id = id[:idx]
+	} else if strings.HasSuffix(id, ":summary") {
+		id = strings.TrimSuffix(id, ":summary")
+	}
 	for _, suf := range []string{":activity", ":running", ":pendingInit", ":completed", ":invocationCompleted", ":errored", ":interrupted", ":failed", ":cancelled"} {
 		if strings.HasSuffix(id, suf) {
 			id = strings.TrimSuffix(id, suf)
@@ -400,7 +414,150 @@ func normalizeAgentActivityID(rawID string, targets []historyActivityTarget) str
 	return id
 }
 
+func extractSubagentsFromHistory(items []historyWireMsg, activeTurn string, connected bool) []SubagentItem {
+	type progress struct {
+		id           string
+		label        string
+		hasLabel     bool
+		status       string
+		action       string
+		openable     bool
+		hasOpenable  bool
+		observedTurn string
+		observedLive bool
+	}
+	var order []string
+	byID := make(map[string]*progress)
+	for _, m := range items {
+		if strings.TrimSpace(m.Role) != "agent_activity" {
+			continue
+		}
+		var actionName string
+		if len(m.ActivityItem.Action) > 0 {
+			_ = json.Unmarshal(m.ActivityItem.Action, &actionName)
+		}
+		actionName = strings.TrimSpace(actionName)
+		targets := m.ActivityItem.Targets
+		if len(targets) == 0 {
+			id := clampRunes(normalizeAgentActivityID(m.ID, nil), maxSubagentIDRunes)
+			if id == "" {
+				continue
+			}
+			targets = []historyActivityTarget{{ID: id, Status: m.Status}}
+		}
+		if len(targets) > maxSubagentTargetsPerEvent {
+			targets = targets[:maxSubagentTargetsPerEvent]
+		}
+		for _, tg := range targets {
+			id := clampRunes(tg.ID, maxSubagentIDRunes)
+			if id == "" {
+				id = clampRunes(normalizeAgentActivityID(m.ID, targets), maxSubagentIDRunes)
+			}
+			if id == "" {
+				continue
+			}
+			p, exists := byID[id]
+			if !exists {
+				p = &progress{id: id, status: "unknown"}
+				byID[id] = p
+				order = append(order, id)
+			}
+			if lbl := clampRunes(hubclient.SanitizeTerminalText(tg.Label), maxSubagentLabelRunes); lbl != "" {
+				p.label = lbl
+				p.hasLabel = true
+			}
+			if tg.Openable != nil {
+				p.openable = *tg.Openable
+				p.hasOpenable = true
+			}
+			if actionName != "" {
+				p.action = actionName
+			}
+			st := strings.TrimSpace(tg.Status)
+			if st == "" {
+				st = strings.TrimSpace(m.Status)
+			}
+			if st != "" {
+				p.status = st
+				p.observedTurn = strings.TrimSpace(m.TurnID)
+				p.observedLive = m.ActivityItem.Live
+			}
+		}
+	}
+	out := make([]SubagentItem, 0, len(order))
+	for _, id := range order {
+		p := byID[id]
+		fresh := connected && (p.observedLive || (activeTurn != "" && p.observedTurn == activeTurn))
+		st := p.status
+		if !fresh && isActiveSubagentStatus(st) {
+			st = "unknown"
+		}
+		label := p.label
+		if !p.hasLabel {
+			label = fallbackSubagentLabel(id)
+		}
+		out = append(out, SubagentItem{
+			ID:       id,
+			Label:    label,
+			HasLabel: p.hasLabel,
+			Status:   st,
+			Action:   p.action,
+			Openable: p.openable && p.hasOpenable,
+			Live:     p.observedLive && fresh,
+		})
+	}
+	return capSubagentsList(out, maxSubagentsTracked)
+}
+
+func mergeOlderSubagents(older, current []SubagentItem) []SubagentItem {
+	if len(older) == 0 {
+		return current
+	}
+	curIdx := make(map[string]int, len(current))
+	for i, it := range current {
+		curIdx[it.ID] = i
+	}
+	mergedCur := make([]SubagentItem, len(current))
+	copy(mergedCur, current)
+	var prepend []SubagentItem
+	for _, it := range older {
+		if idx, exists := curIdx[it.ID]; exists {
+			cur := mergedCur[idx]
+			if !cur.HasLabel && it.HasLabel {
+				cur.Label = it.Label
+				cur.HasLabel = true
+			}
+			if cur.Action == "" && it.Action != "" {
+				cur.Action = it.Action
+			}
+			if !cur.Openable && it.Openable {
+				cur.Openable = true
+			}
+			if (cur.Status == "" || cur.Status == "unknown") && it.Status != "" && it.Status != "unknown" {
+				cur.Status = it.Status
+				cur.Live = isActiveSubagentStatus(it.Status) && it.Live
+			}
+			mergedCur[idx] = cur
+			continue
+		}
+		prepend = append(prepend, it)
+	}
+	if len(prepend) == 0 {
+		return capSubagentsList(mergedCur, maxSubagentsTracked)
+	}
+	out := make([]SubagentItem, 0, len(prepend)+len(mergedCur))
+	out = append(out, prepend...)
+	out = append(out, mergedCur...)
+	return capSubagentsList(out, maxSubagentsTracked)
+}
+
 func agentActivityStatus(itemStatus string, actionRaw json.RawMessage, targets []historyActivityTarget) string {
+	for _, tg := range targets {
+		st := strings.ToLower(strings.TrimSpace(tg.Status))
+		if st == "failed" || st == "error" || st == "errored" {
+			return "failed"
+		}
+	}
 	if strings.TrimSpace(itemStatus) != "" {
 		return normalizeToolStatus(itemStatus, nil)
 	}

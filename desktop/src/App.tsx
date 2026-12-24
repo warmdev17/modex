@@ -441,6 +441,8 @@ export function App() {
         usage={store.usage}
         loadingUsage={store.loadingUsage}
         onRefreshUsage={() => void store.refreshUsage()}
+        subagents={store.subagents}
+        onOpenSubagents={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'session' }))}
         hubStatus={store.hubStatus}
         hosts={store.hosts}
         activeHostId={store.activeHostId}
@@ -935,6 +937,7 @@ export function App() {
             onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
             onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
             client={store.client}
+            connected={store.hubStatus.connected}
             activeThreadId={inspectorThreadId}
             activeAgent={effectiveAgent}
             activeWorkspace={effectiveWorkspace}
@@ -945,6 +948,7 @@ export function App() {
             activeMode={effectiveMode}
             permissionState={store.permissionState}
             agents={store.agents}
+            subagents={store.subagents}
             usage={store.usage}
             loadingUsage={store.loadingUsage}
             goal={store.goal}

@@ -473,6 +473,34 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	items := m.activeOverlayOptions()
+	if m.overlay == OverlaySubagents {
+		switch msg.Type {
+		case tea.KeyTab:
+			m.cycleSubagentFilter(1)
+			return m, nil
+		case tea.KeyShiftTab:
+			m.cycleSubagentFilter(-1)
+			return m, nil
+		case tea.KeyRight:
+			if m.ovFilter == "" {
+				m.cycleSubagentFilter(1)
+				return m, nil
+			}
+		case tea.KeyLeft:
+			if m.ovFilter == "" {
+				m.cycleSubagentFilter(-1)
+				return m, nil
+			}
+		case tea.KeyCtrlA:
+			m.ovFilter = ""
+			m.subagentShowAll = !m.subagentShowAll
+			nextItems := m.activeOverlayOptions()
+			if m.ovSelected >= len(nextItems) {
+				m.ovSelected = max(0, len(nextItems)-1)
+			}
+			return m, nil
+		}
+	}
 	if m.overlay == OverlayFilePicker && (msg.Type == tea.KeyCtrlE || msg.Type == tea.KeyTab || msg.Type == tea.KeyCtrlA) {
 		if len(items) == 0 || m.ovSelected < 0 || m.ovSelected >= len(items) {
 			return m, nil

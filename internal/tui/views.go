@@ -133,7 +133,16 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.planMode {
 			planTag = lipgloss.NewStyle().Foreground(pal.PlanAccent).Bold(true).Render("PLAN  ")
 		}
+		agentActTag := ""
+		if len(m.subagents) > 0 {
+			if running := countRunningSubagents(m.subagents); running > 0 {
+				agentActTag = lipgloss.NewStyle().Foreground(accent).Bold(true).Render(fmt.Sprintf("◈ %d running  ", running))
+			} else {
+				agentActTag = lipgloss.NewStyle().Foreground(pal.Overlay0).Render(fmt.Sprintf("◈ %d agents  ", len(m.subagents)))
+			}
+		}
 		rightHead = lipgloss.NewStyle().Foreground(pal.Overlay0).Render(agentBadge+"  ") +
+			agentActTag +
 			planTag +
 			lipgloss.NewStyle().Foreground(pal.Mauve).Render(detailLabel+"  ")
 	}
@@ -141,19 +150,22 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		rightHead += lipgloss.NewStyle().Foreground(accent).Bold(true).Render("@"+hubclient.SanitizeTerminalText(m.activeHostName)+"  ")
 	}
 	rightHead += lipgloss.NewStyle().Foreground(connFg).Render(connLabel)
-	availTitle := mainW - lipgloss.Width(rightHead) - 9
-	if availTitle < 8 {
-		availTitle = 8
+	rightW := lipgloss.Width(rightHead)
+	maxLeft := mainW - rightW - 5
+	if maxLeft < 8 {
+		maxLeft = 8
 	}
 	leftHead := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▲") + " " +
-		lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render(ansi.Truncate(titleText, availTitle, "…"))
-	spacerW := mainW - lipgloss.Width(leftHead) - lipgloss.Width(rightHead) - 4
+		lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render(ansi.Truncate(titleText, max(4, maxLeft-2), "…"))
+	spacerW := mainW - lipgloss.Width(leftHead) - rightW - 4
 	if spacerW < 1 {
 		spacerW = 1
 	}
-	headTop := lipgloss.NewStyle().Width(mainW).Padding(0, 2).MaxHeight(1).Render(
-		ansi.Truncate(leftHead+strings.Repeat(" ", spacerW)+rightHead, mainW-4, "…"),
-	)
+	headLine := leftHead + strings.Repeat(" ", spacerW) + rightHead
+	if lipgloss.Width(headLine) > mainW-4 {
+		headLine = ansi.Truncate(headLine, max(4, mainW-4), "…")
+	}
+	headTop := lipgloss.NewStyle().Width(mainW).Padding(0, 2).MaxHeight(1).Render(headLine)
 	headRule := lipgloss.NewStyle().Foreground(pal.Surface0).Width(mainW).Padding(0, 2).MaxHeight(1).Render(
 		strings.Repeat("─", max(8, mainW-4)),
 	)
@@ -725,6 +737,8 @@ func (m *Model) overlayTitle() string {
 		return "Files · Enter view · Ctrl+E $EDITOR · Tab @mention"
 	case OverlayFileViewer:
 		return hubclient.SanitizeTerminalText(firstNonEmpty(m.fileViewerRelPath, "File Viewer"))
+	case OverlaySubagents:
+		return m.subagentOverlayTitle()
 	case OverlaySettings:
 		if strings.TrimSpace(m.opts.ConfigPath) != "" {
 			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)

@@ -1,15 +1,52 @@
-import { useEffect, useState } from 'react';
-import { Target, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Loader2, Target, Trash2 } from 'lucide-react';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { QuotaWindowBar, fmtCompactTokens } from './UsagePopover';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
-import { formatEffortLabel, permissionProfileLabel } from '../lib/parsers';
-import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage } from '../lib/types';
+import {
+  DEFAULT_VISIBLE_FINISHED_SUBAGENTS,
+  applySubagentConnectionState,
+  formatEffortLabel,
+  isActiveSubagentStatus,
+  partitionSubagents,
+  permissionProfileLabel,
+} from '../lib/parsers';
+import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage, SubagentFilter, SubagentItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+function subagentStatusText(status: string, t: Dict): string {
+  switch (status.trim().toLowerCase()) {
+    case 'pendinginit':
+      return t.subagentStatusStarting;
+    case 'running':
+    case 'inprogress':
+    case 'in_progress':
+    case 'started':
+      return t.subagentStatusRunning;
+    case 'completed':
+      return t.subagentStatusCompleted;
+    case 'invocationcompleted':
+      return t.subagentStatusInvocationCompleted;
+    case 'errored':
+    case 'failed':
+    case 'error':
+      return t.subagentStatusError;
+    case 'interrupted':
+      return t.subagentStatusInterrupted;
+    case 'shutdown':
+      return t.subagentStatusStopped;
+    case 'notfound':
+      return t.subagentStatusUnavailable;
+    default:
+      return t.subagentStatusUnknown;
+  }
+}
 
 interface SessionInspectorProps {
   t: Dict;
   client: ModexWSClient | null;
+  connected?: boolean;
   activeThreadId: string;
   activeAgent: string;
   activeWorkspace: string;
@@ -18,6 +55,7 @@ interface SessionInspectorProps {
   activeMode: string;
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
+  subagents?: SubagentItem[];
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -28,6 +66,7 @@ interface SessionInspectorProps {
 export function SessionInspector({
   t,
   client,
+  connected = true,
   activeThreadId,
   activeAgent,
   activeWorkspace,
@@ -36,6 +75,7 @@ export function SessionInspector({
   activeMode,
   permissionState,
   agents,
+  subagents = [],
   usage,
   loadingUsage = false,
   goal,
@@ -44,10 +84,26 @@ export function SessionInspector({
 }: SessionInspectorProps) {
   const [goalDraft, setGoalDraft] = useState(goal?.objective ?? '');
   const [savingGoal, setSavingGoal] = useState(false);
+  const [subagentFilter, setSubagentFilter] = useState<SubagentFilter>('all');
+  const [showAllFinishedSubagents, setShowAllFinishedSubagents] = useState(false);
 
   useEffect(() => {
     setGoalDraft(goal?.objective ?? '');
   }, [goal?.objective, activeThreadId]);
+
+  useEffect(() => {
+    setSubagentFilter('all');
+    setShowAllFinishedSubagents(false);
+  }, [activeThreadId]);
+
+  const effectiveSubagents = useMemo(
+    () => applySubagentConnectionState(subagents, connected),
+    [subagents, connected],
+  );
+  const subagentPartition = useMemo(
+    () => partitionSubagents(effectiveSubagents, subagentFilter, showAllFinishedSubagents, DEFAULT_VISIBLE_FINISHED_SUBAGENTS),
+    [effectiveSubagents, subagentFilter, showAllFinishedSubagents],
+  );
 
   const agInfo = agents.find((a) => a.id === activeAgent);
   const supportsGoals = Boolean(activeThreadId) && (agInfo?.capabilities.includes('goals') ?? false);
@@ -133,6 +189,121 @@ export function SessionInspector({
           </div>
         )}
       </div>
+
+      {activeThreadId && subagents.length > 0 && (
+        <div className="mx-card" aria-label={t.subagentActivity}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+              {t.subagentActivity}
+            </span>
+            <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
+              {subagentPartition.totalCount}
+            </span>
+          </div>
+
+          <div className="mx-seg" role="tablist" aria-label={t.subagentActivity}>
+            {(
+              [
+                ['all', `${t.subagentsAll} (${subagentPartition.totalCount})`],
+                ['running', `${t.subagentsRunning} (${subagentPartition.runningCount})`],
+                ['done', `${t.subagentsDone} (${subagentPartition.doneCount})`],
+              ] as Array<[SubagentFilter, string]>
+            ).map(([id, label], tabIdx, arr) => (
+              <button
+                key={id}
+                id={`mx-subagent-tab-${id}`}
+                type="button"
+                role="tab"
+                tabIndex={subagentFilter === id ? 0 : -1}
+                aria-selected={subagentFilter === id}
+                aria-controls="mx-subagent-tabpanel"
+                className={`mx-seg-item ${subagentFilter === id ? 'active' : ''}`}
+                style={{ flex: 1, minWidth: 0, justifyContent: 'center', padding: '0 4px', fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                onClick={() => {
+                  setSubagentFilter(id);
+                  setShowAllFinishedSubagents(false);
+                }}
+                onKeyDown={(e) => {
+                  let nextIdx = -1;
+                  if (e.key === 'ArrowRight') nextIdx = (tabIdx + 1) % arr.length;
+                  else if (e.key === 'ArrowLeft') nextIdx = (tabIdx - 1 + arr.length) % arr.length;
+                  else if (e.key === 'Home') nextIdx = 0;
+                  else if (e.key === 'End') nextIdx = arr.length - 1;
+                  if (nextIdx >= 0) {
+                    e.preventDefault();
+                    setSubagentFilter(arr[nextIdx][0]);
+                    setShowAllFinishedSubagents(false);
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div id="mx-subagent-tabpanel" role="tabpanel" aria-labelledby={`mx-subagent-tab-${subagentFilter}`}>
+          {subagentPartition.visible.length === 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '12px 6px', fontSize: 12, color: 'var(--mx-subtext)', textAlign: 'center' }}>
+              <span>
+                {subagentFilter === 'running' ? t.subagentsNoneRunning : t.subagentsNoneDone}
+              </span>
+              {subagentFilter === 'running' && subagentPartition.doneCount > 0 && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  onClick={() => {
+                    setSubagentFilter('done');
+                    setShowAllFinishedSubagents(false);
+                  }}
+                >
+                  {t.subagentsShowDone.replace('{count}', String(subagentPartition.doneCount))}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="mx-subagent-list">
+              {subagentPartition.visible.map((agent) => {
+                const isRunning = isActiveSubagentStatus(agent.status);
+                const isFailed = agent.status === 'errored' || agent.status === 'failed' || agent.status === 'error';
+                const statusColor = isRunning ? 'var(--mx-accent)' : isFailed ? 'var(--mx-danger)' : 'var(--mx-subtext)';
+                return (
+                  <div key={agent.id} className="mx-subagent-row">
+                    <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}>
+                      {isRunning ? (
+                        <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
+                      ) : isFailed ? (
+                        <ChatGlyph name="error" size={13} style={{ color: 'var(--mx-danger)' }} />
+                      ) : (
+                        <ChatGlyph name="check" size={13} style={{ color: 'var(--mx-success)' }} />
+                      )}
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={agent.label}>
+                      {agent.label}
+                    </span>
+                    <span style={{ fontSize: 11, color: statusColor, flexShrink: 0 }}>
+                      {subagentStatusText(agent.status, t)}
+                    </span>
+                  </div>
+                );
+              })}
+
+              {(subagentPartition.hiddenCount > 0 || subagentPartition.canCollapse) && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  style={{ width: '100%', justifyContent: 'center', marginTop: 2 }}
+                  onClick={() => setShowAllFinishedSubagents((v) => !v)}
+                >
+                  {subagentPartition.hiddenCount > 0
+                    ? t.subagentsShowMore.replace('{count}', String(subagentPartition.hiddenCount))
+                    : t.subagentsHideOlder}
+                </button>
+              )}
+            </div>
+          )}
+          </div>
+        </div>
+      )}
 
       {loadingUsage && !usage && activeThreadId ? (
         <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading usage">

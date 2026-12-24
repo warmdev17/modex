@@ -106,6 +106,9 @@ type Model struct {
 	worktrees []worktree.WorktreeInfo
 
 	messages            []ChatMessage
+	subagents           []SubagentItem
+	subagentFilter      SubagentFilter
+	subagentShowAll     bool
 	streamed            map[string]*strings.Builder
 	historyUsers        map[string]bool
 	historyAsst         map[string]string
@@ -1306,6 +1309,9 @@ func (m *Model) resetTransientChatState() {
 	m.jumpedMessages = nil
 	m.jumpedAnchor = nil
 	m.jumpedNextCursor = ""
+	m.subagents = nil
+	m.subagentFilter = SubagentFilterAll
+	m.subagentShowAll = false
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {

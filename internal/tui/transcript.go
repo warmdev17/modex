@@ -401,7 +401,7 @@ func (m *Model) renderTranscript(width, height int, accent lipgloss.Color) strin
 }
 
 func formatToolBreakdown(tools []ToolEvent) string {
-	var thoughts, reads, searches, cmds, edits, other int
+	var thoughts, reads, searches, cmds, edits, agents, other int
 	for _, tl := range tools {
 		switch tl.Kind {
 		case "thought":
@@ -414,6 +414,8 @@ func formatToolBreakdown(tools []ToolEvent) string {
 			cmds++
 		case "file":
 			edits++
+		case "agent":
+			agents++
 		default:
 			other++
 		}
@@ -434,6 +436,7 @@ func formatToolBreakdown(tools []ToolEvent) string {
 	addPart(searches, "search", "searches")
 	addPart(cmds, "command", "commands")
 	addPart(edits, "edit", "edits")
+	addPart(agents, "agent", "agents")
 	addPart(other, "tool", "tools")
 	return strings.Join(parts, ", ")
 }
@@ -631,7 +634,30 @@ func renderMessageLinesWithPalette(cm ChatMessage, width int, accent lipgloss.Co
 				}
 
 				if stepsExpanded {
-					for _, tl := range cm.Tools {
+					var completedAgentIdxs []int
+					for idx, tl := range cm.Tools {
+						if tl.Kind == "agent" && tl.Status != "running" && tl.Status != "failed" {
+							completedAgentIdxs = append(completedAgentIdxs, idx)
+						}
+					}
+					var hiddenAgents map[int]bool
+					emittedHiddenSummary := false
+					if len(completedAgentIdxs) > defaultVisibleFinishedSubagents {
+						keepStart := len(completedAgentIdxs) - defaultVisibleFinishedSubagents
+						hiddenAgents = make(map[int]bool, keepStart)
+						for _, hi := range completedAgentIdxs[:keepStart] {
+							hiddenAgents[hi] = true
+						}
+					}
+					for idx, tl := range cm.Tools {
+						if hiddenAgents[idx] {
+							if !emittedHiddenSummary {
+								emittedHiddenSummary = true
+								summary := fmt.Sprintf("  · … +%d older completed agents hidden (/agents to view all)", len(hiddenAgents))
+								bodyLines = append(bodyLines, ansi.Truncate(lipgloss.NewStyle().Foreground(pal.Overlay0).Render(summary), width, "…"))
+							}
+							continue
+						}
 						if tl.Kind == "thought" {
 							rail := lipgloss.NewStyle().Foreground(pal.Surface1).Render("  · ")
 							var tHead string
@@ -684,6 +710,8 @@ func renderMessageLinesWithPalette(cm ChatMessage, width int, accent lipgloss.Co
 							prefix = "edit "
 						case "search":
 							prefix = "* "
+						case "agent":
+							prefix = "◈ "
 						}
 						exitSuffix := ""
 						if tl.ExitCode != nil && *tl.ExitCode != 0 {

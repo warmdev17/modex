@@ -3,6 +3,8 @@ import { useCallback } from 'react';
 import type { Dict } from '../i18n/strings';
 import {
   decodeHistoryMessages,
+  extractSubagentsFromHistory,
+  mergeOlderSubagents,
   parseSessionOptions,
   parseSessionPermissions,
   parseThreadStatus,
@@ -18,6 +20,7 @@ import type {
   ModelInfo,
   SessionPermissionState,
   SessionUsage,
+  SubagentItem,
   TakeoverPrompt,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -74,6 +77,7 @@ export interface UseThreadSessionActionsDeps {
   setActiveTurnId: React.Dispatch<React.SetStateAction<string>>;
   setRunningThreadIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  setSubagents?: React.Dispatch<React.SetStateAction<SubagentItem[]>>;
   setHistoryCursor: React.Dispatch<React.SetStateAction<string | null>>;
   setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
   setLoadingUsage: React.Dispatch<React.SetStateAction<boolean>>;
@@ -134,6 +138,7 @@ export function useThreadSessionActions({
   setActiveTurnId,
   setRunningThreadIds,
   setMessages,
+  setSubagents,
   setHistoryCursor,
   setUsage,
   setLoadingUsage,
@@ -1027,11 +1032,15 @@ export function useThreadSessionActions({
       if (older.length > 0) {
         setMessages((prev) => [...older, ...prev]);
       }
+      const olderSubagents = extractSubagentsFromHistory(res.messages, '', true);
+      if (olderSubagents.length > 0) {
+        setSubagents?.((prev) => mergeOlderSubagents(olderSubagents, prev));
+      }
       setHistoryCursor(typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
     }
-  }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, historyCursor, openGenRef, pushToast, setHistoryCursor, setMessages]);
+  }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, historyCursor, openGenRef, pushToast, setHistoryCursor, setMessages, setSubagents]);
 
   return {
     sendTurnPayload,

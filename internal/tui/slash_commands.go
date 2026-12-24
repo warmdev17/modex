@@ -48,6 +48,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleWorkspaceSlash(arg)
 		case "files", "file", "f":
 			return m.handleFilesSlash(arg)
+		case "agents", "subagents":
+			m.openSubagentsOverlay(arg)
+			return m, nil
 		case "view", "open":
 			return m.handleViewSlash(arg)
 		case "edit":

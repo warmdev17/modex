@@ -646,11 +646,12 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 		if json.Unmarshal(raw, &hist) != nil {
 			return olderHistoryLoadedMsg{gen: gen, threadID: tid, err: errors.New("invalid threads/read response")}
 		}
-		msgs, finalCursor, anchor := backfillHistoryPages(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, hist.PromptAnchor, cursor)
+		msgs, rawMsgs, finalCursor, anchor := backfillHistoryPagesWithRaw(rctx, hub, tid, ws, hist.Messages, hist.NextCursor, hist.PromptAnchor, cursor)
 		return olderHistoryLoadedMsg{
 			gen:          gen,
 			threadID:     tid,
 			messages:     msgs,
+			subagents:    extractSubagentsFromHistory(rawMsgs, "", true),
 			nextCursor:   finalCursor,
 			promptAnchor: anchor,
 		}

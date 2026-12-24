@@ -910,6 +910,33 @@ textarea:focus-visible,
   letter-spacing: 0.03em;
 }
 
+.mx-step-fold-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--mx-surface);
+}
+
+.mx-subagent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mx-subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  font-size: 12px;
+}
+
 /* Decision Panel */
 .mx-decision-wrap {
   width: 100%;
