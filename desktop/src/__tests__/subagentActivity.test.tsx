@@ -248,4 +248,45 @@ describe('subagent activity helpers and UI', () => {
     );
     expect(screen.getByText('Không có agent nào đang chạy')).toBeTruthy();
   });
+
+  it('renders vertical timeline rail without dangling fold stubs and handles Copy failure cleanly', async () => {
+    const tools: ToolEvent[] = [
+      {
+        id: 'thought-1',
+        kind: 'thought',
+        title: 'Inspect network',
+        detail: 'Checking private sandbox subnet 192.168.0.2/30',
+        status: 'completed',
+        durationMs: 4000,
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `ag-${i}`,
+        kind: 'agent' as const,
+        title: `completed: Worker ${i}`,
+        status: 'completed' as const,
+      })),
+    ];
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error('denied')) },
+    });
+    try {
+      const { container } = render(<ActivitySteps t={t} tools={tools} detail="tech" />);
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+      expect(container.querySelectorAll('.mx-step-rail').length).toBe(6);
+      expect(container.querySelectorAll('.mx-step-thought-dot').length).toBe(1);
+      // Fold row breaks the rail cleanly: thought (index 0) hides its bottom segment.
+      const rails = container.querySelectorAll('.mx-step-rail');
+      expect(rails[0].querySelector('.mx-step-rail-seg.bottom')?.classList.contains('hidden')).toBe(true);
+      expect(rails[1].querySelector('.mx-step-rail-seg.top')?.classList.contains('hidden')).toBe(true);
+
+      fireEvent.click(screen.getByRole('button', { name: /Inspect network/ }));
+      expect(screen.getByText('Checking private sandbox subnet 192.168.0.2/30')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+      expect(await screen.findByRole('button', { name: t.copyFailed })).toBeTruthy();
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard });
+    }
+  });
 });

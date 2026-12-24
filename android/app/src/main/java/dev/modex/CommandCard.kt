@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 internal fun ActivityGroupCard(
     group: TranscriptDisplayItem.ActivityGroup,
     onExpandGroup: () -> Unit = {},
+    onOpenTurnActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     var expanded by rememberSaveable(group.key) { mutableStateOf(false) }
@@ -61,7 +62,7 @@ internal fun ActivityGroupCard(
                 expanded = next
             },
             color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = toggleDesc
@@ -112,18 +113,40 @@ internal fun ActivityGroupCard(
             }
         }
         if (expanded) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                group.entries.forEachIndexed { idx, entry ->
-                    val stableKey = "${group.key}:$idx:${entry.id.ifBlank { entry.role }}"
-                    key(stableKey) {
-                        CommandCard(
-                            entry = entry,
-                            expandKey = stableKey,
-                            onExpandChange = { childExpanded -> if (childExpanded) onExpandGroup() },
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 6.dp)) {
+                Box(Modifier.width(12.dp).fillMaxHeight()) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val x = size.width / 2f
+                        drawLine(
+                            color = softHairline(palette),
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1.dp.toPx(),
                         )
+                    }
+                }
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    group.entries.forEachIndexed { idx, entry ->
+                        val stableKey = "${group.key}:$idx:${entry.id.ifBlank { entry.role }}"
+                        key(stableKey) {
+                            CommandCard(
+                                entry = entry,
+                                expandKey = stableKey,
+                                onExpandChange = { childExpanded -> if (childExpanded) onExpandGroup() },
+                            )
+                        }
+                    }
+                    if (onOpenTurnActivity != null) {
+                        TextButton(onClick = onOpenTurnActivity) {
+                            Text(
+                                tr("Open full turn activity", "Mở toàn bộ hoạt động"),
+                                color = palette.accent,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 }
             }
@@ -223,28 +246,74 @@ internal fun CommandCard(
                 ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
             }
         }
-        if (expanded) Surface(color = palette.mantle, shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().padding(start = 26.dp, top = 4.dp)) {
-            SelectionContainer {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (entry.cwd.isNotBlank()) Text(entry.cwd, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-                    when (entry.role) {
-                        "web" -> Text(entry.command, style = MaterialTheme.typography.bodySmall)
-                        "file_change" -> {
-                            if (entry.command.isNotBlank()) Text(entry.command, style = MaterialTheme.typography.labelSmall)
-                            val emptyDiffText = if (running) tr("Waiting for diff…", "Đang chờ diff…") else tr("No diff reported", "Không có diff")
-                            ToolDetailText(entry.text.ifEmpty { emptyDiffText }) { styledFileDiff(it, palette, syntax) }
-                        }
-                        else -> {
-                            if (entry.activity.isNotBlank()) Text(entry.activity, style = MaterialTheme.typography.bodySmall)
-                            ToolDetailText(entry.command) { styledToolCommand(it, palette, syntax) }
-                            val emptyOutputText = if (running) tr("Waiting for output…", "Đang chờ đầu ra…") else tr("No output", "Không có đầu ra")
-                            ToolDetailText(
-                                entry.text.ifEmpty { emptyOutputText },
-                                if (running || entry.text.isEmpty()) null else ({ styledToolOutput(it, palette, syntax) }),
-                            )
+        if (expanded) {
+            var fullscreen by remember(expandKey) { mutableStateOf<TurnFullscreenContent?>(null) }
+            val unwrappedCommand = remember(entry.command) { unwrapShellCommand(entry.command).trim() }
+            val copyText = remember(entry.role, unwrappedCommand, entry.command, entry.text) {
+                when (entry.role) {
+                    "web" -> entry.command
+                    "file_change" -> entry.text.ifEmpty { entry.command }
+                    else -> buildString {
+                        if (unwrappedCommand.isNotBlank()) append("$ ").append(unwrappedCommand)
+                        if (entry.text.isNotBlank()) {
+                            if (isNotEmpty()) append("\n\n")
+                            append(entry.text)
                         }
                     }
                 }
+            }
+            val langLabel = when (entry.role) {
+                "web" -> "web"
+                "file_change" -> "diff"
+                else -> "sh"
+            }
+            val emptyDiffText = if (running) tr("Waiting for diff…", "Đang chờ diff…") else tr("No diff reported", "Không có diff")
+            val emptyOutputText = if (running) tr("Waiting for output…", "Đang chờ đầu ra…") else tr("No output", "Không có đầu ra")
+            val commandPrefix = if (entry.role == "command" && unwrappedCommand.isNotBlank()) "$ $unwrappedCommand" else ""
+            TurnCodeBox(
+                langLabel = langLabel,
+                copyText = copyText,
+                exitCode = entry.exitCode,
+                onExpand = if (copyText.isNotBlank()) ({
+                    fullscreen = TurnFullscreenContent(
+                        title = summary.text,
+                        langLabel = langLabel,
+                        copyText = copyText,
+                        isCode = entry.role != "web",
+                        highlightKind = when (entry.role) {
+                            "file_change" -> if (entry.text.isNotEmpty()) TurnCodeHighlight.FILE_DIFF else TurnCodeHighlight.NONE
+                            "web" -> TurnCodeHighlight.NONE
+                            else -> if (running || entry.text.isEmpty()) TurnCodeHighlight.NONE else TurnCodeHighlight.COMMAND_OUTPUT
+                        },
+                        commandPrefix = commandPrefix,
+                        bodyText = when (entry.role) {
+                            "web" -> entry.command
+                            "file_change" -> entry.text.ifEmpty { emptyDiffText }
+                            else -> entry.text.ifEmpty { emptyOutputText }
+                        },
+                    )
+                }) else null,
+                modifier = Modifier.padding(start = 26.dp, top = 4.dp),
+            ) {
+                if (entry.cwd.isNotBlank()) Text(entry.cwd, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                when (entry.role) {
+                    "web" -> Text(entry.command, color = palette.text, style = MaterialTheme.typography.bodySmall)
+                    "file_change" -> {
+                        if (entry.command.isNotBlank()) Text(entry.command, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                        ToolDetailText(entry.text.ifEmpty { emptyDiffText }) { styledFileDiff(it, palette, syntax) }
+                    }
+                    else -> {
+                        if (entry.activity.isNotBlank()) Text(entry.activity, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                        if (commandPrefix.isNotBlank()) ToolDetailText(commandPrefix) { styledToolCommand(it, palette, syntax) }
+                        ToolDetailText(
+                            entry.text.ifEmpty { emptyOutputText },
+                            if (running || entry.text.isEmpty()) null else ({ styledToolOutput(it, palette, syntax) }),
+                        )
+                    }
+                }
+            }
+            fullscreen?.let { target ->
+                TurnActivityFullscreenDialog(target = target, onDismiss = { fullscreen = null })
             }
         }
     }

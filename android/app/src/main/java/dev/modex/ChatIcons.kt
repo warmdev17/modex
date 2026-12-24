@@ -23,7 +23,7 @@ internal enum class ChatIcon {
     New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
-    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode,
+    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand,
 }
 
 @Composable
@@ -204,6 +204,14 @@ internal fun ChatGlyph(
                 line(14f, 17.2f, 14f, 20f)
                 line(16.8f, 17.2f, 19.8f, 17.2f)
                 line(17f, 20f, 19.8f, 20f)
+            }
+            ChatIcon.Expand -> {
+                line(14f, 4f, 20f, 4f)
+                line(20f, 4f, 20f, 10f)
+                line(20f, 4f, 13.5f, 10.5f)
+                line(4f, 14f, 4f, 20f)
+                line(4f, 20f, 10f, 20f)
+                line(4f, 20f, 10.5f, 13.5f)
             }
         }
     }

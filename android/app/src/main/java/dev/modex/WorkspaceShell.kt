@@ -959,6 +959,9 @@ private fun WorkspaceMainScaffold(
             }
         }
         val chatDisplayItems = jumpedDisplayItems ?: displayItems
+        val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
+        val jumpedTurnActivities = remember(jumpedMessages, appLang) { jumpedMessages?.let { extractTurnActivities(it, appLang) } }
+        val activeTurnActivities = jumpedTurnActivities ?: turnActivities
         val chatHasOlderHistory = if (chat.promptJump.active) chat.promptJump.jumpedHasOlderHistory else chat.hasOlderHistory
         val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
         val latestPrompt = reasoningTimeline.getOrNull(latestPromptIndex)
@@ -1067,6 +1070,9 @@ private fun WorkspaceMainScaffold(
                 if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
                 appPrefs.updateDefaultAgent(nextAgent)
             }) else null,
+            turnActivities = activeTurnActivities,
+            agentLogMode = agentLogMode,
+            onOpenTurnActivity = { key -> onDismissFocus(); ui.openTurnActivityKey = key },
         )
 
         val running = chat.busy && showWorkStatus
@@ -1100,6 +1106,12 @@ private fun WorkspaceMainScaffold(
             val resolvedStart = chat.activeTurnStartedAtMs ?: promptWork?.startedAtMs
             (promptWork ?: ChatEntry(id = chat.activeTurnId.ifBlank { "active-$selected" }, role = "You", status = "inProgress", turnId = chat.activeTurnId))
                 .copy(status = "inProgress", startedAtMs = resolvedStart)
+        } else {
+            null
+        }
+        val liveTurnBundle = if (work != null && agentLogMode != AgentLogMode.HIDDEN) {
+            activeWork?.let { activeTurnActivities.forPrompt(it) }
+                ?: chat.activeTurnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
         } else {
             null
         }
@@ -1309,6 +1321,9 @@ private fun WorkspaceMainScaffold(
             agentCount = headerAgentCount,
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
+            onOpenTurnActivity = liveTurnBundle?.takeIf { it.steps.isNotEmpty() }?.let { b ->
+                { onDismissFocus(); ui.openTurnActivityKey = b.turnKey }
+            },
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(
@@ -1327,6 +1342,16 @@ private fun WorkspaceMainScaffold(
                     if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
                     activeRefs,
                 )
+            }
+        }
+        ui.openTurnActivityKey?.let { key ->
+            val bundle = activeTurnActivities.byKey[key]
+            if (bundle != null && bundle.steps.isNotEmpty() && agentLogMode != AgentLogMode.HIDDEN) {
+                TurnActivitySheet(bundle = bundle, onDismiss = { ui.openTurnActivityKey = null })
+            } else {
+                LaunchedEffect(key, bundle == null, agentLogMode) {
+                    ui.openTurnActivityKey = null
+                }
             }
         }
     }

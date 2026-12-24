@@ -299,9 +299,18 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                                     if (status != "completed" && terminal?.category in listOf(null, "turn_failed") &&
                                         entry.notice?.retrying == false) entry.notice else terminal
                                 } else entry.notice,
-                                durationMs = if (entry.role == "You") reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) } else entry.durationMs,
+                                durationMs = when {
+                                    entry.role == "You" -> reported ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) }
+                                    entry.status == "inProgress" && entry.durationMs == null -> entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) }
+                                    else -> entry.durationMs
+                                },
                                 planProposal = entry.planProposal || (planItemId.isNotBlank() && entry.role == "Codex" && (entry.id == planItemId || (fallbackPlanAssistantId.isNotBlank() && entry.id == fallbackPlanAssistantId))))
-                            else if (entry.turnId.isBlank() && entry.role == "command" && entry.status == "inProgress") entry.copy(status = status)
+                            else if (entry.turnId.isBlank() && entry.role == "command" && entry.status == "inProgress") {
+                                entry.copy(
+                                    status = status,
+                                    durationMs = entry.durationMs ?: entry.startedAtMs?.let { (now() - it).coerceAtLeast(0) },
+                                )
+                            }
                             else entry
                         }
                     }
@@ -328,7 +337,7 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                     } else {
                         messages
                     }
-                    val updated = updateChat(clearedNotice, method, params.apply { if (optString("turnId").isBlank()) put("turnId", currentTurn) })
+                    val updated = updateChat(clearedNotice, method, params.apply { if (optString("turnId").isBlank()) put("turnId", currentTurn) }, nowMs = now())
                     messages = if (updated.any { it.role == "You" && it.status == "inProgress" && it.startedAtMs == null }) {
                         updated.map { if (it.role == "You" && it.status == "inProgress" && it.startedAtMs == null) it.copy(startedAtMs = now()) else it }
                     } else {

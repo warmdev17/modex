@@ -9,13 +9,16 @@ private const val HIGHLIGHT_LIMIT = 16_384
 private val shellWrapper = Regex("""^(?:(?:/[\w.-]+)*/)?(?:bash|sh|zsh)[ \t]+-(?:lc|c)[ \t]+""")
 private val bareShellCommand = Regex("""[A-Za-z0-9_./][A-Za-z0-9_./-]*""")
 
+internal fun unwrapShellCommand(command: String): String =
+    if (command.length <= HIGHLIGHT_LIMIT) unwrapShell(command) ?: command else command
+
 internal fun commandSummary(
     command: String,
     running: Boolean,
     palette: ModexPalette = CatppuccinMochaPalette,
     syntax: SyntaxPalette = CatppuccinMochaSyntax,
 ): AnnotatedString = buildAnnotatedString {
-    val display = if (command.length <= HIGHLIGHT_LIMIT) unwrapShell(command) ?: command else command
+    val display = unwrapShellCommand(command)
     val firstLine = display.lineSequence().firstOrNull().orEmpty().trim()
     val preview = firstLine.take(240).trimEnd { it.isHighSurrogate() }.ifBlank { "shell command" }
     val more = running || firstLine.length > preview.length && firstLine.isNotBlank() || '\n' in display || '\r' in display

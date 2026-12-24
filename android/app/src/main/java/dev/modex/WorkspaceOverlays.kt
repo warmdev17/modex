@@ -67,6 +67,7 @@ internal class WorkspaceUiState(
     val handoffSheetArgsState: MutableState<Pair<String, String>?>,
     val showAgentActivityState: MutableState<Boolean>,
     val showOpenCodeModeState: MutableState<Boolean>,
+    val openTurnActivityKeyState: MutableState<String?>,
 ) {
     var deletingProject by deletingProjectState
     var deleting by deletingThreadState
@@ -106,6 +107,7 @@ internal class WorkspaceUiState(
     var handoffSheetArgs by handoffSheetArgsState
     var showAgentActivity by showAgentActivityState
     var showOpenCodeMode by showOpenCodeModeState
+    var openTurnActivityKey by openTurnActivityKeyState
 
     fun openAgentsOrchestrator(
         tab: Int,
@@ -172,6 +174,7 @@ internal fun rememberWorkspaceUiState(
     val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
+    val openTurnActivityKeyState = remember(host, selected) { mutableStateOf<String?>(null) }
 
     return remember(
         host,
@@ -225,6 +228,7 @@ internal fun rememberWorkspaceUiState(
             handoffSheetArgsState = handoffSheetArgsState,
             showAgentActivityState = showAgentActivityState,
             showOpenCodeModeState = showOpenCodeModeState,
+            openTurnActivityKeyState = openTurnActivityKeyState,
         )
     }
 }

@@ -162,6 +162,9 @@ internal fun ChatPane(
     emptyChatAgents: List<ChatAgent> = emptyList(),
     selectedEmptyAgent: String = "",
     onSelectEmptyAgent: ((String) -> Unit)? = null,
+    turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
+    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
+    onOpenTurnActivity: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -172,6 +175,9 @@ internal fun ChatPane(
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
+    val displayTurnBundles = remember(displayItems, turnActivities) {
+        resolveDisplayTurnBundles(displayItems, turnActivities)
+    }
 
     fun loadEarlier() {
         if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder || promptJump.loading) return
@@ -473,14 +479,21 @@ internal fun ChatPane(
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                                turnActivity = if (entry.role == "You") displayTurnBundles[item.key] else null,
+                                agentLogMode = agentLogMode,
+                                onOpenTurnActivity = onOpenTurnActivity,
                             )
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
+                            val groupBundle = displayTurnBundles[item.key]
                             ActivityGroupCard(
                                 group = item,
                                 onExpandGroup = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
+                                },
+                                onOpenTurnActivity = groupBundle?.let { bundle ->
+                                    onOpenTurnActivity?.let { open -> { open(bundle.turnKey) } }
                                 },
                             )
                         }

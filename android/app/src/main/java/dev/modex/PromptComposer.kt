@@ -222,7 +222,9 @@ internal fun PromptComposer(
     modeNeedsCollapsedSurface: Boolean = false,
     agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
-    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String, onSend: (String) -> Boolean,
+    agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
+    onOpenTurnActivity: (() -> Unit)? = null,
+    onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -626,16 +628,48 @@ internal fun PromptComposer(
                 }
                 Spacer(Modifier.weight(1f))
                 if (work != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.mantle,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
-                    ) {
-                        WorkTimer(
-                            work,
-                            workAction,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                    if (onOpenTurnActivity != null) {
+                        val liveInteraction = remember { MutableInteractionSource() }
+                        val livePressed by liveInteraction.collectModexPressedAsState()
+                        val openTurnLabel = tr("Open turn activity", "Mở hoạt động lượt chạy")
+                        Box(
+                            Modifier.heightIn(min = 48.dp)
+                                .clickable(
+                                    interactionSource = liveInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClickLabel = openTurnLabel,
+                                    onClick = onOpenTurnActivity,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (livePressed) palette.surface else palette.mantle,
+                                border = BorderStroke(0.5.dp, softHairline(palette)),
+                            ) {
+                                Row(
+                                    Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    WorkTimer(work, workAction)
+                                    ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 14.dp)
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.mantle,
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                        ) {
+                            WorkTimer(
+                                work,
+                                workAction,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
                 if (!compactLandscape && activeRunningAgents > 0) {
