@@ -118,14 +118,18 @@ internal fun ModexViewModel.updateCatalogueImpl(
     }
 }
 
-internal fun ModexViewModel.resetCatalogueCacheImpl(clearVisible: Boolean) {
+internal fun ModexViewModel.invalidateCatalogueRequestsImpl() {
     catalogueRequests.invalidate()
     catalogueCursors.clear()
     pendingCatalogueEntries.clear()
     catalogueBackgroundRefresh.clear()
-    modelCatalogueCache.clear()
     newChatModelsLoading = false
     orchestratorState.orchestratorRoleModelsLoading = false
+}
+
+internal fun ModexViewModel.resetCatalogueCacheImpl(clearVisible: Boolean) {
+    invalidateCatalogueRequestsImpl()
+    modelCatalogueCache.clear()
     if (clearVisible) {
         models = emptyList(); modelCatalogStatus = ""
         newChatModels = emptyList(); newChatModelCatalogStatus = ""; newChatModelsScope = null
@@ -576,6 +580,11 @@ internal fun ModexViewModel.applyAntigravityOptionsSnapshotImpl(snapshot: Antigr
     } else snapshot.options
     agyModeRestoreRequired = snapshot.modeRestoreRequired
     agyOptionsRevision++
+    val activeModel = agyOptions.firstOrNull { it.id == "model" }?.current.orEmpty().trim()
+    val activeThinking = agyOptions.firstOrNull { it.id == "thought_level" }?.current.orEmpty().trim()
+    if (selected.isNotBlank() && activeModel.isNotBlank()) {
+        syncReportedRuntimeModelImpl(selected, ANTIGRAVITY_AGENT, activeModel, activeThinking)
+    }
 }
 
 internal fun ModexViewModel.sessionPermissionsImpl(profile: String = "") {

@@ -201,6 +201,11 @@ internal fun ModexViewModel.restoreSavedState() {
             }
             modelChoices = loadedChoices
             hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
+            data.optJSONObject("chat_agents")?.let { rawAgents ->
+                val restoredAgents = readChatAgents(rawAgents)
+                if (restoredAgents.isNotEmpty()) chatAgents = restoredAgents
+            }
+            modelCatalogueCache.restore(data.optJSONArray("model_catalogue_cache"))
             lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
             lastProjectParent = data.optString("last_project_parent")
             expandedProjects = readExpandedProjects(data.optJSONArray("expanded_projects"))
@@ -220,6 +225,19 @@ internal fun ModexViewModel.restoreSavedState() {
                     if (grouped.isNotEmpty()) sharedThreadPages.seed(agentId, grouped, sidebar.updatedAtMs)
                 }
                 if (sidebar.updatedAtMs.isNotEmpty()) threads = sharedThreadPages.ids
+            }
+            val prefAgent = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
+            val seedAgent = prefAgent.takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
+                ?: lastThread.takeIf(String::isNotBlank)?.let { threadAgents[it] }
+                ?: defaultChatAgent(backendCapabilities)
+            val seedCaps = runtimeCapabilities(backendCapabilities, chatAgents, seedAgent)
+            val seedScope = modelCatalogueCacheScope(seedAgent, "", seedCaps)
+            modelCatalogueCache.get(seedScope)?.let { cached ->
+                models = cached.models
+                modelCatalogStatus = cached.status
+                newChatModels = cached.models
+                newChatModelCatalogStatus = cached.status
+                newChatModelsScope = seedScope
             }
             // A stored selection is display data, not a remote writer lease.
             sessions.clearSelection()
@@ -303,6 +321,8 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                 val clientIdSnap = clientId
                 val modelChoicesSnap = modelChoices
                 val hostChoiceSnap = hostChoice
+                val chatAgentsSnap = chatAgents
+                val catalogueCacheSnap = modelCatalogueCache.entriesSnapshot()
                 val selectedWorkspaceSnap = selectedWorkspace
                 val attachmentDirsJson = attachments.directoriesJson()
                 val activeTurnsJson = sessions.activityJson()
@@ -329,6 +349,8 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                             val snapshot = JSONObject().put("connection", c.toJson())
                                 .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
                                 .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
+                                .put("chat_agents", chatAgentsToJson(chatAgentsSnap))
+                                .put("model_catalogue_cache", modelCatalogueCacheSnapshotToJson(catalogueCacheSnap))
                                 .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
                                 .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                                 .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
@@ -611,6 +633,7 @@ internal fun ModexViewModel.forgetImpl() {
     threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
+    chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
 }
 
@@ -645,6 +668,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     pendingProjects = null
     sharedThreadPages.reset()
     resetCatalogueCacheImpl(clearVisible = true)
+    chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     agentsLoading = false
     agentsDiscovered = false
     titles = emptyMap()
@@ -798,16 +822,21 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             val resumeThread = reconnectPlan.resumeThread
                             if (resumeThread.isEmpty()) reconnectThread = ""
                             connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
-                            resetCatalogueCacheImpl(clearVisible = true)
+                            invalidateCatalogueRequestsImpl()
                             val defaultAgent = defaultChatAgent(capabilities)
-                            chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
+                            if (chatAgents.isEmpty()) {
+                                chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
+                            }
                             agentsLoading = false
                             agentsDiscovered = false
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
                             request("status", JSONObject())
-                            scopeNewChat(defaultAgent, "")
+                            val preferredSeed = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
+                                .takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
+                                ?: defaultAgent
+                            scopeNewChat(preferredSeed, "")
                             runningThreads.filterNot { orchestratorState.isStepThread(it) }.take(32).forEach(::observe)
                             if (resumeThread.isNotBlank()) {
                                 select(resumeThread)

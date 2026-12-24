@@ -424,11 +424,12 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); internal set
     var agyModeRestoreRequired by mutableStateOf(false); internal set
-    val sessionAgent: String get() = threadAgents[selected] ?: legacyInferAgentFromThreadId(selected, defaultChatAgent(backendCapabilities))
+    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting) reconnectThread else "" }
+    val sessionAgent: String get() = threadAgents[effectiveSelectedThread] ?: legacyInferAgentFromThreadId(effectiveSelectedThread, defaultChatAgent(backendCapabilities))
     internal val sessionCapabilities: BackendCapabilities get() = runtimeCapabilities(backendCapabilities, chatAgents, sessionAgent)
     internal fun runtimeDefaultModel(agent: String) = runtimeDefaultModelImpl(agent)
-    val sessionModel: String get() = choiceForImpl().model
-    val sessionEffort: String get() = choiceForImpl().effort
+    val sessionModel: String get() = choiceForImpl(effectiveSelectedThread).model
+    val sessionEffort: String get() = choiceForImpl(effectiveSelectedThread).effort
 
     internal val nativeCommands = NativeCommandsState()
     internal val references = ReferenceCatalogState()
