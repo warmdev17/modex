@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.116] - 2026-12-24
+
+### Added
+- **Vertical Turn Activity timeline sheet & `TurnCodeBox` (#239):** Added Android `TurnActivitySheet` (`ModexBottomSheet`) with a vertical timeline rail, chronological `extractTurnActivities` / entry-key-mapped `resolveDisplayTurnBundles`, per-step duration tracking preserved in `HistoryCache.preserveCachedTiming` (no synthetic `0s` on orphan completions), bounded `320dp` scrollable `Thought` blocks, reusable `TurnCodeBox` with `Copy`/`Copied`/failure feedback plus fullscreen `TurnActivityFullscreenDialog`, upgraded inline `CommandCard`/`ActivityGroupCard` vertical rails, clickable `Worked · Xs · counts >` below `"You"` bubbles, and a clickable live composer `WorkTimer` pill (`>= 48dp` hit box). Added matching vertical timeline rail (clean break across `.mx-step-fold-row`) and framed detail box with safe `Copy` action to Desktop `ActivitySteps`.
+- **Cross-surface Subagent Activity filtering & collapsing (#239):** Added shared semantics across Android, Desktop, and Go TUI: running/`pendingInit` pinned first (newest-first), `All (N) | Running (R) | Done (D)` filter, auto-fold finished past 5 behind expand/collapse toggle, `:summary:` carry-over excluded from inline chat, alias-aware stale downgrade, disconnect downgrade, target error overriding aggregate `completed`, no sibling status bleed, `hasLabel`/metadata backfill in `mergeOlderSubagents`, and ingest caps (`64` targets/event, `128` ID, `96` label, `256` total). Includes Go TUI `/agents` overlay (`Tab`/`Shift+Tab`/`←`/`→`, `Ctrl+A`) with compact 80-col header badge and Desktop `TopBar` pill / `SessionInspector` card with full EN/VI status localization.
+
+### Changed
+- **Full-Pill sweep completion & concentric segmented controls (#239):** Removed all 36 remaining explicit `RoundedCornerShape(10.dp)` overrides on buttons across 11 Android files, aligned `AccountScreen` cards (`16dp`) and inputs (`14dp`) plus `CloudHostSkeletonCard` action skeleton (`CircleShape`), strengthened `ModexDesignSystemGuardTest` with a lexer-aware paren-walker, and updated `ModexSegmentedControl` from pinched `CircleShape` to concentric `14dp` track / `11dp` active thumb (`DESIGN.md`, `AGENTS.md`).
+- **360dp portrait composer pills & empty-home defaults (#239):** Removed `.horizontalScroll` in `PromptComposer` middle toolbar row, weighted `[Model ▾]`, tightened chrome, shortened VI `"Chế độ Plan"` → `"Plan"`, capped mode pills at `96dp`, removed redundant `"Set as default model"` rows from Android pickers and Desktop `<Composer />`, auto-saved default model/effort from empty home on Android + Desktop, and added quick-start ready agent pills on Android's empty workspace.
+
 ## [v0.1.0-dev.115] - 2026-12-24
 
 ### Added
