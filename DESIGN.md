@@ -92,9 +92,9 @@ components:
     backgroundColor: "{colors.mocha-mantle}"
     textColor: "{colors.mocha-text}"
     typography: "{typography.body-medium}"
-    rounded: "{rounded.md}"
+    rounded: "{rounded.pill}"
     height: "48dp"
-    padding: "10dp 12dp"
+    padding: "10dp 16dp"
   button-text:
     textColor: "{colors.mocha-blue}"
     typography: "{typography.label-large}"
@@ -102,13 +102,14 @@ components:
     padding: "0dp 12dp"
   segmented-track:
     backgroundColor: "{colors.mocha-mantle}"
-    rounded: "{rounded.md}"
-    padding: "3dp"
+    rounded: "{rounded.pill}"
+    padding: "4dp"
+    height: "48dp"
   segmented-active:
     backgroundColor: "{colors.mocha-surface}"
     textColor: "{colors.mocha-text}"
     typography: "{typography.label-large}"
-    rounded: "11dp"
+    rounded: "{rounded.pill}"
     height: "40dp"
   input-field:
     backgroundColor: "{colors.mocha-mantle}"
@@ -150,7 +151,7 @@ Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundar
 - Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, with `System` / `Dark` / `Light` polarity pairing in `AppPreferences`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` and `WindowInsetsControllerCompat` edge-to-edge dialog/sheet bars and accessible `onAccent` contrast ink).
 - Compact 52–56 dp app bars with zero hero headlines, zero duplicate brand blocks, and zero hidden mystery icons.
 - Unified bottom-sheet grammar (`ModexBottomSheet`) for creation and configuration vs. compact `ModexAlertDialog` strictly for confirmations, alerts, and single-field prompts.
-- Consistent Full-Pill buttons, 14 dp inputs/pickers/segmented tracks (11 dp concentric active thumb), 16 dp grouped cards, 20 dp dialogs, and 22 dp bottom sheets across every screen.
+- Consistent Full-Pill buttons, chips, pickers, and concentric segmented controls, 14 dp inputs/callouts, 16 dp grouped cards, 20 dp dialogs, and 22 dp bottom sheets across every screen.
 - Flat, shape-bounded press feedback (`ModexButtons` + `ModexPressIndication`) with zero flashing ripple halos.
 
 ## Colors
@@ -229,12 +230,12 @@ Modex is a flat tonal-layering system (`tonalElevation = 0dp`, `shadowElevation 
 ## Shapes
 
 Harmonious soft rounded geometry (`ModexTheme.kt` `Shapes`) scaled strictly by container role to stay concentric with Modex's circular action icons and Full-Pill controls:
-- **Small (`10dp`)**: Inline badges (`PlanBadge`, `Safety backup`), filter chips, and compact picker items.
-- **Medium (`14dp`)**: Default shape for `ModexTextField`, `ModexPickerButton`, `ModexSegmentedControl` track (`11dp` concentric active thumb), inline error/status callouts (`SheetErrorBox`), and selectable rows.
+- **Small (`10dp`)**: Rectangular metadata blocks and compact list rows.
+- **Medium (`14dp`)**: Default shape for `ModexTextField`, inline error/status callouts (`SheetErrorBox`), and selectable multi-line rows.
 - **Card (`16dp`)**: `SheetGroupCard`, Home/Account/Settings/Host cards, project container rows, and checkpoint row cards.
 - **Dialog (`20dp`)**: Compact `ModexAlertDialog` containers.
 - **Sheet (`22dp`)**: Top corners (`topStart`/`topEnd`) of `ModexBottomSheet`.
-- **Full-Pill / Circle (`CircleShape`)**: Default shape for **every** `Button`, `FilledTonalButton`, `OutlinedButton` in `ModexButtons.kt`, circular primary action buttons (bottom-bar `Create` (`+`) FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles), compact composer pills, and bottom-bar `Filter`/`Search` capsules.
+- **Full-Pill / Circle (`CircleShape`)**: Default shape for **every** `Button`, `FilledTonalButton`, `OutlinedButton`, `TextButton`, `FilterChip`, `InputChip` in `ModexButtons.kt`, `ModexPickerButton`, concentric `ModexSegmentedControl` (`48dp` outer track / `40dp` inner active thumb with uniform `4dp` inset on all four sides), circular primary action buttons (bottom-bar `Create` (`+`) FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles), compact composer pills, inline pill badges (`PlanBadge`, `Custom`, accent badge), and bottom-bar `Filter`/`Search` capsules.
 
 ## Components
 
@@ -244,16 +245,16 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 - **Shape:** Full-Pill (`CircleShape` default across `Button`, `FilledTonalButton`, and `OutlinedButton` in `ModexButtons.kt`). Raw `androidx.compose.material3.{Button,OutlinedButton,FilledTonalButton,TextButton,IconButton,FilterChip}` imports are forbidden outside `ModexButtons.kt` (enforced by `ModexDesignSystemGuardTest`).
 - **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
 - **Secondary (`OutlinedButton`):** Tonal elevated fill via `cardControlSurfaceColor` (`base` in Light, `surface` in Dark) with `0.5dp` `softHairline` border and `mocha-blue` label (`CircleShape` Full-Pill, `48dp` minimum height). Shifts cleanly on press (`pressedContainerColor`).
-- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill on `base` sheets (or `cardControlSurfaceColor` inside `mantle` Settings cards) with `0.5dp` `softHairline` border and `mocha-text` label (`14dp` corners, `48dp` minimum height), matching `ModexTextField` geometry.
+- **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill on `base` sheets (or `cardControlSurfaceColor` inside `mantle` Settings cards) with `0.5dp` `softHairline` border and `mocha-text` label (`CircleShape` Full-Pill, `48dp` minimum height, `16dp` horizontal padding).
 - **Tertiary / Inline (`TextButton`, `IconButton`):** Transparent background; dims content alpha to `0.52f` on press with zero square flash. Destructive inline actions use `mocha-red`.
 
 ### Segmented Controls (`ModexSegmentedControl`)
 - **Style:** Used for all 2–3 way mode switches (`System | Dark | Light`, `Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
-- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`14dp` radius, `3dp` padding) holding equal-width segments without nested double-box borders; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `11dp` concentric radius, `0.5dp softHairline`, `mocha-text` SemiBold, `42dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
+- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`CircleShape` Full-Pill, `48dp` minimum height, uniform `4dp` inset on all four sides and between segments) using clickable `Box` slots (never clickable `Surface`, preventing Material 3's `minimumInteractiveComponentSize` from injecting asymmetric top/bottom padding) inside `IntrinsicSize.Min`; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `CircleShape` concentric Full-Pill, `>= 40dp` visual height, `0.5dp softHairline`, `mocha-text` SemiBold); inactive segments use transparent fill with `mocha-subtext`.
 
 ### Inputs & Pickers (`ModexTextField`, `ModexPickerButton`)
 - **Text Fields:** `14dp` radius, `mocha-mantle` fill, `hairline` unfocused border, `mocha-blue` focused border, `mocha-red` error border. In forms with trailing actions (such as `Browse…`), render an external `label-medium` header row above the full-width input so baselines stay exact and long paths never clip.
-- **Pickers:** `ModexPickerButton` (`14dp` radius, `mocha-mantle` fill, `0.5dp` `hairline` border, `48dp` minimum height, leading icon/brand logo + truncated value + trailing `ChevronDown`) opening `ModexDropdownMenu`. Every picker in the same flow shares the exact same height, radius, and border.
+- **Pickers:** `ModexPickerButton` (`CircleShape` Full-Pill, `mocha-mantle` fill, `0.5dp` `hairline` border, `48dp` minimum height, `16dp` horizontal padding, leading icon/brand logo + truncated value + trailing `ChevronDown`) opening `ModexDropdownMenu`. Every picker in the same flow shares the exact same height, radius, and border.
 
 ### Bottom Sheets & Session Drawer (`ModexBottomSheet`, `SessionConfigDrawer`)
 - **Role:** `ModexBottomSheet` is the canonical surface for multi-field creation, multi-option configuration, and contextual action menus (`New project`, `New conversation`, `CheckpointsSheet`, `AddToMessageSheet`, `NamedModesSheet`, `AgentActivitySheet`, `Execution mode`, `Session settings`). The chat session menu uses a symmetric 100%-width Right Drawer (`SessionConfigDrawer`, mirroring left-sidebar `SessionsScreen`) opened via interior left-swipe `←` (avoiding the `28dp` right System Back edge) or the top-right `...` / header status tap, with collapsible `Mode` / `Primary agent` and `Context & Quota` summary rows (`Auto`, `80% left · 5h 82%`) so Host controls always sit comfortably above the fold.
@@ -276,7 +277,7 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 - **Do** use `ModexAlertDialog` for short confirmations, destructive prompts, errors, and stacked dialogs over an open sheet.
 - **Do** put primary creation actions where users look for them with clear text labels without duplicating the same button twice on one screen (e.g., the bottom-bar `(+)` creation menu with `New chat` / `New project`, an actionable empty-projects card when empty, and `New project…` inside the `New conversation` project dropdown).
 - **Do** align path fields at full width with `Browse…` on the label row so remote paths never clip or misalign.
-- **Do** use `ModexSegmentedControl` for 2–3 way mode toggles and `ModexPickerButton` (`14dp`) for dropdown selectors.
+- **Do** use `ModexSegmentedControl` (`CircleShape` concentric Full-Pill) for 2–3 way mode toggles and `ModexPickerButton` (`CircleShape` Full-Pill) for dropdown selectors.
 - **Do** verify rendered Android layouts on the emulator (`adb exec-out screencap -p`) at real phone density and inspect contrast, clipping, and alignment before shipping.
 
 ### Don't:

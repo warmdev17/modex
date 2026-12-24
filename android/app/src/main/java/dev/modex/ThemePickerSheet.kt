@@ -238,7 +238,7 @@ internal fun ThemePickerSheet(
                     themeAccentSelected -> if (activePalette.isDark) activePalette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     else -> activePalette.mantle
                 },
-                shape = RoundedCornerShape(10.dp),
+                shape = CircleShape,
                 border = BorderStroke(
                     if (themeAccentSelected) 1.dp else 0.5.dp,
                     if (themeAccentSelected) activePalette.accent else softHairline(activePalette),
@@ -253,7 +253,7 @@ internal fun ThemePickerSheet(
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
                         themeAccentLabel,

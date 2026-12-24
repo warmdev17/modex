@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChipDefaults
@@ -110,7 +111,7 @@ internal fun HostExtensionsCard(
                     )
                     Surface(
                         color = badgeColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Text(
                             badgeLabel,
@@ -240,7 +241,6 @@ private fun HostExtensionsSheet(
                     selected = filterKey == "all",
                     onClick = { filterKey = "all" },
                     label = { Text(tr("All", "Tất cả")) },
-                    shape = RoundedCornerShape(10.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                         selectedLabelColor = palette.accent,
@@ -256,7 +256,6 @@ private fun HostExtensionsSheet(
                         selected = filterKey == key,
                         onClick = { filterKey = key },
                         label = { Text(label) },
-                        shape = RoundedCornerShape(10.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                             selectedLabelColor = palette.accent,

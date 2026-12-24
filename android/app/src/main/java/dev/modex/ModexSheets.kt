@@ -152,63 +152,88 @@ internal fun <T> ModexSegmentedControl(
     compact: Boolean = false,
     selectedAccent: ((T) -> Color?)? = null,
 ) {
+    if (options.isEmpty()) return
     val palette = LocalModexPalette.current
+    val inset = 4.dp
     val horizontalPad = if (compact) 8.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     val hairline = softHairline(palette)
     Surface(
         color = controlTrackColor(palette),
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(3.dp).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = inset)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(inset),
         ) {
             options.forEach { (value, label) ->
                 val isSelected = value == selected
                 val customTint = if (isSelected) selectedAccent?.invoke(value) else null
-                Surface(
-                    onClick = { if (enabled && !isSelected) onSelect(value) },
-                    enabled = enabled,
-                    color = when {
-                        !isSelected -> Color.Transparent
-                        customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        else -> controlThumbColor(palette)
-                    },
-                    shape = RoundedCornerShape(11.dp),
-                    border = when {
-                        customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
-                        isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
-                        else -> null
-                    },
+                val interaction = remember(value) { MutableInteractionSource() }
+                val pressed by interaction.collectModexPressedAsState(enabled)
+                val baseThumbColor = when {
+                    !isSelected -> Color.Transparent
+                    customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                    else -> controlThumbColor(palette)
+                }
+                val pillColor = when {
+                    pressed && enabled && !isSelected -> palette.surface.copy(alpha = 0.45f)
+                    pressed && enabled -> pressedContainerColor(baseThumbColor, palette)
+                    else -> baseThumbColor
+                }
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 42.dp)
+                        .fillMaxHeight()
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { if (!isSelected) onSelect(value) },
+                        )
                         .semantics {
                             this.selected = isSelected
-                            this.role = Role.Tab
-                        },
+                        }
+                        .padding(vertical = inset),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
+                    Surface(
+                        color = pillColor,
+                        shape = CircleShape,
+                        border = when {
+                            customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                            isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                            else -> null
+                        },
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        Text(
-                            label,
-                            style = labelStyle,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = when {
-                                !enabled -> palette.subtext.copy(alpha = 0.5f)
-                                customTint != null -> customTint
-                                isSelected -> palette.text
-                                else -> palette.subtext
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
+                        ) {
+                            Text(
+                                label,
+                                style = labelStyle,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = when {
+                                    !enabled -> palette.subtext.copy(alpha = 0.5f)
+                                    customTint != null -> customTint
+                                    isSelected -> palette.text
+                                    else -> palette.subtext
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -305,14 +330,14 @@ internal fun ModexPickerButton(
         enabled = enabled,
         color = containerColor,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             leading?.invoke()
             Text(

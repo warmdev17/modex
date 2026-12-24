@@ -459,7 +459,7 @@ internal fun PreviewReferenceEmptyCard(
                         Surface(
                             onClick = { onOpenUrl(site) },
                             color = palette.surface,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = CircleShape,
                             border = BorderStroke(0.5.dp, palette.hairline),
                             modifier = Modifier.heightIn(min = 36.dp),
                         ) {
@@ -467,7 +467,7 @@ internal fun PreviewReferenceEmptyCard(
                                 formatCompactReferenceUrl(site),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.text,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
                     }
@@ -482,7 +482,7 @@ internal fun PreviewReferenceEmptyCard(
                             Surface(
                                 onClick = { onOpenUrl(site) },
                                 color = palette.surface,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = CircleShape,
                                 border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                                 modifier = Modifier.heightIn(min = 36.dp),
                             ) {
@@ -490,7 +490,7 @@ internal fun PreviewReferenceEmptyCard(
                                     formatCompactReferenceUrl(site),
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = palette.accent,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 )
                             }
                         }

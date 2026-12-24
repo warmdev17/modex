@@ -654,7 +654,7 @@ internal fun PreviewStudioBottomBar(
                 onClick = onToggleInspect,
                 enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
                 color = if (inspectMode) palette.surface else palette.mantle,
-                shape = RoundedCornerShape(10.dp),
+                shape = CircleShape,
                 border = BorderStroke(
                     if (inspectMode) 1.dp else 0.5.dp,
                     if (inspectMode) palette.accent else palette.hairline,
@@ -667,7 +667,7 @@ internal fun PreviewStudioBottomBar(
                     },
             ) {
                 Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {

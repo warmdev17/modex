@@ -2,6 +2,7 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -54,7 +55,7 @@ internal fun PlanReviewCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(if (antigravity) 1.dp else 0.5.dp, if (antigravity) palette.planAccent.copy(alpha = 0.45f) else palette.hairline),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -77,10 +78,10 @@ internal fun PlanReviewCard(
                     modifier = Modifier.fillMaxWidth(),
                     color = baseColor,
                     contentColor = if (primary) contrastInkFor(primaryColor) else if (canChoose) palette.text else palette.subtext,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -97,11 +98,11 @@ internal fun PlanReviewCard(
                     modifier = Modifier.fillMaxWidth(),
                     color = palette.surface,
                     contentColor = if (canRunOrchestrator) palette.accent else palette.subtext,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                     border = BorderStroke(0.5.dp, if (canRunOrchestrator) palette.accent.copy(alpha = 0.45f) else palette.hairline),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

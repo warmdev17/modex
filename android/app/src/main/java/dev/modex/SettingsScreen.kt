@@ -354,12 +354,12 @@ internal fun SettingsContent(
                     if (appPrefs.themeMode == ThemeMode.SYSTEM) {
                         Surface(
                             color = controlTrackColor(palette),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = CircleShape,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
                                     trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
@@ -466,12 +466,12 @@ internal fun SettingsContent(
                     if (profile == ExperienceProfile.CUSTOM) {
                         Surface(
                             color = controlTrackColor(palette),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = CircleShape,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
                                     tr("Custom", "Tùy chỉnh"),

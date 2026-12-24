@@ -766,7 +766,6 @@ internal fun PromptComposer(
                         InputChip(
                             selected = true,
                             colors = InputChipDefaults.inputChipColors(selectedContainerColor = palette.surface, selectedLabelColor = palette.accent, selectedLeadingIconColor = palette.accent, selectedTrailingIconColor = palette.subtext),
-                            shape = RoundedCornerShape(8.dp),
                             onClick = {
                                 val next = removeReferenceMarkers(textState.text.toString(), reference)
                                 updateEditor(next, TextRange(next.length))
@@ -787,7 +786,6 @@ internal fun PromptComposer(
                             leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
                             trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) } },
                             modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
-                            shape = RoundedCornerShape(8.dp),
                         ) else AttachmentTile(file, loadAttachment, { onPreview(file) }, if (removeEnabled) ({ onRemove(file.path) }) else null)
                     }
                 }

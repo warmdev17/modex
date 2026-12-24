@@ -691,7 +691,7 @@ internal fun SessionsScreen(
                     Surface(
                         onClick = { filterOpen = !filterOpen },
                         color = if (filterActive) palette.accent.copy(alpha = 0.16f) else palette.surface,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CircleShape,
                         border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
                     ) {
                         Row(
@@ -714,7 +714,7 @@ internal fun SessionsScreen(
                     Surface(
                         onClick = { searchOpen = !searchOpen },
                         color = palette.surface,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = CircleShape,
                         border = BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline),
                         modifier = Modifier.weight(1f),
                     ) {
