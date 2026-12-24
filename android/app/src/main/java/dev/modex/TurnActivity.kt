@@ -1,0 +1,346 @@
+package dev.modex
+
+internal enum class TurnStepKind { THOUGHT, COMMAND, WEB, FILE_CHANGE }
+
+internal data class TurnActivityStep(
+    val key: String,
+    val kind: TurnStepKind,
+    val entry: ChatEntry,
+    val title: String,
+    val subtitle: String,
+    val body: String,
+    val commandText: String,
+    val codeLangLabel: String,
+    val startedAtMs: Long?,
+    val durationMs: Long?,
+    val running: Boolean,
+    val failed: Boolean,
+)
+
+internal data class TurnActivityBundle(
+    val turnKey: String,
+    val promptEntry: ChatEntry?,
+    val steps: List<TurnActivityStep>,
+    val thoughtCount: Int,
+    val commandCount: Int,
+    val webCount: Int,
+    val fileCount: Int,
+    val running: Boolean,
+    val hasError: Boolean,
+)
+
+internal fun turnActivityEntryBaseKey(entry: ChatEntry): String = if (entry.id.isNotBlank()) {
+    "id:${entry.turnId.length}:${entry.turnId}:${entry.role}:${entry.id}"
+} else {
+    "legacy:${entry.turnId.length}:${entry.turnId}:${entry.role}:${entry.text.hashCode()}"
+}
+
+internal data class TurnActivityIndex(
+    val byPromptKey: Map<String, TurnActivityBundle>,
+    val byTurnId: Map<String, TurnActivityBundle>,
+    val byKey: Map<String, TurnActivityBundle>,
+    val byEntryKey: Map<String, TurnActivityBundle> = emptyMap(),
+) {
+    fun forPrompt(entry: ChatEntry): TurnActivityBundle? =
+        byPromptKey[promptActivityKey(entry)] ?: entry.turnId.takeIf(String::isNotBlank)?.let { byTurnId[it] }
+
+    companion object {
+        val EMPTY = TurnActivityIndex(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+    }
+}
+
+internal fun promptActivityKey(entry: ChatEntry): String = when {
+    entry.id.isNotBlank() -> "prompt:${entry.id}"
+    entry.turnId.isNotBlank() -> "turn:${entry.turnId}"
+    else -> "legacy:${entry.text.hashCode()}"
+}
+
+internal fun extractTurnActivities(
+    entries: List<ChatEntry>,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): TurnActivityIndex {
+    val byPromptKey = linkedMapOf<String, TurnActivityBundle>()
+    val byTurnId = linkedMapOf<String, TurnActivityBundle>()
+    val byKey = linkedMapOf<String, TurnActivityBundle>()
+    val byEntryKey = linkedMapOf<String, TurnActivityBundle>()
+    val keyOccurrences = mutableMapOf<String, Int>()
+    val entryKeyOccurrences = mutableMapOf<String, Int>()
+
+    var activeTurnKey: String? = null
+    var activePrompt: ChatEntry? = null
+    var activePromptEntryKey: String? = null
+    var activeSteps = mutableListOf<TurnActivityStep>()
+    var activeStepEntryKeys = mutableListOf<String>()
+    var bucketStepOccurrences = mutableMapOf<String, Int>()
+
+    fun uniqueKey(base: String): String {
+        val seen = keyOccurrences.getOrDefault(base, 0)
+        keyOccurrences[base] = seen + 1
+        return if (seen == 0) base else "$base:$seen"
+    }
+
+    fun uniqueEntryKey(entry: ChatEntry): String {
+        val base = turnActivityEntryBaseKey(entry)
+        val seen = entryKeyOccurrences.getOrDefault(base, 0)
+        entryKeyOccurrences[base] = seen + 1
+        return if (seen == 0) base else "$base:occ:$seen"
+    }
+
+    fun uniqueStepKey(base: String): String {
+        val seen = bucketStepOccurrences.getOrDefault(base, 0)
+        bucketStepOccurrences[base] = seen + 1
+        return if (seen == 0) base else "$base:dup:$seen"
+    }
+
+    fun flushBucket() {
+        val turnKey = activeTurnKey ?: return
+        if (activeSteps.isNotEmpty() || activePrompt != null) {
+            val stepsCopy = activeSteps.toList()
+            val bundle = TurnActivityBundle(
+                turnKey = turnKey,
+                promptEntry = activePrompt,
+                steps = stepsCopy,
+                thoughtCount = stepsCopy.count { it.kind == TurnStepKind.THOUGHT },
+                commandCount = stepsCopy.count { it.kind == TurnStepKind.COMMAND },
+                webCount = stepsCopy.count { it.kind == TurnStepKind.WEB },
+                fileCount = stepsCopy.count { it.kind == TurnStepKind.FILE_CHANGE },
+                running = stepsCopy.any { it.running },
+                hasError = stepsCopy.any { it.failed },
+            )
+            byKey[turnKey] = bundle
+            activePromptEntryKey?.let { ek -> byEntryKey[ek] = bundle }
+            activeStepEntryKeys.forEach { ek -> byEntryKey[ek] = bundle }
+            activePrompt?.let { prompt ->
+                byPromptKey.putIfAbsent(promptActivityKey(prompt), bundle)
+                val turnId = prompt.turnId.ifBlank {
+                    stepsCopy.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+                }
+                if (turnId.isNotBlank() && stepsCopy.isNotEmpty()) {
+                    byTurnId[turnId] = bundle
+                }
+            }
+            if (activePrompt == null && stepsCopy.isNotEmpty()) {
+                val leadTurnId = stepsCopy.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+                if (leadTurnId.isNotBlank()) byTurnId.putIfAbsent(leadTurnId, bundle)
+            }
+        }
+        activeTurnKey = null
+        activePrompt = null
+        activePromptEntryKey = null
+        activeSteps = mutableListOf()
+        activeStepEntryKeys = mutableListOf()
+        bucketStepOccurrences = mutableMapOf()
+    }
+
+    for (entry in entries) {
+        when (entry.role) {
+            "You" -> {
+                flushBucket()
+                activeTurnKey = uniqueKey(promptActivityKey(entry))
+                activePrompt = entry
+                activePromptEntryKey = uniqueEntryKey(entry)
+            }
+            "reasoning", "command", "web", "file_change" -> {
+                if (entry.role == "reasoning" && entry.text.isBlank()) continue
+                if (activeTurnKey == null) {
+                    val leadId = entry.turnId.ifBlank { "leading" }
+                    activeTurnKey = uniqueKey("turn:$leadId")
+                    activePrompt = null
+                    activePromptEntryKey = null
+                }
+                val running = entry.status == "inProgress"
+                val failed = isWorkEntryFailed(entry)
+                val stepBase = "${activeTurnKey!!}:${entry.role}:${entry.id.ifBlank { entry.text.hashCode().toString() }}"
+                val stepKey = uniqueStepKey(stepBase)
+                val entryKey = uniqueEntryKey(entry)
+                val step = when (entry.role) {
+                    "reasoning" -> {
+                        val previewSource = entry.summaryParts.lastOrNull { it.isNotBlank() }.orEmpty().ifBlank { entry.text }
+                        val title = reasoningLabel(previewSource).ifBlank {
+                            entry.text.trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                        }
+                        TurnActivityStep(
+                            key = stepKey,
+                            kind = TurnStepKind.THOUGHT,
+                            entry = entry,
+                            title = title,
+                            subtitle = "",
+                            body = entry.text.trim(),
+                            commandText = "",
+                            codeLangLabel = "",
+                            startedAtMs = entry.startedAtMs,
+                            durationMs = entry.durationMs,
+                            running = running,
+                            failed = false,
+                        )
+                    }
+                    "command" -> {
+                        val unwrapped = unwrapShellCommand(entry.command).trim()
+                        val firstLineCmd = unwrapped.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                        val hasActivity = entry.activity.isNotBlank()
+                        val title = if (hasActivity) {
+                            entry.activity.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                        } else {
+                            firstLineCmd.ifBlank { trNow("Shell command", "Lệnh shell", lang) }
+                        }
+                        val subtitle = if (hasActivity) firstLineCmd else ""
+                        TurnActivityStep(
+                            key = stepKey,
+                            kind = TurnStepKind.COMMAND,
+                            entry = entry,
+                            title = title,
+                            subtitle = subtitle,
+                            body = entry.text,
+                            commandText = unwrapped,
+                            codeLangLabel = "sh",
+                            startedAtMs = entry.startedAtMs,
+                            durationMs = entry.durationMs,
+                            running = running,
+                            failed = failed,
+                        )
+                    }
+                    "web" -> {
+                        val title = entry.command.ifBlank { trNow("Web search", "Tìm kiếm web", lang) }
+                        TurnActivityStep(
+                            key = stepKey,
+                            kind = TurnStepKind.WEB,
+                            entry = entry,
+                            title = title,
+                            subtitle = "",
+                            body = entry.text,
+                            commandText = "",
+                            codeLangLabel = "web",
+                            startedAtMs = entry.startedAtMs,
+                            durationMs = entry.durationMs,
+                            running = running,
+                            failed = failed,
+                        )
+                    }
+                    else -> {
+                        val paths = entry.command.lines().map { it.trim() }.filter { it.isNotBlank() }
+                        val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
+                        val title = when (paths.size) {
+                            0 -> trNow("File changes", "Thay đổi tệp", lang)
+                            1 -> when {
+                                running -> trNow("Editing ${paths.single()}", "Đang sửa ${paths.single()}", lang)
+                                failed || interrupted -> trNow("File changes ${paths.single()}", "Thay đổi tệp ${paths.single()}", lang)
+                                else -> trNow("Edited ${paths.single()}", "Đã sửa ${paths.single()}", lang)
+                            }
+                            else -> when {
+                                running -> trNow("Editing ${paths.size} files", "Đang sửa ${paths.size} tệp", lang)
+                                failed || interrupted -> trNow("File changes ${paths.size} files", "Thay đổi tệp ${paths.size} tệp", lang)
+                                else -> trNow("Edited ${paths.size} files", "Đã sửa ${paths.size} tệp", lang)
+                            }
+                        }
+                        TurnActivityStep(
+                            key = stepKey,
+                            kind = TurnStepKind.FILE_CHANGE,
+                            entry = entry,
+                            title = title,
+                            subtitle = paths.joinToString(", "),
+                            body = entry.text,
+                            commandText = "",
+                            codeLangLabel = "diff",
+                            startedAtMs = entry.startedAtMs,
+                            durationMs = entry.durationMs,
+                            running = running,
+                            failed = failed,
+                        )
+                    }
+                }
+                activeSteps += step
+                activeStepEntryKeys += entryKey
+            }
+            else -> Unit
+        }
+    }
+    flushBucket()
+    return TurnActivityIndex(
+        byPromptKey = byPromptKey,
+        byTurnId = byTurnId,
+        byKey = byKey,
+        byEntryKey = byEntryKey,
+    )
+}
+
+internal fun resolveDisplayTurnBundles(
+    displayItems: List<TranscriptDisplayItem>,
+    turnActivities: TurnActivityIndex,
+): Map<String, TurnActivityBundle> {
+    if (turnActivities.byEntryKey.isEmpty() && turnActivities.byPromptKey.isEmpty()) return emptyMap()
+    val occurrences = mutableMapOf<String, Int>()
+    val result = HashMap<String, TurnActivityBundle>(displayItems.size)
+    fun nextEntryKey(entry: ChatEntry): String {
+        val base = turnActivityEntryBaseKey(entry)
+        val seen = occurrences.getOrDefault(base, 0)
+        occurrences[base] = seen + 1
+        return if (seen == 0) base else "$base:occ:$seen"
+    }
+    for (item in displayItems) {
+        when (item) {
+            is TranscriptDisplayItem.Entry -> {
+                val entry = item.entry
+                if (entry.role == "You") {
+                    val ek = nextEntryKey(entry)
+                    val bundle = turnActivities.byEntryKey[ek] ?: turnActivities.forPrompt(entry)
+                    if (bundle != null) result[item.key] = bundle
+                } else if (entry.role == "command" || entry.role == "web") {
+                    nextEntryKey(entry)
+                }
+            }
+            is TranscriptDisplayItem.ActivityGroup -> {
+                var matched: TurnActivityBundle? = null
+                for (entry in item.entries) {
+                    val ek = nextEntryKey(entry)
+                    if (matched == null) {
+                        matched = turnActivities.byEntryKey[ek]
+                    }
+                }
+                if (matched == null) {
+                    matched = item.entries.firstOrNull()?.turnId?.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
+                }
+                if (matched != null && matched.steps.isNotEmpty()) {
+                    result[item.key] = matched
+                }
+            }
+            is TranscriptDisplayItem.DiffSummary -> Unit
+        }
+    }
+    return result
+}
+
+internal fun formatTurnActivitySummaryCounts(
+    bundle: TurnActivityBundle,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
+    val parts = buildList {
+        if (bundle.thoughtCount > 0) {
+            add(
+                if (bundle.thoughtCount == 1) trNow("1 thought", "1 suy nghĩ", lang)
+                else trNow("${bundle.thoughtCount} thoughts", "${bundle.thoughtCount} suy nghĩ", lang),
+            )
+        }
+        if (bundle.commandCount > 0) {
+            add(
+                if (bundle.commandCount == 1) trNow("1 command", "1 lệnh", lang)
+                else trNow("${bundle.commandCount} commands", "${bundle.commandCount} lệnh", lang),
+            )
+        }
+        if (bundle.fileCount > 0) {
+            add(
+                if (bundle.fileCount == 1) trNow("1 edit", "1 sửa đổi", lang)
+                else trNow("${bundle.fileCount} edits", "${bundle.fileCount} sửa đổi", lang),
+            )
+        }
+        if (bundle.webCount > 0) {
+            add(
+                if (bundle.webCount == 1) trNow("1 search", "1 tìm kiếm", lang)
+                else trNow("${bundle.webCount} searches", "${bundle.webCount} tìm kiếm", lang),
+            )
+        }
+    }
+    return parts.joinToString(" · ").ifEmpty {
+        val count = bundle.steps.size
+        if (count == 1) trNow("1 step", "1 bước", lang) else trNow("$count steps", "$count bước", lang)
+    }
+}

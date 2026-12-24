@@ -125,9 +125,21 @@ export interface AttachmentItem {
   size?: number;
 }
 
+export type SubagentFilter = 'all' | 'running' | 'done';
+
+export interface SubagentItem {
+  id: string;
+  label: string;
+  hasLabel?: boolean;
+  status: string;
+  action?: string;
+  openable?: boolean;
+  live?: boolean;
+}
+
 export interface ToolEvent {
   id: string;
-  kind: 'thought' | 'read' | 'search' | 'command' | 'file' | 'tool';
+  kind: 'thought' | 'read' | 'search' | 'command' | 'file' | 'agent' | 'tool';
   title: string;
   detail?: string;
   status: 'running' | 'completed' | 'failed';

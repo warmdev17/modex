@@ -67,6 +67,7 @@ internal class WorkspaceUiState(
     val handoffSheetArgsState: MutableState<Pair<String, String>?>,
     val showAgentActivityState: MutableState<Boolean>,
     val showOpenCodeModeState: MutableState<Boolean>,
+    val openTurnActivityKeyState: MutableState<String?>,
 ) {
     var deletingProject by deletingProjectState
     var deleting by deletingThreadState
@@ -106,6 +107,7 @@ internal class WorkspaceUiState(
     var handoffSheetArgs by handoffSheetArgsState
     var showAgentActivity by showAgentActivityState
     var showOpenCodeMode by showOpenCodeModeState
+    var openTurnActivityKey by openTurnActivityKeyState
 
     fun openAgentsOrchestrator(
         tab: Int,
@@ -172,6 +174,7 @@ internal fun rememberWorkspaceUiState(
     val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
+    val openTurnActivityKeyState = remember(host, selected) { mutableStateOf<String?>(null) }
 
     return remember(
         host,
@@ -225,6 +228,7 @@ internal fun rememberWorkspaceUiState(
             handoffSheetArgsState = handoffSheetArgsState,
             showAgentActivityState = showAgentActivityState,
             showOpenCodeModeState = showOpenCodeModeState,
+            openTurnActivityKeyState = openTurnActivityKeyState,
         )
     }
 }
@@ -972,9 +976,6 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
             },
             defaultAgent = appPrefs?.defaultAgent.orEmpty(),
             onSetDefaultAgent = if (appPrefs != null) ({ nextAgent -> appPrefs.updateDefaultAgent(nextAgent) }) else null,
-            savedDefaultModel = savedDefaultForNewAgent,
-            onSetDefaultModel = if (appPrefs != null) ({ choice -> appPrefs.setDefaultModel(newChatAgent, choice) }) else null,
-            onClearDefaultModel = if (appPrefs != null) ({ appPrefs.clearDefaultModel(newChatAgent) }) else null,
         )
     }
     WorkspaceSessionSettingsDialogs(
@@ -1057,9 +1058,6 @@ private fun WorkspaceSessionSettingsDialogs(
         showRefreshWhenBlocked = runtime.agyOptionsUncertain && !runtime.agyModeRestoreRequired && selectedDecisions.isEmpty(),
         pendingModel = runtime.agyPendingModel,
         canChangeOrchestratorRoles = agyOptionsCanChange && !runtime.agyModeRestoreRequired,
-        savedDefault = appPrefs?.defaultModelFor(runtime.sessionAgent),
-        onSetDefault = if (appPrefs != null) ({ choice -> appPrefs.setDefaultModel(runtime.sessionAgent, choice) }) else null,
-        onClearDefault = if (appPrefs != null) ({ appPrefs.clearDefaultModel(runtime.sessionAgent) }) else null,
     )
     if (ui.showAgyMode && agyModesSupported) AntigravityModeDialog(
         agyMode, runtime.agyOptionsLoading, runtime.agyOptionsError, runtime.agyOptionsUncertain, runtime.agyModeRestoreRequired,
@@ -1108,10 +1106,12 @@ private fun WorkspaceSessionSettingsDialogs(
                 TextButton(
                     enabled = ui.modelInput.isNotBlank() && validModelId(ui.modelInput),
                     onClick = {
+                        val clean = ui.modelInput.trim()
                         if (isEmpty) {
-                            ui.emptyChatChoices[targetAgent] = ui.modelInput.trim() to ui.effortInput
+                            ui.emptyChatChoices[targetAgent] = clean to ui.effortInput
+                            appPrefs?.setDefaultModel(targetAgent, ModelChoice(clean, ui.effortInput))
                         } else {
-                            runtime.onModelChoice(ui.modelInput.trim(), ui.effortInput)
+                            runtime.onModelChoice(clean, ui.effortInput)
                         }
                         ui.showModel = false
                     },
@@ -1131,18 +1131,6 @@ private fun WorkspaceSessionSettingsDialogs(
                 ui.effortInput = resolveTargetEffort(it)
             }
             ReasoningControl(pickedModelMeta, ui.effortInput) { ui.effortInput = it }
-            if (appPrefs != null && ui.modelInput.isNotBlank() && validModelId(ui.modelInput)) {
-                HorizontalDivider(color = palette.hairline)
-                val cleanModel = ui.modelInput.trim()
-                val isDefaultChoice = savedDefault?.model == cleanModel &&
-                    (pickedModelMeta?.efforts.isNullOrEmpty() || savedDefault.effort == ui.effortInput)
-                DefaultModelControlRow(
-                    agentLabel = targetCaps.label,
-                    isDefault = isDefaultChoice,
-                    onSetDefault = { appPrefs.setDefaultModel(targetAgent, ModelChoice(cleanModel, ui.effortInput)) },
-                    onClearDefault = { appPrefs.clearDefaultModel(targetAgent) },
-                )
-            }
         }
     }
 }

@@ -64,7 +64,7 @@ internal fun agentTimeline(
     val agents = linkedMapOf<String, Progress>()
     entries.forEach { entry ->
         val activity = entry.agentActivity ?: return@forEach
-        val isSummary = ":summary:" in entry.id
+        val isSummary = ":summary:" in entry.id || entry.id.trim().endsWith(":summary")
         activity.targets.forEach { target ->
             val agent = agents.getOrPut(target.id) { Progress() }
             if (target.label.isNotBlank()) agent.name = target.label
@@ -115,6 +115,51 @@ internal fun canOpenAgentConversation(sessionAgent: String, agentId: String, ope
 
 internal fun canOpenAgentConversation(sessionAgent: String, target: AgentTimeline): Boolean =
     canOpenAgentConversation(sessionAgent, target.id, target.openable)
+
+internal enum class AgentActivityFilter { ALL, RUNNING, DONE }
+
+internal const val DEFAULT_VISIBLE_FINISHED_AGENTS = 5
+
+internal fun AgentTimeline.isActiveAgent(): Boolean = status in setOf("running", "pendingInit")
+
+internal data class AgentActivityPartition(
+    val totalCount: Int,
+    val runningCount: Int,
+    val doneCount: Int,
+    val visibleAgents: List<AgentTimeline>,
+    val hiddenCount: Int,
+    val canCollapse: Boolean,
+)
+
+internal fun partitionAgentActivity(
+    agents: List<AgentTimeline>,
+    filter: AgentActivityFilter,
+    showAllFinished: Boolean,
+    collapsedLimit: Int = DEFAULT_VISIBLE_FINISHED_AGENTS,
+): AgentActivityPartition {
+    val running = agents.asReversed().filter { it.isActiveAgent() }
+    val done = agents.asReversed().filterNot { it.isActiveAgent() }
+    val limit = collapsedLimit.coerceAtLeast(1)
+    val (visibleAgents, hiddenCount, canCollapse) = when (filter) {
+        AgentActivityFilter.RUNNING -> Triple(running, 0, false)
+        AgentActivityFilter.DONE -> {
+            val visibleDone = if (showAllFinished || done.size <= limit) done else done.take(limit)
+            Triple(visibleDone, done.size - visibleDone.size, showAllFinished && done.size > limit)
+        }
+        AgentActivityFilter.ALL -> {
+            val visibleDone = if (showAllFinished || done.size <= limit) done else done.take(limit)
+            Triple(running + visibleDone, done.size - visibleDone.size, showAllFinished && done.size > limit)
+        }
+    }
+    return AgentActivityPartition(
+        totalCount = agents.size,
+        runningCount = running.size,
+        doneCount = done.size,
+        visibleAgents = visibleAgents,
+        hiddenCount = hiddenCount,
+        canCollapse = canCollapse,
+    )
+}
 
 internal fun agentStatusLabel(status: String, lang: ResolvedLanguage = ModexI18n.current()): String = when (status) {
     "pendingInit" -> trNow("Starting", "Đang khởi động", lang)

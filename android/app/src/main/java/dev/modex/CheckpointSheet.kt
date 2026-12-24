@@ -453,7 +453,6 @@ internal fun CheckpointPreviewDialog(
             Button(
                 enabled = canConfirm,
                 onClick = onConfirmRestore,
-                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
                     contentColor = palette.onAccent,

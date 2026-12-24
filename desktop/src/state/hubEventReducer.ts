@@ -3,6 +3,7 @@ import { canonicalDedupKey, type InAppNotificationItem, type NotificationDedupli
 import {
   classifyCommandTool,
   isSubagentOrInternalEvent,
+  isSummaryAgentActivityId,
   normalizeAgentActivityId,
   normalizeToolStatus,
   parseAttachments,
@@ -13,10 +14,12 @@ import {
   parseSessionOptions,
   parseThreadStatus,
   parseThreadsUpdated,
+  resolveAgentActivityStatus,
   resolveTurnStartedAtFromEvent,
   sanitizeSingleLine,
   sanitizeUiText,
   upsertOrchestratorRun,
+  upsertSubagentActivity,
 } from '../lib/parsers';
 import type {
   AttachmentItem,
@@ -28,6 +31,7 @@ import type {
   SessionItem,
   SessionPermissionState,
   SessionUsage,
+  SubagentItem,
   ToolEvent,
 } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
@@ -87,6 +91,7 @@ export interface HubEventDeps {
   setStoppingTurn: React.Dispatch<React.SetStateAction<boolean>>;
   setTurnStartedAt: React.Dispatch<React.SetStateAction<number>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  setSubagents?: React.Dispatch<React.SetStateAction<SubagentItem[]>>;
   setPreviewCodeUpdatedNonce: React.Dispatch<React.SetStateAction<number>>;
   setPreviewTurnCompletedNonce: React.Dispatch<React.SetStateAction<number>>;
 
@@ -137,6 +142,7 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     setStoppingTurn,
     setTurnStartedAt,
     setMessages,
+    setSubagents,
     setPreviewCodeUpdatedNonce,
     setPreviewTurnCompletedNonce,
     resetToHome,
@@ -469,10 +475,14 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
       } else if (itemType === 'webSearch') {
         tool = { id: normId, kind: 'search', title: sanitizeSingleLine(String(item.query ?? 'web search')), status: 'running', startedAt: Date.now() };
       } else if (itemType === 'agentActivity') {
+        setSubagents?.((prev) => upsertSubagentActivity(prev, item, true));
+        if (isSummaryAgentActivityId(normId)) break;
         const targets = Array.isArray(item.targets) ? (item.targets as Array<{ id?: string; label?: string }>) : [];
         normId = normalizeAgentActivityId(normId, targets);
         const labels = targets.map((tg) => sanitizeSingleLine(tg.label || tg.id || '')).filter(Boolean);
-        tool = { id: normId, kind: 'tool', title: labels.join(', ') || 'agent activity', status: 'running', startedAt: Date.now() };
+        const actionName = typeof item.action === 'string' ? item.action.trim() : '';
+        const title = labels.length > 0 ? (actionName ? `${actionName}: ${labels.join(', ')}` : labels.join(', ')) : actionName || 'agent activity';
+        tool = { id: normId, kind: 'agent', title, status: 'running', startedAt: Date.now() };
       }
       if (!tool) break;
       setMessages((prev) => {
@@ -561,10 +571,22 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
         }
         break;
       }
-      const targets = Array.isArray(item.targets) ? (item.targets as Array<{ id?: string }>) : undefined;
+      const targets = Array.isArray(item.targets) ? (item.targets as Array<{ id?: string; label?: string; status?: unknown }>) : undefined;
       const normId = itemType === 'agentActivity' ? normalizeAgentActivityId(rawId, targets) : rawId;
       const ec = typeof item.exitCode === 'number' ? item.exitCode : null;
-      const status = normalizeToolStatus(item.status, ec) === 'failed' ? 'failed' : 'completed';
+      const resolvedStatus =
+        itemType === 'agentActivity'
+          ? resolveAgentActivityStatus(item.status, item.action, targets ?? [])
+          : normalizeToolStatus(item.status, ec);
+      const status = resolvedStatus === 'failed' ? 'failed' : 'completed';
+      let nextAgentTitle = '';
+      if (itemType === 'agentActivity') {
+        setSubagents?.((prev) => upsertSubagentActivity(prev, item, false));
+        if (isSummaryAgentActivityId(rawId)) break;
+        const labels = (targets ?? []).map((tg) => sanitizeSingleLine(tg.label || tg.id || '')).filter(Boolean);
+        const actionName = typeof item.action === 'string' ? item.action.trim() : '';
+        nextAgentTitle = labels.length > 0 ? (actionName ? `${actionName}: ${labels.join(', ')}` : labels.join(', ')) : actionName;
+      }
       setMessages((prev) =>
         prev.map((m) => {
           if (!m.tools.some((tool) => tool.id === normId)) return m;
@@ -574,6 +596,7 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
               tool.id === normId
                 ? {
                     ...tool,
+                    title: nextAgentTitle || tool.title,
                     status,
                     exitCode: ec,
                     durationMs: tool.startedAt ? Date.now() - tool.startedAt : tool.durationMs,

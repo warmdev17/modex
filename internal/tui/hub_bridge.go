@@ -44,6 +44,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "snip", Description: "Insert, search, or manage synced prompt snippets (/snip [add|save|edit|rm|name])", Kind: "builtin", Builtin: true},
 		{Name: "workspace", Description: "Switch active workspace or remote project (/workspace [path])", Kind: "builtin", Builtin: true},
 		{Name: "files", Description: "Browse workspace files, view highlighted code, or open in $EDITOR", Kind: "builtin", Builtin: true},
+		{Name: "agents", Description: "Filter & inspect subagent activity (/agents [all|running|done])", Kind: "builtin", Builtin: true},
 		{Name: "view", Description: "View a workspace file with syntax highlighting (/view <path>)", Kind: "builtin", Builtin: true},
 		{Name: "edit", Description: "Open a local workspace file in $VISUAL / $EDITOR (/edit <path>)", Kind: "builtin", Builtin: true},
 		{Name: "resume", Description: "Resume the most recent exited conversation", Kind: "builtin", Builtin: true},
@@ -757,7 +758,9 @@ func openThreadStage1WithEffort(ctx context.Context, hub HubTransport, agent Age
 	} else if hist.Thread.Model != "" {
 		msg.model = hist.Thread.Model
 	}
-	msg.messages, msg.historyCursor, msg.promptAnchor = backfillHistoryPages(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor, hist.PromptAnchor)
+	var rawMsgs []historyWireMsg
+	msg.messages, rawMsgs, msg.historyCursor, msg.promptAnchor = backfillHistoryPagesWithRaw(ctx, hub, threadID, workspace, hist.Messages, hist.NextCursor, hist.PromptAnchor)
+	msg.subagents = extractSubagentsFromHistory(rawMsgs, msg.activeTurn, true)
 
 	var optModels []ModelInfo
 	if optsErr == nil && len(optsRaw) > 0 {
@@ -819,6 +822,11 @@ func containsMessageID(msgs []ChatMessage, id string) bool {
 }
 
 func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, initialAnchor *PromptAnchor, priorCursors ...string) ([]ChatMessage, string, *PromptAnchor) {
+	decoded, _, cursor, anchor := backfillHistoryPagesWithRaw(ctx, hub, threadID, workspace, initialRaw, initialCursor, initialAnchor, priorCursors...)
+	return decoded, cursor, anchor
+}
+
+func backfillHistoryPagesWithRaw(ctx context.Context, hub HubTransport, threadID, workspace string, initialRaw []historyWireMsg, initialCursor string, initialAnchor *PromptAnchor, priorCursors ...string) ([]ChatMessage, []historyWireMsg, string, *PromptAnchor) {
 	seen := make(map[string]bool, len(priorCursors)+maxHistoryAutoBackfillPages+1)
 	for _, c := range priorCursors {
 		if clean := strings.TrimSpace(c); clean != "" {
@@ -839,7 +847,7 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 		if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
 			anchor = nil
 		}
-		return decoded, cursor, anchor
+		return decoded, combined, cursor, anchor
 	}
 	for pages := 0; pages < maxHistoryAutoBackfillPages && !hasConversationText(decoded) && cursor != "" && ctx.Err() == nil; pages++ {
 		seen[cursor] = true
@@ -880,7 +888,7 @@ func backfillHistoryPages(ctx context.Context, hub HubTransport, threadID, works
 	if cursor == "" || (anchor != nil && containsMessageID(decoded, anchor.ID)) {
 		anchor = nil
 	}
-	return decoded, cursor, anchor
+	return decoded, combined, cursor, anchor
 }
 
 func hydrateThreadMeta(ctx context.Context, hub HubTransport, agent AgentInfo, threadID, workspace string, needStatus, needModels, needCommands bool) threadMetaHydratedMsg {

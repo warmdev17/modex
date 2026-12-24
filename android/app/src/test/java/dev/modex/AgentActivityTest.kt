@@ -151,4 +151,46 @@ class AgentActivityTest {
         assertEquals("running", summaryOnly.status)
         assertEquals(listOf("Started"), summaryOnly.milestones)
     }
+
+    @Test fun partitionAgentActivityPinsRunningNewestFirstAndFoldsOlderFinished() {
+        val agents = listOf(
+            AgentTimeline("d1", "Done 1", "completed", listOf("Completed")),
+            AgentTimeline("r1", "Run 1", "running", listOf("Started")),
+            AgentTimeline("d2", "Done 2", "errored", listOf("Error")),
+            AgentTimeline("d3", "Done 3", "invocationCompleted", listOf("Invocation completed")),
+            AgentTimeline("d4", "Done 4", "completed", listOf("Completed")),
+            AgentTimeline("p1", "Pending 1", "pendingInit", listOf("Starting")),
+            AgentTimeline("d5", "Done 5", "unknown", listOf("Status unknown")),
+            AgentTimeline("d6", "Done 6", "completed", listOf("Completed")),
+            AgentTimeline("d7", "Done 7", "completed", listOf("Completed")),
+        )
+
+        val allCollapsed = partitionAgentActivity(agents, AgentActivityFilter.ALL, showAllFinished = false)
+        assertEquals(9, allCollapsed.totalCount)
+        assertEquals(2, allCollapsed.runningCount)
+        assertEquals(7, allCollapsed.doneCount)
+        assertEquals(listOf("p1", "r1", "d7", "d6", "d5", "d4", "d3"), allCollapsed.visibleAgents.map { it.id })
+        assertEquals(2, allCollapsed.hiddenCount)
+        assertFalse(allCollapsed.canCollapse)
+
+        val allExpanded = partitionAgentActivity(agents, AgentActivityFilter.ALL, showAllFinished = true)
+        assertEquals(listOf("p1", "r1", "d7", "d6", "d5", "d4", "d3", "d2", "d1"), allExpanded.visibleAgents.map { it.id })
+        assertEquals(0, allExpanded.hiddenCount)
+        assertTrue(allExpanded.canCollapse)
+
+        val runningOnly = partitionAgentActivity(agents, AgentActivityFilter.RUNNING, showAllFinished = false)
+        assertEquals(listOf("p1", "r1"), runningOnly.visibleAgents.map { it.id })
+        assertEquals(0, runningOnly.hiddenCount)
+        assertFalse(runningOnly.canCollapse)
+
+        val doneCollapsed = partitionAgentActivity(agents, AgentActivityFilter.DONE, showAllFinished = false)
+        assertEquals(listOf("d7", "d6", "d5", "d4", "d3"), doneCollapsed.visibleAgents.map { it.id })
+        assertEquals(2, doneCollapsed.hiddenCount)
+        assertFalse(doneCollapsed.canCollapse)
+
+        val doneExpanded = partitionAgentActivity(agents, AgentActivityFilter.DONE, showAllFinished = true)
+        assertEquals(listOf("d7", "d6", "d5", "d4", "d3", "d2", "d1"), doneExpanded.visibleAgents.map { it.id })
+        assertEquals(0, doneExpanded.hiddenCount)
+        assertTrue(doneExpanded.canCollapse)
+    }
 }

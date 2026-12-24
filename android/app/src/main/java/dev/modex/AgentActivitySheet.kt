@@ -12,7 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +68,11 @@ internal fun AgentActivitySheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    var filter by remember { mutableStateOf(AgentActivityFilter.ALL) }
+    var showAllFinished by remember { mutableStateOf(false) }
+    val partition = remember(agents, filter, showAllFinished) {
+        partitionAgentActivity(agents, filter, showAllFinished)
+    }
     ModexBottomSheet(
         title = tr("Agent activity", "Hoạt động agent"),
         leading = { ChatGlyph(ChatIcon.Activity, color = palette.accent) },
@@ -76,16 +83,87 @@ internal fun AgentActivitySheet(
         },
         onDismiss = onDismiss,
     ) {
+        ModexSegmentedControl(
+            options = listOf(
+                AgentActivityFilter.ALL to tr("All (${partition.totalCount})", "Tất cả (${partition.totalCount})"),
+                AgentActivityFilter.RUNNING to tr("Running (${partition.runningCount})", "Chạy (${partition.runningCount})"),
+                AgentActivityFilter.DONE to tr("Done (${partition.doneCount})", "Xong (${partition.doneCount})"),
+            ),
+            selected = filter,
+            onSelect = { next ->
+                filter = next
+                showAllFinished = false
+            },
+            compact = true,
+            selectedAccent = { if (it == AgentActivityFilter.RUNNING && partition.runningCount > 0) palette.accent else null },
+        )
+        Spacer(Modifier.height(10.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val listHeight = maxHeight * 0.72f
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
-                items(agents, key = { it.id }) { agent ->
-                    HorizontalDivider(color = palette.hairline)
-                    AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
+            val listHeight = maxHeight * 0.68f
+            if (partition.visibleAgents.isEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (filter == AgentActivityFilter.RUNNING) {
+                        Text(
+                            tr("No subagents running right now", "Không có agent nào đang chạy"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.subtext,
+                        )
+                        if (partition.doneCount > 0) {
+                            OutlinedButton(onClick = {
+                                filter = AgentActivityFilter.DONE
+                                showAllFinished = false
+                            }) {
+                                Text(tr("Show completed (${partition.doneCount})", "Xem đã xong (${partition.doneCount})"))
+                            }
+                        }
+                    } else if (filter == AgentActivityFilter.DONE) {
+                        Text(
+                            tr("No finished subagents yet", "Chưa có agent nào đã xong"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.subtext,
+                        )
+                    } else {
+                        Text(
+                            tr("No subagent activity yet", "Chưa có hoạt động agent nào"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.subtext,
+                        )
+                    }
                 }
-                if (hasOlder) item {
-                    TextButton(onClick = onLoadOlder, enabled = !loading) {
-                        Text(if (loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
+                    items(partition.visibleAgents, key = { it.id }) { agent ->
+                        HorizontalDivider(color = palette.hairline)
+                        AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
+                    }
+                    if (partition.hiddenCount > 0 || partition.canCollapse) {
+                        item(key = "__subagent_fold_toggle__") {
+                            HorizontalDivider(color = palette.hairline)
+                            OutlinedButton(
+                                onClick = { showAllFinished = !showAllFinished },
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+                            ) {
+                                Text(
+                                    if (partition.hiddenCount > 0) {
+                                        tr(
+                                            "Show ${partition.hiddenCount} more completed",
+                                            "Hiện thêm ${partition.hiddenCount} đã xong",
+                                        )
+                                    } else {
+                                        tr("Hide older completed", "Ẩn bớt đã xong")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (hasOlder) item {
+                        TextButton(onClick = onLoadOlder, enabled = !loading) {
+                            Text(if (loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
+                        }
                     }
                 }
             }
@@ -100,7 +178,7 @@ private fun AgentActivityRow(agent: AgentTimeline, onOpen: (() -> Unit)?) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(onOpen != null)
     val color = when (agent.status) {
-        "running" -> palette.accent
+        "running", "pendingInit" -> palette.accent
         "errored" -> palette.danger
         else -> palette.subtext
     }
@@ -110,8 +188,8 @@ private fun AgentActivityRow(agent: AgentTimeline, onOpen: (() -> Unit)?) {
         .clickable(interactionSource = interaction, indication = null, role = Role.Button,
             onClickLabel = openLabel, onClick = onOpen)
         .background(if (pressed) palette.surface else Color.Transparent)
-    Column(Modifier.fillMaxWidth().then(action).padding(horizontal = 8.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(action).padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(agent.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Text(agentStatusLabel(agent.status, LocalAppLanguage.current), style = MaterialTheme.typography.labelMedium, color = color)

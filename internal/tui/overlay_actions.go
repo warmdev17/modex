@@ -388,6 +388,8 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		return m.snippetPickerOptions()
 	case OverlayFilePicker:
 		return m.filePickerOptions()
+	case OverlaySubagents:
+		return m.subagentOverlayOptions()
 	case OverlayConfirmAction:
 		if m.confirmAction == nil {
 			return nil
@@ -926,6 +928,32 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.checkpointGen++
 			return m, m.previewCheckpointCmd(m.openGen, m.checkpointGen, tid, ws, cpID, chosen.Title)
 		}
+	case OverlaySubagents:
+		m.overlay = OverlaySubagents
+		m.ovFilter = prevFilter
+		m.ovSelected = prevSelected
+		switch {
+		case chosen.ID == "__subagent_toggle_all__":
+			m.subagentShowAll = !m.subagentShowAll
+			nextItems := m.activeOverlayOptions()
+			if m.ovSelected >= len(nextItems) {
+				m.ovSelected = max(0, len(nextItems)-1)
+			}
+		case chosen.ID == "__subagent_show_done__":
+			m.subagentFilter = SubagentFilterDone
+			m.subagentShowAll = false
+			m.ovFilter = ""
+			m.ovSelected = 0
+		case strings.HasPrefix(chosen.ID, "sub:"):
+			id := strings.TrimPrefix(chosen.ID, "sub:")
+			for _, it := range m.subagents {
+				if it.ID == id {
+					m.setToast(fmt.Sprintf("%s · %s", it.Label, subagentStatusLabel(it.Status)))
+					break
+				}
+			}
+		}
+		return m, nil
 	case OverlayFilePicker:
 		switch {
 		case chosen.ID == "file-retry":
@@ -1266,6 +1294,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m, m.openCheckpointsOverlay()
 	case "browse_files":
 		return m, m.openFilePickerOverlay("")
+	case "subagents":
+		m.openSubagentsOverlay("")
+		return m, nil
 	case "find_in_chat":
 		m.openSearch("")
 		return m, nil

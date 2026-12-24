@@ -72,7 +72,6 @@ internal fun QrScanTopBarButton(
     val palette = LocalModexPalette.current
     FilledTonalButton(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = palette.surface,
             contentColor = palette.accent,

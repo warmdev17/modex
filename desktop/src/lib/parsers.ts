@@ -425,8 +425,96 @@ export function normalizeToolStatus(raw: unknown, exitCode?: number | null): 'ru
   return 'completed';
 }
 
+export const DEFAULT_VISIBLE_FINISHED_SUBAGENTS = 5;
+export const MAX_SUBAGENT_TARGETS_PER_EVENT = 64;
+export const MAX_SUBAGENT_ID_LEN = 128;
+export const MAX_SUBAGENT_LABEL_LEN = 96;
+export const MAX_SUBAGENTS_TRACKED = 256;
+
+function clampChars(s: string, maxLen: number): string {
+  const trimmed = s.trim();
+  if (maxLen <= 0 || trimmed.length <= maxLen) return trimmed;
+  return Array.from(trimmed).slice(0, maxLen).join('');
+}
+
+export function capSubagentsList(
+  items: import('./types').SubagentItem[],
+  maxTotal = MAX_SUBAGENTS_TRACKED,
+): import('./types').SubagentItem[] {
+  if (maxTotal <= 0 || items.length <= maxTotal) return items;
+  let activeCount = 0;
+  for (const it of items) {
+    if (isActiveSubagentStatus(it.status)) activeCount++;
+  }
+  const keepDone = Math.max(0, maxTotal - activeCount);
+  let dropDone = items.length - activeCount - keepDone;
+  const out: import('./types').SubagentItem[] = [];
+  for (const it of items) {
+    if (!isActiveSubagentStatus(it.status) && dropDone > 0) {
+      dropDone--;
+      continue;
+    }
+    out.push(it);
+  }
+  return out.length > maxTotal ? out.slice(out.length - maxTotal) : out;
+}
+
+export function applySubagentConnectionState(
+  items: import('./types').SubagentItem[],
+  connected: boolean,
+): import('./types').SubagentItem[] {
+  if (connected || items.length === 0) return items;
+  return items.map((it) =>
+    isActiveSubagentStatus(it.status) ? { ...it, status: 'unknown', live: false } : it,
+  );
+}
+
+export function isSummaryAgentActivityId(rawId: string): boolean {
+  const s = rawId.trim();
+  return s.includes(':summary:') || s.endsWith(':summary');
+}
+
+export function isActiveSubagentStatus(status: string): boolean {
+  const s = status.trim().toLowerCase();
+  return s === 'running' || s === 'pendinginit' || s === 'inprogress' || s === 'in_progress' || s === 'started';
+}
+
+export function resolveAgentActivityStatus(
+  itemStatus: unknown,
+  action: unknown,
+  targets: Array<{ status?: unknown }>,
+): string {
+  for (const tg of targets) {
+    const st = asStr(tg.status).trim().toLowerCase();
+    if (st === 'failed' || st === 'error' || st === 'errored') return 'failed';
+  }
+  const rawItem = asStr(itemStatus).trim();
+  if (rawItem) return normalizeToolStatus(rawItem, null);
+  const act = asStr(action).trim().toLowerCase();
+  if (act === 'failed' || act === 'errored') return 'failed';
+  let hasRunning = false;
+  let hasTerminal = false;
+  for (const tg of targets) {
+    const st = asStr(tg.status).trim().toLowerCase();
+    if (st === 'running' || st === 'pendinginit' || st === 'inprogress' || st === 'in_progress' || st === 'started') {
+      hasRunning = true;
+    } else if (st === 'completed' || st === 'invocationcompleted' || st === 'interrupted' || st === 'cancelled') {
+      hasTerminal = true;
+    }
+  }
+  if (hasTerminal && !hasRunning) return 'completed';
+  if (act === 'started' || hasRunning) return 'running';
+  return 'completed';
+}
+
 export function normalizeAgentActivityId(rawId: string, targets?: Array<{ id?: string }>): string {
   let id = rawId.trim();
+  const sumIdx = id.indexOf(':summary:');
+  if (sumIdx >= 0) {
+    id = id.slice(0, sumIdx);
+  } else if (id.endsWith(':summary')) {
+    id = id.slice(0, -':summary'.length);
+  }
   for (const suf of [
     ':activity',
     ':running',
@@ -447,6 +535,245 @@ export function normalizeAgentActivityId(rawId: string, targets?: Array<{ id?: s
     id = targets[0].id.trim();
   }
   return id;
+}
+
+function fallbackSubagentLabel(id: string): string {
+  const trimmed = id.trim();
+  return trimmed.length > 8 ? `Agent ${trimmed.slice(-8)}` : `Agent ${trimmed || 'unknown'}`;
+}
+
+export function extractSubagentsFromHistory(
+  items: unknown,
+  activeTurnId: string,
+  connected = true,
+): import('./types').SubagentItem[] {
+  if (!Array.isArray(items)) return [];
+  type Progress = {
+    id: string;
+    label: string;
+    hasLabel: boolean;
+    status: string;
+    action: string;
+    openable?: boolean;
+    observedTurn: string;
+    observedLive: boolean;
+  };
+  const order: string[] = [];
+  const byId = new Map<string, Progress>();
+  for (const raw of items) {
+    const m = asObj(raw);
+    if (asStr(m.role).trim() !== 'agent_activity') continue;
+    const act = asObj(m.activity_item);
+    const actionName = typeof act.action === 'string' ? act.action.trim() : '';
+    const live = act.live === true;
+    const turnId = asStr(m.turn_id).trim();
+    const rawTargets = Array.isArray(act.targets)
+      ? act.targets.map((t) => asObj(t))
+      : [];
+    const targets = (
+      rawTargets.length > 0
+        ? rawTargets
+        : [{ id: normalizeAgentActivityId(asStr(m.id)), status: m.status }]
+    ).slice(0, MAX_SUBAGENT_TARGETS_PER_EVENT);
+    for (const tg of targets) {
+      let id = clampChars(asStr(tg.id), MAX_SUBAGENT_ID_LEN);
+      if (!id) id = clampChars(normalizeAgentActivityId(asStr(m.id), rawTargets as Array<{ id?: string }>), MAX_SUBAGENT_ID_LEN);
+      if (!id) continue;
+      let p = byId.get(id);
+      if (!p) {
+        p = { id, label: '', hasLabel: false, status: 'unknown', action: '', observedTurn: '', observedLive: false };
+        byId.set(id, p);
+        order.push(id);
+      }
+      const lbl = clampChars(sanitizeSingleLine(asStr(tg.label)), MAX_SUBAGENT_LABEL_LEN);
+      if (lbl) {
+        p.label = lbl;
+        p.hasLabel = true;
+      }
+      if (typeof tg.openable === 'boolean') p.openable = tg.openable;
+      if (actionName) p.action = actionName;
+      const st = asStr(tg.status).trim() || asStr(m.status).trim();
+      if (st) {
+        p.status = st;
+        p.observedTurn = turnId;
+        p.observedLive = live;
+      }
+    }
+  }
+  const result = order.map((id) => {
+    const p = byId.get(id)!;
+    const fresh = connected && (p.observedLive || (activeTurnId.trim() !== '' && p.observedTurn === activeTurnId.trim()));
+    const status = !fresh && isActiveSubagentStatus(p.status) ? 'unknown' : p.status;
+    return {
+      id: p.id,
+      label: p.hasLabel ? p.label : fallbackSubagentLabel(p.id),
+      hasLabel: p.hasLabel,
+      status,
+      action: p.action || undefined,
+      openable: p.openable,
+      live: p.observedLive && fresh,
+    };
+  });
+  return capSubagentsList(result, MAX_SUBAGENTS_TRACKED);
+}
+
+export function mergeOlderSubagents(
+  older: import('./types').SubagentItem[],
+  current: import('./types').SubagentItem[],
+): import('./types').SubagentItem[] {
+  if (older.length === 0) return current;
+  const curIdx = new Map<string, number>();
+  current.forEach((it, idx) => curIdx.set(it.id, idx));
+  const mergedCur = current.slice();
+  const prepend: import('./types').SubagentItem[] = [];
+  for (const it of older) {
+    const idx = curIdx.get(it.id);
+    if (idx !== undefined) {
+      const cur = mergedCur[idx];
+      const nextLabel = !cur.hasLabel && it.hasLabel ? it.label : cur.label;
+      const nextHasLabel = Boolean(cur.hasLabel || it.hasLabel);
+      const nextStatus =
+        (!cur.status || cur.status === 'unknown') && it.status && it.status !== 'unknown'
+          ? it.status
+          : cur.status;
+      mergedCur[idx] = {
+        ...cur,
+        label: nextLabel,
+        hasLabel: nextHasLabel,
+        action: cur.action || it.action,
+        openable: cur.openable ?? it.openable,
+        status: nextStatus,
+        live: nextStatus === cur.status ? cur.live : isActiveSubagentStatus(nextStatus) && Boolean(it.live),
+      };
+      continue;
+    }
+    prepend.push(it);
+  }
+  return capSubagentsList(prepend.length > 0 ? [...prepend, ...mergedCur] : mergedCur, MAX_SUBAGENTS_TRACKED);
+}
+
+export function upsertSubagentActivity(
+  prev: import('./types').SubagentItem[],
+  item: Record<string, unknown>,
+  liveEvent: boolean,
+): import('./types').SubagentItem[] {
+  const actionName = typeof item.action === 'string' ? item.action.trim() : '';
+  const itemStatusClean = asStr(item.status).trim();
+  const rawTargets = Array.isArray(item.targets) ? item.targets.map((t) => asObj(t)) : [];
+  const targets = (
+    rawTargets.length > 0
+      ? rawTargets
+      : [{ id: normalizeAgentActivityId(asStr(item.id)), status: itemStatusClean }]
+  ).slice(0, MAX_SUBAGENT_TARGETS_PER_EVENT);
+  const next = prev.slice();
+  const idxById = new Map<string, number>();
+  next.forEach((it, idx) => idxById.set(it.id, idx));
+  let mutated = false;
+  for (const tg of targets) {
+    const id = clampChars(asStr(tg.id), MAX_SUBAGENT_ID_LEN);
+    if (!id) continue;
+    const label = clampChars(sanitizeSingleLine(asStr(tg.label)), MAX_SUBAGENT_LABEL_LEN);
+    const tgStatus = asStr(tg.status).trim();
+    let resolvedStatus = tgStatus;
+    if (!resolvedStatus && itemStatusClean) {
+      resolvedStatus = !liveEvent && isActiveSubagentStatus(itemStatusClean) ? 'completed' : itemStatusClean;
+    }
+    const openable = typeof tg.openable === 'boolean' ? tg.openable : undefined;
+    const idx = idxById.get(id);
+    if (idx !== undefined) {
+      const cur = next[idx];
+      let nextStatus = cur.status;
+      if (resolvedStatus) {
+        nextStatus = resolvedStatus;
+      } else if (!liveEvent && (actionName === 'completed' || actionName === 'failed' || actionName === 'errored') && isActiveSubagentStatus(cur.status)) {
+        nextStatus = actionName === 'completed' ? 'completed' : 'errored';
+      }
+      next[idx] = {
+        ...cur,
+        label: label || cur.label,
+        hasLabel: Boolean(label || cur.hasLabel),
+        action: actionName || cur.action,
+        status: nextStatus,
+        openable: openable ?? cur.openable,
+        live: isActiveSubagentStatus(nextStatus),
+      };
+      mutated = true;
+    } else {
+      if (!resolvedStatus) {
+        if (actionName === 'failed' || actionName === 'errored') resolvedStatus = 'errored';
+        else if (actionName === 'started' || (liveEvent && actionName !== 'completed')) resolvedStatus = 'running';
+        else if (actionName === 'completed') resolvedStatus = 'completed';
+        else resolvedStatus = 'unknown';
+      }
+      idxById.set(id, next.length);
+      next.push({
+        id,
+        label: label || fallbackSubagentLabel(id),
+        hasLabel: Boolean(label),
+        status: resolvedStatus,
+        action: actionName || undefined,
+        openable,
+        live: isActiveSubagentStatus(resolvedStatus),
+      });
+      mutated = true;
+    }
+  }
+  return mutated ? capSubagentsList(next, MAX_SUBAGENTS_TRACKED) : prev;
+}
+
+export interface SubagentPartition {
+  totalCount: number;
+  runningCount: number;
+  doneCount: number;
+  visible: import('./types').SubagentItem[];
+  hiddenCount: number;
+  canCollapse: boolean;
+}
+
+export function partitionSubagents(
+  items: import('./types').SubagentItem[],
+  filter: import('./types').SubagentFilter,
+  showAllFinished: boolean,
+  collapsedLimit = DEFAULT_VISIBLE_FINISHED_SUBAGENTS,
+): SubagentPartition {
+  const limit = Math.max(1, collapsedLimit);
+  const running: import('./types').SubagentItem[] = [];
+  const done: import('./types').SubagentItem[] = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (isActiveSubagentStatus(items[i].status)) running.push(items[i]);
+    else done.push(items[i]);
+  }
+  if (filter === 'running') {
+    return {
+      totalCount: items.length,
+      runningCount: running.length,
+      doneCount: done.length,
+      visible: running,
+      hiddenCount: 0,
+      canCollapse: false,
+    };
+  }
+  const visibleDone = showAllFinished || done.length <= limit ? done : done.slice(0, limit);
+  const hiddenCount = done.length - visibleDone.length;
+  const canCollapse = showAllFinished && done.length > limit;
+  if (filter === 'done') {
+    return {
+      totalCount: items.length,
+      runningCount: running.length,
+      doneCount: done.length,
+      visible: visibleDone,
+      hiddenCount,
+      canCollapse,
+    };
+  }
+  return {
+    totalCount: items.length,
+    runningCount: running.length,
+    doneCount: done.length,
+    visible: [...running, ...visibleDone],
+    hiddenCount,
+    canCollapse,
+  };
 }
 
 export function classifyCommandTool(command: string, commandActions: unknown[]): { kind: ToolEvent['kind']; title: string } {
@@ -558,14 +885,15 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         status: normalizeToolStatus(m.status, asNum(m.exit_code) ?? null),
       });
     } else if (role === 'agent_activity') {
-      const targets = Array.isArray(act.targets) ? act.targets.map((t) => asObj(t) as { id?: string; label?: string }) : [];
+      if (isSummaryAgentActivityId(id)) continue;
+      const targets = Array.isArray(act.targets) ? act.targets.map((t) => asObj(t) as { id?: string; label?: string; status?: unknown }) : [];
       const labels = targets.map((t) => sanitizeSingleLine(t.label || t.id || '')).filter(Boolean);
       const actionTitle = typeof act.action === 'string' ? act.action : 'subagent';
       appendTool({
         id: normalizeAgentActivityId(id, targets),
-        kind: 'tool',
+        kind: 'agent',
         title: labels.length > 0 ? `${actionTitle}: ${labels.join(', ')}` : actionTitle,
-        status: normalizeToolStatus(m.status, null),
+        status: resolveAgentActivityStatus(m.status, act.action, targets) as ToolEvent['status'],
       });
     } else if (role === 'reasoning') {
       const clean = sanitizeUiText(bodyText).trim();

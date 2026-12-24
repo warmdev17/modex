@@ -135,11 +135,13 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
 private fun historyEntryKey(entry: ChatEntry): String =
     if (entry.id.isNotBlank()) "${entry.turnId}/${entry.role}/${entry.id}" else entry.toJson().toString()
 
+private val TIMED_HISTORY_ROLES = setOf("You", "reasoning", "command", "web", "file_change")
+
 private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatEntry>): List<ChatEntry> {
     if (previous.isEmpty() || incoming.isEmpty()) return incoming
     val byKey = HashMap<String, Pair<Int, ChatEntry>>()
     for ((index, entry) in previous.withIndex()) {
-        if (entry.role != "You" || (entry.durationMs == null && entry.startedAtMs == null)) continue
+        if (entry.role !in TIMED_HISTORY_ROLES || (entry.durationMs == null && entry.startedAtMs == null)) continue
         byKey[historyEntryKey(entry)] = index to entry
     }
     if (byKey.isEmpty()) return incoming
@@ -148,7 +150,7 @@ private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatE
     val consumedPrev = BooleanArray(previous.size)
     val unmatchedIncoming = mutableListOf<Int>()
     for ((i, entry) in incoming.withIndex()) {
-        if (entry.role != "You" || entry.status == "inProgress" || (entry.durationMs != null && entry.startedAtMs != null)) {
+        if (entry.role !in TIMED_HISTORY_ROLES || entry.status == "inProgress" || (entry.durationMs != null && entry.startedAtMs != null)) {
             continue
         }
         val exact = byKey[historyEntryKey(entry)]
@@ -158,7 +160,7 @@ private fun preserveCachedTiming(previous: List<ChatEntry>, incoming: List<ChatE
                 startedAtMs = entry.startedAtMs ?: exact.second.startedAtMs,
                 durationMs = entry.durationMs ?: exact.second.durationMs,
             )
-        } else {
+        } else if (entry.role == "You") {
             unmatchedIncoming += i
         }
     }

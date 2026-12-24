@@ -68,7 +68,28 @@ const (
 	OverlaySnippetForm
 	OverlayFilePicker
 	OverlayFileViewer
+	OverlaySubagents
 )
+
+// SubagentFilter filters the TUI subagent activity overlay.
+type SubagentFilter int
+
+const (
+	SubagentFilterAll SubagentFilter = iota
+	SubagentFilterRunning
+	SubagentFilterDone
+)
+
+// SubagentItem tracks a deduplicated subagent execution inside the active conversation.
+type SubagentItem struct {
+	ID       string
+	Label    string
+	HasLabel bool
+	Status   string
+	Action   string
+	Openable bool
+	Live     bool
+}
 
 // HubTransport abstracts *supervisor.HubClient so unit tests can inject fake transports.
 type HubTransport interface {
@@ -427,6 +448,7 @@ type threadOpenedMsg struct {
 	approvalPolicy      string
 	approvalsReviewer   string
 	messages            []ChatMessage
+	subagents           []SubagentItem
 	historyCursor       string
 	promptAnchor        *PromptAnchor
 	activeTurn          string
@@ -463,6 +485,7 @@ type olderHistoryLoadedMsg struct {
 	gen          uint64
 	threadID     string
 	messages     []ChatMessage
+	subagents    []SubagentItem
 	nextCursor   string
 	promptAnchor *PromptAnchor
 	err          error

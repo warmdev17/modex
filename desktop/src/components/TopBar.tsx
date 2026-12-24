@@ -1,14 +1,14 @@
-import { PanelLeft, PanelRight, Workflow } from 'lucide-react';
+import { Loader2, PanelLeft, PanelRight, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { UsagePopover } from './UsagePopover';
 import type { Dict } from '../i18n/strings';
 import { formatKeySpecLabel } from '../lib/keybindings';
-import { formatOrchStatusLabel, orchStatusTone } from '../lib/parsers';
+import { applySubagentConnectionState, formatOrchStatusLabel, isActiveSubagentStatus, orchStatusTone } from '../lib/parsers';
 import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { HubStatusMsg } from '../lib/wsClient';
-import type { DetailLevel, HostProfile, OrchestratorRun, SessionUsage } from '../lib/types';
+import type { DetailLevel, HostProfile, OrchestratorRun, SessionUsage, SubagentItem } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
@@ -39,6 +39,8 @@ interface TopBarProps {
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   onRefreshUsage: () => void;
+  subagents?: SubagentItem[];
+  onOpenSubagents?: () => void;
   hubStatus: HubStatusMsg;
   hosts?: HostProfile[];
   activeHostId?: string;
@@ -81,6 +83,8 @@ export function TopBar({
   usage,
   loadingUsage = false,
   onRefreshUsage,
+  subagents = [],
+  onOpenSubagents,
   hubStatus,
   hosts = [],
   activeHostId = 'local',
@@ -140,6 +144,8 @@ export function TopBar({
   const inspectorHint = formatKeySpecLabel(inspectorShortcut) || 'Ctrl+I';
   const terminalHint = formatKeySpecLabel(terminalShortcut) || 'Ctrl+`';
   const previewHint = formatKeySpecLabel(previewShortcut) || 'Ctrl+Shift+L';
+  const effectiveSubagents = applySubagentConnectionState(subagents, hubStatus.connected);
+  const runningSubagentsCount = effectiveSubagents.filter((s) => isActiveSubagentStatus(s.status)).length;
 
   return (
     <header className="mx-topbar">
@@ -202,6 +208,31 @@ export function TopBar({
             {t.tech}
           </button>
         </div>
+
+        {!activeOrchRun && activeThreadId && subagents.length > 0 && onOpenSubagents && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-sm ${runningSubagentsCount > 0 ? 'mx-btn-outlined' : ''}`}
+            onClick={onOpenSubagents}
+            title={t.subagentActivity}
+            aria-label={
+              runningSubagentsCount > 0
+                ? `${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`
+                : `${t.subagentActivity}: ${effectiveSubagents.length}`
+            }
+          >
+            {runningSubagentsCount > 0 ? (
+              <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+            ) : (
+              <ChatGlyph name="activity" size={14} />
+            )}
+            <span>
+              {runningSubagentsCount > 0
+                ? `${t.agentsLabel} ${runningSubagentsCount}`
+                : `${t.agentsLabel} ${subagents.length}`}
+            </span>
+          </button>
+        )}
 
         {previewSupported && onTogglePreview && (
           <button

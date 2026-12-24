@@ -131,7 +131,7 @@ private fun ChatEntry.withToolActivity(item: JSONObject): ChatEntry = when (role
 }
 
 /** Apply only events already checked against the selected thread by the caller. */
-internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObject): List<ChatEntry> {
+internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObject, nowMs: Long? = null): List<ChatEntry> {
     val item = params.optJSONObject("item")
     val id = item?.optString("id") ?: params.optString("itemId")
     if (id.isBlank()) return entries
@@ -140,6 +140,14 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
     val index = if (found >= 0 || item?.optString("type") != "userMessage" || nativeTurn.isBlank()) found
         else entries.indexOfLast { it.role == "You" && it.turnId == nativeTurn && it.id.startsWith("local-") }
     val previous = entries.getOrNull(index)
+    val startedAt = previous?.startedAtMs ?: nowMs
+    val stepStartedAt = if (event == "item/started" || previous != null) startedAt else null
+    fun resolvedDuration(itemObj: JSONObject?): Long? {
+        val reported = (itemObj?.opt("durationMs") as? Number)?.toLong()?.takeIf { it >= 0L }
+        return reported
+            ?: previous?.durationMs
+            ?: previous?.startedAtMs?.let { start -> nowMs?.let { (it - start).coerceAtLeast(0L) } }
+    }
     val turnId = params.optString("turnId").ifBlank { previous?.turnId.orEmpty() }
     val entry = when (event) {
         "item/plan/delta", "item/agentMessage/delta" -> {
@@ -158,7 +166,7 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
             val parts = previous?.summaryParts.orEmpty().toMutableList()
             while (parts.size <= part) parts.add("")
             if (event.endsWith("summaryTextDelta")) parts[part] = boundedOutput(parts[part] + params.optString("delta"))
-            ChatEntry(id, "reasoning", parts.joinToString("\n\n"), status = "inProgress", turnId = turnId, summaryParts = parts)
+            ChatEntry(id, "reasoning", parts.joinToString("\n\n"), status = "inProgress", turnId = turnId, startedAtMs = startedAt, durationMs = previous?.durationMs, summaryParts = parts)
         }
         "item/commandExecution/outputDelta" -> {
             if (previous?.role != "command") return entries
@@ -166,7 +174,9 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
         }
         "item/fileChange/patchUpdated" -> {
             if (previous != null && (previous.role != "file_change" || previous.status != "inProgress")) return entries
-            (previous ?: ChatEntry(id, "file_change", status = "inProgress", turnId = turnId)).withToolActivity(params)
+            (previous ?: ChatEntry(id, "file_change", status = "inProgress", turnId = turnId, startedAtMs = startedAt))
+                .copy(startedAtMs = startedAt)
+                .withToolActivity(params)
         }
         "item/started", "item/completed" -> when (item?.optString("type")) {
             "userMessage" -> {
@@ -193,20 +203,20 @@ internal fun updateChat(entries: List<ChatEntry>, event: String, params: JSONObj
                 nativeMessageId = params.optCleanString("nativeMessageId", trim = false).ifBlank { previous?.nativeMessageId.orEmpty() })
             "reasoning" -> {
                 val parts = item.optJSONArray("summary")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty().ifEmpty { previous?.summaryParts.orEmpty() }
-                ChatEntry(id, "reasoning", parts.joinToString("\n\n"), status = if (event == "item/started") "inProgress" else "completed", turnId = turnId, summaryParts = parts)
+                ChatEntry(id, "reasoning", parts.joinToString("\n\n"), status = if (event == "item/started") "inProgress" else "completed", turnId = turnId, startedAtMs = stepStartedAt, durationMs = if (event == "item/completed") resolvedDuration(item) else previous?.durationMs, summaryParts = parts)
             }
             "commandExecution" -> ChatEntry(id, "command",
                 boundedOutput(if (item.has("aggregatedOutput") && !item.isNull("aggregatedOutput")) item.getString("aggregatedOutput") else previous?.text.orEmpty()),
                 item.optString("command", previous?.command.orEmpty()), item.optString("status", if (event == "item/started") "inProgress" else "completed"),
-                if (item.isNull("exitCode")) previous?.exitCode else item.optInt("exitCode"), item.optString("cwd", previous?.cwd.orEmpty()), turnId = turnId, activity = previous?.activity.orEmpty()).withToolActivity(item)
+                if (item.isNull("exitCode")) previous?.exitCode else item.optInt("exitCode"), item.optString("cwd", previous?.cwd.orEmpty()), turnId = turnId, startedAtMs = stepStartedAt, durationMs = if (event == "item/completed") resolvedDuration(item) else previous?.durationMs, activity = previous?.activity.orEmpty()).withToolActivity(item)
             "agentActivity" -> {
                 if (turnId.isBlank() || (event == "item/started" && previous != null)) return entries
                 val activity = AgentActivity.read(item) ?: return entries
                 ChatEntry(id, "agent_activity", turnId = turnId, agentActivity = activity.copy(live = true))
             }
-            "webSearch" -> ChatEntry(id, "web", status = if (event == "item/started") "inProgress" else "completed", turnId = turnId).withToolActivity(item)
-            "fileChange" -> (previous ?: ChatEntry(id, "file_change", turnId = turnId))
-                .copy(status = item.optString("status", if (event == "item/started") "inProgress" else "completed")).withToolActivity(item)
+            "webSearch" -> ChatEntry(id, "web", status = if (event == "item/started") "inProgress" else "completed", turnId = turnId, startedAtMs = stepStartedAt, durationMs = if (event == "item/completed") resolvedDuration(item) else previous?.durationMs).withToolActivity(item)
+            "fileChange" -> (previous ?: ChatEntry(id, "file_change", turnId = turnId, startedAtMs = stepStartedAt))
+                .copy(status = item.optString("status", if (event == "item/started") "inProgress" else "completed"), startedAtMs = stepStartedAt, durationMs = if (event == "item/completed") resolvedDuration(item) else previous?.durationMs).withToolActivity(item)
             else -> return entries
         }
         else -> return entries

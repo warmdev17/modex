@@ -257,6 +257,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stoppingTurn = false
 		m.turnStartedAt = time.Time{}
 		m.stopSpinner()
+		m.subagents = downgradeActiveSubagents(m.subagents)
 		m.usageLoading = false
 		m.sessionsLoading = false
 		m.checkpointsLoading = false
@@ -764,6 +765,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
+		m.subagents = mergeOlderSubagents(msg.subagents, m.subagents)
 		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
 			m.promptAnchor = msg.promptAnchor
 		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {
@@ -1663,6 +1665,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")
 	m.messages = msg.messages
+	m.subagents = slices.Clone(msg.subagents)
 	m.activeTurn = msg.activeTurn
 	m.pendingTurn = false
 	m.stoppingTurn = false

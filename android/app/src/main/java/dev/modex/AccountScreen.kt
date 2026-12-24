@@ -59,7 +59,7 @@ internal fun AccountScreen(
         ) {
             Surface(
                 color = palette.mantle,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(0.5.dp, softHairline(palette)),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -100,7 +100,7 @@ internal fun AccountScreen(
                                 label = { Text(tr("Display name", "Tên hiển thị")) },
                                 singleLine = true,
                                 enabled = !loading,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 colors = modexOutlinedTextFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -111,7 +111,7 @@ internal fun AccountScreen(
                             label = { Text("Email") },
                             singleLine = true,
                             enabled = !loading,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = modexOutlinedTextFieldColors(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                             modifier = Modifier.fillMaxWidth(),
@@ -127,7 +127,7 @@ internal fun AccountScreen(
                             },
                             singleLine = true,
                             enabled = !loading,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = modexOutlinedTextFieldColors(),
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -147,7 +147,6 @@ internal fun AccountScreen(
                                 else onSignIn(serverUrl, email, password)
                             },
                             enabled = canSubmit,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (loading) {
@@ -173,7 +172,6 @@ internal fun AccountScreen(
                                         }
                                     },
                                     enabled = oauthEnabled,
-                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) { Text(tr("Continue with GitHub", "Tiếp tục với GitHub")) }
                             }
@@ -185,7 +183,6 @@ internal fun AccountScreen(
                                         }
                                     },
                                     enabled = oauthEnabled,
-                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
                             }
@@ -211,7 +208,6 @@ internal fun AccountScreen(
                                     }
                                 },
                                 enabled = oauthEnabled,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 if (loading) {
@@ -232,14 +228,12 @@ internal fun AccountScreen(
                                 OutlinedButton(
                                     onClick = onGoogle,
                                     enabled = oauthEnabled,
-                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
                             } else {
                                 Button(
                                     onClick = onGoogle,
                                     enabled = oauthEnabled,
-                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) { Text(tr("Continue with Google", "Tiếp tục với Google")) }
                             }
@@ -276,7 +270,7 @@ internal fun AccountScreen(
         if (error.isNotBlank()) {
             Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
@@ -311,7 +305,7 @@ internal fun AccountScreen(
             }
         }
 
-        Surface(color = palette.mantle, shape = RoundedCornerShape(12.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+        Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(tr("End-to-end SSH device key", "Khóa SSH thiết bị đầu cuối"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -342,7 +336,6 @@ internal fun AccountScreen(
                     OutlinedButton(
                         onClick = onRefresh,
                         enabled = !syncing,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         if (syncing) {
@@ -353,7 +346,6 @@ internal fun AccountScreen(
                     }
                     OutlinedButton(
                         onClick = { confirmSignOut = true },
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) { Text(tr("Sign out", "Đăng xuất"), color = palette.danger) }
                 }
@@ -419,7 +411,7 @@ private fun CloudServerUrlSelector(
             placeholder = { Text("https://relay.modex.io.vn") },
             singleLine = true,
             enabled = enabled,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(14.dp),
             colors = modexOutlinedTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -444,7 +436,7 @@ private fun ZeroTrustOverviewCard() {
     }
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(0.5.dp, softHairline(palette)),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

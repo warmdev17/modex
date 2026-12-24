@@ -179,6 +179,24 @@ describe('ModelEffortPopover default controls', () => {
     fireEvent.click(screen.getByRole('button', { name: /clear default/i }));
     expect(onClearDefault).toHaveBeenCalledTimes(1);
   });
+
+  it('hides Set as default button when onSetAsDefault is omitted (App.tsx default)', () => {
+    render(
+      <ModelEffortPopover
+        t={t}
+        agentLabel="Codex"
+        models={sampleModels}
+        selectedModel="gpt-5.4"
+        selectedEffort="high"
+        thoughtOptions={[]}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /model & effort/i }));
+    expect(screen.queryByRole('button', { name: /set as default/i })).toBeNull();
+  });
 });
 
 describe('HomeLaunchView default agent button', () => {

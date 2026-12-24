@@ -2,12 +2,15 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +117,7 @@ internal fun resolvePreviousPromptTarget(
     return PreviousPromptTarget.Remote(anchor)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatPane(
     modifier: Modifier,
@@ -154,6 +159,12 @@ internal fun ChatPane(
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
     diffDisplayMode: DiffDisplayMode = DiffDisplayMode.COMPACT,
+    emptyChatAgents: List<ChatAgent> = emptyList(),
+    selectedEmptyAgent: String = "",
+    onSelectEmptyAgent: ((String) -> Unit)? = null,
+    turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
+    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
+    onOpenTurnActivity: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -164,6 +175,9 @@ internal fun ChatPane(
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
+    val displayTurnBundles = remember(displayItems, turnActivities) {
+        resolveDisplayTurnBundles(displayItems, turnActivities)
+    }
 
     fun loadEarlier() {
         if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder || promptJump.loading) return
@@ -340,10 +354,67 @@ internal fun ChatPane(
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(top = 16.dp),
                     )
+                    if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgents.count { it.ready } > 1) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 18.dp).selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            emptyChatAgents.filter { it.ready }.forEach { agent ->
+                                val isChosen = agent.id == selectedEmptyAgent
+                                val agentInteraction = remember(agent.id) { MutableInteractionSource() }
+                                val agentPressed by agentInteraction.collectModexPressedAsState(canSwitch)
+                                val pillBg = if (isChosen) {
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                                } else {
+                                    palette.mantle
+                                }
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable(
+                                            interactionSource = agentInteraction,
+                                            indication = null,
+                                            enabled = canSwitch,
+                                            role = Role.RadioButton,
+                                            onClick = { onSelectEmptyAgent(agent.id) },
+                                        )
+                                        .semantics { this.selected = isChosen },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
+                                        border = BorderStroke(
+                                            0.5.dp,
+                                            if (isChosen) palette.accent.copy(alpha = 0.55f) else softHairline(palette),
+                                        ),
+                                        modifier = Modifier.heightIn(min = 38.dp),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            AgentLogo(agent.id, size = 16.dp)
+                                            Text(
+                                                agent.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (isChosen) palette.accent else palette.text,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (selected.isBlank()) Button(
                         onClick = onNewChat,
                         enabled = canSwitch,
-                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                         modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
@@ -408,14 +479,21 @@ internal fun ChatPane(
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                                turnActivity = if (entry.role == "You") displayTurnBundles[item.key] else null,
+                                agentLogMode = agentLogMode,
+                                onOpenTurnActivity = onOpenTurnActivity,
                             )
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
+                            val groupBundle = displayTurnBundles[item.key]
                             ActivityGroupCard(
                                 group = item,
                                 onExpandGroup = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
+                                },
+                                onOpenTurnActivity = groupBundle?.let { bundle ->
+                                    onOpenTurnActivity?.let { open -> { open(bundle.turnKey) } }
                                 },
                             )
                         }
