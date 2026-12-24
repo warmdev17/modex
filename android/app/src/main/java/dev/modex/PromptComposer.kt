@@ -718,7 +718,7 @@ internal fun PromptComposer(
                         )
                     }
                 }
-                if (!compactLandscape && activeRunningAgents > 0) {
+                if (activeRunningAgents > 0) {
                     AgentActivityButton(activeRunningAgents, onAgentActivity)
                 }
             }
@@ -883,7 +883,7 @@ internal fun PromptComposer(
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
                 // never unmounts, reparents, or shifts the text field's slot/focus node.
                 val messageFieldDesc = tr("Message $agentLabel", "Nhắn cho $agentLabel")
-                Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     BasicTextField(
                         state = textState,
                         onTextLayout = { getResult -> textLayout = getResult() },
@@ -898,6 +898,7 @@ internal fun PromptComposer(
                             },
                         ),
                         modifier = Modifier.fillMaxWidth()
+                            .align(Alignment.CenterStart)
                             .padding(
                                 start = if (expanded) 0.dp else 48.dp,
                                 end = if (expanded) 0.dp else 50.dp,
@@ -905,12 +906,12 @@ internal fun PromptComposer(
                             .contentReceiver(receiveContentListener)
                             .focusRequester(focus)
                             .onFocusChanged { fieldFocused = it.isFocused }
-                            .heightIn(min = if (compactLandscape) 38.dp else 44.dp)
+                            .heightIn(min = if (compactLandscape && !expanded) 40.dp else 44.dp)
                             .semantics { contentDescription = messageFieldDesc },
                         decorator = { inner ->
                             Box(
                                 Modifier.fillMaxWidth()
-                                    .padding(vertical = if (compactLandscape && !expanded) 6.dp else if (expanded) 6.dp else 10.dp)
+                                    .padding(vertical = if (compactLandscape && !expanded) 4.dp else if (expanded) 6.dp else 10.dp)
                                     .onGloballyPositioned { textCoords = it }
                                     .pointerInput(draftKey) {
                                         var lastTapTime = 0L

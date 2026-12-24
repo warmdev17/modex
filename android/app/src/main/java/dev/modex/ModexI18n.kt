@@ -56,68 +56,6 @@ internal fun trNow(
     lang: ResolvedLanguage = ModexI18n.current(),
 ): String = if (lang == ResolvedLanguage.VI) vi else en
 
-internal enum class AgentLogMode(val code: String) {
-    GROUPED("grouped"),
-    DETAILED("detailed"),
-    HIDDEN("hidden");
-
-    companion object {
-        fun fromCode(raw: String?): AgentLogMode =
-            entries.firstOrNull { it.code == raw?.trim()?.lowercase(Locale.ROOT) } ?: DETAILED
-    }
-}
-
-internal enum class DiffDisplayMode(val code: String) {
-    COMPACT("compact"),
-    EXPANDED("expanded"),
-    HIDDEN("hidden");
-
-    companion object {
-        fun fromCode(raw: String?): DiffDisplayMode =
-            entries.firstOrNull { it.code == raw?.trim()?.lowercase(Locale.ROOT) } ?: COMPACT
-    }
-}
-
-internal enum class ExperienceProfile(val code: String) {
-    VIBE_CODE("vibe_code"),
-    DEVELOPER("developer"),
-    CUSTOM("custom"),
-}
-
-internal fun deriveExperienceProfile(
-    logMode: AgentLogMode,
-    diffMode: DiffDisplayMode,
-): ExperienceProfile = when {
-    logMode == AgentLogMode.GROUPED && diffMode == DiffDisplayMode.COMPACT -> ExperienceProfile.VIBE_CODE
-    logMode == AgentLogMode.DETAILED && diffMode == DiffDisplayMode.COMPACT -> ExperienceProfile.DEVELOPER
-    else -> ExperienceProfile.CUSTOM
-}
-
-internal data class InitialExperienceBootstrap(
-    val onboardingCompleted: Boolean,
-    val logMode: AgentLogMode,
-    val diffMode: DiffDisplayMode,
-)
-
-internal fun resolveInitialExperienceBootstrap(
-    hasOnboardingFlag: Boolean,
-    storedOnboardingCompleted: Boolean,
-    hasLegacyPrefs: Boolean,
-    storedLogCode: String?,
-    storedDiffCode: String?,
-): InitialExperienceBootstrap {
-    val completed = when {
-        hasOnboardingFlag -> storedOnboardingCompleted
-        hasLegacyPrefs -> true
-        else -> false
-    }
-    return InitialExperienceBootstrap(
-        onboardingCompleted = completed,
-        logMode = AgentLogMode.fromCode(storedLogCode),
-        diffMode = DiffDisplayMode.fromCode(storedDiffCode),
-    )
-}
-
 internal data class InitialThemePrefs(
     val mode: ThemeMode,
     val darkThemeId: String,
@@ -161,6 +99,8 @@ internal class AppPreferences(app: Context) {
         private set
     var backgroundIdleSleep by mutableStateOf(store.getBoolean("background_idle_sleep", true))
         private set
+    var showHeaderUsage by mutableStateOf(store.getBoolean("show_header_usage", false))
+        private set
 
     private val hasLegacyPrefs = store.contains("language") ||
         store.contains("auto_suggest_preview") ||
@@ -191,22 +131,6 @@ internal class AppPreferences(app: Context) {
     var accentId by mutableStateOf(accentPresetById(store.getString("accent_id", "theme").orEmpty()).id)
         private set
 
-    private val hasOnboardingFlag = store.contains("onboarding_completed")
-    private val initialBootstrap = resolveInitialExperienceBootstrap(
-        hasOnboardingFlag = hasOnboardingFlag,
-        storedOnboardingCompleted = store.getBoolean("onboarding_completed", false),
-        hasLegacyPrefs = hasLegacyPrefs,
-        storedLogCode = store.getString("agent_log_mode", null),
-        storedDiffCode = store.getString("diff_display_mode", null),
-    )
-
-    var onboardingCompleted by mutableStateOf(initialBootstrap.onboardingCompleted)
-        private set
-    var agentLogMode by mutableStateOf(initialBootstrap.logMode)
-        private set
-    var diffDisplayMode by mutableStateOf(initialBootstrap.diffMode)
-        private set
-
     var defaultAgent by mutableStateOf(
         store.getString("default_agent", "").orEmpty().trim().lowercase().takeIf { it.isNotEmpty() && validRuntimeId(it) }.orEmpty(),
     )
@@ -214,14 +138,8 @@ internal class AppPreferences(app: Context) {
     var defaultModels by mutableStateOf(readDefaultModelsPref(store.getString("default_models_json", null)))
         private set
 
-    val experienceProfile: ExperienceProfile
-        get() = deriveExperienceProfile(agentLogMode, diffDisplayMode)
-
     init {
         ModexI18n.setPreference(language)
-        if (!hasOnboardingFlag && hasLegacyPrefs) {
-            store.edit().putBoolean("onboarding_completed", true).apply()
-        }
     }
 
     fun activeThemeId(systemIsDark: Boolean): String =
@@ -251,6 +169,11 @@ internal class AppPreferences(app: Context) {
     fun updateBackgroundIdleSleep(enabled: Boolean) {
         backgroundIdleSleep = enabled
         store.edit().putBoolean("background_idle_sleep", enabled).apply()
+    }
+
+    fun updateShowHeaderUsage(enabled: Boolean) {
+        showHeaderUsage = enabled
+        store.edit().putBoolean("show_header_usage", enabled).apply()
     }
 
     fun updateThemeMode(next: ThemeMode) {
@@ -298,16 +221,6 @@ internal class AppPreferences(app: Context) {
         store.edit().putString("accent_id", resolved).apply()
     }
 
-    fun updateAgentLogMode(next: AgentLogMode) {
-        agentLogMode = next
-        store.edit().putString("agent_log_mode", next.code).apply()
-    }
-
-    fun updateDiffDisplayMode(next: DiffDisplayMode) {
-        diffDisplayMode = next
-        store.edit().putString("diff_display_mode", next.code).apply()
-    }
-
     fun defaultModelFor(agent: String): ModelChoice? =
         defaultModels[agent.trim().lowercase()]
 
@@ -335,48 +248,10 @@ internal class AppPreferences(app: Context) {
         store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
     }
 
-    fun applyExperienceProfile(profile: ExperienceProfile, commitSync: Boolean = false) {
-        val (nextLog, nextDiff) = when (profile) {
-            ExperienceProfile.VIBE_CODE -> AgentLogMode.GROUPED to DiffDisplayMode.COMPACT
-            ExperienceProfile.DEVELOPER -> AgentLogMode.DETAILED to DiffDisplayMode.COMPACT
-            ExperienceProfile.CUSTOM -> return
-        }
-        agentLogMode = nextLog
-        diffDisplayMode = nextDiff
-        val editor = store.edit()
-            .putString("agent_log_mode", nextLog.code)
-            .putString("diff_display_mode", nextDiff.code)
-        if (commitSync) editor.commit() else editor.apply()
-    }
-
-    fun completeOnboarding(profile: ExperienceProfile, commitSync: Boolean = false) {
-        val target = if (profile == ExperienceProfile.CUSTOM) ExperienceProfile.VIBE_CODE else profile
-        val (nextLog, nextDiff) = when (target) {
-            ExperienceProfile.VIBE_CODE -> AgentLogMode.GROUPED to DiffDisplayMode.COMPACT
-            ExperienceProfile.DEVELOPER, ExperienceProfile.CUSTOM -> AgentLogMode.DETAILED to DiffDisplayMode.COMPACT
-        }
-        agentLogMode = nextLog
-        diffDisplayMode = nextDiff
-        onboardingCompleted = true
-        val editor = store.edit()
-            .putString("agent_log_mode", nextLog.code)
-            .putString("diff_display_mode", nextDiff.code)
-            .putBoolean("onboarding_completed", true)
-        if (commitSync) editor.commit() else editor.apply()
-    }
-
-    fun markOnboardingCompletedIfNeeded() {
-        if (onboardingCompleted) return
-        onboardingCompleted = true
-        store.edit().putBoolean("onboarding_completed", true).apply()
-    }
-
     internal fun restoreForTest(
         themeId: String,
         accentId: String,
-        agentLogMode: AgentLogMode,
-        diffDisplayMode: DiffDisplayMode,
-        onboardingCompleted: Boolean,
+        showHeaderUsage: Boolean = false,
         themeMode: ThemeMode = if (themeSpecById(themeId).palette.isDark) ThemeMode.DARK else ThemeMode.LIGHT,
         darkThemeId: String = if (themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-mocha",
         lightThemeId: String = if (!themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-latte",
@@ -390,18 +265,14 @@ internal class AppPreferences(app: Context) {
         this.darkThemeId = resolvedDark
         this.lightThemeId = resolvedLight
         this.accentId = resolvedAccent
-        this.agentLogMode = agentLogMode
-        this.diffDisplayMode = diffDisplayMode
-        this.onboardingCompleted = onboardingCompleted
+        this.showHeaderUsage = showHeaderUsage
         val editor = store.edit()
             .putString("theme_mode", themeMode.code)
             .putString("dark_theme_id", resolvedDark)
             .putString("light_theme_id", resolvedLight)
             .putString("theme_id", resolvedTheme)
             .putString("accent_id", resolvedAccent)
-            .putString("agent_log_mode", agentLogMode.code)
-            .putString("diff_display_mode", diffDisplayMode.code)
-            .putBoolean("onboarding_completed", onboardingCompleted)
+            .putBoolean("show_header_usage", showHeaderUsage)
         if (commitSync) editor.commit() else editor.apply()
     }
 }

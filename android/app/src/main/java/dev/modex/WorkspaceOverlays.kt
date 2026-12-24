@@ -354,12 +354,13 @@ internal fun WorkspaceAgentActivityOverlay(
         )
     } else if (ui.showAgentActivity && agents.isNotEmpty()) {
         AgentActivitySheet(
-            agents,
-            !chat.promptJump.active && chat.hasOlderHistory,
-            chat.olderHistoryLoading,
-            chat.onOlderHistory,
-            chat.onOpenAgent.takeIf { chat.agentConversation != null },
+            agents = agents,
+            hasOlder = !chat.promptJump.active && chat.hasOlderHistory,
+            loading = chat.olderHistoryLoading,
+            onLoadOlder = chat.onOlderHistory,
+            onOpenAgent = chat.onOpenAgent.takeIf { chat.agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(runtime.sessionAgent, it) },
+            onClearCompleted = { chat.onClearCompletedSubagents(sessions.selected, agents) },
         ) { ui.showAgentActivity = false }
     }
 }
@@ -489,6 +490,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     previewBindings: PreviewWorkspaceBindings,
     agentOrchestratorBindings: AgentOrchestratorBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
+    agents: List<AgentTimeline> = emptyList(),
     agentLabel: String,
     usesOptionsModel: Boolean,
     usesSessionOptions: Boolean,
@@ -621,6 +623,21 @@ internal fun WorkspaceSessionDrawerOverlay(
             statusLoading = runtime.sessionStatusLoading,
             statusError = runtime.sessionStatusError,
             onRefreshStatus = runtime.onRefreshSessionStatus,
+            showSubagentsRow = runtime.sessionCapabilities.subagents && agents.isNotEmpty(),
+            subagentsBadge = run {
+                val running = agents.count { it.isActiveAgent() }
+                val done = agents.size - running
+                when {
+                    running > 0 && done > 0 -> tr("$running running · $done done", "$running chạy · $done xong")
+                    running > 0 -> tr("$running running", "$running chạy")
+                    done > 0 -> tr("$done done", "$done xong")
+                    else -> null
+                }
+            },
+            onOpenSubagents = {
+                onDismissFocus()
+                ui.showAgentActivity = true
+            },
             showAgentsOrchestrator = connection.connected && (runtime.backendCapabilities.agentAccounts || runtime.backendCapabilities.orchestratorConfig),
             agentsOrchestratorBadge = when {
                 agentOrchestratorBindings.agentAccounts.isNotEmpty() -> "${agentOrchestratorBindings.agentAccounts.count { it.ready }}/${agentOrchestratorBindings.agentAccounts.size}"

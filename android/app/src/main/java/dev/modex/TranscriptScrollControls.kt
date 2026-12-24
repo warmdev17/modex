@@ -25,6 +25,16 @@ import androidx.compose.ui.unit.dp
 internal suspend fun LazyListState.returnToLatest() {
     val layout = layoutInfo
     if (layout.totalItemsCount == 0) return
+    if (layout.reverseLayout) {
+        val travel = layout.viewportSize.height / 2
+        val firstVisible = layout.visibleItemsInfo.firstOrNull()
+        if (firstVisible == null || firstVisible.index > 2 || firstVisible.offset > travel) {
+            scrollToItem(1, 0)
+        }
+        if (ValueAnimator.areAnimatorsEnabled()) animateScrollToItem(0) else scrollToItem(0)
+        if (canScrollBackward) scrollToItem(0)
+        return
+    }
     val bottom = layout.totalItemsCount - 1
     val travel = layout.viewportSize.height / 2
     val lastVisible = layout.visibleItemsInfo.lastOrNull()

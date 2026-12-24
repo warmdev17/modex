@@ -265,8 +265,16 @@ internal fun ChatWorkspace(
     )
 
     val appLang = LocalAppLanguage.current
-    val agents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
+    val rawAgents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
         agentTimeline(chat.messages, chat.activeTurnId, connected && !chat.historyLoading, appLang)
+    }
+    val agents = remember(rawAgents, chat.dismissedSubagents, selected) {
+        val dismissed = chat.dismissedSubagents[selected].orEmpty()
+        if (dismissed.isEmpty()) rawAgents
+        else rawAgents.filter { agent ->
+            val count = dismissed[agent.id] ?: return@filter true
+            agent.isActiveAgent() || agent.milestones.size > count
+        }
     }
     WorkspaceAgentActivityOverlay(
         ui = ui,
@@ -568,6 +576,7 @@ internal fun ChatWorkspace(
                 sessions = sessions,
                 chat = chat,
                 runtime = runtime,
+                agents = agents,
                 checkpoints = checkpoints,
                 git = git,
                 previewBindings = previewBindings,
@@ -858,8 +867,7 @@ private fun WorkspaceMainScaffold(
     val selected = sessions.selected
     val backendCapabilities = runtime.backendCapabilities
     val sessionCapabilities = runtime.sessionCapabilities
-    val agentLogMode = appPrefs?.agentLogMode ?: AgentLogMode.DETAILED
-    val diffDisplayMode = appPrefs?.diffDisplayMode ?: DiffDisplayMode.COMPACT
+    val showHeaderUsage = appPrefs?.showHeaderUsage == true
     val attachmentsEnabled = sessionCapabilities.attachments
     val attachmentsVisible = attachmentsEnabled || composer.attachments.isNotEmpty()
     val agyAttachmentWarning = if (usesSessionOptions || runtime.sessionAgent == ANTIGRAVITY_AGENT) {
@@ -870,7 +878,7 @@ private fun WorkspaceMainScaffold(
     val agyModeNeedsAttention = runtime.agyModeRestoreRequired || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()
     val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
         val inOrchPreview = ui.previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
         val inChatPreview = sessionCapabilities.previewTunnel && selected.isNotBlank()
         if (ui.currentPane == WorkspacePane.PREVIEW && (inOrchPreview || inChatPreview)) {
@@ -952,20 +960,18 @@ private fun WorkspaceMainScaffold(
             hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
             activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
             agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
-            agentCount = headerAgentCount, onAgentActivity = onOpenAgents,
+            showHeaderUsage = showHeaderUsage,
             onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
         )
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
         val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
-        val displayItems = remember(timeline, agentLogMode, diffDisplayMode) {
-            buildTranscriptDisplayItems(timeline, agentLogMode = agentLogMode, diffDisplayMode = diffDisplayMode)
-        }
+        val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
         val jumpedMessages = chat.promptJump.jumpedMessages
-        val jumpedDisplayItems = remember(jumpedMessages, agentLogMode, diffDisplayMode) {
+        val jumpedDisplayItems = remember(jumpedMessages) {
             jumpedMessages?.let { entries ->
                 val jumpedTimeline = thinkingTimeline(entries).filterNot { it.role == "reasoning" || it.role == "agent_activity" }
-                buildTranscriptDisplayItems(jumpedTimeline, agentLogMode = agentLogMode, diffDisplayMode = diffDisplayMode)
+                buildTranscriptDisplayItems(jumpedTimeline)
             }
         }
         val chatDisplayItems = jumpedDisplayItems ?: displayItems
@@ -1075,7 +1081,6 @@ private fun WorkspaceMainScaffold(
                     }
                 }
             } else null,
-            diffDisplayMode = diffDisplayMode,
             emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
             selectedEmptyAgent = emptyChatAgent,
             onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
@@ -1083,7 +1088,6 @@ private fun WorkspaceMainScaffold(
                 appPrefs.updateDefaultAgent(nextAgent)
             }) else null,
             turnActivities = activeTurnActivities,
-            agentLogMode = agentLogMode,
             onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
         )
 
@@ -1121,7 +1125,7 @@ private fun WorkspaceMainScaffold(
         } else {
             null
         }
-        val liveTurnBundle = if (work != null && agentLogMode != AgentLogMode.HIDDEN) {
+        val liveTurnBundle = if (work != null) {
             activeWork?.let { activeTurnActivities.forPrompt(it) }
                 ?: chat.activeTurnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
         } else {
@@ -1359,7 +1363,7 @@ private fun WorkspaceMainScaffold(
         }
         ui.openTurnActivityTarget?.let { target ->
             val bundle = activeTurnActivities.byKey[target.turnKey]
-            if (bundle != null && bundle.steps.isNotEmpty() && agentLogMode != AgentLogMode.HIDDEN) {
+            if (bundle != null && bundle.steps.isNotEmpty()) {
                 TurnActivitySheet(
                     bundle = bundle,
                     initialStepKey = target.focusStepKey,
@@ -1370,7 +1374,7 @@ private fun WorkspaceMainScaffold(
                     onDismiss = { ui.openTurnActivityTarget = null },
                 )
             } else {
-                LaunchedEffect(target, bundle == null, agentLogMode) {
+                LaunchedEffect(target, bundle == null) {
                     ui.openTurnActivityTarget = null
                 }
             }
@@ -1392,8 +1396,7 @@ private fun WorkspaceChatHeaderAndBanners(
     agentLabel: String,
     status: String,
     usesSessionOptions: Boolean,
-    agentCount: Int?,
-    onAgentActivity: () -> Unit,
+    showHeaderUsage: Boolean,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
 ) {
@@ -1417,14 +1420,14 @@ private fun WorkspaceChatHeaderAndBanners(
         connection.connecting || connection.reconnecting -> palette.accent
         else -> palette.danger
     }
-    val hasStatusSummary = sessionCapabilities.sessionStatus && selected.isNotBlank() &&
+    val hasStatusSummary = showHeaderUsage && sessionCapabilities.sessionStatus && selected.isNotBlank() &&
         (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
     if (compactLandscape) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             ModexHeaderCircleButton(
                 icon = ChatIcon.Back,
@@ -1489,40 +1492,6 @@ private fun WorkspaceChatHeaderAndBanners(
                     }
                 }
             }
-            if (agentCount != null) {
-                val active = agentCount > 0
-                val agentsLabel = if (active) tr("Agents $agentCount", "Agent $agentCount") else tr("Agents", "Agent")
-                Box(
-                    Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(role = Role.Button, onClick = onAgentActivity)
-                        .padding(horizontal = 2.dp)
-                        .semantics { contentDescription = agentsLabel },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (active) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f) else palette.surface,
-                        border = BorderStroke(0.5.dp, if (active) palette.accent.copy(alpha = 0.45f) else softHairline(palette)),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Activity, color = if (active) palette.accent else palette.subtext, glyphSize = 14.dp)
-                            if (active) {
-                                Text(
-                                    agentCount.toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
             ModexHeaderCircleButton(
                 icon = ChatIcon.More,
                 description = connectionMenuDesc,
@@ -1574,17 +1543,19 @@ private fun WorkspaceChatHeaderAndBanners(
                     )
                 }
             }
-            if (agentCount == 0) {
-                ModexHeaderCircleButton(
-                    icon = ChatIcon.Activity,
-                    description = tr("Agents", "Agent"),
-                    onClick = onAgentActivity,
-                )
-            }
             ModexHeaderCircleButton(icon = ChatIcon.More, description = connectionMenuDesc, onClick = { onOpenSessionSheet(false) })
         }
     }
-    HorizontalDivider(color = palette.hairline)
+    Box(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = palette.hairline)
+        if (chat.historyLoading || connection.connecting || connection.reconnecting) {
+            LinearProgressIndicator(
+                Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                color = palette.accent,
+                trackColor = palette.surface.copy(alpha = 0.35f),
+            )
+        }
+    }
     if (connection.error.isNotBlank()) {
         Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
             Column(Modifier.padding(12.dp)) {
@@ -1660,10 +1631,7 @@ private fun WorkspaceChatHeaderAndBanners(
             Text(runtime.usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
         }
     }
-    if (connected && (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true)) {
+    if (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true) {
         HostReloadBanner(state = hostReloadBindings.state, onManage = connection.onConnection, onCancelReload = hostReloadBindings.onCancel)
-    }
-    if (chat.historyLoading || connection.connecting || connection.reconnecting) {
-        LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
     }
 }

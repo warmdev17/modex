@@ -2,8 +2,8 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -121,7 +121,7 @@ internal fun HostReloadCard(
                         color = palette.text,
                     )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         color = palette.surface,
                         border = BorderStroke(0.5.dp, softHairline(palette)),
                     ) {
@@ -129,28 +129,24 @@ internal fun HostReloadCard(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onRefresh,
                     enabled = !state.loading && !state.acting,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(tr("Refresh", "Làm mới"), softWrap = false)
+                    ChatGlyph(ChatIcon.Refresh, tr("Refresh reload status", "Làm mới trạng thái tải lại"), color = palette.accent)
                 }
             }
 
-            if (state.loading || state.acting || status?.committing == true) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (status == null && state.loading) {
+                SkeletonLine(0.58f, height = 11.dp)
+                SkeletonLine(0.86f, height = 11.dp)
             }
 
             if (status != null && status.version.isNotBlank()) {

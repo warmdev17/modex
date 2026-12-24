@@ -65,6 +65,7 @@ internal fun AgentActivitySheet(
     agents: List<AgentTimeline>, hasOlder: Boolean, loading: Boolean,
     onLoadOlder: () -> Unit, onOpenAgent: ((AgentTimeline) -> Unit)? = null,
     canOpenAgent: (AgentTimeline) -> Boolean = { true },
+    onClearCompleted: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -77,8 +78,19 @@ internal fun AgentActivitySheet(
         title = tr("Agent activity", "Hoạt động agent"),
         leading = { ChatGlyph(ChatIcon.Activity, color = palette.accent) },
         trailing = {
-            IconButton(onClick = onDismiss) {
-                ChatGlyph(ChatIcon.Close, tr("Close agent activity", "Đóng hoạt động agent"), color = palette.subtext)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onClearCompleted != null && partition.doneCount > 0) {
+                    IconButton(onClick = onClearCompleted) {
+                        ChatGlyph(
+                            ChatIcon.Delete,
+                            tr("Clear completed subagents", "Xóa agent đã xong"),
+                            color = palette.subtext,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    ChatGlyph(ChatIcon.Close, tr("Close agent activity", "Đóng hoạt động agent"), color = palette.subtext)
+                }
             }
         },
         onDismiss = onDismiss,

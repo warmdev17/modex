@@ -6,7 +6,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -117,6 +116,17 @@ internal fun resolvePreviousPromptTarget(
     return PreviousPromptTarget.Remote(anchor)
 }
 
+internal fun topVisibleDisplayIndex(
+    visibleIndices: List<Int>,
+    displayItemsSize: Int,
+    footerItemCount: Int,
+): Int {
+    if (displayItemsSize <= 0) return 0
+    val upperExclusive = footerItemCount + displayItemsSize
+    val topListIndex = visibleIndices.filter { it in footerItemCount until upperExclusive }.maxOrNull() ?: return 0
+    return (displayItemsSize - 1 - (topListIndex - footerItemCount)).coerceIn(0, displayItemsSize - 1)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatPane(
@@ -159,12 +169,10 @@ internal fun ChatPane(
     orchestratorHandoffEnabled: Boolean = true,
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
-    diffDisplayMode: DiffDisplayMode = DiffDisplayMode.COMPACT,
     emptyChatAgents: List<ChatAgent> = emptyList(),
     selectedEmptyAgent: String = "",
     onSelectEmptyAgent: ((String) -> Unit)? = null,
     turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
-    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
@@ -172,25 +180,19 @@ internal fun ChatPane(
     val scroll = rememberLazyListState()
     var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
     var scrollState by remember(activeDraftThread) { mutableStateOf(TranscriptScrollOverlayState()) }
-    var prependAnchorKey by remember(activeDraftThread) { mutableStateOf<String?>(null) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
+    val reversedDisplayItems = remember(displayItems) { displayItems.asReversed() }
+    val footerItemCount = 1 + if (!promptJump.active) {
+        selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
+    } else 0
     val displayTurnTargets = remember(displayItems, turnActivities) {
         resolveDisplayTurnTargets(displayItems, turnActivities)
     }
 
     fun loadEarlier() {
         if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder || promptJump.loading) return
-        // When index 0 ("history-top") is the first visible item, Compose would keep
-        // "history-top" pinned at index 0 after prepending older items. Remember the
-        // first visible content key so we restore the reading anchor after prepend.
-        prependAnchorKey = if (scroll.firstVisibleItemIndex == 0) {
-            scroll.layoutInfo.visibleItemsInfo
-                .firstOrNull { it.key != "history-top" }
-                ?.key as? String
-                ?: displayItems.firstOrNull()?.key
-        } else null
         scrollState = scrollState.copy(allowAutoLoadEarlier = false)
         requestingOlder = true
         onOlderHistory()
@@ -200,7 +202,6 @@ internal fun ChatPane(
         if (wasJumped && !promptJump.active) {
             openAtLatest = true
             scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-            prependAnchorKey = null
             requestingOlder = false
         }
         wasJumped = promptJump.active
@@ -209,7 +210,6 @@ internal fun ChatPane(
         if (promptJump.scrollGeneration <= 0 || !promptJump.active) return@LaunchedEffect
         scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
         openAtLatest = false
-        prependAnchorKey = null
         requestingOlder = false
         if (displayItems.isEmpty()) return@LaunchedEffect
         autoScrolling = true
@@ -221,8 +221,7 @@ internal fun ChatPane(
                 }
                 ?.takeIf { it >= 0 }
                 ?: 0
-            val targetHeaderOffset = if (hasOlderHistory) 1 else 0
-            scroll.scrollToItem(targetIdx + targetHeaderOffset)
+            scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
         } finally {
             autoScrolling = false
         }
@@ -230,9 +229,10 @@ internal fun ChatPane(
     LaunchedEffect(selected, connected, hasOlderHistory, historyLoading, olderHistoryLoading, promptJump.loading, error, displayItems.size) {
         if (connected && hasOlderHistory && !historyLoading && !olderHistoryLoading && !promptJump.loading && error.isBlank()) {
             snapshotFlow {
+                val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 shouldAutoLoadEarlier(
                     totalItemsCount = scroll.layoutInfo.totalItemsCount,
-                    firstVisibleItemIndex = scroll.firstVisibleItemIndex,
+                    lastVisibleItemIndex = lastVisible,
                     displayItemsEmpty = displayItems.isEmpty(),
                     openAtLatest = openAtLatest,
                     followLatest = scrollState.followLatest,
@@ -244,19 +244,6 @@ internal fun ChatPane(
     }
     LaunchedEffect(olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
         if (!olderHistoryLoading) {
-            val pendingAnchor = prependAnchorKey
-            prependAnchorKey = null
-            val target = if (error.isBlank() && scroll.firstVisibleItemIndex == 0) {
-                resolvePrependAnchorTarget(displayItems, pendingAnchor, hasOlderHistory)
-            } else null
-            if (target != null) {
-                autoScrolling = true
-                try {
-                    scroll.scrollToItem(target)
-                } finally {
-                    autoScrolling = false
-                }
-            }
             withFrameNanos { }
             requestingOlder = false
         }
@@ -268,7 +255,7 @@ internal fun ChatPane(
         snapshotFlow {
             if (autoScrolling) null else Triple(
                 scroll.isScrollInProgress,
-                scroll.canScrollForward,
+                scroll.canScrollBackward,
                 scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset,
             )
         }.collect { gesture ->
@@ -278,18 +265,21 @@ internal fun ChatPane(
                 wasInProgress = false
                 return@collect
             }
-            val (inProgress, canForward, pos) = gesture
+            val (inProgress, canScrollDown, pos) = gesture
             val (curIndex, curOffset) = pos
-            val scrolledUp = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
-            val scrolledDown = curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset)
+            // In reverseLayout = true, higher index / larger offset moves visually UP toward older history.
+            val scrolledUp = curIndex > prevIndex || (curIndex == prevIndex && curOffset > prevOffset)
+            val scrolledDown = curIndex < prevIndex || (curIndex == prevIndex && curOffset < prevOffset)
+            val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val atTop = scroll.layoutInfo.totalItemsCount > 0 && lastVisible >= scroll.layoutInfo.totalItemsCount - 1
             scrollState = reduceTranscriptScrollState(
                 state = scrollState,
                 inProgress = inProgress,
                 wasInProgress = wasInProgress,
-                canScrollForward = canForward,
+                canScrollForward = canScrollDown,
                 scrolledUp = scrolledUp,
                 scrolledDown = scrolledDown,
-                atTop = curIndex == 0,
+                atTop = atTop,
                 promptJumpActive = promptJump.active,
             )
             prevIndex = curIndex
@@ -302,24 +292,18 @@ internal fun ChatPane(
         if (historyLoading) {
             openAtLatest = true
             scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-            prependAnchorKey = null
             return@LaunchedEffect
         }
         if (olderHistoryLoading || requestingOlder) return@LaunchedEffect
-        snapshotFlow { Triple(scroll.layoutInfo, scrollState.followLatest, scroll.isScrollInProgress) }
-            .distinctUntilChangedBy { (layout, following, scrolling) ->
-                Triple(
-                    layout.totalItemsCount to layout.viewportSize,
-                    layout.visibleItemsInfo.map { Triple(it.index, it.offset, it.size) },
-                    following to scrolling,
-                )
-            }
-            .collect { (layout, following, scrolling) ->
-                if ((openAtLatest || following) && !scrolling && layout.totalItemsCount > 0 &&
-                    (openAtLatest || scroll.canScrollForward)) {
+        snapshotFlow { Triple(scroll.layoutInfo.totalItemsCount to scroll.canScrollBackward, scrollState.followLatest, scroll.isScrollInProgress) }
+            .distinctUntilChangedBy { (layoutFlags, following, scrolling) -> Triple(layoutFlags, following, scrolling) }
+            .collect { (layoutFlags, following, scrolling) ->
+                val (count, canScrollDown) = layoutFlags
+                if ((openAtLatest || following) && !scrolling && count > 0 &&
+                    (openAtLatest || canScrollDown)) {
                     autoScrolling = true
                     try {
-                        scroll.scrollToItem(layout.totalItemsCount - 1)
+                        scroll.scrollToItem(0)
                         openAtLatest = false
                     } finally {
                         autoScrolling = false
@@ -329,7 +313,11 @@ internal fun ChatPane(
     }
 
     Column(modifier) {
-        if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
+        if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+                SkeletonBubbleList()
+            }
+        } else if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
             BoxWithConstraints(
                 Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus),
             ) {
@@ -425,40 +413,43 @@ internal fun ChatPane(
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
             LazyColumn(
                 state = scroll,
+                reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top),
             ) {
-                if (hasOlderHistory) {
-                    item(key = "history-top") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            when {
-                                olderHistoryLoading -> Row(
-                                    Modifier.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                                    Text(tr("Loading earlier messages…", "Đang tải tin nhắn cũ hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                                }
-                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
-                                    Text(tr("Retry loading earlier messages", "Thử tải lại tin nhắn cũ hơn"))
-                                }
-                                else -> TextButton(
-                                    enabled = connected && !historyLoading && !requestingOlder && !promptJump.loading,
-                                    onClick = {
-                                        scrollState = scrollState.copy(followLatest = false)
-                                        openAtLatest = false
-                                        loadEarlier()
-                                    },
-                                ) {
-                                    Text(tr("Load earlier messages", "Tải tin nhắn cũ hơn"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
+                item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(1.dp)) }
+                if (!promptJump.active) {
+                    if (activePlan != null) {
+                        item(key = "plan-review-${planKey(activePlan)}", contentType = "plan") {
+                            PlanReviewCard(
+                                enabled = connected && !historyLoading,
+                                pending = planResponding,
+                                antigravity = replyAsPlan,
+                                orchestratorHandoffEnabled = orchestratorHandoffEnabled,
+                                onRunWithOrchestrator = onRunPlanWithOrchestrator?.let { cb -> { cb(activePlan) } },
+                            ) { onPlanAction(activePlan, it) }
                         }
                     }
+                    items(queuedQuestions.asReversed(), key = { it.getString("decision_id") }, contentType = { "decision" }) { question ->
+                        val canAnswer = connected && !historyLoading && !stopping && !steerSending && (!busy || activeTurnId.isNotBlank())
+                        InlineDecisionCard(question, question.getString("decision_id") in answeringDecisionIds, canAnswer) { onAnswer(question, it) }
+                    }
+                    items(selectedDecisions.asReversed(), key = { "decision-${it.optString("decision_id")}" }, contentType = { "decision" }) { decision ->
+                        InlineDecisionCard(decision, decision.optString("decision_id") in answeringDecisionIds, connected) { onAnswer(decision, it) }
+                    }
                 }
-                itemsIndexed(displayItems, key = { _, item -> item.key }) { _, item ->
+                items(
+                    reversedDisplayItems,
+                    key = { it.key },
+                    contentType = { item ->
+                        when (item) {
+                            is TranscriptDisplayItem.Entry -> "entry:${item.entry.role}"
+                            is TranscriptDisplayItem.ActivityGroup -> "activity-group"
+                            is TranscriptDisplayItem.DiffSummary -> "diff-summary"
+                        }
+                    },
+                ) { item ->
                     when (item) {
                         is TranscriptDisplayItem.Entry -> {
                             val entry = item.entry
@@ -482,7 +473,6 @@ internal fun ChatPane(
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                 turnTarget = if (entry.role in listOf("You", "command", "web", "file_change")) displayTurnTargets[item.key] else null,
-                                agentLogMode = agentLogMode,
                                 onOpenTurnActivity = onOpenTurnActivity,
                             )
                         }
@@ -494,7 +484,7 @@ internal fun ChatPane(
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
                                 },
-                                onOpenTurnActivity = groupTarget?.takeIf { agentLogMode != AgentLogMode.HIDDEN }?.let { target ->
+                                onOpenTurnActivity = groupTarget?.let { target ->
                                     onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
@@ -504,46 +494,52 @@ internal fun ChatPane(
                             TurnDiffSummaryCard(
                                 summary = item.summary,
                                 workspace = activeWorkspace,
-                                defaultExpanded = diffDisplayMode == DiffDisplayMode.EXPANDED,
+                                defaultExpanded = false,
                                 onOpenFile = { path -> onOpenFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
                                 onExpandDiff = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
                                 },
-                                onOpenTurnActivity = diffTarget?.takeIf { agentLogMode != AgentLogMode.HIDDEN }?.let { target ->
+                                onOpenTurnActivity = diffTarget?.let { target ->
                                     onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
                         }
                     }
                 }
-                if (!promptJump.active) {
-                    items(selectedDecisions, key = { "decision-${it.optString("decision_id")}" }) { decision ->
-                        InlineDecisionCard(decision, decision.optString("decision_id") in answeringDecisionIds, connected) { onAnswer(decision, it) }
-                    }
-                    items(queuedQuestions, key = { it.getString("decision_id") }) { question ->
-                        val canAnswer = connected && !historyLoading && !stopping && !steerSending && (!busy || activeTurnId.isNotBlank())
-                        InlineDecisionCard(question, question.getString("decision_id") in answeringDecisionIds, canAnswer) { onAnswer(question, it) }
-                    }
-                    if (activePlan != null) {
-                        item(key = "plan-review-${planKey(activePlan)}") {
-                            PlanReviewCard(
-                                enabled = connected && !historyLoading,
-                                pending = planResponding,
-                                antigravity = replyAsPlan,
-                                orchestratorHandoffEnabled = orchestratorHandoffEnabled,
-                                onRunWithOrchestrator = onRunPlanWithOrchestrator?.let { cb -> { cb(activePlan) } },
-                            ) { onPlanAction(activePlan, it) }
+                if (hasOlderHistory) {
+                    item(key = "history-top", contentType = "history-loader") {
+                        Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                            when {
+                                olderHistoryLoading -> Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                                    Text(tr("Loading earlier messages…", "Đang tải tin nhắn cũ hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
+                                    Text(tr("Retry loading earlier messages", "Thử tải lại tin nhắn cũ hơn"))
+                                }
+                                else -> TextButton(
+                                    enabled = connected && !historyLoading && !requestingOlder && !promptJump.loading,
+                                    onClick = {
+                                        scrollState = scrollState.copy(followLatest = false)
+                                        openAtLatest = false
+                                        loadEarlier()
+                                    },
+                                ) {
+                                    Text(tr("Load earlier messages", "Tải tin nhắn cũ hơn"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                 }
-                item(key = "history-bottom") { Spacer(Modifier.height(1.dp)) }
             }
-            ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollForward))) {
+            ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))) {
                 if (promptJump.active) {
                     openAtLatest = true
                     scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                    prependAnchorKey = null
                     requestingOlder = false
                     promptJump.onReturnToLatest()
                 } else {
@@ -557,15 +553,19 @@ internal fun ChatPane(
                     }
                 }
             }
-            val headerOffset = if (hasOlderHistory) 1 else 0
             if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !autoScrolling &&
-                scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollForward) || promptJump.active)) {
-                val previousPrompt by remember(displayItems, scroll, headerOffset, promptJump.anchor, hasOlderHistory) {
+                scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollBackward) || promptJump.active)) {
+                val previousPrompt by remember(displayItems, scroll, footerItemCount, promptJump.anchor, hasOlderHistory) {
                     derivedStateOf {
+                        val topDisplayIdx = topVisibleDisplayIndex(
+                            visibleIndices = scroll.layoutInfo.visibleItemsInfo.map { it.index },
+                            displayItemsSize = displayItems.size,
+                            footerItemCount = footerItemCount,
+                        )
                         resolvePreviousPromptTarget(
                             displayItems = displayItems,
-                            firstVisibleItemIndex = scroll.firstVisibleItemIndex,
-                            headerOffset = headerOffset,
+                            firstVisibleItemIndex = topDisplayIdx,
+                            headerOffset = 0,
                             remoteAnchor = promptJump.anchor,
                             hasOlderHistory = hasOlderHistory,
                         )
@@ -602,7 +602,7 @@ internal fun ChatPane(
                                             if (autoScrolling) return@launch
                                             autoScrolling = true
                                             try {
-                                                scroll.scrollToItem(target.index + headerOffset)
+                                                scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
                                             } finally {
                                                 autoScrolling = false
                                             }

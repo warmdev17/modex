@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -122,25 +123,17 @@ internal fun HostExtensionsCard(
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onRefresh,
                     enabled = !state.loading && !state.unsupported,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(
-                        tr("Refresh", "Làm mới"),
-                        softWrap = false,
-                    )
+                    ChatGlyph(ChatIcon.Refresh, tr("Refresh Skills & MCP", "Làm mới Kỹ năng & MCP"), color = palette.accent)
                 }
             }
 
-            if (state.loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (snap == null && state.loading) {
+                SkeletonLine(0.78f, height = 11.dp)
             }
 
             Text(

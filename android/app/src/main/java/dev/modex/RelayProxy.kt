@@ -12,6 +12,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * JSch Proxy that tunnels an end-to-end encrypted SSH session (exec + SFTP)
@@ -45,11 +46,12 @@ internal class RelayProxy(
     private val backgroundPingIntervalMs: Int =
         if (pingIntervalMs == DEFAULT_PING_INTERVAL_MS) DEFAULT_BACKGROUND_PING_INTERVAL_MS else pingIntervalMs,
     private val maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
-    private val openWebSocketFn: (Connection, Int) -> RelayWebSocket = ::defaultOpenWebSocket,
+    private val openWebSocketFn: ((Connection, Int) -> RelayWebSocket)? = null,
     private val isForeground: () -> Boolean = { true },
     private val onTunnelReady: () -> Unit = {},
 ) : Proxy {
     @Volatile private var ws: RelayWebSocket? = null
+    private val activeConnectingSocket = AtomicReference<Socket?>(null)
     @Volatile private var closed = false
     @Volatile private var readerStopped = false
     @Volatile private var pipeIn: PipedInputStream? = null
@@ -77,7 +79,15 @@ internal class RelayProxy(
     override fun connect(socketFactory: SocketFactory?, host: String?, port: Int, timeout: Int) {
         if (closed) throw IOException("Relay closed before connect")
         val effectiveTimeout = if (timeout > 0) timeout else 15_000
-        val socket = openWebSocketFn(config, effectiveTimeout)
+        val socket = if (openWebSocketFn != null) {
+            openWebSocketFn.invoke(config, effectiveTimeout)
+        } else {
+            defaultOpenWebSocket(config, effectiveTimeout) { candidate ->
+                activeConnectingSocket.set(candidate)
+                if (closed) runCatching { candidate.close() }
+            }
+        }
+        activeConnectingSocket.set(null)
         if (closed) {
             socket.closeSocketQuietly()
             throw IOException("Relay closed during connect")
@@ -274,6 +284,7 @@ internal class RelayProxy(
         inboundQueue?.offer(END_OF_STREAM)
         synchronized(inboundSignal) { inboundSignal.notifyAll() }
         synchronized(pingWake) { pingWake.notifyAll() }
+        activeConnectingSocket.getAndSet(null)?.let { runCatching { it.close() } }
         runCatching { ws?.closeSocketQuietly() }
         runCatching { pipeOut?.close() }
         runCatching { pipeIn?.close() }
@@ -292,15 +303,20 @@ internal class RelayProxy(
         private const val PIPE_BUFFER_BYTES = 256 * 1024
         private val END_OF_STREAM = ByteArray(0)
 
-        private fun defaultOpenWebSocket(config: Connection, effectiveTimeout: Int): RelayWebSocket {
+        private fun defaultOpenWebSocket(
+            config: Connection,
+            effectiveTimeout: Int,
+            onSocketCreated: ((Socket) -> Unit)? = null,
+        ): RelayWebSocket {
             val (wsUri, tlsPin) = RelayClient.resolveConnectTarget(
                 controlUrl = config.relayUrl,
                 tlsPin = config.relayTlsPin,
                 hostId = config.relayHostId,
                 token = config.relayToken,
                 timeoutMs = minOf(effectiveTimeout, 8_000),
+                onSocketCreated = onSocketCreated,
             )
-            return RelayClient.openWebSocket(wsUri, tlsPin, config.relayToken, effectiveTimeout)
+            return RelayClient.openWebSocket(wsUri, tlsPin, config.relayToken, effectiveTimeout, onSocketCreated)
         }
     }
 }

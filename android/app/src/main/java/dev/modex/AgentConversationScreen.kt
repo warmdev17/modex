@@ -150,8 +150,8 @@ internal fun AgentConversationScreen(
                         }
                 }
                 if (timeline.isEmpty() && conversation.loading) {
-                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = palette.accent)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        SkeletonBubbleList(contentDesc = tr("Loading agent activity", "Đang tải hoạt động của agent"))
                     }
                 } else Box(Modifier.weight(1f).fillMaxWidth()) {
                     val historyDesc = tr("Agent conversation history", "Lịch sử trò chuyện của agent")

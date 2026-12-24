@@ -450,11 +450,14 @@ internal fun ModexViewModel.probeActiveTransportImpl(timeoutMs: Long, refreshAft
 }
 
 internal fun ModexViewModel.detachConnectingTransportImpl() {
+    val staleJob = connectJob
+    connectJob = null
     val stale = transport
     transport = null
     rpcQueue?.close()
     rpcQueue = null
     connecting = false
+    staleJob?.cancel()
     stale?.close()
 }
 
@@ -464,13 +467,21 @@ internal fun ModexViewModel.retryConnectNowImpl(value: Connection? = savedConnec
     val recovering = reconnecting || hadUnexpectedDrop || sleptForBackgroundIdle
     cancelBackgroundIdleSleepImpl()
     cancelAutoReconnectImpl(stopServiceIfIdle = false)
-    if (connecting || transport != null) {
+    if (connecting || transport != null || connectJob != null) {
         detachConnectingTransportImpl()
     }
+    RelayClient.clearCache()
     hadUnexpectedDrop = false
     sleptForBackgroundIdle = false
     error = ""
     if (recovering) reconnecting = true
+    if (value != null && savedConnection != null && value != savedConnection &&
+        value.pin == savedConnection?.pin && value.user == savedConnection?.user && value.state == savedConnection?.state
+    ) {
+        config = value
+        savedConnection = value
+        schedulePersistImpl(urgent = true)
+    }
     connectInternalImpl(target, fromAutoReconnect = recovering)
 }
 
@@ -634,6 +645,7 @@ internal fun ModexViewModel.forgetImpl() {
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
+    dismissedSubagents = emptyMap()
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
 }
 
@@ -669,6 +681,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     sharedThreadPages.reset()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
+    dismissedSubagents = emptyMap()
     agentsLoading = false
     agentsDiscovered = false
     titles = emptyMap()
@@ -749,7 +762,8 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
     val copy = key!!.copyOf()
     val originalJournal = journal
     val attachClientId = clientId
-    viewModelScope.launch(Dispatchers.IO) {
+    connectJob?.cancel()
+    connectJob = viewModelScope.launch(Dispatchers.IO) {
         var everConnected = false
         var retryableFailure = false
         var pendingError = ""
@@ -813,15 +827,25 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                     schedulePersistImpl(urgent = true)
                                 }
                             }
-                            hostOps.resetHostReloadState()
-                            hostOps.resetHostStorageState()
-                            hostOps.resetHostUpdateState()
-                            hostOps.resetHostDoctorState()
-                            hostOps.resetHostExtensionsState()
+                            val hostWasReloading = hostOps.hostReloadState.status?.committing == true ||
+                                hostOps.hostReloadState.status?.draining == true ||
+                                hostOps.hostOpsRefreshing
+                            if (hostWasReloading) {
+                                hostOps.beginTransientReconnect()
+                            } else {
+                                hostOps.resetHostReloadState()
+                                hostOps.resetHostStorageState()
+                                hostOps.resetHostUpdateState()
+                                hostOps.resetHostDoctorState()
+                                hostOps.resetHostExtensionsState()
+                            }
                             if (isHostDrainingError(error)) error = ""
                             val resumeThread = reconnectPlan.resumeThread
                             if (resumeThread.isEmpty()) reconnectThread = ""
                             connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
+                            if (hostWasReloading) {
+                                hostOps.endTransientReconnect()
+                            }
                             invalidateCatalogueRequestsImpl()
                             val defaultAgent = defaultChatAgent(capabilities)
                             if (chatAgents.isEmpty()) {
@@ -934,11 +958,15 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
                 }
                 invalidateSessionRequestsImpl(); failPendingNotificationCallbacksImpl("Connection dropped"); leaveSessionImpl()
-                hostOps.resetHostReloadState()
-                hostOps.resetHostStorageState()
-                hostOps.resetHostUpdateState()
-                hostOps.resetHostDoctorState()
-                hostOps.resetHostExtensionsState()
+                if (willRetry || hostOps.hostReloadState.status?.draining == true || hostOps.hostReloadState.status?.committing == true) {
+                    hostOps.beginTransientReconnect()
+                } else {
+                    hostOps.resetHostReloadState()
+                    hostOps.resetHostStorageState()
+                    hostOps.resetHostUpdateState()
+                    hostOps.resetHostDoctorState()
+                    hostOps.resetHostExtensionsState()
+                }
                 if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                 hadUnexpectedDrop = nextUnexpectedDropState(
                     wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -1000,6 +1028,9 @@ internal fun ModexViewModel.disconnectImpl() {
     rpcQueue?.close()
     rpcQueue = null
     attachments.cancelActiveOperations()
+    val staleConnectJob = connectJob
+    connectJob = null
+    staleConnectJob?.cancel()
     val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
     orchestratorState.resetState()
     hostOps.resetHostReloadState()

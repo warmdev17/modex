@@ -37,34 +37,32 @@ private fun transcriptKey(namespace: String, vararg parts: String): String = bui
 
 internal fun shouldAutoLoadEarlier(
     totalItemsCount: Int,
-    firstVisibleItemIndex: Int,
+    lastVisibleItemIndex: Int,
     displayItemsEmpty: Boolean,
     openAtLatest: Boolean,
     followLatest: Boolean,
     allowAutoLoadEarlier: Boolean,
     requestingOlder: Boolean,
+    prefetchThreshold: Int = 12,
 ): Boolean {
     if (requestingOlder || totalItemsCount <= 0) return false
     if (displayItemsEmpty) return true
-    return !openAtLatest && !followLatest && allowAutoLoadEarlier && firstVisibleItemIndex <= 3
+    val remainingBeforeTop = (totalItemsCount - 1) - lastVisibleItemIndex
+    return !openAtLatest && !followLatest && allowAutoLoadEarlier && remainingBeforeTop <= prefetchThreshold
 }
 
-internal fun resolvePrependAnchorTarget(
-    displayItems: List<TranscriptDisplayItem>,
-    anchorKey: String?,
-    hasOlderHistory: Boolean,
-): Int? {
-    if (anchorKey.isNullOrBlank()) return null
-    val anchorIdx = displayItems.indexOfFirst { it.key == anchorKey }
-    if (anchorIdx <= 0) return null
-    val headerOffset = if (hasOlderHistory) 1 else 0
-    return anchorIdx + headerOffset
+internal fun resolveReversedDisplayIndex(
+    displayItemsSize: Int,
+    footerItemCount: Int,
+    displayItemIndex: Int,
+): Int {
+    if (displayItemsSize <= 0) return 0
+    val clamped = displayItemIndex.coerceIn(0, displayItemsSize - 1)
+    return footerItemCount + (displayItemsSize - 1 - clamped)
 }
 
 internal fun buildTranscriptDisplayItems(
     timeline: List<ChatEntry>,
-    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
-    diffDisplayMode: DiffDisplayMode = DiffDisplayMode.COMPACT,
 ): List<TranscriptDisplayItem> {
     val result = mutableListOf<TranscriptDisplayItem>()
     val pendingFileChanges = mutableListOf<ChatEntry>()
@@ -104,18 +102,16 @@ internal fun buildTranscriptDisplayItems(
 
     fun flushDiffs() {
         if (pendingFileChanges.isEmpty()) return
-        if (diffDisplayMode != DiffDisplayMode.HIDDEN) {
-            val summary = summarizeTurnFileChanges(pendingFileChanges)
-            if (summary != null) {
-                result += TranscriptDisplayItem.DiffSummary(
-                    key = uniqueKey(transcriptKey("diff", summary.key)),
-                    summary = summary,
-                    sourceEntries = pendingFileChanges.toList(),
-                )
-            } else {
-                pendingFileChanges.forEach { entry ->
-                    result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
-                }
+        val summary = summarizeTurnFileChanges(pendingFileChanges)
+        if (summary != null) {
+            result += TranscriptDisplayItem.DiffSummary(
+                key = uniqueKey(transcriptKey("diff", summary.key)),
+                summary = summary,
+                sourceEntries = pendingFileChanges.toList(),
+            )
+        } else {
+            pendingFileChanges.forEach { entry ->
+                result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
             }
         }
         pendingFileChanges.clear()
@@ -134,44 +130,20 @@ internal fun buildTranscriptDisplayItems(
     }
 
     timeline.forEach { entry ->
-        when (agentLogMode) {
-            AgentLogMode.DETAILED -> {
-                if (entry.role == "file_change" && entry.status != "inProgress") {
-                    pendingFileChanges += entry
-                } else {
-                    flushDiffs()
-                    result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
-                }
+        when {
+            entry.role == "command" || entry.role == "web" -> {
+                if (pendingFileChanges.isNotEmpty()) flushDiffs()
+                if (workStartedFirst == null) workStartedFirst = true
+                pendingWork += entry
             }
-            AgentLogMode.GROUPED -> {
-                when {
-                    entry.role == "command" || entry.role == "web" -> {
-                        if (pendingFileChanges.isNotEmpty()) flushDiffs()
-                        if (workStartedFirst == null) workStartedFirst = true
-                        pendingWork += entry
-                    }
-                    entry.role == "file_change" && entry.status != "inProgress" -> {
-                        if (pendingWork.isNotEmpty()) flushWorkGroup()
-                        if (workStartedFirst == null) workStartedFirst = false
-                        pendingFileChanges += entry
-                    }
-                    else -> {
-                        flushSpan()
-                        result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
-                    }
-                }
+            entry.role == "file_change" && entry.status != "inProgress" -> {
+                if (pendingWork.isNotEmpty()) flushWorkGroup()
+                if (workStartedFirst == null) workStartedFirst = false
+                pendingFileChanges += entry
             }
-            AgentLogMode.HIDDEN -> {
-                when {
-                    entry.role == "command" || entry.role == "web" -> Unit
-                    entry.role == "file_change" && entry.status != "inProgress" -> {
-                        pendingFileChanges += entry
-                    }
-                    else -> {
-                        flushDiffs()
-                        result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
-                    }
-                }
+            else -> {
+                flushSpan()
+                result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
             }
         }
     }

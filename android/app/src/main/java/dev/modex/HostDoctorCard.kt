@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -111,25 +112,22 @@ internal fun HostDoctorCard(
                     )
                     DoctorTagBadge(label = badgeLabel, accentColor = badgeColor, fillColor = palette.surface)
                 }
-                TextButton(
+                IconButton(
                     onClick = { onRun(state.noNetwork) },
                     enabled = !state.loading && !state.unsupported,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(
-                        if (report == null) tr("Run", "Chạy") else tr("Re-run", "Chạy lại"),
-                        softWrap = false,
+                    ChatGlyph(
+                        ChatIcon.Refresh,
+                        if (report == null) tr("Run Host Doctor", "Chạy Host Doctor") else tr("Re-run Host Doctor", "Chạy lại Host Doctor"),
+                        color = palette.accent,
                     )
                 }
             }
 
-            if (state.loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (report == null && state.loading) {
+                SkeletonLine(0.66f, height = 11.dp)
+                SkeletonLine(0.48f, height = 11.dp)
             }
 
             when {

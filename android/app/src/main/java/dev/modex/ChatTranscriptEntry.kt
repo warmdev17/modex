@@ -37,7 +37,6 @@ internal fun ChatTranscriptEntry(
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     turnTarget: TurnActivityTarget? = null,
-    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
@@ -89,9 +88,7 @@ internal fun ChatTranscriptEntry(
                     }
                 }
                 if (showWork && entry.status != "inProgress" && entry.status.isNotBlank()) {
-                    val canOpenActivity = turnTarget != null &&
-                        agentLogMode != AgentLogMode.HIDDEN &&
-                        onOpenTurnActivity != null
+                    val canOpenActivity = turnTarget != null && onOpenTurnActivity != null
                     if (canOpenActivity) {
                         val target = turnTarget!!
                         val interaction = remember { MutableInteractionSource() }
@@ -124,7 +121,7 @@ internal fun ChatTranscriptEntry(
             }
             "command", "web", "file_change" -> CommandCard(
                 entry = entry,
-                onOpenTurnActivity = turnTarget?.takeIf { agentLogMode != AgentLogMode.HIDDEN }?.let { target ->
+                onOpenTurnActivity = turnTarget?.let { target ->
                     onOpenTurnActivity?.let { open -> { open(target) } }
                 },
             )

@@ -31,9 +31,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
     val origDarkTheme = app.appPrefs.darkThemeId
     val origLightTheme = app.appPrefs.lightThemeId
     val origAccent = app.appPrefs.accentId
-    val origLogMode = app.appPrefs.agentLogMode
-    val origDiffMode = app.appPrefs.diffDisplayMode
-    val origOnboarded = app.appPrefs.onboardingCompleted
+    val origShowHeaderUsage = app.appPrefs.showHeaderUsage
     var stage = "setup"
 
     fun restorePrefs() {
@@ -43,9 +41,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
                 app.appPrefs.restoreForTest(
                     themeId = origTheme,
                     accentId = origAccent,
-                    agentLogMode = origLogMode,
-                    diffDisplayMode = origDiffMode,
-                    onboardingCompleted = origOnboarded,
+                    showHeaderUsage = origShowHeaderUsage,
                     themeMode = origThemeMode,
                     darkThemeId = origDarkTheme,
                     lightThemeId = origLightTheme,
@@ -221,38 +217,138 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
             "Expected empty hosts/session before fresh onboarding smoke"
         }
 
-        // 1. Fresh onboarding: Vibe Code default -> toggle Developer -> back to Vibe Code -> Continue
-        stage = "welcome-fresh"
+        // 1. Fresh launch goes straight to Hosts (no onboarding wall) with showHeaderUsage defaulting OFF.
+        stage = "hosts-fresh-no-onboarding"
         runOnMainSync {
             app.appPrefs.updateLanguage(AppLanguage.EN)
             app.appPrefs.restoreForTest(
                 themeId = "catppuccin-mocha",
                 accentId = "theme",
-                agentLogMode = AgentLogMode.DETAILED,
-                diffDisplayMode = DiffDisplayMode.COMPACT,
-                onboardingCompleted = false,
+                showHeaderUsage = false,
                 commitSync = true,
             )
         }
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
-        waitNode("Welcome header") { it.text?.toString() == "Choose your chat style" }
-        waitNode("Vibe Code default option") { it.text?.toString() == "Vibe Code" }
-        SystemClock.sleep(300)
-        saveShot("welcome-onboarding")
-
-        stage = "welcome-toggle-continue"
-        clickNode("Developer card") { it.text?.toString() == "Developer" }
-        clickNode("Vibe Code card", forwardFirst = false) { it.text?.toString() == "Vibe Code" }
-        clickNode("Continue button", scroll = false) { it.text?.toString() == "Continue" }
-
-        waitNode("Hosts toolbar after onboarding") { it.contentDescription?.toString() == "Navigation toolbar" }
-        runOnMainSync {
-            check(app.appPrefs.onboardingCompleted) { "onboardingCompleted did not persist" }
-            check(app.appPrefs.agentLogMode == AgentLogMode.GROUPED) { "Expected Vibe Code GROUPED logs, got ${app.appPrefs.agentLogMode}" }
-            check(app.appPrefs.diffDisplayMode == DiffDisplayMode.COMPACT) { "Expected COMPACT diffs, got ${app.appPrefs.diffDisplayMode}" }
+        waitNode("Hosts toolbar directly without onboarding") { it.contentDescription?.toString() == "Navigation toolbar" }
+        check(findInTree(visibleOnly = false) { it.text?.toString() == "Choose your chat style" } == null) {
+            "Welcome setup screen must not appear on fresh launch"
         }
+        runOnMainSync {
+            check(!app.appPrefs.showHeaderUsage) { "Expected showHeaderUsage to default to false" }
+        }
+        SystemClock.sleep(250)
+        if (args.getString("landscape_shots") == "true") {
+            stage = "landscape-hosts"
+            saveShot("hosts-fresh-landscape")
+
+            stage = "landscape-settings"
+            clickNode("Settings tab", scroll = false) {
+                it.text?.toString() == "Settings" || it.contentDescription?.toString() == "Settings"
+            }
+            waitNode("Language card in landscape") { it.text?.toString() == "Language" }
+            SystemClock.sleep(250)
+            saveShot("settings-landscape")
+
+            stage = "landscape-short-chat"
+            runOnMainSync {
+                activity.setContent {
+                    val resolvedLang = resolveAppLanguage(app.appPrefs.language)
+                    val (activePalette, activeSyntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                    CompositionLocalProvider(LocalAppLanguage provides resolvedLang) {
+                        ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                            Surface(Modifier.fillMaxSize()) {
+                                ChatWorkspace(
+                                    host = "fixture",
+                                    connected = true,
+                                    connecting = false,
+                                    selected = "t-short",
+                                    threads = listOf("t-short"),
+                                    titles = mapOf("t-short" to "Short chat"),
+                                    messages = listOf(
+                                        ChatEntry("su1", "You", "Hello Modex", turnId = "st1"),
+                                        ChatEntry("sa1", "Assistant", "Hi bradar, ready when you are.", turnId = "st1"),
+                                    ),
+                                    busy = false,
+                                    historyLoading = false,
+                                    hasMore = false,
+                                    error = "",
+                                    sessionModel = "gpt-5.4",
+                                    decisions = emptyList(),
+                                    answeringDecisionIds = emptySet(),
+                                    onSelect = {},
+                                    onRefresh = {},
+                                    onMore = {},
+                                    onCreate = { _, _, _ -> },
+                                    onSend = { _, _, _, _ -> false },
+                                    onAnswer = { _, _ -> },
+                                    onConnection = {},
+                                    onDisconnect = {},
+                                    onPlanAction = { _, _ -> },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            waitNode("Short chat user message in landscape") { it.text?.toString() == "Hello Modex" }
+            SystemClock.sleep(250)
+            saveShot("chat-short-landscape")
+
+            stage = "landscape-grouped-chat"
+            val lu = ChatEntry("lu1", "You", "Check status cleanly", turnId = "lt1")
+            val lc1 = ChatEntry("lc1", "command", "ok", status = "completed", command = "git status", turnId = "lt1")
+            val lw1 = ChatEntry("lw1", "web", "failed", status = "failed", command = "fetch docs", exitCode = 1, turnId = "lt1")
+            val lfc1 = ChatEntry("lfc1", "file_change", "@@ -1,1 +1,2 @@\n-oldLine\n+newLineMarker", status = "completed", command = "app.kt", turnId = "lt1")
+            val la1 = ChatEntry("la1", "Assistant", "Fixed cleanly.", turnId = "lt1")
+            runOnMainSync {
+                activity.setContent {
+                    val resolvedLang = resolveAppLanguage(app.appPrefs.language)
+                    val (activePalette, activeSyntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                    CompositionLocalProvider(LocalAppLanguage provides resolvedLang) {
+                        ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                            Surface(Modifier.fillMaxSize()) {
+                                ChatWorkspace(
+                                    host = "fixture",
+                                    connected = true,
+                                    connecting = false,
+                                    selected = "t-landscape",
+                                    threads = listOf("t-landscape"),
+                                    titles = mapOf("t-landscape" to "Landscape Chat"),
+                                    messages = listOf(lu, lc1, lw1, lfc1, la1),
+                                    busy = false,
+                                    historyLoading = false,
+                                    hasMore = false,
+                                    error = "",
+                                    sessionModel = "gpt-5.4",
+                                    decisions = emptyList(),
+                                    answeringDecisionIds = emptySet(),
+                                    onSelect = {},
+                                    onRefresh = {},
+                                    onMore = {},
+                                    onCreate = { _, _, _ -> },
+                                    onSend = { _, _, _, _ -> false },
+                                    onAnswer = { _, _ -> },
+                                    onConnection = {},
+                                    onDisconnect = {},
+                                    onPlanAction = { _, _ -> },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            waitNode("Grouped chat user message in landscape") { it.text?.toString() == "Check status cleanly" }
+            SystemClock.sleep(250)
+            saveShot("chat-grouped-landscape")
+
+            restorePrefs()
+            result.putString("result", "PASS: landscape shots captured")
+            finish(-1, result)
+            return
+        }
+        saveShot("hosts-fresh-dark")
 
         // 2. Settings -> ThemePickerSheet -> Dark OLED check -> Light + GitHub Light + Pink Accent
         stage = "settings-theme-picker"
@@ -331,49 +427,69 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
         waitNode("Light summary") { it.text?.toString()?.contains("GitHub Light") == true }
 
-        stage = "settings-chat-experience-stable"
-        scrollToFind("Chat experience card") { it.text?.toString() == "Chat experience" }
-        val codeDiffsLabelBefore = scrollToFind("Code diffs row") { label ->
-            if (label.text?.toString() != "Code diffs") return@scrollToFind false
-            val top = android.graphics.Rect().also { label.getBoundsInScreen(it) }.top
-            findAllNodes { it.text?.toString() == "Hidden" && clickableAncestor(it) != null }
-                .any { node -> android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > top }
+        stage = "settings-header-usage-toggle"
+        check(findInTree(visibleOnly = false) { it.text?.toString() == "Chat experience" } == null) {
+            "Chat experience card should be removed from Settings"
         }
-        val diffLabelTopBefore = android.graphics.Rect().also { codeDiffsLabelBefore.getBoundsInScreen(it) }.top
-        val diffHiddenTarget = findAllNodes { it.text?.toString() == "Hidden" && clickableAncestor(it) != null }
-            .firstOrNull { node ->
-                android.graphics.Rect().also { node.getBoundsInScreen(it) }.top > diffLabelTopBefore
-            }
-            ?: error("Could not find Code diffs Hidden option below $diffLabelTopBefore")
-        val diffHiddenClickable = clickableAncestor(diffHiddenTarget) ?: error("Code diffs Hidden not clickable")
-        check(diffHiddenClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        waitForIdleSync()
-        SystemClock.sleep(200)
-        val diffLabelTopCustom = android.graphics.Rect().also {
-            waitNode("Code diffs label after Custom") { it.text?.toString() == "Code diffs" }.getBoundsInScreen(it)
-        }.top
-        check(kotlin.math.abs(diffLabelTopCustom - diffLabelTopBefore) <= 2) {
-            "Chat experience card jumped between Vibe Code ($diffLabelTopBefore) and Custom ($diffLabelTopCustom)"
+        scrollToFind("Show usage in chat header row") { it.text?.toString() == "Show usage in chat header" }
+        clickNode("Toggle Show usage in chat header ON", scroll = false) { it.text?.toString() == "Show usage in chat header" }
+        runOnMainSync {
+            check(app.appPrefs.showHeaderUsage) { "showHeaderUsage toggle did not persist ON" }
         }
-        val vibeBeforeClick = findInTree { it.text?.toString() == "Vibe Code" }
-        if (vibeBeforeClick != null) {
-            val vibeClickable = clickableAncestor(vibeBeforeClick) ?: error("Vibe Code not clickable")
-            check(vibeClickable.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            waitForIdleSync()
-            SystemClock.sleep(200)
-            val diffLabelTopRestored = android.graphics.Rect().also {
-                waitNode("Code diffs label restored") { it.text?.toString() == "Code diffs" }.getBoundsInScreen(it)
-            }.top
-            check(kotlin.math.abs(diffLabelTopRestored - diffLabelTopBefore) <= 2) {
-                "Chat experience card jumped restoring Vibe Code ($diffLabelTopBefore vs $diffLabelTopRestored)"
-            }
-        } else {
-            clickNode("Restore Vibe Code preset", forwardFirst = false) { it.text?.toString() == "Vibe Code" }
+        clickNode("Toggle Show usage in chat header OFF", scroll = false) { it.text?.toString() == "Show usage in chat header" }
+        runOnMainSync {
+            check(!app.appPrefs.showHeaderUsage) { "showHeaderUsage toggle did not persist OFF" }
         }
         SystemClock.sleep(250)
-        saveShot("settings-light-experience")
+        saveShot("settings-light-clean")
 
-        // 3. Live ChatWorkspace fixture under Light + Pink: GROUPED -> expand -> EXPANDED diffs -> HIDDEN + HIDDEN gate check
+        // 3a. Short chat fixture verifying reverseLayout Alignment.Top keeps short chats at visual TOP.
+        stage = "chat-short-top-aligned"
+        runOnMainSync {
+            activity.setContent {
+                val resolvedLang = resolveAppLanguage(app.appPrefs.language)
+                val (activePalette, activeSyntax) = resolveThemeAndSyntax("catppuccin-mocha", "theme")
+                CompositionLocalProvider(LocalAppLanguage provides resolvedLang) {
+                    ModexTheme(palette = activePalette, syntax = activeSyntax) {
+                        Surface(Modifier.fillMaxSize()) {
+                            ChatWorkspace(
+                                host = "fixture",
+                                connected = true,
+                                connecting = false,
+                                selected = "t-short",
+                                threads = listOf("t-short"),
+                                titles = mapOf("t-short" to "Short chat"),
+                                messages = listOf(
+                                    ChatEntry("su1", "You", "Hello Modex", turnId = "st1"),
+                                    ChatEntry("sa1", "Assistant", "Hi bradar, ready when you are.", turnId = "st1"),
+                                ),
+                                busy = false,
+                                historyLoading = false,
+                                hasMore = false,
+                                error = "",
+                                sessionModel = "gpt-5.4",
+                                decisions = emptyList(),
+                                answeringDecisionIds = emptySet(),
+                                onSelect = {},
+                                onRefresh = {},
+                                onMore = {},
+                                onCreate = { _, _, _ -> },
+                                onSend = { _, _, _, _ -> false },
+                                onAnswer = { _, _ -> },
+                                onConnection = {},
+                                onDisconnect = {},
+                                onPlanAction = { _, _ -> },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        waitNode("Short chat user message") { it.text?.toString() == "Hello Modex" }
+        SystemClock.sleep(250)
+        saveShot("chat-short-dark")
+
+        // 3b. Live ChatWorkspace fixture under Light + Pink: clean header + grouped activity + TurnActivitySheet + compact diff + safety gates
         stage = "chat-fixture-setup"
         val you = ChatEntry("u1", "You", "Check status cleanly", turnId = "t1")
         val cmd1 = ChatEntry("c1", "command", "ok", status = "completed", command = "git status", turnId = "t1")
@@ -432,7 +548,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
 
         stage = "chat-grouped-collapsed"
-        scrollToFind("Borderless grouped activity row", forwardFirst = false) {
+        scrollToFind("Borderless grouped activity row", forwardFirst = true) {
             it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true &&
                 it.text?.toString()?.contains("git status") != true
         }
@@ -451,32 +567,13 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         clickNode("Dismiss TurnActivitySheet", scroll = false) { it.text?.toString() == "Done" }
         SystemClock.sleep(200)
 
-        stage = "chat-diff-expanded"
-        runOnMainSync { app.appPrefs.updateDiffDisplayMode(DiffDisplayMode.EXPANDED) }
-        waitForIdleSync()
-        scrollToFind("Auto-expanded diff line") { it.text?.toString()?.contains("newLineMarker") == true }
-        SystemClock.sleep(250)
-        saveShot("chat-diff-expanded")
-
-        stage = "chat-hidden-safety-gates"
-        runOnMainSync {
-            app.appPrefs.updateAgentLogMode(AgentLogMode.HIDDEN)
-            app.appPrefs.updateDiffDisplayMode(DiffDisplayMode.HIDDEN)
+        stage = "chat-safety-gates-visible"
+        check(findInTree(visibleOnly = false) { it.text?.toString()?.startsWith("Context ") == true } == null) {
+            "Expected header usage summary hidden when showHeaderUsage is false"
         }
-        waitForIdleSync()
-        SystemClock.sleep(250)
-        scrollToFind("PlanReviewCard under HIDDEN") { it.text?.toString() == "Implement this plan?" }
-        scrollToFind("InlineDecisionCard under HIDDEN", forwardFirst = false) { it.text?.toString() == "Review file access" }
-        check(findInTree(visibleOnly = false) { it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true } == null) {
-            "Expected ActivityGroup omitted in AgentLogMode.HIDDEN"
-        }
-        check(findInTree(visibleOnly = false) { it.text?.toString()?.startsWith("Edited ") == true || it.text?.toString()?.startsWith("Changed ") == true } == null) {
-            "Expected TurnDiffSummaryCard omitted in DiffDisplayMode.HIDDEN"
-        }
-        check(findInTree(visibleOnly = false) { it.text?.toString()?.contains("git status") == true } == null) {
-            "Expected raw command omitted in AgentLogMode.HIDDEN"
-        }
-        saveShot("chat-hidden-gates-safe")
+        scrollToFind("PlanReviewCard visible") { it.text?.toString() == "Implement this plan?" }
+        scrollToFind("InlineDecisionCard visible", forwardFirst = false) { it.text?.toString() == "Review file access" }
+        saveShot("chat-safety-gates-light")
 
         stage = "dialog-light-system-bars"
         val barCheckFile = File(targetContext.cacheDir, "bar-check.json").apply {
@@ -519,7 +616,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
 
         restorePrefs()
-        result.putString("result", "PASS: onboarding, 19-theme/9-accent Light+OLED picker, ActivityGroup, DiffDisplayMode, and safety gates")
+        result.putString("result", "PASS: no onboarding, showHeaderUsage default OFF, 19-theme/9-accent Light+OLED picker, short chat reverseLayout top-align, ActivityGroup, TurnActivitySheet, and safety gates")
         finish(-1, result)
     } catch (failure: Throwable) {
         saveShot("failure_$stage")

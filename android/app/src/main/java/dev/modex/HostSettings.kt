@@ -108,6 +108,7 @@ internal fun HostSettings(
     beforePickKey: () -> Unit = {},
     onDisconnect: (() -> Unit)? = null,
     connected: Boolean = false,
+    hostOpsRefreshing: Boolean = false,
     hostReloadState: HostReloadUiState = HostReloadUiState(),
     onRefreshHostReload: (() -> Unit)? = null,
     onStartHostReload: (() -> Unit)? = null,
@@ -257,7 +258,7 @@ internal fun HostSettings(
             importError = "The file provider could not open this file. Copy it to Downloads and select it again."
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().modexScreenContentInsets(extraHorizontal = 16.dp)) {
         val hostFocus = remember { FocusRequester() }
         val userFocus = remember { FocusRequester() }
         val portFocus = remember { FocusRequester() }
@@ -320,7 +321,11 @@ internal fun HostSettings(
             if (newHost && onPairComplete != null) {
                 QrScanTopBarButton(onClick = { showQrPair = true })
             }
-            IconButton(onClick = { leave(onHome) }, modifier = Modifier.size(48.dp)) { ChatGlyph(ChatIcon.Computer, tr("All hosts", "Tất cả máy chủ")) }
+            ModexHeaderCircleButton(
+                icon = ChatIcon.Computer,
+                description = tr("All hosts", "Tất cả máy chủ"),
+                onClick = { leave(onHome) },
+            )
         }
         HorizontalDivider(color = palette.hairline)
         val issue = saveError.ifBlank { connectionError }
@@ -394,23 +399,37 @@ internal fun HostSettings(
             nameChanged = nameChanged,
             connectionChanged = connectionChanged,
         )
+        val hasHostOpsSnapshot = hostReloadState.status != null ||
+            hostUpdateState.checkResult != null ||
+            hostStorageState.status != null ||
+            hostDoctorState.report != null ||
+            hostExtensionsState.snapshot != null
+        val showHostOpsCards = !newHost && (connected || hostOpsRefreshing || (connecting && hasHostOpsSnapshot))
+        val effectiveReloadState = if (hostOpsRefreshing || (connecting && !connected)) {
+            hostReloadState.copy(loading = true)
+        } else hostReloadState
+        val effectiveUpdateState = if (hostOpsRefreshing || (connecting && !connected)) {
+            hostUpdateState.copy(checking = true)
+        } else hostUpdateState
+        val effectiveStorageState = if (hostOpsRefreshing || (connecting && !connected)) {
+            hostStorageState.copy(loading = true)
+        } else hostStorageState
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
-            if (!newHost && connected && onRefreshHostReload != null && onStartHostReload != null && onCancelHostReload != null) {
+            if (showHostOpsCards && onRefreshHostReload != null && onStartHostReload != null && onCancelHostReload != null) {
                 LaunchedEffect(connected) {
                     if (connected && !hostReloadState.loading && !hostReloadState.acting && !hostReloadState.unsupported) {
                         onRefreshHostReload()
                     }
                 }
                 HostReloadCard(
-                    state = hostReloadState,
+                    state = effectiveReloadState,
                     onRefresh = onRefreshHostReload,
                     onStartReload = onStartHostReload,
                     onCancelReload = onCancelHostReload,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            if (!newHost && connected && onCheckHostUpdate != null && onApplyHostUpdate != null) {
+            if (showHostOpsCards && onCheckHostUpdate != null && onApplyHostUpdate != null) {
                 LaunchedEffect(connected) {
                     if (
                         connected &&
@@ -423,14 +442,13 @@ internal fun HostSettings(
                     }
                 }
                 HostUpdateCard(
-                    state = hostUpdateState,
+                    state = effectiveUpdateState,
                     onCheck = onCheckHostUpdate,
                     onApply = onApplyHostUpdate,
                 )
             }
             if (
-                !newHost &&
-                connected &&
+                showHostOpsCards &&
                 onRefreshHostStorage != null &&
                 onPreviewHostStorageCleanup != null &&
                 onRunHostStorageCleanup != null
@@ -447,22 +465,21 @@ internal fun HostSettings(
                     }
                 }
                 HostStorageCard(
-                    state = hostStorageState,
+                    state = effectiveStorageState,
                     onRefresh = onRefreshHostStorage,
                     onPreviewCleanup = onPreviewHostStorageCleanup,
                     onRunCleanup = onRunHostStorageCleanup,
                     onClearPreview = onClearHostStoragePreview ?: {},
                 )
             }
-            if (!newHost && connected && onRunHostDoctor != null) {
+            if (showHostOpsCards && onRunHostDoctor != null) {
                 HostDoctorCard(
                     state = hostDoctorState,
                     onRun = onRunHostDoctor,
                 )
             }
             if (
-                !newHost &&
-                connected &&
+                showHostOpsCards &&
                 onRefreshHostExtensions != null &&
                 onToggleHostMcp != null &&
                 onToggleHostSkill != null

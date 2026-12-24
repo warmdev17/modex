@@ -57,17 +57,17 @@ internal fun CheckpointsSheet(
             style = MaterialTheme.typography.bodySmall,
             color = palette.subtext,
         )
-        if (loading) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth(),
-                color = palette.accent,
-                trackColor = palette.surface,
-            )
-        }
         if (error.isNotBlank()) {
             SheetErrorBox(error)
         }
         when {
+            loading && checkpoints.isEmpty() -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(3) {
+                        SkeletonCard(lines = listOf(0.55f, 0.35f), contentDesc = tr("Loading checkpoints", "Đang tải điểm khôi phục"))
+                    }
+                }
+            }
             !connected -> {
                 SheetGroupCard {
                     Text(

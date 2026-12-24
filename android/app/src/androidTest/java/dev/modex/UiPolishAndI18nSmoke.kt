@@ -85,9 +85,7 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
     val origDarkThemeId = app.appPrefs.darkThemeId
     val origLightThemeId = app.appPrefs.lightThemeId
     val origAccentId = app.appPrefs.accentId
-    val origAgentLogMode = app.appPrefs.agentLogMode
-    val origDiffDisplayMode = app.appPrefs.diffDisplayMode
-    val origOnboardingCompleted = app.appPrefs.onboardingCompleted
+    val origShowHeaderUsage = app.appPrefs.showHeaderUsage
     fun restorePrefs() {
         runCatching {
             runOnMainSync {
@@ -95,9 +93,7 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
                 app.appPrefs.restoreForTest(
                     themeId = origThemeId,
                     accentId = origAccentId,
-                    agentLogMode = origAgentLogMode,
-                    diffDisplayMode = origDiffDisplayMode,
-                    onboardingCompleted = origOnboardingCompleted,
+                    showHeaderUsage = origShowHeaderUsage,
                     themeMode = origThemeMode,
                     darkThemeId = origDarkThemeId,
                     lightThemeId = origLightThemeId,
@@ -278,6 +274,8 @@ internal fun Instrumentation.uiPolishAndI18nSmoke(args: Bundle = Bundle()) {
         // 1. Verify English Settings -> live switch to Vietnamese -> trigger In-App Banner!
         stage = "settings-en"
         waitNode("Language card in English") { it.text?.toString() == "Language" }
+        scrollToNode("Expand Test & channel settings in English") { it.text?.toString() == "Test & channel settings" }
+        clickTextOrDesc("Test & channel settings")
         scrollToNode("Test in-app button in English") { it.text?.toString() == "Test in-app" }
 
         stage = "switch-to-vi"

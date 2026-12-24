@@ -310,7 +310,34 @@ internal fun HostWorkspace(
                 onDisconnect = vm::disconnect,
                 onHome = onHome,
                 onAppSettings = onOpenAppSettings,
-                onReconnect = vm.savedConnection?.let { { vm.retryConnectNow() } },
+                onReconnect = vm.savedConnection?.let { saved ->
+                    {
+                        val app = context.applicationContext as? ModexApplication
+                        val freshCloudConn = if (saved.isCloudHost() && app != null) {
+                            val cloud = app.cloudAccount
+                            val ch = cloud.hosts.firstOrNull { it.hostId == saved.relayHostId }
+                            val sess = cloud.session
+                            if (ch != null && sess != null && ch.sshUser.isNotBlank() && ch.sshHostPin.isNotBlank()) {
+                                cloud.copyDevicePrivateKey()?.let { key ->
+                                    if (isUnencryptedSshKey(key) && !vm.connected && !vm.connecting) {
+                                        vm.importKey(key)
+                                    } else {
+                                        key.fill(0)
+                                    }
+                                }
+                                saved.copy(
+                                    user = ch.sshUser,
+                                    pin = ch.sshHostPin,
+                                    state = ch.stateDir,
+                                    relayUrl = sess.serverUrl,
+                                    relayToken = sess.token,
+                                    platform = cloudHostPlatform(ch.stateDir),
+                                )
+                            } else null
+                        } else null
+                        vm.retryConnectNow(freshCloudConn ?: saved)
+                    }
+                },
                 onTakeover = vm::takeOver,
             ),
             sessions = WorkspaceSessionListBindings(
@@ -372,6 +399,7 @@ internal fun HostWorkspace(
                 steerSending = vm.steerSending,
                 executionPhase = vm.executionPhase,
                 activeSubagentsCount = vm.activeSubagentsCount,
+                dismissedSubagents = vm.dismissedSubagents,
                 agentConversation = vm.agentConversation,
                 promptJump = vm.promptJumpState,
                 onOlderHistory = vm::loadOlderHistory,
@@ -381,6 +409,7 @@ internal fun HostWorkspace(
                 onForkFromMessage = vm::forkFromMessage,
                 onOpenAgent = vm::openAgent,
                 onAgentHistory = vm::loadAgentHistory,
+                onClearCompletedSubagents = vm::clearCompletedSubagents,
             ),
             composer = WorkspaceComposerBindings(
                 promptDrafts = vm.promptDrafts,
@@ -676,6 +705,7 @@ internal fun HostWorkspace(
             beforePickKey = vm::prepareKeyImport,
             onDisconnect = if (vm.connected || vm.connecting || vm.reconnecting) vm::disconnect else null,
             connected = vm.connected,
+            hostOpsRefreshing = vm.hostOps.hostOpsRefreshing,
             hostReloadState = vm.hostReloadState,
             onRefreshHostReload = { vm.refreshHostReloadStatus() },
             onStartHostReload = vm::startHostReload,

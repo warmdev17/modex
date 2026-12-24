@@ -142,7 +142,7 @@ internal fun SessionsScreen(
         color = palette.base,
         modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionsScreenDesc },
     ) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
             // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
             Row(
                 Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
@@ -294,7 +294,15 @@ internal fun SessionsScreen(
                 if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
                     item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
                 }
-                if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && search.isBlank()) {
+                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && search.isBlank()) {
+                    item(key = "projects-skeleton") {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            repeat(2) {
+                                SkeletonCard(lines = listOf(0.55f), contentDesc = tr("Loading projects", "Đang tải dự án"))
+                            }
+                        }
+                    }
+                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && search.isBlank()) {
                     item(key = "projects-empty") {
                         val createEnabled = canSwitch && !attachmentWorking
                         Surface(
@@ -442,15 +450,25 @@ internal fun SessionsScreen(
 
                 val recents = visible.filterNot(projectThreads::contains)
                 if (visible.isEmpty()) {
-                    item(key = "sessions-empty") {
-                        Text(
-                            if (threadListLoading) tr("Loading sessions…", "Đang tải phiên trò chuyện…")
-                            else if (search.isBlank()) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
-                            else tr("No matching conversations", "Không tìm thấy cuộc trò chuyện phù hợp"),
-                            Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-                            color = palette.subtext,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                    if (threadListLoading) {
+                        item(key = "sessions-skeleton") {
+                            val pulse = rememberSkeletonPulse("sessionsSkeleton")
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                repeat(4) {
+                                    SkeletonListRow(leadingSize = 18.dp, showTrailing = true, pulseAlpha = pulse.value)
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "sessions-empty") {
+                            Text(
+                                if (search.isBlank()) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
+                                else tr("No matching conversations", "Không tìm thấy cuộc trò chuyện phù hợp"),
+                                Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                color = palette.subtext,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 }
                 if (recents.isNotEmpty()) {

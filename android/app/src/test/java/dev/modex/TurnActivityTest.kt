@@ -93,7 +93,7 @@ class TurnActivityTest {
 
         val baseEntries = listOf(u1, c1, u2, c2)
         val index = extractTurnActivities(baseEntries, ResolvedLanguage.EN)
-        val display = buildTranscriptDisplayItems(baseEntries, AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        val display = buildTranscriptDisplayItems(baseEntries)
         val resolved = resolveDisplayTurnBundles(display, index)
 
         val firstPromptBundle = resolved[display[0].key]
@@ -155,7 +155,7 @@ class TurnActivityTest {
             ChatEntry(id = "c3", role = "command", command = "go vet ./...", status = "completed", turnId = "t1"),
         )
         val index = extractTurnActivities(entries, ResolvedLanguage.EN)
-        val grouped = buildTranscriptDisplayItems(entries, AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        val grouped = buildTranscriptDisplayItems(entries)
         val targets = resolveDisplayTurnTargets(grouped, index)
 
         val promptTarget = targets[grouped[0].key]

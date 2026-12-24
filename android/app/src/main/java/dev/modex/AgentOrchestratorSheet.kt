@@ -226,17 +226,19 @@ internal fun AgentOrchestratorSheet(
         ) {
             when (selectedTab) {
                 AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS -> {
-                    if (agentAccountsLoading || accountMutatingAgent.isNotBlank()) {
-                        LinearProgressIndicator(
-                            Modifier.fillMaxWidth(),
-                            color = palette.accent,
-                            trackColor = palette.surface,
-                        )
-                    }
                     if (agentAccountsError.isNotBlank()) {
                         SheetErrorBox(agentAccountsError)
                     }
-                    if (mergedSummaries.isEmpty() && !agentAccountsLoading) {
+                    if (mergedSummaries.isEmpty() && agentAccountsLoading) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            repeat(3) {
+                                SkeletonCard(
+                                    lines = listOf(0.55f, 0.80f),
+                                    contentDesc = tr("Loading agents", "Đang tải agent"),
+                                )
+                            }
+                        }
+                    } else if (mergedSummaries.isEmpty()) {
                         SheetGroupCard {
                             Text(
                                 tr("No agent runtimes reported by this host.", "Máy chủ này chưa báo cáo runtime agent nào."),
@@ -265,17 +267,20 @@ internal fun AgentOrchestratorSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.subtext,
                     )
-                    if (orchestratorLoading || orchestratorSaving) {
-                        LinearProgressIndicator(
-                            Modifier.fillMaxWidth(),
-                            color = palette.accent,
-                            trackColor = palette.surface,
-                        )
-                    }
                     if (orchestratorError.isNotBlank()) {
                         SheetErrorBox(orchestratorError)
                     }
-                    SheetGroupCard(label = tr("Roles", "Vai trò")) {
+                    if (orchestratorLoading && orchestratorConfig == null) {
+                        SheetGroupCard(label = tr("Roles", "Vai trò")) {
+                            val pulse = rememberSkeletonPulse("orchestratorRolesSkeleton")
+                            Column {
+                                repeat(4) { idx ->
+                                    if (idx > 0) HorizontalDivider(color = palette.hairline)
+                                    SkeletonListRow(leadingSize = 20.dp, showTrailing = true, pulseAlpha = pulse.value)
+                                }
+                            }
+                        }
+                    } else SheetGroupCard(label = tr("Roles", "Vai trò")) {
                         val appLang = LocalAppLanguage.current
                         OrchestratorRoleId.entries.forEachIndexed { idx, roleId ->
                             if (idx > 0) HorizontalDivider(color = palette.hairline)
