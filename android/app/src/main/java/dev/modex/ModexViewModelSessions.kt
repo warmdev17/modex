@@ -303,7 +303,7 @@ internal fun ModexViewModel.createAndSendImpl(
         error = CHOOSE_OPENCODE_PROVIDER
         return false
     }
-    val resolvedMode = if (mode == "plan") "plan" else "default"
+    val resolvedMode = if (runtimeCaps.planMode && mode == "plan") "plan" else "default"
     val runtimeDefault = runtimeDefaultModelImpl(runtime)
     val optionsOnlyRuntime = runtimeCaps.sessionOptions && !runtimeCaps.turnModelOverride
     val includeStartOptions = optionsOnlyRuntime && runtimeCaps.startOptions

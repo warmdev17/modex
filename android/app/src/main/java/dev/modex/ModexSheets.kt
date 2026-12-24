@@ -153,12 +153,12 @@ internal fun <T> ModexSegmentedControl(
     selectedAccent: ((T) -> Color?)? = null,
 ) {
     val palette = LocalModexPalette.current
-    val horizontalPad = if (compact) 6.dp else 10.dp
+    val horizontalPad = if (compact) 8.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     val hairline = softHairline(palette)
     Surface(
         color = controlTrackColor(palette),
-        shape = CircleShape,
+        shape = RoundedCornerShape(14.dp),
         border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -177,7 +177,7 @@ internal fun <T> ModexSegmentedControl(
                         customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
                         else -> controlThumbColor(palette)
                     },
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(11.dp),
                     border = when {
                         customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
                         isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))

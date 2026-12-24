@@ -192,7 +192,7 @@ internal fun AntigravityModeButton(
     val activeChipColor = if (pressed && buttonEnabled) pressedContainerColor(chipColor, palette) else chipColor
     Box(
         Modifier
-            .widthIn(min = 48.dp, max = 160.dp)
+            .widthIn(min = 48.dp, max = 96.dp)
             .heightIn(min = 48.dp)
             .clickable(
                 interactionSource = interaction, indication = null, role = Role.Button,
@@ -354,9 +354,6 @@ internal fun AntigravityOptionsDialog(
     blockedReason: String = "", canRefresh: Boolean = true, showRefreshWhenBlocked: Boolean = false,
     pendingModel: String = "",
     canChangeOrchestratorRoles: Boolean = canChange,
-    savedDefault: ModelChoice? = null,
-    onSetDefault: ((ModelChoice) -> Unit)? = null,
-    onClearDefault: (() -> Unit)? = null,
 ) {
     val lang = LocalAppLanguage.current
     val palette = LocalModexPalette.current
@@ -434,17 +431,5 @@ internal fun AntigravityOptionsDialog(
         }
         val activeModelId = if (loading && error.isBlank() && pendingModel.isNotBlank()) pendingModel else model?.current.orEmpty()
         val activeEffortId = thinking?.current.orEmpty()
-        if (model != null && activeModelId.isNotBlank() && onSetDefault != null) {
-            HorizontalDivider(color = palette.hairline)
-            val isDefaultChoice = savedDefault?.model == activeModelId &&
-                (thinking == null || savedDefault.effort == activeEffortId)
-            DefaultModelControlRow(
-                agentLabel = "Antigravity",
-                isDefault = isDefaultChoice,
-                enabled = !loading && error.isBlank(),
-                onSetDefault = { onSetDefault(ModelChoice(activeModelId, activeEffortId)) },
-                onClearDefault = { onClearDefault?.invoke() },
-            )
-        }
     }
 }

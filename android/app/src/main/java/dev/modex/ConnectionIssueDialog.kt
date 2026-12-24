@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,7 +43,7 @@ internal fun ConnectionIssueDialog(
             }
         },
         confirmButton = {
-            if (onEdit != null) Button(onClick = onEdit, shape = RoundedCornerShape(10.dp)) { Text(tr("Edit host", "Sửa máy chủ")) }
+            if (onEdit != null) Button(onClick = onEdit) { Text(tr("Edit host", "Sửa máy chủ")) }
             else TextButton(onClick = onClose) { Text(tr("Close", "Đóng")) }
         },
         dismissButton = if (onEdit != null) ({ TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) } }) else null,

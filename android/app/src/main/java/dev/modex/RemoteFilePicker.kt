@@ -248,7 +248,6 @@ internal fun RemoteFilePicker(
                     onClick = { if (folderMode) directory?.path?.let { onChooseDirectory?.invoke(it) } else onAttach(chosen) },
                     enabled = connected && !working && !editingPath && (if (folderMode) directory != null else chosen.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
                 ) { Text(if (folderMode) tr("Use this folder", "Chọn thư mục này") else tr("Attach (${chosen.size})", "Đính kèm (${chosen.size})")) }
             }
         }

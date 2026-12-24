@@ -1272,34 +1272,75 @@ export function useModexStore() {
     [agents, homeAgent],
   );
 
+  const persistDefaultModelSilently = useCallback(
+    (agentId: string, model: string, effort = '') => {
+      const cleanAgent = normalizeDefaultAgent(agentId);
+      const cleanModel = model.trim();
+      const cleanEffort = effort.trim();
+      if (!cleanAgent || !cleanModel) return;
+      setPrefsTracked((prev) => {
+        const existing = prev.defaultModels[cleanAgent];
+        if (existing && existing.model === cleanModel && (existing.effort ?? '') === cleanEffort) {
+          return prev;
+        }
+        return {
+          ...prev,
+          defaultModels: {
+            ...prev.defaultModels,
+            [cleanAgent]: cleanEffort ? { model: cleanModel, effort: cleanEffort } : { model: cleanModel },
+          },
+        };
+      });
+    },
+    [setPrefsTracked],
+  );
+
   const selectHomeModel = useCallback(
     (nextModel: string) => {
       userPickedHomeModelRef.current = true;
+      homeModelRef.current = nextModel;
       setHomeModel(nextModel);
-      const modelObj = models.find((m) => m.id === nextModel);
+      const modelObj = modelsRef.current.find((m) => m.id === nextModel);
       const supp = modelObj?.supportedEfforts ?? [];
-      setHomeEffort((cur) => {
-        if (supp.length === 0) return '';
-        if (cur && supp.some((e) => e.value === cur)) return cur;
-        return modelObj?.defaultEffort || supp[0]?.value || '';
-      });
+      const curEffort = homeEffortRef.current;
+      const resolvedEffort =
+        supp.length === 0
+          ? ''
+          : curEffort && supp.some((e) => e.value === curEffort)
+            ? curEffort
+            : modelObj?.defaultEffort || supp[0]?.value || '';
+      homeEffortRef.current = resolvedEffort;
+      setHomeEffort(resolvedEffort);
+      persistDefaultModelSilently(homeAgentRef.current, nextModel, resolvedEffort);
     },
-    [models],
+    [persistDefaultModelSilently],
   );
 
   const selectHomeEffort = useCallback<React.Dispatch<React.SetStateAction<string>>>(
     (next) => {
       userPickedHomeModelRef.current = true;
-      setHomeEffort(next);
+      const resolvedEffort = typeof next === 'function' ? next(homeEffortRef.current) : next;
+      homeEffortRef.current = resolvedEffort;
+      setHomeEffort(resolvedEffort);
+      const curModel = homeModelRef.current;
+      if (curModel.trim()) {
+        persistDefaultModelSilently(homeAgentRef.current, curModel, resolvedEffort);
+      }
     },
-    [],
+    [persistDefaultModelSilently],
   );
 
-  const selectHomeModelAndEffort = useCallback((nextModel: string, nextEffort: string) => {
-    userPickedHomeModelRef.current = true;
-    setHomeModel(nextModel);
-    setHomeEffort(nextEffort);
-  }, []);
+  const selectHomeModelAndEffort = useCallback(
+    (nextModel: string, nextEffort: string) => {
+      userPickedHomeModelRef.current = true;
+      homeModelRef.current = nextModel;
+      homeEffortRef.current = nextEffort;
+      setHomeModel(nextModel);
+      setHomeEffort(nextEffort);
+      persistDefaultModelSilently(homeAgentRef.current, nextModel, nextEffort);
+    },
+    [persistDefaultModelSilently],
+  );
 
   const setDefaultModelForAgent = useCallback(
     (agentId: string, model: string, effort = '') => {

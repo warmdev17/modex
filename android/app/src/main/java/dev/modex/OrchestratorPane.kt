@@ -809,7 +809,6 @@ internal fun OrchestratorPane(
                 OutlinedButton(
                     enabled = connected && !actionBusy,
                     onClick = { pendingCancelMode = "stop" },
-                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                     modifier = Modifier.heightIn(min = 48.dp),
@@ -838,7 +837,6 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onRetryRun,
-                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
@@ -858,7 +856,6 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onCleanupWorktree,
-                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(0.5.dp, palette.hairline),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
@@ -876,7 +873,6 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = { pendingCancelMode = "delete_run" },
-                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
@@ -1334,7 +1330,6 @@ private fun OrchestratorApprovalGateCard(
                 enabled = !busy,
                 onClick = onApprove,
                 colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = contrastInkFor(primaryColor)),
-                shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
@@ -1348,7 +1343,6 @@ private fun OrchestratorApprovalGateCard(
                     OutlinedButton(
                         enabled = !busy,
                         onClick = onRevise,
-                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(0.5.dp, palette.hairline),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = btnModifier.heightIn(min = 48.dp),
@@ -1668,7 +1662,6 @@ private fun OrchestratorTimelineStepRow(
                                 step.status == OrchestratorStepStatus.WAITING_DECISION
                             OutlinedButton(
                                 onClick = onOpenConversation,
-                                shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

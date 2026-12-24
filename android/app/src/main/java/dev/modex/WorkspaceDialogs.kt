@@ -172,9 +172,6 @@ internal fun NewConversationDialog(
     onStartOrchestratorRun: (goal: String, workspace: String, projectId: String, skipDeployer: Boolean) -> Unit = { _, _, _, _ -> },
     defaultAgent: String = "",
     onSetDefaultAgent: ((String) -> Unit)? = null,
-    savedDefaultModel: ModelChoice? = null,
-    onSetDefaultModel: ((ModelChoice) -> Unit)? = null,
-    onClearDefaultModel: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     var entryTab by remember { mutableIntStateOf(0) }
@@ -459,18 +456,6 @@ internal fun NewConversationDialog(
                             )
                         }
                     }
-                }
-                if (onSetDefaultModel != null && model.isNotBlank() && validModelId(model) && !newChatModelsLoading) {
-                    val activeMeta = newChatModels.firstOrNull { it.model == model }
-                    val isDefaultChoice = savedDefaultModel?.model == model &&
-                        (activeMeta?.efforts.isNullOrEmpty() || savedDefaultModel.effort == newEffort)
-                    DefaultModelControlRow(
-                        agentLabel = newChatCapabilities.label,
-                        isDefault = isDefaultChoice,
-                        enabled = !launchingOrch,
-                        onSetDefault = { onSetDefaultModel(ModelChoice(model.trim(), newEffort)) },
-                        onClearDefault = { onClearDefaultModel?.invoke() },
-                    )
                 }
                 if (newChatCapabilities.permissionProfiles) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

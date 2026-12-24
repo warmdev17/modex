@@ -1061,6 +1061,12 @@ private fun WorkspaceMainScaffold(
                 }
             } else null,
             diffDisplayMode = diffDisplayMode,
+            emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
+            selectedEmptyAgent = emptyChatAgent,
+            onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
+                if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
+                appPrefs.updateDefaultAgent(nextAgent)
+            }) else null,
         )
 
         val running = chat.busy && showWorkStatus
@@ -1247,7 +1253,7 @@ private fun WorkspaceMainScaffold(
                     }
                     Box(
                         Modifier
-                            .widthIn(min = 48.dp)
+                            .widthIn(min = 48.dp, max = 96.dp)
                             .heightIn(min = 48.dp)
                             .clickable(
                                 interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
@@ -1310,7 +1316,7 @@ private fun WorkspaceMainScaffold(
                     emptyChatAgent,
                     if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.model,
                     if (emptyChatOptionsOnly && !emptyChatCapabilities.startOptions) "" else emptyChatChoice.effort,
-                    if (ui.emptyChatPlanMode) "plan" else "default",
+                    if (emptyChatCapabilities.planMode && ui.emptyChatPlanMode) "plan" else "default",
                     activeWorkspace,
                 )
             } else {

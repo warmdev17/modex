@@ -102,13 +102,13 @@ components:
     padding: "0dp 12dp"
   segmented-track:
     backgroundColor: "{colors.mocha-mantle}"
-    rounded: "{rounded.pill}"
+    rounded: "{rounded.md}"
     padding: "3dp"
   segmented-active:
     backgroundColor: "{colors.mocha-surface}"
     textColor: "{colors.mocha-text}"
     typography: "{typography.label-large}"
-    rounded: "{rounded.pill}"
+    rounded: "11dp"
     height: "40dp"
   input-field:
     backgroundColor: "{colors.mocha-mantle}"
@@ -150,7 +150,7 @@ Modex builds on Catppuccin Mocha dark tonal layering with crisp hairline boundar
 - Dark-first curated theme system defaulting to Catppuccin Mocha (`19` Dark & Light developer themes plus dual-mode Accent override via `ThemeCatalog.kt`, with `System` / `Dark` / `Light` polarity pairing in `AppPreferences`, paired with unified UI + `SyntaxPalette` + dynamic `SystemBarStyle` and `WindowInsetsControllerCompat` edge-to-edge dialog/sheet bars and accessible `onAccent` contrast ink).
 - Compact 52–56 dp app bars with zero hero headlines, zero duplicate brand blocks, and zero hidden mystery icons.
 - Unified bottom-sheet grammar (`ModexBottomSheet`) for creation and configuration vs. compact `ModexAlertDialog` strictly for confirmations, alerts, and single-field prompts.
-- Consistent Full-Pill buttons & segmented controls, 14 dp inputs/pickers, 16 dp grouped cards, 20 dp dialogs, and 22 dp bottom sheets across every screen.
+- Consistent Full-Pill buttons, 14 dp inputs/pickers/segmented tracks (11 dp concentric active thumb), 16 dp grouped cards, 20 dp dialogs, and 22 dp bottom sheets across every screen.
 - Flat, shape-bounded press feedback (`ModexButtons` + `ModexPressIndication`) with zero flashing ripple halos.
 
 ## Colors
@@ -230,11 +230,11 @@ Modex is a flat tonal-layering system (`tonalElevation = 0dp`, `shadowElevation 
 
 Harmonious soft rounded geometry (`ModexTheme.kt` `Shapes`) scaled strictly by container role to stay concentric with Modex's circular action icons and Full-Pill controls:
 - **Small (`10dp`)**: Inline badges (`PlanBadge`, `Safety backup`), filter chips, and compact picker items.
-- **Medium (`14dp`)**: Default shape for `ModexTextField`, `ModexPickerButton`, inline error/status callouts (`SheetErrorBox`), and selectable rows.
+- **Medium (`14dp`)**: Default shape for `ModexTextField`, `ModexPickerButton`, `ModexSegmentedControl` track (`11dp` concentric active thumb), inline error/status callouts (`SheetErrorBox`), and selectable rows.
 - **Card (`16dp`)**: `SheetGroupCard`, Home/Account/Settings/Host cards, project container rows, and checkpoint row cards.
 - **Dialog (`20dp`)**: Compact `ModexAlertDialog` containers.
 - **Sheet (`22dp`)**: Top corners (`topStart`/`topEnd`) of `ModexBottomSheet`.
-- **Full-Pill / Circle (`CircleShape`)**: Default shape for **every** `Button`, `FilledTonalButton`, `OutlinedButton` in `ModexButtons.kt`, `ModexSegmentedControl` track and active thumb, circular primary action buttons (bottom-bar `Create` (`+`) FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles), compact composer pills, and bottom-bar `Filter`/`Search` capsules.
+- **Full-Pill / Circle (`CircleShape`)**: Default shape for **every** `Button`, `FilledTonalButton`, `OutlinedButton` in `ModexButtons.kt`, circular primary action buttons (bottom-bar `Create` (`+`) FAB, `Send`/`Stop` button, chat top-bar `Back`/`More` circles), compact composer pills, and bottom-bar `Filter`/`Search` capsules.
 
 ## Components
 
@@ -249,7 +249,7 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 
 ### Segmented Controls (`ModexSegmentedControl`)
 - **Style:** Used for all 2–3 way mode switches (`System | Dark | Light`, `Create new | Existing folder`, `Sign in | Create account`, `Direct SSH | Cloud Relay | Auto`).
-- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`CircleShape` Full-Pill, `3dp` padding) holding equal-width segments without nested double-box borders; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `CircleShape`, `0.5dp softHairline`, `mocha-text` SemiBold, `42dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
+- **Structure:** Recessed trough via `controlTrackColor` (`crust` on Light/Dark, `base` + `0.5dp softHairline` border only on OLED `#000000`) (`14dp` radius, `3dp` padding) holding equal-width segments without nested double-box borders; active segment uses elevated `controlThumbColor` (`base` on Light, `surface` on Dark, `11dp` concentric radius, `0.5dp softHairline`, `mocha-text` SemiBold, `42dp` minimum height); inactive segments use transparent fill with `mocha-subtext`.
 
 ### Inputs & Pickers (`ModexTextField`, `ModexPickerButton`)
 - **Text Fields:** `14dp` radius, `mocha-mantle` fill, `hairline` unfocused border, `mocha-blue` focused border, `mocha-red` error border. In forms with trailing actions (such as `Browse…`), render an external `label-medium` header row above the full-width input so baselines stay exact and long paths never clip.

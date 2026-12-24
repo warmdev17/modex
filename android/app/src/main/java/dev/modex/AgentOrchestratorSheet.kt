@@ -408,7 +408,6 @@ internal fun AgentOrchestratorSheet(
                     )
                 },
                 enabled = connected && !orchestratorSaving && hasUnsavedChanges,
-                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = palette.accent,
                     contentColor = palette.onAccent,
@@ -793,7 +792,6 @@ private fun AgentAccountSwitcherSheet(
                         showCreateDialog = true
                     },
                     enabled = connected && !mutating,
-                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, softHairline(palette)),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
@@ -807,7 +805,6 @@ private fun AgentAccountSwitcherSheet(
                 OutlinedButton(
                     onClick = { onStartLogin("") },
                     enabled = connected && !mutating,
-                    shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(0.5.dp, softHairline(palette)),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
@@ -957,7 +954,6 @@ private fun AccountLoginCard(
                         if (prompt.userCode.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
-                                shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -978,7 +974,6 @@ private fun AccountLoginCard(
                                         context.startActivity(intent)
                                     }
                                 },
-                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -1022,7 +1017,6 @@ private fun AccountLoginCard(
                         if (prompt.command.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
-                                shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(0.5.dp, palette.hairline),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -1374,7 +1368,6 @@ private fun OrchestratorRolePickerSheet(
                 )
             },
             enabled = agentAssigned && selectedSummary?.ready == true && (!allowCustom || pendingModel.isBlank() || validModelId(pendingModel)),
-            shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = palette.accent,
                 contentColor = palette.onAccent,

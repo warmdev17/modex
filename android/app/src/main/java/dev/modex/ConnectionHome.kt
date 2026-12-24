@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -117,7 +118,7 @@ private fun CloudHostSkeletonCard(palette: ModexPalette) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Spacer(Modifier.weight(1f))
-                Box(Modifier.width(88.dp).height(40.dp).clip(RoundedCornerShape(10.dp)).background(palette.surface))
+                Box(Modifier.width(88.dp).height(40.dp).clip(CircleShape).background(palette.surface))
             }
         }
     }
@@ -514,7 +515,7 @@ internal fun ConnectionHome() {
                 }
                 Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Navigation toolbar" }, verticalAlignment = Alignment.CenterVertically) {
                     Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (page == "Hosts") FilledTonalButton(shape = RoundedCornerShape(10.dp), onClick = { create = true },
+                    if (page == "Hosts") FilledTonalButton(onClick = { create = true },
                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
                         ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
                     }
@@ -597,12 +598,10 @@ internal fun ConnectionHome() {
                         Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                         Button(
                             onClick = { page = "Account" },
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
                         ) { Text(tr("Sign in to Modex Cloud", "Đăng nhập Modex Cloud")) }
                         OutlinedButton(
                             onClick = { homeQrPairOpen = true },
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp),
                         ) {
@@ -665,7 +664,6 @@ internal fun ConnectionHome() {
                                                 Row(Modifier.fillMaxWidth()) {
                                                     Spacer(Modifier.weight(1f))
                                                     Button(
-                                                        shape = RoundedCornerShape(10.dp),
                                                         modifier = Modifier.heightIn(min = 48.dp),
                                                         onClick = cloud::refresh,
                                                     ) {
@@ -737,7 +735,6 @@ internal fun ConnectionHome() {
                                                 TextButton(onClick = vm::disconnect) { Text(tr("Disconnect", "Ngắt kết nối")) }
                                             }
                                             Button(
-                                                shape = RoundedCornerShape(10.dp),
                                                 onClick = {
                                                     cloudHostError = ""
                                                     if (linkedProfile != null && hostActive) {
@@ -827,7 +824,7 @@ internal fun ConnectionHome() {
                                         }
                                         Spacer(Modifier.weight(1f))
                                         if (vm.connected || isConnecting) TextButton(onClick = vm::disconnect) { Text(tr("Disconnect", "Ngắt kết nối")) }
-                                        Button(shape = RoundedCornerShape(10.dp), onClick = {
+                                        Button(onClick = {
                                             editor = vm.savedConnection == null; targetThread = ""
                                             opened = host.id
                                             vm.savedConnection?.let { connectHost(host.id, it) }

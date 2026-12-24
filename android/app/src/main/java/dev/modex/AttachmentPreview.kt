@@ -420,7 +420,6 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     ) {
                         Button(
                             enabled = local != null && !loading && !saving && pending == null,
-                            shape = RoundedCornerShape(10.dp),
                             contentPadding = buttonPadding,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.accent,
@@ -462,7 +461,6 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                         }
                         OutlinedButton(
                             enabled = local != null && !loading && !saving,
-                            shape = RoundedCornerShape(10.dp),
                             contentPadding = buttonPadding,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {

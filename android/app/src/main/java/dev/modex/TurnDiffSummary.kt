@@ -460,7 +460,6 @@ internal fun DiffRowsBox(
                 ) {
                     FilledTonalButton(
                         onClick = { visibleCount = nextDiffVisibleCount(effectiveVisible, rows.size) },
-                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = palette.surface,
                             contentColor = palette.accent,
@@ -473,7 +472,6 @@ internal fun DiffRowsBox(
                     if (remaining > DIFF_PAGE_INCREMENT) {
                         OutlinedButton(
                             onClick = { visibleCount = rows.size },
-                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(0.5.dp, softHairline(palette)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.heightIn(min = 48.dp),

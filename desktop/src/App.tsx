@@ -764,8 +764,6 @@ export function App() {
                 onChangeModelAndEffort={(m, ef) => store.changeModelAndEffort(m, ef)}
                 userDefaultModel={store.prefs.defaultModels[effectiveAgent]?.model}
                 userDefaultEffort={store.prefs.defaultModels[effectiveAgent]?.effort}
-                onSetDefaultModel={(m, ef) => store.setDefaultModelForAgent(effectiveAgent, m, ef)}
-                onClearDefaultModel={() => store.clearDefaultModelForAgent(effectiveAgent)}
                 onChangeMode={(m) => void store.changeMode(m)}
                 onChangeOption={(id, val) => void store.changeOption(id, val)}
                 onLoadPermissions={() => void store.loadPermissionProfiles()}
