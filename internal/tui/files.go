@@ -677,6 +677,9 @@ func (m *Model) openFileInEditorCmd(ws, reqPath string, reloadViewer bool) tea.C
 }
 
 func (m *Model) filePickerOptions() []PickerOption {
+	if m.filesLoading && len(m.fileEntries) == 0 && m.filesErr == "" && strings.TrimSpace(m.ovFilter) == "" {
+		return nil
+	}
 	if m.filesErr != "" {
 		return []PickerOption{{ID: "file-retry", Title: "Retry loading files", Subtitle: hubclient.SanitizeTerminalText(m.filesErr), Badge: "error"}}
 	}
@@ -900,7 +903,7 @@ func renderFileViewerModalWithPalette(m *Model, w, h int, accent lipgloss.Color,
 	case m.fileViewerLoading:
 		bodyLines = append(bodyLines, dimStyle.Render("Loading file…"))
 		for i := 0; i < min(6, bodyH-1); i++ {
-			bodyLines = append(bodyLines, barStyle.Render(strings.Repeat("░", max(10, innerW-12-i*5))))
+			bodyLines = append(bodyLines, renderBoneLineWithPalette(max(10, innerW-12-i*5), "", pal))
 		}
 	case m.fileViewerErr != "":
 		safeErr := hubclient.SanitizeTerminalText(m.fileViewerErr)

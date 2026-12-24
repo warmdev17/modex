@@ -47,7 +47,7 @@ func (m *Model) View() string {
 	base := m.renderBaseView(w, h, accent)
 	if toastText, tone := m.activeFloatingToast(); toastText != "" {
 		minX, maxX := 0, w
-		if m.overlay == OverlayNone && m.loadingThread == "" && (m.threadID != "" || m.activeOrchRunID != "") {
+		if m.overlay == OverlayNone && (m.loadingThread != "" || m.threadID != "" || m.activeOrchRunID != "") {
 			if sideW := m.sidebarWidth(); sideW > 0 && w-sideW >= 24 {
 				if m.isSidebarRight() {
 					maxX = w - sideW
@@ -84,23 +84,16 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlaySnippetForm {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderSnippetFormModalWithPalette(m, w, h, accent, pal))
 		}
-		loading := (m.overlay == OverlaySessionPicker && m.isSessionsLoading()) ||
-			(m.overlay == OverlayCheckpoints && m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && strings.TrimSpace(m.ovFilter) == "") ||
-			(m.overlay == OverlayFilePicker && m.filesLoading && len(m.fileEntries) == 0 && m.filesErr == "" && strings.TrimSpace(m.ovFilter) == "") ||
-			(m.overlay == OverlayCloud && m.cloudLoading && m.cloudStatus == nil && m.cloudPendingCode == "")
+		loading := m.isActiveOverlayLoading()
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
 	}
 
-	if m.loadingThread != "" {
-		return m.renderLoadingView(w, h, accent)
-	}
-
-	if m.activeOrchRunID != "" {
+	if m.loadingThread == "" && m.activeOrchRunID != "" {
 		return m.renderOrchRunView(w, h, accent)
 	}
 
-	if m.threadID == "" {
+	if m.loadingThread == "" && m.threadID == "" {
 		return m.renderHomeView(w, h, accent)
 	}
 
@@ -114,8 +107,19 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 
 	// 1. Borderless compact top HUD + subtle horizon separator (mainW wide).
 	titleText := hubclient.SanitizeTerminalText(m.activeSessionTitle())
-	agentInfo := m.findAgent(m.agentID)
-	agentBadge := hubclient.SanitizeTerminalText(firstNonEmpty(agentInfo.Label, m.agentID, "agent"))
+	if m.loadingThread != "" {
+		if lt := strings.TrimSpace(m.loadingTitle); lt != "" {
+			titleText = hubclient.SanitizeTerminalText(lt)
+		} else if m.loadingThread != m.threadID || m.threadID == "" {
+			titleText = "conversation"
+		}
+	}
+	headAgentID := m.agentID
+	if m.loadingThread != "" && m.loadingAgent != "" {
+		headAgentID = m.loadingAgent
+	}
+	agentInfo := m.findAgent(headAgentID)
+	agentBadge := hubclient.SanitizeTerminalText(firstNonEmpty(agentInfo.Label, headAgentID, "agent"))
 	modelName := modelDisplayName(m.modelID, m.models)
 	if modelName != "" {
 		agentBadge += " · " + modelName
@@ -216,7 +220,9 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	}
 
 	placeholder := "Ask anything · @ file · / command"
-	if m.stoppingTurn {
+	if m.loadingThread != "" {
+		placeholder = "Opening conversation… · esc cancel"
+	} else if m.stoppingTurn {
 		placeholder = "Stopping turn… wait a moment to send next prompt"
 	} else if m.activeTurn != "" {
 		placeholder = "Turn running · type to steer or Esc to stop"
@@ -241,6 +247,16 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 			statusParts = append(statusParts, modeTag)
 		}
 		switch {
+		case m.loadingThread != "":
+			opening := lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render("Opening")
+			if !m.loadingStartedAt.IsZero() {
+				opening += lipgloss.NewStyle().Foreground(pal.Overlay0).Render(" · " + formatElapsedShort(time.Since(m.loadingStartedAt)))
+			}
+			statusParts = append(statusParts,
+				opening,
+				lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render("esc")+
+					lipgloss.NewStyle().Foreground(pal.Overlay0).Render(" cancel"),
+			)
 		case m.stoppingTurn:
 			statusParts = append(statusParts, lipgloss.NewStyle().Foreground(pal.Yellow).Bold(true).Render("Stopping turn…"))
 		case m.pendingTurn && m.activeTurn == "":
@@ -310,21 +326,47 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 	if innerTranscriptW < 12 {
 		innerTranscriptW = 12
 	}
-	transcript := m.renderTranscript(innerTranscriptW, bodyH, accent)
+	var transcript string
 	clear(m.stepHitRows)
 	clear(m.linkHitRows)
 	m.lastSideW = sideW
 	m.lastMainW = mainW
 	m.lastBodyH = bodyH
-	headerH := lipgloss.Height(header)
-	for visIdx, k := range m.txCache.visStepKeys {
-		if k != "" {
-			m.stepHitRows[headerH+visIdx] = k
+	if m.loadingThread != "" {
+		frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
+		loadTitle := hubclient.SanitizeTerminalText(strings.TrimSpace(m.loadingTitle))
+		if loadTitle == "" {
+			if m.loadingThread == m.threadID && m.threadID != "" {
+				loadTitle = hubclient.SanitizeTerminalText(m.activeSessionTitle())
+			}
 		}
-	}
-	for visIdx, hits := range m.txCache.visLineLinks {
-		if len(hits) > 0 {
-			m.linkHitRows[headerH+visIdx] = hits
+		if loadTitle == "" {
+			loadTitle = "conversation"
+		}
+		loadLines := []string{
+			lipgloss.NewStyle().Foreground(accent).Bold(true).Render(frame+" ") +
+				lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render(ansi.Truncate("Opening "+loadTitle+"…", max(4, innerTranscriptW-4), "…")),
+			"",
+		}
+		for _, frac := range []int{68, 86, 54, 74} {
+			loadLines = append(loadLines, renderBoneLineWithPalette(min(innerTranscriptW, max(10, innerTranscriptW*frac/100)), "", pal))
+		}
+		if len(loadLines) > bodyH {
+			loadLines = loadLines[:bodyH]
+		}
+		transcript = strings.Join(loadLines, "\n")
+	} else {
+		transcript = m.renderTranscript(innerTranscriptW, bodyH, accent)
+		headerH := lipgloss.Height(header)
+		for visIdx, k := range m.txCache.visStepKeys {
+			if k != "" {
+				m.stepHitRows[headerH+visIdx] = k
+			}
+		}
+		for visIdx, hits := range m.txCache.visLineLinks {
+			if len(hits) > 0 {
+				m.linkHitRows[headerH+visIdx] = hits
+			}
 		}
 	}
 	mainPane := lipgloss.NewStyle().Width(mainW).Height(bodyH).MaxHeight(bodyH).Padding(0, 2).Render(transcript)
@@ -368,7 +410,7 @@ func renderBoneLineWithPalette(width int, bg lipgloss.Color, pal tuiPalette) str
 }
 
 func (m *Model) isHomeBootstrapping() bool {
-	return !m.bootstrapLoaded && len(m.sessions) == 0 && len(m.agents) == 0
+	return !m.bootstrapLoaded && len(m.sessions) == 0
 }
 
 func (m *Model) renderHomeAgentDock(cardW int, accent lipgloss.Color) string {
@@ -747,63 +789,6 @@ func (m *Model) overlayTitle() string {
 	default:
 		return ""
 	}
-}
-
-func (m *Model) renderLoadingView(w, h int, accent lipgloss.Color) string {
-	pal := m.p()
-	cardW := min(64, max(28, w-8))
-	frame := spinnerFrames[m.spinnerIdx%len(spinnerFrames)]
-	title := hubclient.SanitizeTerminalText(strings.TrimSpace(m.loadingTitle))
-	if title == "" {
-		title = "conversation"
-	}
-	headline := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(frame+" ") +
-		lipgloss.NewStyle().Foreground(pal.Text).Bold(true).Render(ansi.Truncate("Opening "+title+"…", cardW-4, "…"))
-
-	ag := m.findAgent(m.loadingAgent)
-	subParts := []string{}
-	if lbl := hubclient.SanitizeTerminalText(firstNonEmpty(ag.Label, m.loadingAgent)); lbl != "" {
-		subParts = append(subParts, lbl)
-	}
-	if !m.loadingStartedAt.IsZero() {
-		subParts = append(subParts, formatElapsedShort(time.Since(m.loadingStartedAt)))
-	}
-	subParts = append(subParts, "loading conversation history")
-	subline := lipgloss.NewStyle().Foreground(pal.Subtext).Render(ansi.Truncate(strings.Join(subParts, " · "), cardW, "…"))
-	paletteKey := keyDisplayLabel(m.activeKeybinds().Palette)
-	hintLine := lipgloss.NewStyle().Foreground(pal.Overlay0).Render("esc cancel · " + paletteKey + " palette")
-
-	stack := strings.Join([]string{headline, "", subline, hintLine}, "\n")
-	bodyH := max(8, h-1)
-	centerBody := lipgloss.Place(w, bodyH, lipgloss.Center, lipgloss.Center, stack)
-
-	var connDot string
-	if m.isRemoteHost() {
-		hostLbl := hubclient.SanitizeTerminalText(m.activeHostName)
-		if !m.connected {
-			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("● " + hostLbl + " · reconnecting")
-		} else {
-			connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("● " + hostLbl + " · synced")
-		}
-	} else {
-		connDot = lipgloss.NewStyle().Foreground(pal.Green).Render("● synced")
-		if !m.connected {
-			connDot = lipgloss.NewStyle().Foreground(pal.Yellow).Render("● reconnecting")
-		}
-	}
-	footInner := max(12, w-4)
-	wsRight := ""
-	if m.cfg.ShowWorkspacePath {
-		wsRight = ansi.Truncate(m.displayWorkspace(), max(8, footInner-lipgloss.Width(connDot)-2), "…")
-	}
-	footerLine := connDot
-	if wsRight != "" {
-		wsStyled := lipgloss.NewStyle().Foreground(pal.Overlay0).Render(wsRight)
-		fGap := max(1, footInner-lipgloss.Width(connDot)-lipgloss.Width(wsStyled))
-		footerLine = connDot + strings.Repeat(" ", fGap) + wsStyled
-	}
-	footer := lipgloss.NewStyle().Width(w).Padding(0, 2).Render(footerLine)
-	return lipgloss.JoinVertical(lipgloss.Left, centerBody, footer)
 }
 
 func (m *Model) currentModeDisplayLabel() string {

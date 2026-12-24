@@ -31,6 +31,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "new":
 			m.pendingResume = false
 			m.overlay = OverlayAgentPicker
+			if len(m.agents) == 0 && !m.agentsLoading && m.hub != nil && m.connected {
+				return m, m.loadAgentsFastCmd()
+			}
 			return m, nil
 		case "home":
 			return m, m.resetToHome()
@@ -130,6 +133,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			if len(parts) == 0 {
 				m.pendingResume = false
 				m.overlay = OverlayAgentPicker
+				if len(m.agents) == 0 && !m.agentsLoading && m.hub != nil && m.connected {
+					return m, m.loadAgentsFastCmd()
+				}
 				return m, nil
 			}
 			if !strings.EqualFold(parts[0], "default") {
@@ -205,6 +211,9 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			}
 			if arg == "" {
 				m.overlay = OverlayModelPicker
+				if len(m.models) == 0 && !m.modelsLoading && m.hub != nil && m.connected && m.agentID != "" {
+					return m, m.loadModelsCmd(m.agentID)
+				}
 				return m, nil
 			}
 			prev := m.modelID

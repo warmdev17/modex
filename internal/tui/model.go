@@ -50,6 +50,12 @@ type Model struct {
 	sessionsRefreshSeq   uint64
 	sessionsRefreshGen   uint64
 	sessionsLoading      bool
+	agentsLoading        bool
+	modelsLoading        bool
+	permissionsLoading   bool
+	accountsLoading      bool
+	orchOverviewLoading  bool
+	stashesLoading       bool
 	modelsCache          map[string][]ModelInfo
 	slashCache           map[string][]SlashItem
 	usageCache           map[string]*SessionUsage
@@ -107,6 +113,7 @@ type Model struct {
 
 	messages            []ChatMessage
 	subagents           []SubagentItem
+	clearedSubagentIDs  map[string]bool
 	subagentFilter      SubagentFilter
 	subagentShowAll     bool
 	streamed            map[string]*strings.Builder
@@ -463,6 +470,7 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
+		clearedSubagentIDs:   make(map[string]bool),
 	}
 	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
 		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
@@ -739,6 +747,7 @@ func (m *Model) clearToast() {
 
 func (m *Model) resetUnreadyHomeSelection() {
 	m.models = nil
+	m.modelsLoading = false
 	m.modelID = ""
 	m.effort = ""
 	m.usage = nil
@@ -844,6 +853,34 @@ func (m *Model) isSessionsLoading() bool {
 		return false
 	}
 	return !m.bootstrapLoaded || m.sessionsLoading
+}
+
+func (m *Model) isActiveOverlayLoading() bool {
+	filtering := strings.TrimSpace(m.ovFilter) != ""
+	switch m.overlay {
+	case OverlaySessionPicker:
+		return m.isSessionsLoading()
+	case OverlayCheckpoints:
+		return m.checkpointsLoading && len(m.checkpoints) == 0 && m.checkpointsUnsupported == "" && !filtering
+	case OverlayFilePicker:
+		return m.filesLoading && len(m.fileEntries) == 0 && m.filesErr == "" && !filtering
+	case OverlayCloud:
+		return m.cloudLoading && m.cloudStatus == nil && m.cloudPendingCode == ""
+	case OverlayAccountsPicker:
+		return m.accountsLoading && len(m.accounts) == 0 && m.activeLogin == nil && !filtering
+	case OverlayOrchOverview:
+		return m.orchOverviewLoading && len(m.orchRuns) == 0 && m.orchConfig == nil && !filtering
+	case OverlayStashPicker:
+		return m.stashesLoading && len(m.stashes) == 0 && !filtering
+	case OverlayPermissionsPicker:
+		return m.threadID != "" && m.permissionsLoading && len(m.permissionProfiles) == 0 && !filtering
+	case OverlayAgentPicker:
+		return (m.agentsLoading || !m.bootstrapLoaded) && len(m.agents) == 0 && !filtering
+	case OverlayModelPicker:
+		return m.modelsLoading && len(m.models) == 0 && !filtering
+	default:
+		return false
+	}
 }
 
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
@@ -1074,6 +1111,7 @@ func (m *Model) cycleHomeAgent() (AgentInfo, tea.Cmd) {
 	m.homeAgentAutoPicked = false
 	m.modelID = ""
 	m.models = nil
+	m.modelsLoading = false
 	m.effort = ""
 	m.userSetEffort = false
 	m.mode = "default"
@@ -1310,8 +1348,11 @@ func (m *Model) resetTransientChatState() {
 	m.jumpedAnchor = nil
 	m.jumpedNextCursor = ""
 	m.subagents = nil
+	clear(m.clearedSubagentIDs)
 	m.subagentFilter = SubagentFilterAll
 	m.subagentShowAll = false
+	m.stashesLoading = false
+	m.permissionsLoading = false
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
@@ -1382,6 +1423,7 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	}
 	m.modelID = ""
 	m.models = nil
+	m.modelsLoading = false
 	m.effort = ""
 	m.mode = "default"
 	m.availableModes = nil
@@ -1483,8 +1525,12 @@ func (m *Model) buildComposerMeta(isHome bool) composerMeta {
 	pal := m.p()
 	kb := m.activeKeybinds()
 	switchKey := keyDisplayLabel(kb.SwitchMode)
-	ag := m.findAgent(m.agentID)
-	agentLabel := firstNonEmpty(ag.Label, m.agentID, "Select agent")
+	agID := m.agentID
+	if !isHome && m.loadingThread != "" && m.loadingAgent != "" {
+		agID = m.loadingAgent
+	}
+	ag := m.findAgent(agID)
+	agentLabel := firstNonEmpty(ag.Label, agID, "Select agent")
 	if isHome && len(m.agents) == 0 && !m.bootstrapLoaded {
 		agentLabel = "Loading…"
 	}

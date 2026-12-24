@@ -709,8 +709,8 @@ func TestTUIRemoteSFTPAttachmentsChromeAndNotifications(t *testing.T) {
 
 	m.beginThreadLoading("claude", "cc:1", "Build task")
 	loadingView := ansi.Strip(m.View())
-	if !strings.Contains(loadingView, "BuildBox · synced") {
-		t.Fatalf("expected remote host footer badge on Loading view, got:\n%s", loadingView)
+	if !strings.Contains(loadingView, "@BuildBox") || !strings.Contains(loadingView, "Opening Build task") || !strings.Contains(loadingView, "esc cancel") {
+		t.Fatalf("expected remote host identity and pinned loading state on Loading view, got:\n%s", loadingView)
 	}
 	m.clearThreadLoading()
 

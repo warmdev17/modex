@@ -351,6 +351,13 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	m.homeAgentAutoPicked = false
 	m.sessions = nil
 	m.sessionsLoading = false
+	m.agentsLoading = false
+	m.modelsLoading = false
+	m.permissionsLoading = false
+	m.accountsLoading = false
+	m.orchOverviewLoading = false
+	m.stashesLoading = false
+	m.filesLoading = false
 	m.orchRuns = nil
 	m.orchConfig = nil
 	m.workers = nil

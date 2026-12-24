@@ -260,6 +260,13 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.subagents = downgradeActiveSubagents(m.subagents)
 		m.usageLoading = false
 		m.sessionsLoading = false
+		m.agentsLoading = false
+		m.modelsLoading = false
+		m.permissionsLoading = false
+		m.accountsLoading = false
+		m.orchOverviewLoading = false
+		m.stashesLoading = false
+		m.filesLoading = false
 		m.checkpointsLoading = false
 		m.checkpointPreviewLoading = false
 		m.checkpointRestoring = false
@@ -298,6 +305,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
 		}
+		m.agentsLoading = false
 		if msg.err == nil && len(msg.agents) > 0 {
 			m.agents = msg.agents
 			m.agentsFromCache = false
@@ -349,6 +357,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.bootstrapLoaded = true
 		m.sessionsLoading = false
+		m.agentsLoading = false
 		if msg.err != nil {
 			m.pendingResume = false
 			m.setErrorToast("Host load warning: " + msg.err.Error())
@@ -422,7 +431,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 						break
 					}
 				}
-				m.beginThreadLoading(agID, m.threadID, title)
+				m.beginThreadLoading(agID, m.threadID, firstNonEmpty(title, m.activeSessionTitle()))
 				return m, tea.Batch(m.ensureSpinnerCmd(), m.openThreadCmd(m.findAgent(agID), m.threadID, m.workspace, false))
 			}
 			// Bare launch stays on Modex Home Screen rather than auto-opening an old session.
@@ -656,6 +665,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
 		}
+		if (msg.agent == "" || msg.agent == m.agentID) && (msg.gen == 0 || msg.gen == m.openGen) {
+			m.modelsLoading = false
+		}
 		if msg.err == nil && msg.agent != "" {
 			m.modelsCache[msg.agent] = slices.Clone(msg.models)
 		}
@@ -765,7 +777,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
-		m.subagents = mergeOlderSubagents(msg.subagents, m.subagents)
+		m.subagents = mergeOlderSubagents(filterClearedSubagents(msg.subagents, m.clearedSubagentIDs), m.subagents)
 		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
 			m.promptAnchor = msg.promptAnchor
 		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {
@@ -993,6 +1005,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen != m.openGen || (msg.threadID != "" && msg.threadID != m.threadID) {
 			return m, nil
 		}
+		m.permissionsLoading = false
 		if msg.err != nil {
 			return m, m.showNotice("Permissions failed: "+msg.err.Error(), true)
 		}
@@ -1100,6 +1113,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
 		}
+		m.accountsLoading = false
 		if msg.err != nil {
 			return m, m.showNotice("Accounts failed: "+msg.err.Error(), true)
 		}
@@ -1143,6 +1157,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
 		}
+		m.orchOverviewLoading = false
 		if msg.cfg != nil {
 			m.orchConfig = msg.cfg
 		}
@@ -1213,6 +1228,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.threadID != "" && msg.threadID != m.threadID {
 			return m, nil
 		}
+		m.stashesLoading = false
 		if msg.err != nil {
 			if m.overlay == OverlayStashPicker {
 				m.overlay = OverlayNone
@@ -1671,6 +1687,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.stoppingTurn = false
 	m.historySeq = msg.historySeq
 	m.models = msg.models
+	m.modelsLoading = false
 	m.slashCmds = msg.slashCmds
 	m.scrollOffset = 0
 	m.usage = quotaFromUsageWithoutContext(m.usageCache[msg.agent])

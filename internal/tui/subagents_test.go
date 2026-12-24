@@ -245,8 +245,8 @@ func TestSubagentsOverlayReplayDisconnectAndPartialTargets(t *testing.T) {
 		t.Fatalf("expected Running filter with r1 only, filter=%v opts=%+v", m.subagentFilter, m.activeOverlayOptions())
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyTab})
-	if m.subagentFilter != SubagentFilterDone || len(m.activeOverlayOptions()) != 6 {
-		t.Fatalf("expected Done filter capped at 5 + expand row, filter=%v opts=%+v", m.subagentFilter, m.activeOverlayOptions())
+	if doneOpts := m.activeOverlayOptions(); m.subagentFilter != SubagentFilterDone || len(doneOpts) != 7 || doneOpts[len(doneOpts)-1].ID != "__subagent_clear_done__" {
+		t.Fatalf("expected Done filter capped at 5 + expand + clear-done row, filter=%v opts=%+v", m.subagentFilter, doneOpts)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	if m.subagentFilter != SubagentFilterRunning {
@@ -261,5 +261,120 @@ func TestSubagentsOverlayReplayDisconnectAndPartialTargets(t *testing.T) {
 	m.Update(hubDisconnectedMsg{hostGen: m.hostGen})
 	if got := countRunningSubagents(m.subagents); got != 0 {
 		t.Fatalf("expected disconnect to downgrade active subagents to unknown, running=%d", got)
+	}
+}
+
+func TestSubagentsClearCompletedNonResurrectionAndReactivation(t *testing.T) {
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex"})
+	defer m.closeHub()
+	m.connected = true
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.applyOpenedThread(threadOpenedMsg{
+		gen:        m.openGen,
+		threadID:   "cx:clear-test",
+		agent:      "codex",
+		activeTurn: "turn-1",
+		historySeq: 10,
+		subagents: []SubagentItem{
+			{ID: "run-1", Label: "Active One", HasLabel: true, Status: "running", Live: true},
+			{ID: "done-1", Label: "Done One", HasLabel: true, Status: "completed"},
+			{ID: "err-1", Label: "Errored One", HasLabel: true, Status: "errored"},
+		},
+	})
+
+	// Open /agents and verify __subagent_clear_done__ row is offered.
+	m.comp.SetText("/agents")
+	m.submitComposer()
+	opts := m.activeOverlayOptions()
+	var foundClear bool
+	clearIdx := -1
+	for i, o := range opts {
+		if o.ID == "__subagent_clear_done__" {
+			foundClear = true
+			clearIdx = i
+			break
+		}
+	}
+	if !foundClear {
+		t.Fatalf("expected __subagent_clear_done__ row when doneCount > 0, got %+v", opts)
+	}
+
+	// Selecting __subagent_clear_done__ removes completed/errored items and preserves running.
+	m.ovSelected = clearIdx
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.subagents) != 1 || m.subagents[0].ID != "run-1" {
+		t.Fatalf("expected only running agent left after clear, got %+v", m.subagents)
+	}
+	for _, o := range m.activeOverlayOptions() {
+		if o.ID == "__subagent_clear_done__" {
+			t.Fatalf("expected __subagent_clear_done__ hidden when doneCount == 0, got %+v", m.activeOverlayOptions())
+		}
+	}
+
+	// olderHistoryLoadedMsg must NOT resurrect cleared completed items, while allowing brand-new ones.
+	m.Update(olderHistoryLoadedMsg{
+		gen:      m.openGen,
+		threadID: "cx:clear-test",
+		subagents: []SubagentItem{
+			{ID: "done-1", Label: "Done One", HasLabel: true, Status: "completed"},
+			{ID: "new-old", Label: "Older Never Cleared", HasLabel: true, Status: "completed"},
+		},
+	})
+	for _, it := range m.subagents {
+		if it.ID == "done-1" {
+			t.Fatalf("olderHistoryLoadedMsg resurrected cleared subagent done-1: %+v", m.subagents)
+		}
+	}
+
+	// Ctrl+X clears newly loaded completed item directly.
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	if len(m.subagents) != 1 || m.subagents[0].ID != "run-1" {
+		t.Fatalf("expected Ctrl+X to clear completed items, got %+v", m.subagents)
+	}
+
+	// Replayed item/started and item/completed (seq <= historySeq) must NOT resurrect cleared items.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    4,
+		Event:  "item/started",
+		Params: json.RawMessage(`{"threadId":"cx:clear-test","item":{"id":"done-1:activity","type":"agentActivity","action":"started","targets":[{"id":"done-1","label":"Done One","status":"running"}]}}`),
+	}})
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    5,
+		Event:  "item/completed",
+		Params: json.RawMessage(`{"threadId":"cx:clear-test","item":{"id":"err-1:completed","type":"agentActivity","action":"completed","targets":[{"id":"err-1","label":"Errored One","status":"errored"}]}}`),
+	}})
+	if len(m.subagents) != 1 || m.subagents[0].ID != "run-1" {
+		t.Fatalf("expected replayed events not to resurrect cleared items, got %+v", m.subagents)
+	}
+
+	// Live terminal completion (seq > historySeq) for cleared item stays hidden.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    15,
+		Event:  "item/completed",
+		Params: json.RawMessage(`{"threadId":"cx:clear-test","item":{"id":"done-1:done2","type":"agentActivity","action":"completed","targets":[{"id":"done-1","label":"Done One","status":"completed"}]}}`),
+	}})
+	if len(m.subagents) != 1 || m.subagents[0].ID != "run-1" {
+		t.Fatalf("expected live completed event not to resurrect cleared item, got %+v", m.subagents)
+	}
+
+	// Live re-activation (seq > historySeq, running) drops ID from clearedSubagentIDs and resurrects it.
+	m.Update(hubEventMsg{ev: supervisor.HubEvent{
+		Seq:    16,
+		Event:  "item/started",
+		Params: json.RawMessage(`{"threadId":"cx:clear-test","item":{"id":"done-1:rerun","type":"agentActivity","action":"started","targets":[{"id":"done-1","label":"Done One","status":"running"}]}}`),
+	}})
+	if len(m.subagents) != 2 || m.clearedSubagentIDs["done-1"] {
+		t.Fatalf("expected live re-activation to restore done-1 and drop cleared ID, subs=%+v cleared=%+v", m.subagents, m.clearedSubagentIDs)
+	}
+
+	// Switching threads clears clearedSubagentIDs.
+	m.applyOpenedThread(threadOpenedMsg{
+		gen:       m.openGen,
+		threadID:  "cx:other",
+		agent:     "codex",
+		subagents: []SubagentItem{{ID: "err-1", Label: "Errored One", HasLabel: true, Status: "completed"}},
+	})
+	if len(m.clearedSubagentIDs) != 0 || len(m.subagents) != 1 || m.subagents[0].ID != "err-1" {
+		t.Fatalf("expected thread switch to reset clearedSubagentIDs, cleared=%+v subs=%+v", m.clearedSubagentIDs, m.subagents)
 	}
 }
