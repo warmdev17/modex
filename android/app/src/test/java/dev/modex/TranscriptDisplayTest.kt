@@ -103,7 +103,7 @@ class TranscriptDisplayTest {
         assertEquals(null, resolvePrependAnchorTarget(buildTranscriptDisplayItems(listOf(oldFirst)), anchorKey, hasOlderHistory = true))
     }
 
-    @Test fun groupedModeCoalescesWorkSpanAcrossInterleavedEditsAndPropagatesErrors() {
+    @Test fun groupedModeSplitsInterleavedWorkAndEditsChronologicallyAndPropagatesErrors() {
         val you = ChatEntry("u1", "You", "Fix bug", turnId = "t1")
         val cmd1 = ChatEntry("c1", "command", "", status = "completed", command = "Read a.kt", turnId = "t1")
         val fc1 = ChatEntry("fc1", "file_change", "+a", status = "completed", command = "a.kt", turnId = "t1")
@@ -113,16 +113,20 @@ class TranscriptDisplayTest {
 
         val groupedBeforeMore = buildTranscriptDisplayItems(listOf(you, cmd1), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
         val grouped = buildTranscriptDisplayItems(listOf(you, cmd1, fc1, cmd2, fc2, answer), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
-        assertEquals(4, grouped.size)
-        val grp = grouped[1] as TranscriptDisplayItem.ActivityGroup
-        assertEquals((groupedBeforeMore[1] as TranscriptDisplayItem.ActivityGroup).key, grp.key)
-        assertEquals(listOf("c1", "c2"), grp.entries.map { it.id })
-        assertFalse(grp.running)
-        assertTrue(grp.hasError)
-        assertEquals(1, grp.errorCount)
-        assertTrue(grouped[2] is TranscriptDisplayItem.DiffSummary)
-        assertEquals(2, (grouped[2] as TranscriptDisplayItem.DiffSummary).summary.files.size)
-        assertEquals("a1", (grouped[3] as TranscriptDisplayItem.Entry).entry.id)
+        assertEquals(6, grouped.size)
+        val grp1 = grouped[1] as TranscriptDisplayItem.ActivityGroup
+        assertEquals((groupedBeforeMore[1] as TranscriptDisplayItem.ActivityGroup).key, grp1.key)
+        assertEquals(listOf("c1"), grp1.entries.map { it.id })
+        val diff1 = grouped[2] as TranscriptDisplayItem.DiffSummary
+        assertEquals(listOf("fc1"), diff1.sourceEntries.map { it.id })
+        val grp2 = grouped[3] as TranscriptDisplayItem.ActivityGroup
+        assertEquals(listOf("c2"), grp2.entries.map { it.id })
+        assertFalse(grp2.running)
+        assertTrue(grp2.hasError)
+        assertEquals(1, grp2.errorCount)
+        val diff2 = grouped[4] as TranscriptDisplayItem.DiffSummary
+        assertEquals(listOf("fc2"), diff2.sourceEntries.map { it.id })
+        assertEquals("a1", (grouped[5] as TranscriptDisplayItem.Entry).entry.id)
     }
 
     @Test fun hiddenModeOmitsWorkLogsAndDiffsWhileKeepingConversationEntries() {
@@ -161,9 +165,11 @@ class TranscriptDisplayTest {
 
         // Work started first, completed a diff, and a follow-up command is currently still inProgress.
         val runningAfterDiff = buildTranscriptDisplayItems(listOf(you, cmdDone, fc1, cmdRunning), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
-        assertEquals(3, runningAfterDiff.size)
-        assertTrue(runningAfterDiff[1] is TranscriptDisplayItem.DiffSummary)
-        assertTrue(runningAfterDiff[2] is TranscriptDisplayItem.ActivityGroup)
-        assertTrue((runningAfterDiff[2] as TranscriptDisplayItem.ActivityGroup).running)
+        assertEquals(4, runningAfterDiff.size)
+        assertTrue(runningAfterDiff[1] is TranscriptDisplayItem.ActivityGroup)
+        assertFalse((runningAfterDiff[1] as TranscriptDisplayItem.ActivityGroup).running)
+        assertTrue(runningAfterDiff[2] is TranscriptDisplayItem.DiffSummary)
+        assertTrue(runningAfterDiff[3] is TranscriptDisplayItem.ActivityGroup)
+        assertTrue((runningAfterDiff[3] as TranscriptDisplayItem.ActivityGroup).running)
     }
 }

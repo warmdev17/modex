@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -492,15 +494,69 @@ internal fun TurnDiffSummaryCard(
     defaultExpanded: Boolean = false,
     onOpenFile: ((String) -> Unit)? = null,
     onExpandDiff: () -> Unit = {},
+    onOpenTurnActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     val context = LocalContext.current
     var expanded by rememberSaveable(summary.key, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val fileCountLabel = if (summary.files.size == 1) {
-        tr("Changed 1 file", "Đã thay đổi 1 tệp")
+        val fileName = summary.files.single().name
+        tr("Edited $fileName", "Đã sửa $fileName")
     } else {
-        tr("Changed ${summary.files.size} files", "Đã thay đổi ${summary.files.size} tệp")
+        tr("Edited ${summary.files.size} files", "Đã sửa ${summary.files.size} tệp")
+    }
+    if (!defaultExpanded && onOpenTurnActivity != null) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectModexPressedAsState()
+        val openDesc = tr("Open turn activity: $fileCountLabel", "Mở hoạt động: $fileCountLabel")
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onOpenTurnActivity,
+                )
+                .semantics { contentDescription = openDesc }
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChatGlyph(ChatIcon.Edit, color = palette.subtext, glyphSize = 16.dp)
+            Text(
+                fileCountLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.subtext,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (summary.totalAdded > 0 || summary.totalRemoved > 0) {
+                Text(
+                    "+${summary.totalAdded}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffAdd,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    "-${summary.totalRemoved}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffDel,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
+        }
+        return
     }
     val toggleDesc = if (expanded) {
         tr("Collapse $fileCountLabel", "Thu gọn $fileCountLabel")

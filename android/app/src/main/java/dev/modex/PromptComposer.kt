@@ -13,8 +13,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -128,6 +134,35 @@ internal fun shouldShowCollapsedComposerStatusBar(
 ): Boolean = workActive || runningAgents > 0 || modeNeedsSurface
 
 @Composable
+private fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "liveThinkingDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "liveThinkingDotsPhase",
+    )
+    Canvas(modifier.size(12.dp)) {
+        val radius = 1.35.dp.toPx()
+        val positions = listOf(
+            Offset(3.2.dp.toPx(), 3.2.dp.toPx()),
+            Offset(8.8.dp.toPx(), 3.2.dp.toPx()),
+            Offset(8.8.dp.toPx(), 8.8.dp.toPx()),
+            Offset(3.2.dp.toPx(), 8.8.dp.toPx()),
+        )
+        positions.forEachIndexed { idx, center ->
+            val dist = kotlin.math.abs(((phase - idx + 4f) % 4f))
+            val wave = if (dist < 1f) 1f - dist else if (dist > 3f) dist - 3f else 0f
+            val alpha = 0.28f + 0.72f * wave
+            drawCircle(color = color.copy(alpha = alpha), radius = radius, center = center)
+        }
+    }
+}
+
+@Composable
 private fun ComposerModePill(
     label: String,
     isPlan: Boolean,
@@ -210,6 +245,7 @@ internal fun PromptComposer(
     onPasteImages: (List<Uri>, String?, Any?) -> Unit = { _, _, _ -> },
     onRemove: (String) -> Unit,
     loadAttachment: suspend (Attachment) -> java.io.File, onPreview: (Attachment) -> Unit,
+    onPreviewGallery: ((Attachment, List<Attachment>) -> Unit)? = null,
     modelBrand: ModelBrand, modelColor: Color, focus: FocusRequester, steerSending: Boolean, stopping: Boolean, stopEnabled: Boolean, onStop: () -> Unit,
     nativeCommands: List<NativeCommand>, commandsLoading: Boolean, commandsStatus: String, onRefreshCommands: () -> Unit,
     commandsAvailable: Boolean, commandsEnabled: Boolean,
@@ -607,11 +643,67 @@ internal fun PromptComposer(
         // Active status strip: completely hidden (0 dp) when idle in Default mode with no running subagents.
         if (showStatusStrip) {
             Row(
-                Modifier.fillMaxWidth().padding(bottom = if (compactLandscape) 4.dp else 6.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (work != null) 6.dp else 0.dp,
+                        end = if (work != null) 6.dp else 0.dp,
+                        bottom = if (compactLandscape) 4.dp else 6.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!expanded && modeNeedsCollapsedSurface) {
+                if (work != null) {
+                    val actionRaw = workAction.orEmpty().trim().ifBlank { tr("Working", "Đang làm việc") }
+                    val displayAction = if (actionRaw.endsWith("…") || actionRaw.endsWith(".")) actionRaw else "$actionRaw…"
+                    var now by remember(work.id, work.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(work.id, work.status, work.startedAtMs) {
+                        while (work.status == "inProgress" && work.startedAtMs != null) {
+                            now = System.currentTimeMillis()
+                            delay(1000)
+                        }
+                    }
+                    val duration = work.startedAtMs?.let { (now - it).coerceAtLeast(0) }
+                    val durationSuffix = duration?.let { " (${formatWorkDuration(it)})" } ?: ""
+                    val turnActivityDesc = tr("Turn activity: $actionRaw$durationSuffix", "Hoạt động lượt chạy: $actionRaw$durationSuffix")
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = turnActivityDesc
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LiveThinkingDots(color = palette.subtext)
+                        Text(
+                            displayAction,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                } else {
+                    if (!expanded && modeNeedsCollapsedSurface) {
+                        if (agyModeControl != null) {
+                            agyModeControl(!expanded)
+                        } else if (showMode) {
+                            ComposerModePill(
+                                label = modeLabel,
+                                isPlan = mode == "plan",
+                                isError = control.refresh,
+                                changing = modeChanging,
+                                enabled = modeAvailable,
+                                stateDesc = modeStateDesc,
+                                onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                if (work != null && !expanded && modeNeedsCollapsedSurface) {
                     if (agyModeControl != null) {
                         agyModeControl(!expanded)
                     } else if (showMode) {
@@ -624,52 +716,6 @@ internal fun PromptComposer(
                             stateDesc = modeStateDesc,
                             onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                         )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (work != null) {
-                    if (onOpenTurnActivity != null) {
-                        val liveInteraction = remember { MutableInteractionSource() }
-                        val livePressed by liveInteraction.collectModexPressedAsState()
-                        val openTurnLabel = tr("Open turn activity", "Mở hoạt động lượt chạy")
-                        Box(
-                            Modifier.heightIn(min = 48.dp)
-                                .clickable(
-                                    interactionSource = liveInteraction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = openTurnLabel,
-                                    onClick = onOpenTurnActivity,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (livePressed) palette.surface else palette.mantle,
-                                border = BorderStroke(0.5.dp, softHairline(palette)),
-                            ) {
-                                Row(
-                                    Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    WorkTimer(work, workAction)
-                                    ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 14.dp)
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.mantle,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
-                        ) {
-                            WorkTimer(
-                                work,
-                                workAction,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                        }
                     }
                 }
                 if (!compactLandscape && activeRunningAgents > 0) {
@@ -760,7 +806,16 @@ internal fun PromptComposer(
                 ),
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
-                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val refScroll = rememberScrollState()
+                val attachScroll = rememberScrollState()
+                var prevAttachCount by remember(draftKey) { mutableIntStateOf(attachments.size) }
+                LaunchedEffect(attachments.size) {
+                    if (attachments.size > prevAttachCount && attachScroll.maxValue > 0) {
+                        attachScroll.animateScrollTo(attachScroll.maxValue)
+                    }
+                    prevAttachCount = attachments.size
+                }
+                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chosenReferences.forEach { reference ->
                         val removeRefDesc = tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
                         InputChip(
@@ -777,16 +832,24 @@ internal fun PromptComposer(
                         )
                     }
                 }
-                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val imageGallery = remember(attachments) { attachments.filter { it.kind == "image" } }
                     attachments.forEach { file ->
+                        val openAttachment = {
+                            if (file.kind == "image" && onPreviewGallery != null && imageGallery.size > 1) {
+                                onPreviewGallery(file, imageGallery)
+                            } else {
+                                onPreview(file)
+                            }
+                        }
                         if (keyboardVisible) InputChip(
                             selected = false,
-                            onClick = { onPreview(file) },
+                            onClick = openAttachment,
                             label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
                             trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) } },
                             modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
-                        ) else AttachmentTile(file, loadAttachment, { onPreview(file) }, if (removeEnabled) ({ onRemove(file.path) }) else null)
+                        ) else AttachmentTile(file, loadAttachment, openAttachment, if (removeEnabled) ({ onRemove(file.path) }) else null)
                     }
                 }
                 if (expanded && attachmentWorking) Row(verticalAlignment = Alignment.CenterVertically) {

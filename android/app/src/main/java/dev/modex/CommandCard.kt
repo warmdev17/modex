@@ -3,7 +3,9 @@ package dev.modex
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -16,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -35,85 +39,112 @@ internal fun ActivityGroupCard(
     onOpenTurnActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
+    val lang = LocalAppLanguage.current
     var expanded by rememberSaveable(group.key) { mutableStateOf(false) }
     val count = group.entries.size
-    val stepLabel = if (count == 1) tr("1 step", "1 bước") else tr("$count steps", "$count bước")
-    val statusLabel = if (group.running) {
-        tr("Working · $stepLabel", "Đang xử lý · $stepLabel")
-    } else {
-        tr("Worked · $stepLabel", "Đã xử lý · $stepLabel")
+    val primaryEntry = group.entries.firstOrNull { it.status == "inProgress" }
+        ?: group.entries.firstOrNull(::isWorkEntryFailed)
+        ?: group.entries.firstOrNull()
+    val leadTitle = remember(primaryEntry, lang) {
+        primaryEntry?.let { compactActivityEntryTitle(it, lang) }.orEmpty()
+            .ifBlank { if (count == 1) trNow("1 step", "1 bước", lang) else trNow("$count steps", "$count bước", lang) }
     }
+    val statusLabel = if (count > 1) "$leadTitle · +${count - 1}" else leadTitle
     val errorCount = group.errorCount
     val errorLabel = if (errorCount > 0) tr("· $errorCount failed", "· $errorCount lỗi") else ""
-    val toggleDesc = if (expanded) {
+    val toggleDesc = if (onOpenTurnActivity != null) {
+        tr("Open turn activity: $statusLabel", "Mở hoạt động: $statusLabel")
+    } else if (expanded) {
         tr("Collapse $statusLabel", "Thu gọn $statusLabel")
     } else {
         tr("Expand $statusLabel", "Mở rộng $statusLabel")
     }
     val stateDesc = buildString {
-        append(if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn"))
+        if (onOpenTurnActivity == null) {
+            append(if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn"))
+        } else {
+            append(if (group.running) tr("running", "đang chạy") else tr("completed", "hoàn tất"))
+        }
         if (errorLabel.isNotEmpty()) append(", ").append(errorLabel.removePrefix("· "))
     }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val textColor = when {
+        group.hasError -> palette.danger
+        group.running -> palette.text
+        else -> palette.subtext
+    }
+    val iconGlyph = when (primaryEntry?.role) {
+        "web" -> ChatIcon.Computer
+        "file_change" -> ChatIcon.Edit
+        else -> if (primaryEntry?.activity?.isNotBlank() == true) ChatIcon.Folder else ChatIcon.Terminal
+    }
     Column(Modifier.fillMaxWidth()) {
-        Surface(
-            onClick = {
-                val next = !expanded
-                if (next) onExpandGroup()
-                expanded = next
-            },
-            color = palette.mantle,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
-            modifier = Modifier.fillMaxWidth().semantics {
-                contentDescription = toggleDesc
-                stateDescription = stateDesc
-            },
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        if (onOpenTurnActivity != null) {
+                            onOpenTurnActivity()
+                        } else {
+                            val next = !expanded
+                            if (next) onExpandGroup()
+                            expanded = next
+                        }
+                    },
+                )
+                .semantics {
+                    contentDescription = toggleDesc
+                    stateDescription = stateDesc
+                }
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when {
-                    group.running -> CircularProgressIndicator(
-                        Modifier.size(14.dp),
-                        strokeWidth = 1.8.dp,
-                        color = palette.accent,
-                    )
-                    group.hasError -> Box(
-                        Modifier.size(8.dp).clip(CircleShape).background(palette.danger),
-                    )
-                    else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 15.dp)
-                }
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        statusLabel,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (errorLabel.isNotEmpty()) {
-                        Text(
-                            errorLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.danger,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
+            when {
+                group.running -> CircularProgressIndicator(
+                    Modifier.size(14.dp),
+                    strokeWidth = 1.6.dp,
+                    color = palette.accent,
+                )
+                group.hasError -> Box(
+                    Modifier.size(7.dp).clip(CircleShape).background(palette.danger),
+                )
+                else -> ChatGlyph(iconGlyph, color = palette.subtext, glyphSize = 16.dp)
             }
+            Text(
+                statusLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (errorLabel.isNotEmpty()) {
+                Text(
+                    errorLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.danger,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(
+                if (onOpenTurnActivity != null || !expanded) ChatIcon.ChevronRight else ChatIcon.ChevronDown,
+                color = palette.subtext,
+                glyphSize = 15.dp,
+            )
         }
-        if (expanded) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 6.dp)) {
+        if (onOpenTurnActivity == null && expanded) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 4.dp)) {
                 Box(Modifier.width(12.dp).fillMaxHeight()) {
                     Canvas(Modifier.fillMaxSize()) {
                         val x = size.width / 2f
@@ -139,15 +170,6 @@ internal fun ActivityGroupCard(
                             )
                         }
                     }
-                    if (onOpenTurnActivity != null) {
-                        TextButton(onClick = onOpenTurnActivity) {
-                            Text(
-                                tr("Open full turn activity", "Mở toàn bộ hoạt động"),
-                                color = palette.accent,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -159,6 +181,7 @@ internal fun CommandCard(
     entry: ChatEntry,
     expandKey: String = entry.id,
     onExpandChange: (Boolean) -> Unit = {},
+    onOpenTurnActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -166,87 +189,103 @@ internal fun CommandCard(
     val running = entry.status == "inProgress"
     val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
     val failed = isWorkEntryFailed(entry)
-    val status = when {
-        running -> tr("Running", "Đang chạy")
+    val lang = LocalAppLanguage.current
+    val summary = remember(entry.command, entry.activity, entry.role, entry.status, entry.exitCode, lang) {
+        compactActivityEntryTitle(entry, lang)
+    }
+    val nonOkTag = when {
+        failed -> buildString {
+            append(tr("Failed", "Thất bại"))
+            entry.exitCode?.let { append(tr(" · exit $it", " · mã thoát $it")) }
+        }
         interrupted -> when (val raw = workStatusLabel(entry.status)) {
             "Interrupted" -> tr("Interrupted", "Đã gián đoạn")
             "Cancelled" -> tr("Cancelled", "Đã hủy")
             else -> raw
         }
-        failed -> tr("Failed", "Thất bại")
-        entry.status == "completed" -> tr("Completed", "Hoàn tất")
-        else -> tr("Status unknown", "Chưa rõ trạng thái")
+        else -> ""
     }
-    val color = when { failed -> palette.danger; running -> palette.accent; else -> palette.subtext }
-    val lang = LocalAppLanguage.current
-    val summary = remember(entry.command, entry.activity, entry.role, running, failed, interrupted, lang, palette, syntax) {
-        when (entry.role) {
-            "web" -> AnnotatedString(entry.command)
-            "file_change" -> {
-                val paths = entry.command.lines().filter { it.isNotBlank() }
-                AnnotatedString(
-                    when (paths.size) {
-                        0 -> trNow("File changes", "Thay đổi tệp", lang)
-                        1 -> {
-                            val path = paths.single()
-                            when {
-                                running -> trNow("Editing $path", "Đang sửa $path", lang)
-                                failed || interrupted -> trNow("File changes $path", "Thay đổi tệp $path", lang)
-                                else -> trNow("Edited $path", "Đã sửa $path", lang)
-                            }
-                        }
-                        else -> when {
-                            running -> trNow("Editing ${paths.size} files", "Đang sửa ${paths.size} tệp", lang)
-                            failed || interrupted -> trNow("File changes ${paths.size} files", "Thay đổi ${paths.size} tệp", lang)
-                            else -> trNow("Edited ${paths.size} files", "Đã sửa ${paths.size} tệp", lang)
-                        }
-                    },
-                )
-            }
-            else -> if (entry.activity.isBlank()) commandSummary(entry.command, running, palette, syntax) else {
-                val prefix = if (running) trNow("Exploring", "Đang khám phá", lang) else trNow("Explored", "Đã khám phá", lang)
-                AnnotatedString(prefix + " · " + entry.activity.lineSequence().joinToString(" · "))
-            }
-        }
+    val textColor = when {
+        failed -> palette.danger
+        running -> palette.text
+        else -> palette.subtext
     }
-    val toggleDesc = when (entry.role) {
+    val toggleDesc = if (onOpenTurnActivity != null) {
+        tr("Open activity: $summary", "Mở hoạt động: $summary")
+    } else when (entry.role) {
         "web" -> if (expanded) tr("Collapse web activity", "Thu gọn hoạt động web") else tr("Expand web activity", "Mở rộng hoạt động web")
         "file_change" -> if (expanded) tr("Collapse file diff", "Thu gọn khác biệt tệp") else tr("Expand file diff", "Mở rộng khác biệt tệp")
         else -> if (expanded) tr("Collapse command", "Thu gọn lệnh") else tr("Expand command", "Mở rộng lệnh")
     }
-    val expandedState = if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn")
-    val toggleStateDesc = "$status, $expandedState"
-    val exitSuffix = entry.exitCode?.let { tr(" · exit $it", " · mã thoát $it") } ?: ""
+    val statusLabel = when {
+        running -> tr("Running", "Đang chạy")
+        failed -> tr("Failed", "Thất bại")
+        interrupted -> nonOkTag
+        else -> tr("Completed", "Hoàn tất")
+    }
+    val expandedState = if (onOpenTurnActivity != null) statusLabel else "$statusLabel, " + if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn")
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
     Column(Modifier.fillMaxWidth()) {
-        Surface(
-            onClick = {
-                val next = !expanded
-                expanded = next
-                onExpandChange(next)
-            },
-            color = MaterialTheme.colorScheme.background,
-            shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        if (onOpenTurnActivity != null) {
+                            onOpenTurnActivity()
+                        } else {
+                            val next = !expanded
+                            expanded = next
+                            onExpandChange(next)
+                        }
+                    },
+                )
+                .semantics {
                     contentDescription = toggleDesc
-                    stateDescription = toggleStateDesc
-            }) {
-            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (entry.role != "command" || entry.activity.isNotBlank()) {
-                    ChatGlyph(when (entry.role) { "file_change" -> ChatIcon.Edit; "web" -> ChatIcon.Computer; else -> ChatIcon.Folder }, color = palette.subtext)
-                } else Canvas(Modifier.size(18.dp)) {
-                    val stroke = 1.6.dp.toPx()
-                    drawLine(palette.subtext, Offset(2.dp.toPx(), 4.dp.toPx()), Offset(7.dp.toPx(), 9.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(palette.subtext, Offset(7.dp.toPx(), 9.dp.toPx()), Offset(2.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
-                    drawLine(palette.subtext, Offset(9.dp.toPx(), 14.dp.toPx()), Offset(16.dp.toPx(), 14.dp.toPx()), stroke, StrokeCap.Round)
+                    stateDescription = expandedState
                 }
-                if (running) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = color)
-                Column(Modifier.weight(1f)) {
-                    Text(summary, color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                    Text(status + exitSuffix, color = color, style = MaterialTheme.typography.labelSmall)
-                }
-                ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                running -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                entry.role == "file_change" -> ChatGlyph(ChatIcon.Edit, color = textColor, glyphSize = 16.dp)
+                entry.role == "web" -> ChatGlyph(ChatIcon.Computer, color = textColor, glyphSize = 16.dp)
+                entry.activity.isNotBlank() -> ChatGlyph(ChatIcon.Folder, color = textColor, glyphSize = 16.dp)
+                else -> ChatGlyph(ChatIcon.Terminal, color = textColor, glyphSize = 16.dp)
             }
+            Text(
+                summary,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (nonOkTag.isNotEmpty()) {
+                Text(
+                    nonOkTag,
+                    color = if (failed) palette.danger else palette.subtext,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(
+                if (onOpenTurnActivity != null || !expanded) ChatIcon.ChevronRight else ChatIcon.ChevronDown,
+                color = palette.subtext,
+                glyphSize = 15.dp,
+            )
         }
-        if (expanded) {
+        if (onOpenTurnActivity == null && expanded) {
             var fullscreen by remember(expandKey) { mutableStateOf<TurnFullscreenContent?>(null) }
             val unwrappedCommand = remember(entry.command) { unwrapShellCommand(entry.command).trim() }
             val copyText = remember(entry.role, unwrappedCommand, entry.command, entry.text) {
@@ -276,7 +315,7 @@ internal fun CommandCard(
                 exitCode = entry.exitCode,
                 onExpand = if (copyText.isNotBlank()) ({
                     fullscreen = TurnFullscreenContent(
-                        title = summary.text,
+                        title = summary,
                         langLabel = langLabel,
                         copyText = copyText,
                         isCode = entry.role != "web",

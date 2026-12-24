@@ -2,12 +2,15 @@ package dev.modex
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -187,53 +190,50 @@ internal fun <T> ModexSegmentedControl(
                     pressed && enabled -> pressedContainerColor(baseThumbColor, palette)
                     else -> baseThumbColor
                 }
+                val pillBorder = when {
+                    customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                    isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    else -> null
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .heightIn(min = 48.dp)
-                        .clickable(
+                        .selectable(
+                            selected = isSelected,
                             enabled = enabled,
+                            role = Role.Tab,
                             interactionSource = interaction,
                             indication = null,
-                            role = Role.Tab,
                             onClick = { if (!isSelected) onSelect(value) },
                         )
-                        .semantics {
-                            this.selected = isSelected
-                        }
                         .padding(vertical = inset),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        color = pillColor,
-                        shape = CircleShape,
-                        border = when {
-                            customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
-                            isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
-                            else -> null
-                        },
-                        modifier = Modifier.fillMaxSize(),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(pillColor, CircleShape)
+                            .then(if (pillBorder != null) Modifier.border(pillBorder, CircleShape) else Modifier)
+                            .padding(horizontal = horizontalPad, vertical = 8.dp),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
-                        ) {
-                            Text(
-                                label,
-                                style = labelStyle,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = when {
-                                    !enabled -> palette.subtext.copy(alpha = 0.5f)
-                                    customTint != null -> customTint
-                                    isSelected -> palette.text
-                                    else -> palette.subtext
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Text(
+                            label,
+                            style = labelStyle,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = when {
+                                !enabled -> palette.subtext.copy(alpha = 0.5f)
+                                customTint != null -> customTint
+                                isSelected -> palette.text
+                                else -> palette.subtext
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

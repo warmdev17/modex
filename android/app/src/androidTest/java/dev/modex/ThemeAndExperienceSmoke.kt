@@ -113,13 +113,53 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
             )
     }
 
+    fun dumpMatchingNodes(token: String): String = buildString {
+        fun record(label: String, root: AccessibilityNodeInfo?) {
+            fun walk(n: AccessibilityNodeInfo?) {
+                if (n == null) return
+                val t = n.text?.toString().orEmpty()
+                val d = n.contentDescription?.toString().orEmpty()
+                if (token.isNotBlank() && (t.contains(token, ignoreCase = true) || d.contains(token, ignoreCase = true))) {
+                    val b = android.graphics.Rect().also { n.getBoundsInScreen(it) }
+                    append("\n  [win=$label] cls=${n.className?.toString()?.substringAfterLast('.')} text='$t' desc='$d' vis=${n.isVisibleToUser} click=${n.isClickable} sel=${n.isSelected} b=${b.toShortString()}")
+                    var p = n.parent
+                    var depth = 1
+                    while (p != null && depth <= 3) {
+                        val pb = android.graphics.Rect().also { p.getBoundsInScreen(it) }
+                        append("\n    ^$depth cls=${p.className?.toString()?.substringAfterLast('.')} click=${p.isClickable} sel=${p.isSelected} ch=${p.childCount} b=${pb.toShortString()}")
+                        p = p.parent
+                        depth++
+                    }
+                }
+                for (i in 0 until n.childCount) walk(n.getChild(i))
+            }
+            walk(root)
+        }
+        record("active", uiAutomation.rootInActiveWindow)
+        uiAutomation.windows.forEachIndexed { idx, w ->
+            record("w$idx(type=${w.type},title=${w.title})", w.root)
+        }
+    }
+
+    fun hasSelectedAncestor(node: AccessibilityNodeInfo, maxDepth: Int = 2): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (cur != null && depth <= maxDepth) {
+            if (cur.isSelected) return true
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
     fun waitNode(desc: String, timeoutMs: Long = 8_000L, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < deadline) {
             findInTree(visibleOnly = true, match = match)?.let { return it }
             SystemClock.sleep(100)
         }
-        error("Timed out waiting for $desc at stage=$stage")
+        val token = desc.substringBefore(' ').trim()
+        error("Timed out waiting for $desc at stage=$stage${dumpMatchingNodes(token)}")
     }
 
     fun scrollToFind(
@@ -227,7 +267,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
 
         stage = "theme-oled-dark"
         waitNode("Dark mode tab selected") {
-            it.text?.toString() == "Dark" && (it.isSelected || it.parent?.isSelected == true)
+            it.text?.toString() == "Dark" && hasSelectedAncestor(it)
         }
         clickNode("OLED Pure Black option") { it.text?.toString() == "OLED Pure Black" }
         runOnMainSync {
@@ -392,19 +432,24 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
 
         stage = "chat-grouped-collapsed"
-        scrollToFind("Worked · 2 steps", forwardFirst = false) { it.text?.toString() == "Worked · 2 steps" }
-        waitNode("1 failed indicator") { it.text?.toString()?.contains("1 failed") == true }
-        check(findInTree { it.text?.toString()?.contains("git status") == true } == null) {
-            "Expected individual command rows collapsed inside ActivityGroup"
+        scrollToFind("Borderless grouped activity row", forwardFirst = false) {
+            it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true &&
+                it.text?.toString()?.contains("git status") != true
         }
+        waitNode("1 failed indicator") { it.text?.toString()?.contains("1 failed") == true }
         SystemClock.sleep(250)
         saveShot("chat-vibe-grouped-light")
 
         stage = "chat-grouped-expanded"
-        clickNode("Expand ActivityGroup", scroll = false) { it.text?.toString() == "Worked · 2 steps" }
-        waitNode("Expanded git status row") { it.text?.toString()?.contains("git status") == true }
+        clickNode("Open TurnActivitySheet from borderless row", scroll = false) {
+            it.contentDescription?.toString()?.startsWith("Open turn activity: fetch docs") == true
+        }
+        waitNode("Turn activity sheet header") { it.text?.toString() == "Turn activity" }
+        waitNode("Turn activity command row") { it.text?.toString()?.contains("git status") == true }
         SystemClock.sleep(250)
         saveShot("chat-vibe-expanded")
+        clickNode("Dismiss TurnActivitySheet", scroll = false) { it.text?.toString() == "Done" }
+        SystemClock.sleep(200)
 
         stage = "chat-diff-expanded"
         runOnMainSync { app.appPrefs.updateDiffDisplayMode(DiffDisplayMode.EXPANDED) }
@@ -422,10 +467,10 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(250)
         scrollToFind("PlanReviewCard under HIDDEN") { it.text?.toString() == "Implement this plan?" }
         scrollToFind("InlineDecisionCard under HIDDEN", forwardFirst = false) { it.text?.toString() == "Review file access" }
-        check(findInTree(visibleOnly = false) { it.text?.toString() == "Worked · 2 steps" } == null) {
+        check(findInTree(visibleOnly = false) { it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true } == null) {
             "Expected ActivityGroup omitted in AgentLogMode.HIDDEN"
         }
-        check(findInTree(visibleOnly = false) { it.text?.toString() == "Changed 1 file" } == null) {
+        check(findInTree(visibleOnly = false) { it.text?.toString()?.startsWith("Edited ") == true || it.text?.toString()?.startsWith("Changed ") == true } == null) {
             "Expected TurnDiffSummaryCard omitted in DiffDisplayMode.HIDDEN"
         }
         check(findInTree(visibleOnly = false) { it.text?.toString()?.contains("git status") == true } == null) {

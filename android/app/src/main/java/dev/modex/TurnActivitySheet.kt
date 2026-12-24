@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -53,24 +54,43 @@ internal data class TurnFullscreenContent(
 @Composable
 internal fun TurnActivitySheet(
     bundle: TurnActivityBundle,
+    initialStepKey: String? = null,
+    onOpenFile: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val lang = LocalAppLanguage.current
     val expandedMap = remember(bundle.turnKey) { mutableStateMapOf<String, Boolean>() }
     val userToggled = remember(bundle.turnKey) { mutableSetOf<String>() }
+    val listState = rememberLazyListState()
+    var scrolledToInitial by remember(bundle.turnKey, initialStepKey) { mutableStateOf(false) }
     var fullscreenTarget by remember(bundle.turnKey) { mutableStateOf<TurnFullscreenContent?>(null) }
 
-    LaunchedEffect(bundle.turnKey, bundle.steps.size, bundle.running) {
-        if (bundle.steps.size == 1) {
-            val only = bundle.steps.single()
-            if (only.key !in userToggled && only.key !in expandedMap) {
-                expandedMap[only.key] = true
+    LaunchedEffect(bundle.turnKey, initialStepKey, bundle.steps.size, bundle.running) {
+        val focusedIdx = initialStepKey?.takeIf(String::isNotBlank)?.let { key ->
+            bundle.steps.indexOfFirst { it.key == key }
+        }?.takeIf { it >= 0 }
+        when {
+            focusedIdx != null -> {
+                val targetStep = bundle.steps[focusedIdx]
+                if (targetStep.key !in userToggled && targetStep.key !in expandedMap) {
+                    expandedMap[targetStep.key] = true
+                }
+                if (!scrolledToInitial) {
+                    scrolledToInitial = true
+                    listState.scrollToItem(focusedIdx)
+                }
             }
-        } else if (bundle.running) {
-            val latestRunning = bundle.steps.lastOrNull { it.running }
-            if (latestRunning != null && latestRunning.key !in userToggled && latestRunning.key !in expandedMap) {
-                expandedMap[latestRunning.key] = true
+            bundle.steps.size == 1 -> {
+                val only = bundle.steps.single()
+                if (only.key !in userToggled && only.key !in expandedMap) {
+                    expandedMap[only.key] = true
+                }
+            }
+            bundle.running -> {
+                val latestRunning = bundle.steps.lastOrNull { it.running }
+                if (latestRunning != null && latestRunning.key !in userToggled && latestRunning.key !in expandedMap) {
+                    expandedMap[latestRunning.key] = true
+                }
             }
         }
     }
@@ -79,29 +99,17 @@ internal fun TurnActivitySheet(
         title = tr("Turn activity", "Hoạt động lượt chạy"),
         onDismiss = onDismiss,
     ) {
-        val countsText = remember(bundle, lang) { formatTurnActivitySummaryCounts(bundle, lang) }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            bundle.promptEntry?.takeIf { it.status.isNotBlank() }?.let { prompt ->
+        bundle.promptEntry?.takeIf { it.status.isNotBlank() }?.let { prompt ->
+            Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                 WorkTimer(prompt)
-                Text("·", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
             }
-            Text(
-                countsText,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.subtext,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val listHeight = maxHeight * 0.78f
             LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = listHeight),
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = listHeight),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
             ) {
                 itemsIndexed(bundle.steps, key = { _, step -> step.key }) { idx, step ->
@@ -111,6 +119,7 @@ internal fun TurnActivitySheet(
                         isFirst = idx == 0,
                         isLast = idx == bundle.steps.lastIndex,
                         expanded = expanded,
+                        onOpenFile = onOpenFile,
                         onToggle = {
                             userToggled.add(step.key)
                             expandedMap[step.key] = !expanded
@@ -133,6 +142,7 @@ private fun TurnActivityTimelineRow(
     isFirst: Boolean,
     isLast: Boolean,
     expanded: Boolean,
+    onOpenFile: ((String) -> Unit)?,
     onToggle: () -> Unit,
     onExpandFullscreen: (TurnFullscreenContent) -> Unit,
 ) {
@@ -376,7 +386,29 @@ private fun TurnActivityTimelineRow(
                             },
                         ) {
                             if (step.subtitle.isNotBlank()) {
-                                Text(step.subtitle, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                                val paths = remember(step.entry.command) {
+                                    step.entry.command.lines().map { it.trim() }.filter { it.isNotBlank() }
+                                }
+                                if (onOpenFile != null && paths.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        paths.take(8).forEach { path ->
+                                            Text(
+                                                path,
+                                                color = palette.accent,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable(role = Role.Button) { onOpenFile(path) }
+                                                    .padding(vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text(step.subtitle, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                             StyledTurnCodeText(text = diffBody, highlightKind = hlKind)
                         }

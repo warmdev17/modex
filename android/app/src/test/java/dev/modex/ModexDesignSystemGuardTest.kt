@@ -153,6 +153,10 @@ class ModexDesignSystemGuardTest {
             !Regex("""Surface\s*\([^)]*\bonClick\s*=""").containsMatchIn(segmentedBody),
         )
         assertTrue(
+            "ModexSegmentedControl must use exactly one outer Surface track (never nest an inner Surface inside segments)",
+            Regex("""\bSurface\s*\(""").findAll(segmentedBody).count() == 1,
+        )
+        assertTrue(
             "ModexPickerButton must use CircleShape instead of RoundedCornerShape",
             !pickerBody.contains("RoundedCornerShape") && pickerBody.contains("CircleShape"),
         )

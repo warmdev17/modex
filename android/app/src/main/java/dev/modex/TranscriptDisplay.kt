@@ -10,7 +10,11 @@ import androidx.compose.ui.text.TextRange
 internal sealed class TranscriptDisplayItem {
     abstract val key: String
     data class Entry(override val key: String, val entry: ChatEntry) : TranscriptDisplayItem()
-    data class DiffSummary(override val key: String, val summary: TurnDiffSummary) : TranscriptDisplayItem()
+    data class DiffSummary(
+        override val key: String,
+        val summary: TurnDiffSummary,
+        val sourceEntries: List<ChatEntry> = emptyList(),
+    ) : TranscriptDisplayItem()
     data class ActivityGroup(
         override val key: String,
         val entries: List<ChatEntry>,
@@ -103,7 +107,11 @@ internal fun buildTranscriptDisplayItems(
         if (diffDisplayMode != DiffDisplayMode.HIDDEN) {
             val summary = summarizeTurnFileChanges(pendingFileChanges)
             if (summary != null) {
-                result += TranscriptDisplayItem.DiffSummary(uniqueKey(transcriptKey("diff", summary.key)), summary)
+                result += TranscriptDisplayItem.DiffSummary(
+                    key = uniqueKey(transcriptKey("diff", summary.key)),
+                    summary = summary,
+                    sourceEntries = pendingFileChanges.toList(),
+                )
             } else {
                 pendingFileChanges.forEach { entry ->
                     result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
@@ -138,10 +146,12 @@ internal fun buildTranscriptDisplayItems(
             AgentLogMode.GROUPED -> {
                 when {
                     entry.role == "command" || entry.role == "web" -> {
+                        if (pendingFileChanges.isNotEmpty()) flushDiffs()
                         if (workStartedFirst == null) workStartedFirst = true
                         pendingWork += entry
                     }
                     entry.role == "file_change" && entry.status != "inProgress" -> {
+                        if (pendingWork.isNotEmpty()) flushWorkGroup()
                         if (workStartedFirst == null) workStartedFirst = false
                         pendingFileChanges += entry
                     }

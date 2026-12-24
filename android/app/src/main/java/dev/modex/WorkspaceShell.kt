@@ -74,10 +74,20 @@ internal fun ChatWorkspace(
     val usesNamedModes = !usesSessionOptions && sessionCapabilities.planMode &&
         (sessionCapabilities.sessionModes || runtime.sessionStatus?.availableModes.orEmpty().isNotEmpty())
     val agyModel = runtime.agyOptions.firstOrNull { it.id == "model" }
-    val agyDisplayedModelId = if (runtime.agyOptionsLoading && runtime.agyOptionsError.isBlank() && runtime.agyPendingModel.isNotBlank()) {
-        runtime.agyPendingModel
-    } else agyModel?.current.orEmpty()
-    val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId) ?: agyModel?.currentLabel.orEmpty()
+    val appPrefsEarly = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
+    val agyDisplayedModelId = when {
+        runtime.agyOptionsLoading && runtime.agyOptionsError.isBlank() && runtime.agyPendingModel.isNotBlank() ->
+            runtime.agyPendingModel
+        !agyModel?.current.isNullOrBlank() -> agyModel!!.current
+        usesOptionsModel && runtime.sessionModel.isNotBlank() -> runtime.sessionModel
+        usesOptionsModel -> appPrefsEarly?.defaultModelFor(activeHeaderAgent)?.model.orEmpty()
+        else -> ""
+    }
+    val agyModelLabel = agyModel?.values?.get(agyDisplayedModelId)?.takeIf(String::isNotBlank)
+        ?: agyModel?.currentLabel?.takeIf(String::isNotBlank)
+        ?: runtime.models.firstOrNull { it.model == agyDisplayedModelId }?.name?.takeIf(String::isNotBlank)
+        ?: runtime.newChatModels.firstOrNull { it.model == agyDisplayedModelId }?.name?.takeIf(String::isNotBlank)
+        ?: ""
     val agyModesSupported = usesSessionOptions && sessionCapabilities.sessionModes
     val agyMode = runtime.agyOptions.firstOrNull { agyModesSupported && it.id == "mode" }
     val agentLabel = runtime.chatAgents.firstOrNull { it.id == activeHeaderAgent }?.label
@@ -1035,7 +1045,9 @@ private fun WorkspaceMainScaffold(
             queuedQuestions = queuedQuestions, answeringDecisionIds = chat.answeringDecisionIds,
             activePlan = activePlan, planResponding = chat.planResponding, replyAsPlan = sessionCapabilities.replyAsPlan,
             loadAttachment = composer.loadAttachment, onOlderHistory = chat.onOlderHistory,
-            onPreview = { ui.preview = it }, onOpenFile = ::openRemoteFile,
+            onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
+            onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
+            onOpenFile = ::openRemoteFile,
             onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
             onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
             onDismissFocus = onDismissFocus, checkpointSlot = effectiveCheckpointSlot, promptJump = chat.promptJump,
@@ -1072,7 +1084,7 @@ private fun WorkspaceMainScaffold(
             }) else null,
             turnActivities = activeTurnActivities,
             agentLogMode = agentLogMode,
-            onOpenTurnActivity = { key -> onDismissFocus(); ui.openTurnActivityKey = key },
+            onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
         )
 
         val running = chat.busy && showWorkStatus
@@ -1115,9 +1127,11 @@ private fun WorkspaceMainScaffold(
         } else {
             null
         }
-        val isEmptyChat = selected.isBlank()
+        val isEmptyChat = selected.isBlank() && !connection.reconnecting
         val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
-        val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null } ?: runtime.sessionModel
+        val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
+            ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
+            ?: runtime.sessionModel
         val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang)
         val emptyModelLabel = emptyChatModels.firstOrNull { it.model == emptyChatChoice.model }?.name?.ifBlank { null } ?: emptyChatChoice.model
         val emptyEffortLabel = effortDisplayLabel(emptyChatChoice.effort, lang = appLang)
@@ -1163,7 +1177,8 @@ private fun WorkspaceMainScaffold(
             removeEnabled = connected && selected.isNotBlank() && !chat.steerSending,
             onPhotos = composer.onPhotos, onPhoneFiles = composer.onPhoneFiles, onRemoteFiles = composer.onRemoteFiles,
             onPasteImages = composer.onPasteImages, onRemove = composer.onRemoveAttachment, loadAttachment = composer.loadAttachment,
-            onPreview = { ui.preview = it },
+            onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
+            onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
             modelBrand = when {
                 isEmptyChat -> modelBrand(emptyChatChoice.model, emptyModelLabel)
                 usesOptionsModel -> modelBrand(agyDisplayedModelId, agyModelLabel)
@@ -1321,9 +1336,7 @@ private fun WorkspaceMainScaffold(
             agentCount = headerAgentCount,
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
-            onOpenTurnActivity = liveTurnBundle?.takeIf { it.steps.isNotEmpty() }?.let { b ->
-                { onDismissFocus(); ui.openTurnActivityKey = b.turnKey }
-            },
+            onOpenTurnActivity = null,
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(
@@ -1344,13 +1357,21 @@ private fun WorkspaceMainScaffold(
                 )
             }
         }
-        ui.openTurnActivityKey?.let { key ->
-            val bundle = activeTurnActivities.byKey[key]
+        ui.openTurnActivityTarget?.let { target ->
+            val bundle = activeTurnActivities.byKey[target.turnKey]
             if (bundle != null && bundle.steps.isNotEmpty() && agentLogMode != AgentLogMode.HIDDEN) {
-                TurnActivitySheet(bundle = bundle, onDismiss = { ui.openTurnActivityKey = null })
+                TurnActivitySheet(
+                    bundle = bundle,
+                    initialStepKey = target.focusStepKey,
+                    onOpenFile = { path ->
+                        ui.openTurnActivityTarget = null
+                        openRemoteFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path)
+                    },
+                    onDismiss = { ui.openTurnActivityTarget = null },
+                )
             } else {
-                LaunchedEffect(key, bundle == null, agentLogMode) {
-                    ui.openTurnActivityKey = null
+                LaunchedEffect(target, bundle == null, agentLogMode) {
+                    ui.openTurnActivityTarget = null
                 }
             }
         }

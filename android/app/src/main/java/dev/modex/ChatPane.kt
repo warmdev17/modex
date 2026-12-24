@@ -146,6 +146,7 @@ internal fun ChatPane(
     loadAttachment: suspend (Attachment) -> java.io.File,
     onOlderHistory: () -> Unit,
     onPreview: (Attachment) -> Unit,
+    onPreviewGallery: ((Attachment, List<Attachment>) -> Unit)? = null,
     onOpenFile: (String) -> Unit,
     onEditPrompt: (String) -> Unit,
     onAnswer: (JSONObject, JSONObject) -> Unit,
@@ -164,7 +165,7 @@ internal fun ChatPane(
     onSelectEmptyAgent: ((String) -> Unit)? = null,
     turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
     agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
-    onOpenTurnActivity: ((String) -> Unit)? = null,
+    onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -175,8 +176,8 @@ internal fun ChatPane(
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
-    val displayTurnBundles = remember(displayItems, turnActivities) {
-        resolveDisplayTurnBundles(displayItems, turnActivities)
+    val displayTurnTargets = remember(displayItems, turnActivities) {
+        resolveDisplayTurnTargets(displayItems, turnActivities)
     }
 
     fun loadEarlier() {
@@ -474,30 +475,32 @@ internal fun ChatPane(
                                 showWork = true,
                                 loadAttachment = loadAttachment,
                                 onPreview = onPreview,
+                                onPreviewGallery = onPreviewGallery,
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,
                                 onForkFromHere = forkAction,
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                                turnActivity = if (entry.role == "You") displayTurnBundles[item.key] else null,
+                                turnTarget = if (entry.role in listOf("You", "command", "web", "file_change")) displayTurnTargets[item.key] else null,
                                 agentLogMode = agentLogMode,
                                 onOpenTurnActivity = onOpenTurnActivity,
                             )
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
-                            val groupBundle = displayTurnBundles[item.key]
+                            val groupTarget = displayTurnTargets[item.key]
                             ActivityGroupCard(
                                 group = item,
                                 onExpandGroup = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
                                 },
-                                onOpenTurnActivity = groupBundle?.let { bundle ->
-                                    onOpenTurnActivity?.let { open -> { open(bundle.turnKey) } }
+                                onOpenTurnActivity = groupTarget?.takeIf { agentLogMode != AgentLogMode.HIDDEN }?.let { target ->
+                                    onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
                         }
                         is TranscriptDisplayItem.DiffSummary -> {
+                            val diffTarget = displayTurnTargets[item.key]
                             TurnDiffSummaryCard(
                                 summary = item.summary,
                                 workspace = activeWorkspace,
@@ -506,6 +509,9 @@ internal fun ChatPane(
                                 onExpandDiff = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
+                                },
+                                onOpenTurnActivity = diffTarget?.takeIf { agentLogMode != AgentLogMode.HIDDEN }?.let { target ->
+                                    onOpenTurnActivity?.let { open -> { open(target) } }
                                 },
                             )
                         }
