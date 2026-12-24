@@ -19,7 +19,7 @@ func TestDefaultsPermsAndModexConfigDirEnv(t *testing.T) {
 	if _, err := empty.Reset("all"); err != nil {
 		t.Fatalf("empty store Reset must no-op cleanly, got %v", err)
 	}
-	if bundle := empty.LoadBundle(); bundle.Shared.DarkTheme != "catppuccin-mocha" || bundle.Desktop.Zoom != 100 {
+	if bundle := empty.LoadBundle(); bundle.Shared.DarkTheme != "catppuccin-mocha" || bundle.Desktop.Zoom != 100 || bundle.Desktop.ShowTopbarUsage || bundle.Shared.DetailMode != "vibe" || !bundle.TUI.ShowQuotaInSidebar {
 		t.Fatalf("unexpected empty store defaults: %+v", bundle)
 	}
 

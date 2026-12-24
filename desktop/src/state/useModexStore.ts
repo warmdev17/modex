@@ -9,6 +9,7 @@ import {
   extractSubagentsFromHistory,
   extractPendingPlanFromHistory,
   filterSidebarSessions,
+  isClearableTerminalSubagentStatus,
   parseAgentsList,
   parseGoal,
   parseModelsList,
@@ -22,6 +23,7 @@ import {
   resolveActiveTurnStartedAt,
   settleHistoricalRunningTools,
 } from '../lib/parsers';
+import type { TrayRecentChat } from '../lib/tauriNative';
 import { ModexWSClient, type HubEventMsg, type HubStatusMsg } from '../lib/wsClient';
 import type {
   AgentInfo,
@@ -86,8 +88,146 @@ export {
 
 export const DRAFTS_STORAGE_KEY = 'modex.desktop.drafts.v1';
 export const ATTACHMENTS_STORAGE_KEY = 'modex.desktop.attachments.v1';
+export const DISMISSED_SUBAGENTS_STORAGE_KEY = 'modex.desktop.dismissedSubagents.v1';
+export const RECENT_CHATS_STORAGE_KEY = 'modex.desktop.recentChats.v1';
 const MAX_STORED_COMPOSER_KEYS = 64;
 const MAX_STORED_DRAFT_CHARS = 32768;
+const MAX_DISMISSED_SUBAGENT_KEYS = 64;
+const MAX_DISMISSED_SUBAGENTS_PER_KEY = 256;
+const MAX_STORED_RECENT_CHATS = 8;
+
+export function dismissedSubagentKey(hostId: string, threadId: string): string {
+  return `${(hostId || 'local').trim()}:${threadId.trim()}`;
+}
+
+export function loadDismissedSubagents(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(DISMISSED_SUBAGENTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [k, val] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_DISMISSED_SUBAGENT_KEYS)) {
+      if (!k || !Array.isArray(val)) continue;
+      const ids = Array.from(
+        new Set(val.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
+      ).slice(-MAX_DISMISSED_SUBAGENTS_PER_KEY);
+      if (ids.length > 0) out[k] = ids;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveDismissedSubagents(map: Record<string, string[]>): void {
+  try {
+    const entries = Object.entries(map).filter(([k, v]) => Boolean(k) && Array.isArray(v) && v.length > 0);
+    const bounded = Object.fromEntries(
+      entries.slice(-MAX_DISMISSED_SUBAGENT_KEYS).map(([k, v]) => [k, v.slice(-MAX_DISMISSED_SUBAGENTS_PER_KEY)]),
+    );
+    localStorage.setItem(DISMISSED_SUBAGENTS_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota/unavailable errors.
+  }
+}
+
+export function partitionClearableSubagents(items: SubagentItem[]): {
+  kept: SubagentItem[];
+  clearedIds: string[];
+} {
+  const kept: SubagentItem[] = [];
+  const clearedIds: string[] = [];
+  for (const item of items) {
+    if (isClearableTerminalSubagentStatus(item.status)) {
+      clearedIds.push(item.id);
+    } else {
+      kept.push(item);
+    }
+  }
+  return { kept, clearedIds };
+}
+
+export function loadStoredRecentChats(): TrayRecentChat[] {
+  try {
+    const raw = localStorage.getItem(RECENT_CHATS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: TrayRecentChat[] = [];
+    for (const item of parsed.slice(0, MAX_STORED_RECENT_CHATS)) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (typeof r.thread_id !== 'string' || !r.thread_id.trim()) continue;
+      out.push({
+        host_id: typeof r.host_id === 'string' && r.host_id.trim() ? r.host_id : 'local',
+        host_name: typeof r.host_name === 'string' && r.host_name.trim() ? r.host_name : 'This computer',
+        thread_id: r.thread_id,
+        title: typeof r.title === 'string' ? r.title : r.thread_id,
+        agent: typeof r.agent === 'string' ? r.agent : '',
+        workspace: typeof r.workspace === 'string' ? r.workspace : '',
+        updated_at: typeof r.updated_at === 'number' ? r.updated_at : 0,
+        running: false,
+        unread: false,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredRecentChats(items: TrayRecentChat[]): void {
+  try {
+    const bounded = items.slice(0, MAX_STORED_RECENT_CHATS).map((it) => ({
+      ...it,
+      running: false,
+      unread: false,
+    }));
+    localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota/unavailable errors.
+  }
+}
+
+export function mergeRecentChatsCache(
+  existing: TrayRecentChat[],
+  hostId: string,
+  hostName: string,
+  unarchivedSessions: SessionItem[],
+): TrayRecentChat[] {
+  const cleanHost = (hostId || 'local').trim();
+  const cleanHostName = (hostName || (cleanHost === 'local' ? 'This computer' : cleanHost)).trim();
+  const byKey = new Map<string, TrayRecentChat>();
+  for (const prev of existing) {
+    if (!prev.thread_id) continue;
+    byKey.set(`${prev.host_id}:${prev.thread_id}`, {
+      ...prev,
+      running: false,
+      unread: false,
+    });
+  }
+  for (const s of unarchivedSessions) {
+    if (s.archived || !s.id) continue;
+    byKey.set(`${cleanHost}:${s.id}`, {
+      host_id: cleanHost,
+      host_name: cleanHostName,
+      thread_id: s.id,
+      title: s.title || s.id,
+      agent: s.agent || '',
+      workspace: s.workspace || '',
+      updated_at: s.updatedAt || 0,
+      running: false,
+      unread: false,
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => {
+      if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
+      return a.thread_id.localeCompare(b.thread_id);
+    })
+    .slice(0, MAX_STORED_RECENT_CHATS);
+}
 
 export function loadStoredDrafts(): Record<string, string> {
   try {
@@ -254,6 +394,9 @@ export function useModexStore() {
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [runningThreadIds, setRunningThreadIds] = useState<Set<string>>(() => new Set());
+  const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
+  const [recentChatsCache, setRecentChatsCache] = useState<TrayRecentChat[]>(loadStoredRecentChats);
+  const dismissedSubagentsRef = useRef<Record<string, string[]>>(loadDismissedSubagents());
   const threadTurnEpochRef = useRef<Map<string, number>>(new Map());
   const [showArchived, setShowArchived] = useState<boolean>(false);
 
@@ -285,7 +428,11 @@ export function useModexStore() {
   const [subagents, setSubagents] = useState<SubagentItem[]>([]);
   const [loadingCatalogue, setLoadingCatalogue] = useState<boolean>(true);
   const [loadingThread, setLoadingThread] = useState<boolean>(false);
+  const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
+  const [loadingModels, setLoadingModels] = useState<boolean>(false);
+  const [loadingPermissions, setLoadingPermissions] = useState<boolean>(false);
   const [loadingUsage, setLoadingUsage] = useState<boolean>(false);
+  const loadingOlderRef = useRef(false);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string>('');
   const [turnStartedAt, setTurnStartedAt] = useState<number>(0);
@@ -568,12 +715,74 @@ export function useModexStore() {
     [refreshCatalogueAndSessions],
   );
 
+  const clearUnreadForThread = useCallback((threadId: string) => {
+    setUnreadThreadIds((prev) => removeThreadId(prev, threadId));
+  }, []);
+
+  const markUnreadIfNeeded = useCallback((threadId: string) => {
+    const clean = threadId.trim();
+    if (!clean) return;
+    const focused =
+      typeof document !== 'undefined'
+        ? (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden
+        : true;
+    if (!focused || clean !== activeThreadRef.current) {
+      setUnreadThreadIds((prev) => addThreadId(prev, clean));
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFocusVisible = () => {
+      if (typeof document === 'undefined') return;
+      const focused = (typeof document.hasFocus === 'function' ? document.hasFocus() : true) && !document.hidden;
+      if (focused && activeThreadRef.current) {
+        clearUnreadForThread(activeThreadRef.current);
+      }
+    };
+    window.addEventListener('focus', onFocusVisible);
+    document.addEventListener('visibilitychange', onFocusVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusVisible);
+      document.removeEventListener('visibilitychange', onFocusVisible);
+    };
+  }, [clearUnreadForThread]);
+
+  const getDismissedSubagentIds = useCallback((threadId: string): Set<string> => {
+    const key = dismissedSubagentKey(hostsCtrl.activeHostRef.current, threadId);
+    return new Set(dismissedSubagentsRef.current[key] ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const clearCompletedSubagents = useCallback(() => {
+    const tid = activeThreadRef.current;
+    if (!tid) return;
+    const key = dismissedSubagentKey(hostsCtrl.activeHostRef.current, tid);
+    setSubagents((prev) => {
+      const { kept, clearedIds } = partitionClearableSubagents(prev);
+      if (clearedIds.length === 0) return prev;
+      const merged = Array.from(new Set([...(dismissedSubagentsRef.current[key] ?? []), ...clearedIds])).slice(
+        -MAX_DISMISSED_SUBAGENTS_PER_KEY,
+      );
+      dismissedSubagentsRef.current = {
+        ...dismissedSubagentsRef.current,
+        [key]: merged,
+      };
+      saveDismissedSubagents(dismissedSubagentsRef.current);
+      return kept;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const resetToHome = useCallback(() => {
     openGenRef.current++;
     orchCtrl.orchOpenGenRef.current++;
     loadingThreadRef.current = '';
+    loadingOlderRef.current = false;
     pendingInterruptRef.current = false;
     setLoadingThread(false);
+    setLoadingOlder(false);
+    setLoadingModels(false);
+    setLoadingPermissions(false);
     setLoadingUsage(false);
     orchCtrl.setActiveOrchRunId('');
     orchCtrl.setLoadingOrchRun(false);
@@ -610,12 +819,15 @@ export function useModexStore() {
       const agent = opts?.agent || sess?.agent || activeAgentRef.current || homeAgentRef.current;
       const ws = opts?.workspace || sess?.workspace || workspaceRef.current;
       loadingThreadRef.current = threadId;
+      loadingOlderRef.current = false;
       pendingInterruptRef.current = false;
       orchCtrl.setActiveOrchRunId('');
       orchCtrl.setLoadingOrchRun(false);
       setTakeoverPrompt(null);
       setLoadingThread(true);
+      setLoadingOlder(false);
       setLoadingUsage(true);
+      clearUnreadForThread(threadId);
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
@@ -644,6 +856,8 @@ export function useModexStore() {
       const supportsOptions = agInfo?.capabilities.includes('session_options') ?? false;
       const supportsGoals = agInfo?.capabilities.includes('goals') ?? false;
       const supportsPermissions = agInfo?.capabilities.includes('permission_profiles') ?? false;
+      setLoadingModels(true);
+      setLoadingPermissions(supportsPermissions);
 
       const startTurnEpoch = threadTurnEpochRef.current.get(threadId) ?? 0;
       try {
@@ -665,7 +879,13 @@ export function useModexStore() {
         const epochChanged = (threadTurnEpochRef.current.get(threadId) ?? 0) !== startTurnEpoch;
         const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
         setMessages(decoded);
-        setSubagents(extractSubagentsFromHistory(readRes.messages, turnId, true));
+        const dismissedIds = getDismissedSubagentIds(threadId);
+        const extractedSubagents = extractSubagentsFromHistory(readRes.messages, turnId, true);
+        setSubagents(
+          dismissedIds.size > 0
+            ? extractedSubagents.filter((s) => !dismissedIds.has(s.id))
+            : extractedSubagents,
+        );
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
         if (!epochChanged) {
@@ -704,6 +924,10 @@ export function useModexStore() {
         setAvailableModes(nextModes);
         setModeOptions(nextModeOptions);
         if (nextModels.length > 0) setModels(nextModels);
+        const willFetchModels =
+          Boolean(resolvedAgent) &&
+          (nextModels.length === 0 || !nextModels.some((m) => m.supportedEfforts && m.supportedEfforts.length > 0));
+        if (!willFetchModels) setLoadingModels(false);
         loadingThreadRef.current = '';
         setLoadingThread(false);
 
@@ -836,6 +1060,8 @@ export function useModexStore() {
                 }));
               } catch {
                 // Non-fatal
+              } finally {
+                if (gen === openGenRef.current) setLoadingPermissions(false);
               }
             })(),
           );
@@ -853,7 +1079,10 @@ export function useModexStore() {
                   setModels((prev) => (prev.length === 0 ? list : mergeModelMetadata(prev, list)));
                 }
               })
-              .catch(() => undefined),
+              .catch(() => undefined)
+              .finally(() => {
+                if (gen === openGenRef.current) setLoadingModels(false);
+              }),
           );
         }
         if (supportsGoals) {
@@ -871,6 +1100,8 @@ export function useModexStore() {
         if (gen !== openGenRef.current) return;
         loadingThreadRef.current = '';
         setLoadingThread(false);
+        setLoadingModels(false);
+        setLoadingPermissions(false);
         setLoadingUsage(false);
         const errMsg = err instanceof Error ? err.message : 'Failed to open session';
         if (isTakeoverError(errMsg) && agentSupportsTakeover(agentsRef.current, agent)) {
@@ -952,6 +1183,7 @@ export function useModexStore() {
         refreshCatalogueAndSessions,
         dismissNotificationsForTarget: notifCtrl.dismissNotificationsForTarget,
         evaluateAndEmitHubNotification: notifCtrl.evaluateAndEmitHubNotification,
+        onMarkUnread: markUnreadIfNeeded,
         applyParsedOptions,
         remoteArchivedToast: t.remoteArchivedToast,
         remoteDeletedToast: t.remoteDeletedToast,
@@ -961,6 +1193,7 @@ export function useModexStore() {
     [
       applyParsedOptions,
       hostsCtrl.activeHostRef,
+      markUnreadIfNeeded,
       notifCtrl.dismissNotificationsForTarget,
       notifCtrl.evaluateAndEmitHubNotification,
       notifCtrl.knownDecisionThreadsRef,
@@ -992,6 +1225,7 @@ export function useModexStore() {
       setProjects([]);
       setSessions([]);
       setRunningThreadIds(new Set());
+      setUnreadThreadIds(new Set());
       threadTurnEpochRef.current.clear();
       notifCtrl.clearKnownOrchRuns();
       orchCtrl.setOrchestratorRuns([]);
@@ -1198,7 +1432,10 @@ export function useModexStore() {
 
   useEffect(() => {
     const c = clientRef.current;
-    if (!c || !hubStatus.connected || activeThreadId || !homeAgent) return;
+    if (!c || !hubStatus.connected || activeThreadId || !homeAgent) {
+      if (!activeThreadId) setLoadingModels(false);
+      return;
+    }
     const ws = homeWorkspace || defaultWorkspace;
     const ag = agents.find((a) => a.id === homeAgent);
     setHomeMode((curMode) => {
@@ -1206,6 +1443,7 @@ export function useModexStore() {
       return curMode === 'plan' ? 'plan' : 'default';
     });
     let cancelled = false;
+    setLoadingModels(true);
     c.call<Record<string, unknown>>('models/list', { agent: homeAgent, ...(ws ? { workspace: ws } : {}) })
       .then((res) => {
         if (cancelled) return;
@@ -1226,6 +1464,9 @@ export function useModexStore() {
         setModels([]);
         setHomeModel('');
         setHomeEffort('');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingModels(false);
       });
     return () => {
       cancelled = true;
@@ -1453,6 +1694,9 @@ export function useModexStore() {
     setMessages,
     setSubagents,
     setHistoryCursor,
+    loadingOlderRef,
+    setLoadingOlder,
+    getDismissedSubagentIds,
     setUsage,
     setLoadingUsage,
     setTakeoverPrompt,
@@ -1551,6 +1795,24 @@ export function useModexStore() {
     return runningThreadIds;
   }, [activeThreadId, activeTurnId, pendingTurn, runningThreadIds]);
 
+  useEffect(() => {
+    if (showArchived || !bootstrapSyncedRef.current) return;
+    setRecentChatsCache((prev) => {
+      const next = mergeRecentChatsCache(prev, hostsCtrl.activeHostId, hostsCtrl.activeHostName, sessions);
+      saveStoredRecentChats(next);
+      return next;
+    });
+  }, [hostsCtrl.activeHostId, hostsCtrl.activeHostName, sessions, showArchived]);
+
+  const recentChats = useMemo<TrayRecentChat[]>(() => {
+    const activeHost = hostsCtrl.activeHostId;
+    return recentChatsCache.map((item) => ({
+      ...item,
+      running: item.host_id === activeHost && effectiveRunningThreadIds.has(item.thread_id),
+      unread: item.host_id === activeHost && unreadThreadIds.has(item.thread_id),
+    }));
+  }, [effectiveRunningThreadIds, hostsCtrl.activeHostId, recentChatsCache, unreadThreadIds]);
+
   return {
     t,
     prefs,
@@ -1585,6 +1847,8 @@ export function useModexStore() {
     sessions: visibleSessions,
     allSessions: sessions,
     runningThreadIds: effectiveRunningThreadIds,
+    unreadThreadIds,
+    recentChats,
     orchestratorRuns: orchCtrl.orchestratorRuns,
     orchestratorSupported,
     activeOrchRunId: orchCtrl.activeOrchRunId,
@@ -1602,6 +1866,8 @@ export function useModexStore() {
     showArchived,
     setShowArchived: (val: boolean) => {
       setShowArchived(val);
+      setSessions([]);
+      setLoadingCatalogue(true);
       if (clientRef.current) {
         void refreshCatalogueAndSessions(clientRef.current, val, false);
       }
@@ -1640,8 +1906,12 @@ export function useModexStore() {
     slashCommands,
     messages,
     subagents,
+    clearCompletedSubagents,
     loadingCatalogue,
     loadingThread,
+    loadingOlder,
+    loadingModels,
+    loadingPermissions,
     loadingUsage,
     historyCursor,
     activeTurnId,

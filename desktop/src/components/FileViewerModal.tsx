@@ -309,6 +309,7 @@ export function FileViewerModal({
                 className="mx-btn mx-btn-icon"
                 style={{ width: 26, height: 26 }}
                 onClick={onToggleMaximize}
+                title={maximized ? 'Restore file pane' : 'Maximize file pane'}
                 aria-label={maximized ? 'Restore file pane' : 'Maximize file pane'}
               >
                 {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
@@ -319,6 +320,7 @@ export function FileViewerModal({
               className="mx-btn mx-btn-icon"
               style={{ width: 26, height: 26 }}
               onClick={onClose}
+              title={t.close}
               aria-label={t.close}
             >
               <ChatGlyph name="close" size={14} />
@@ -391,23 +393,25 @@ export function FileViewerModal({
               <>
                 <button
                   type="button"
-                  className={`mx-btn mx-btn-sm ${wrap ? 'mx-btn-outlined' : ''}`}
-                  style={{ height: 26, fontSize: 11.5 }}
+                  className={`mx-btn mx-btn-icon ${wrap ? 'mx-btn-outlined' : ''}`}
+                  style={{ width: 26, height: 26 }}
                   onClick={() => setWrap((w) => !w)}
                   title={t.fileViewerWrap}
+                  aria-label={t.fileViewerWrap}
+                  aria-pressed={wrap}
                 >
                   <WrapText size={13} />
-                  <span>{t.fileViewerWrap}</span>
                 </button>
                 <button
                   type="button"
-                  className="mx-btn mx-btn-sm"
-                  style={{ height: 26, fontSize: 11.5 }}
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26 }}
                   onClick={doCopy}
                   disabled={!meta.content}
+                  title={copied ? t.copied : t.fileViewerCopy}
+                  aria-label={copied ? t.copied : t.fileViewerCopy}
                 >
                   {copied ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copied ? t.copied : t.fileViewerCopy}</span>
                 </button>
               </>
             )}
@@ -418,6 +422,7 @@ export function FileViewerModal({
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
+                  title="Zoom out"
                   aria-label="Zoom out"
                   onClick={() => setZoom((z) => Math.max(25, (z === 'fit' ? 100 : z) - 25))}
                 >
@@ -435,6 +440,7 @@ export function FileViewerModal({
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
+                  title="Zoom in"
                   aria-label="Zoom in"
                   onClick={() => setZoom((z) => Math.min(400, (z === 'fit' ? 100 : z) + 25))}
                 >
@@ -444,6 +450,7 @@ export function FileViewerModal({
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
+                  title={t.fileViewerFit}
                   aria-label={t.fileViewerFit}
                   onClick={() => setZoom('fit')}
                 >
@@ -455,27 +462,29 @@ export function FileViewerModal({
             {target.source === 'workspace' && onOpenInEditor && !loading && !error && (
               <button
                 type="button"
-                className="mx-btn mx-btn-sm mx-btn-outlined"
-                style={{ height: 26, fontSize: 11.5 }}
+                className="mx-btn mx-btn-icon mx-btn-outlined"
+                style={{ width: 26, height: 26 }}
+                title={t.openInEditor}
+                aria-label={t.openInEditor}
                 onClick={() => onOpenInEditor(meta?.relative_path || target.path, target.workspace)}
               >
-                <ExternalLink size={12} />
-                <span>{t.openInEditor}</span>
+                <ExternalLink size={13} />
               </button>
             )}
 
             {target.source === 'workspace' && onInsertMention && (
               <button
                 type="button"
-                className="mx-btn mx-btn-sm mx-btn-outlined"
-                style={{ height: 26, fontSize: 11.5 }}
+                className="mx-btn mx-btn-icon mx-btn-outlined"
+                style={{ width: 26, height: 26 }}
+                title={t.fileViewerInsertMention}
+                aria-label={t.fileViewerInsertMention}
                 onClick={() => {
                   onInsertMention(meta?.relative_path || target.path);
                   onClose();
                 }}
               >
-                <AtSign size={12} />
-                <span>{t.fileViewerInsertMention}</span>
+                <AtSign size={13} />
               </button>
             )}
 
@@ -484,6 +493,7 @@ export function FileViewerModal({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 28, height: 28 }}
+                title={t.close}
                 onClick={onClose}
                 aria-label={t.close}
               >

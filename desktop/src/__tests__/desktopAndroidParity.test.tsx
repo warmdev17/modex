@@ -298,8 +298,6 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
         onToggleInspector={vi.fn()}
         terminalOpen={false}
         onToggleTerminal={vi.fn()}
-        detail="vibe"
-        onChangeDetail={vi.fn()}
         activeThreadId="th-1"
         sessionTitle="Parity chat"
         activeAgent="codex"
@@ -318,7 +316,7 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
 
     expect(screen.queryByTitle(`${t.contextWindow} & ${t.quotaUsage}`)).toBeNull();
     expect(screen.queryByText('/home/dev/hidden-path')).toBeNull();
-    expect(screen.getByText('F1')).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.commandPalette} (F1)` })).toBeTruthy();
   });
 
   it('supports Display & Layout controls plus Shortcuts interactive capture, conflict guard, Escape cancel, and reset in SettingsModal', () => {

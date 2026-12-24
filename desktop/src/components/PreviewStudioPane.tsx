@@ -670,6 +670,7 @@ export function PreviewStudioPane({
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
+                  title="Reference back"
                   aria-label="Reference back"
                   onClick={() => postToRefIframe({ cmd: 'go_back' })}
                 >
@@ -679,6 +680,7 @@ export function PreviewStudioPane({
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
+                  title="Reference forward"
                   aria-label="Reference forward"
                   onClick={() => postToRefIframe({ cmd: 'go_forward' })}
                 >
@@ -752,6 +754,7 @@ export function PreviewStudioPane({
                   className="mx-btn mx-btn-icon"
                   style={{ width: 26, height: 26 }}
                   disabled={loadingTargets || !connected}
+                  title={t.previewRefresh}
                   aria-label={t.previewRefresh}
                   onClick={() => void refreshTargets()}
                 >
@@ -777,7 +780,7 @@ export function PreviewStudioPane({
                         alignItems: 'center',
                         gap: 6,
                         padding: '5px 7px',
-                        borderRadius: 8,
+                        borderRadius: 'var(--mx-r-sm)',
                         border: '1px solid var(--mx-hairline)',
                         background: activeTarget?.port === tg.port ? 'var(--mx-primary-container)' : 'var(--mx-mantle)',
                       }}
@@ -812,6 +815,7 @@ export function PreviewStudioPane({
                           className="mx-btn mx-btn-icon"
                           style={{ width: 22, height: 22 }}
                           aria-label={`Remove ${previewDisplayLabel(tg)}`}
+                          title={`Remove ${previewDisplayLabel(tg)}`}
                           onClick={() => void handleUnregister(tg.id)}
                         >
                           <ChatGlyph name="delete" size={12} />
@@ -998,6 +1002,7 @@ export function PreviewStudioPane({
           type="button"
           className="mx-btn mx-btn-icon"
           style={{ width: 28, height: 28 }}
+          title={maximized ? 'Restore preview size' : 'Maximize preview'}
           aria-label={maximized ? 'Restore preview size' : 'Maximize preview'}
           onClick={onToggleMaximize}
         >
@@ -1008,6 +1013,7 @@ export function PreviewStudioPane({
           type="button"
           className="mx-btn mx-btn-icon"
           style={{ width: 28, height: 28 }}
+          title={t.close}
           aria-label={t.close}
           onClick={onClosePane}
         >
@@ -1042,6 +1048,7 @@ export function PreviewStudioPane({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 22, height: 22 }}
+                title="Clear inspected element"
                 aria-label="Clear inspected element"
                 onClick={() => setRefInspectedElement(null)}
               >
@@ -1072,6 +1079,7 @@ export function PreviewStudioPane({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 22, height: 22 }}
+                title="Clear inspected element"
                 aria-label="Clear inspected element"
                 onClick={() => setInspectedElement(null)}
               >

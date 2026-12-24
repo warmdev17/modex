@@ -450,7 +450,7 @@ export function HostsSection({
           </div>
 
           {(editing.mode === 'relay' || editing.mode === 'auto') && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 10, background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
                   <Globe size={13} style={{ color: 'var(--mx-accent)' }} />
@@ -694,7 +694,7 @@ export function HostsSection({
           </div>
 
           {formErr && (
-            <div style={{ fontSize: 12.5, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 8, background: 'var(--mx-error-container)' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
               {formErr}
             </div>
           )}
@@ -707,9 +707,23 @@ export function HostsSection({
           </div>
         </form>
       ) : loading && visibleHosts.length === 0 ? (
-        <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading hosts">
-          <SkeletonLines widths={['58%', '84%', '70%']} height={12} gap={10} />
-          <Skeleton width="35%" height={11} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} aria-busy="true" aria-label="Loading hosts">
+          {[0, 1].map((idx) => (
+            <div key={idx} className="mx-card mx-skeleton-card" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <Skeleton circle width={16} height={16} />
+                  <div style={{ flex: 1 }}>
+                    <SkeletonLines widths={['48%', '32%']} height={11} gap={6} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <Skeleton circle width={28} height={28} />
+                  <Skeleton width={68} height={28} radius={999} />
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -751,12 +765,14 @@ export function HostsSection({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     <button
                       type="button"
-                      className="mx-btn mx-btn-sm mx-btn-outlined"
+                      className="mx-btn mx-btn-icon mx-btn-outlined"
+                      style={{ width: 28, height: 28 }}
                       disabled={isTesting}
+                      title={t.testHost}
+                      aria-label={`${t.testHost} ${h.name}`}
                       onClick={() => void runTest(h.id)}
                     >
-                      {isTesting ? <RefreshCw size={12} className="mx-spin" /> : <Activity size={12} />}
-                      <span>{t.testHost}</span>
+                      {isTesting ? <RefreshCw size={13} className="mx-spin" /> : <Activity size={13} />}
                     </button>
                     {!isActive && (
                       <button
@@ -773,6 +789,7 @@ export function HostsSection({
                         <button
                           type="button"
                           className="mx-btn mx-btn-icon"
+                          title={`Edit ${h.name}`}
                           aria-label={`Edit ${h.name}`}
                           onClick={() => {
                             setFormErr('');
@@ -786,6 +803,7 @@ export function HostsSection({
                         <button
                           type="button"
                           className="mx-btn mx-btn-icon"
+                          title={`Delete ${h.name}`}
                           aria-label={`Delete ${h.name}`}
                           onClick={() => openConfirmDelete(h)}
                         >
@@ -802,7 +820,7 @@ export function HostsSection({
                     style={{
                       fontSize: 11.5,
                       padding: '5px 8px',
-                      borderRadius: 8,
+                      borderRadius: 'var(--mx-r-md)',
                       background: res.ok ? 'var(--mx-mantle)' : 'var(--mx-error-container)',
                       color: res.ok ? 'var(--mx-text)' : 'var(--mx-danger)',
                       border: `1px solid ${res.ok ? 'var(--mx-hairline)' : 'var(--mx-danger)'}`,

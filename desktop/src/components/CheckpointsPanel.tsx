@@ -20,6 +20,7 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
   const [currentId, setCurrentId] = useState('');
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(Boolean(client && activeThreadId));
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [preview, setPreview] = useState<CheckpointPreview | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<CheckpointItem | null>(null);
   const [busy, setBusy] = useState(false);
@@ -71,6 +72,7 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
 
   useEffect(() => {
     setPreview(null);
+    setLoadingPreview(false);
     setItems([]);
     setCurrentId('');
     setReason('');
@@ -83,18 +85,27 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
 
   const doPreview = async (cp: CheckpointItem) => {
     if (!client || !activeThreadId) return;
+    const reqTid = activeThreadId;
+    const reqWs = workspace;
     setBusy(true);
+    setLoadingPreview(true);
     try {
       const raw = await client.call('checkpoints/preview', {
-        thread_id: activeThreadId,
-        workspace,
+        thread_id: reqTid,
+        workspace: reqWs,
         checkpoint_id: cp.id,
       });
+      if (!sameScope(reqTid, reqWs)) return;
       setPreview(parseCheckpointPreview(raw));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Preview failed', true);
+      if (sameScope(reqTid, reqWs)) {
+        onToast(err instanceof Error ? err.message : 'Preview failed', true);
+      }
     } finally {
-      setBusy(false);
+      if (sameScope(reqTid, reqWs)) {
+        setBusy(false);
+        setLoadingPreview(false);
+      }
     }
   };
 
@@ -129,14 +140,28 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
           <History size={13} />
           <span>{t.checkpointsTitle}</span>
         </span>
-        <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={loadList} disabled={loading}>
+        <button
+          type="button"
+          className="mx-btn mx-btn-icon"
+          style={{ width: 26, height: 26 }}
+          title={t.refresh}
+          aria-label={t.refresh}
+          onClick={loadList}
+          disabled={loading}
+        >
           <RefreshCw size={12} className={loading ? 'mx-spin' : ''} />
         </button>
       </div>
 
       {reason && <div className="mx-card" style={{ fontSize: 12, color: 'var(--mx-warning)' }}>{reason}</div>}
 
-      {preview && (
+      {loadingPreview ? (
+        <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading restore preview" style={{ borderColor: 'var(--mx-accent)' }}>
+          <Skeleton width="42%" height={12} />
+          <Skeleton width="36%" height={11} />
+          <SkeletonLines widths={['78%', '64%', '84%']} height={11} gap={6} />
+        </div>
+      ) : preview && (
         <div className="mx-card" style={{ borderColor: 'var(--mx-accent)' }}>
           <div style={{ fontSize: 12, fontWeight: 600 }}>Restore Preview</div>
           <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
@@ -180,9 +205,16 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
               {cp.createdAt ? new Date(cp.createdAt).toLocaleString() : ''}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
-              <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={busy} onClick={() => doPreview(cp)}>
-                <Eye size={12} />
-                <span>{t.previewRestore}</span>
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon mx-btn-outlined"
+                style={{ width: 28, height: 28 }}
+                disabled={busy}
+                title={t.previewRestore}
+                aria-label={t.previewRestore}
+                onClick={() => doPreview(cp)}
+              >
+                <Eye size={13} />
               </button>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={busy} onClick={() => setRestoreTarget(cp)}>
                 <RotateCcw size={12} />

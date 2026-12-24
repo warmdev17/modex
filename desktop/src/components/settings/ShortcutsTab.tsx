@@ -1,3 +1,4 @@
+import { RotateCcw } from 'lucide-react';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
 import {
@@ -58,11 +59,13 @@ export function ShortcutsTab({
                 {modified && (
                   <button
                     type="button"
-                    className="mx-btn mx-btn-sm"
+                    className="mx-btn mx-btn-icon"
+                    style={{ width: 28, height: 28 }}
+                    title={`${t.resetShortcut} ${label}`}
                     aria-label={`${t.resetShortcut} ${label}`}
                     onClick={() => onResetAction(action)}
                   >
-                    {t.resetShortcut}
+                    <RotateCcw size={13} />
                   </button>
                 )}
                 <button

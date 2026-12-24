@@ -22,6 +22,7 @@ interface ModelEffortPopoverProps {
   placement?: 'up' | 'down';
   align?: 'left' | 'right';
   compact?: boolean;
+  loading?: boolean;
   onSelectModel: (modelId: string) => unknown;
   onSelectEffort: (effort: string) => unknown;
   onSelectModelAndEffort?: (modelId: string, effort: string) => unknown;
@@ -45,6 +46,7 @@ export function ModelEffortPopover({
   placement = 'up',
   align = 'left',
   compact = false,
+  loading = false,
   onSelectModel,
   onSelectEffort,
   onSelectModelAndEffort,
@@ -216,6 +218,9 @@ export function ModelEffortPopover({
       : '';
 
   if (models.length === 0 && activeEfforts.length === 0 && !hasOrchRoles) {
+    if (loading && !selectedModel) {
+      return <Skeleton width={148} height={28} radius={999} />;
+    }
     return selectedModel ? (
       <span className="mx-pill mono" style={{ height: compact ? 28 : 34, fontSize: 11.5 }}>
         <ModelIcon modelId={selectedModel} label={triggerModelName} size={14} />
@@ -270,8 +275,8 @@ export function ModelEffortPopover({
                         className="mono"
                         style={{
                           fontSize: 10,
-                          padding: '1px 5px',
-                          borderRadius: 6,
+                          padding: '1px 6px',
+                          borderRadius: 'var(--mx-r-pill)',
                           background: 'var(--mx-mantle)',
                           border: '1px solid var(--mx-hairline)',
                           color: 'var(--mx-subtext)',
@@ -528,8 +533,8 @@ export function ModelEffortPopover({
                                 alignItems: 'center',
                                 gap: 3,
                                 fontSize: 10,
-                                padding: '1px 5px',
-                                borderRadius: 6,
+                                padding: '1px 6px',
+                                borderRadius: 'var(--mx-r-pill)',
                                 background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
                                 border: '1px solid color-mix(in srgb, var(--mx-accent) 45%, transparent)',
                                 color: 'var(--mx-accent)',
@@ -544,8 +549,8 @@ export function ModelEffortPopover({
                               className="mono"
                               style={{
                                 fontSize: 10,
-                                padding: '1px 5px',
-                                borderRadius: 6,
+                                padding: '1px 6px',
+                                borderRadius: 'var(--mx-r-pill)',
                                 background: 'var(--mx-mantle)',
                                 border: '1px solid var(--mx-hairline)',
                                 color: 'var(--mx-subtext)',

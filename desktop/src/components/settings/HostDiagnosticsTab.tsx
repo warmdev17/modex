@@ -96,6 +96,7 @@ export function HostDiagnosticsTab({
                 style={{ width: 28, height: 28 }}
                 disabled={loadingLocalHost || !client}
                 onClick={() => void loadLocalHostStatus()}
+                title={t.refresh}
                 aria-label={t.refresh}
               >
                 <ChatGlyph name="refresh" size={12} className={loadingLocalHost ? 'mx-spin' : ''} />
@@ -145,7 +146,11 @@ export function HostDiagnosticsTab({
             </div>
           </div>
 
-          {localHostStatus && (
+          {loadingLocalHost && !localHostStatus ? (
+            <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading local host status">
+              <SkeletonLines widths={['58%', '42%']} height={11} gap={7} />
+            </div>
+          ) : localHostStatus ? (
             <div className="mono tabular" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
               {[
                 localHostStatus.binary_kind ? `bin: ${localHostStatus.binary_kind}` : '',
@@ -155,7 +160,7 @@ export function HostDiagnosticsTab({
                 .filter(Boolean)
                 .join(' · ')}
             </div>
-          )}
+          ) : null}
           {localHostStatus?.last_error && (
             <div style={{ fontSize: 12, color: 'var(--mx-danger)' }}>{localHostStatus.last_error}</div>
           )}
@@ -168,36 +173,52 @@ export function HostDiagnosticsTab({
                 </span>
                 <button
                   type="button"
-                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 24, height: 24 }}
                   disabled={loadingLogs}
+                  title={t.refresh}
+                  aria-label={t.refresh}
                   onClick={() => void loadLocalHostLogs()}
                 >
                   <ChatGlyph name="refresh" size={11} className={loadingLogs ? 'mx-spin' : ''} />
-                  <span>{t.refresh}</span>
                 </button>
               </div>
-              <pre
-                className="mono"
-                style={{
-                  margin: 0,
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  background: 'var(--mx-mantle)',
-                  border: '1px solid var(--mx-hairline)',
-                  fontSize: 11,
-                  lineHeight: 1.45,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  maxHeight: 180,
-                  overflowY: 'auto',
-                }}
-              >
-                {loadingLogs && !localHostLogs
-                  ? 'Loading…'
-                  : localHostLogs && localHostLogs.lines.length > 0
+              {loadingLogs && !localHostLogs ? (
+                <div
+                  className="mx-skeleton-card"
+                  aria-busy="true"
+                  aria-label="Loading local host logs"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 'var(--mx-r-md)',
+                    background: 'var(--mx-mantle)',
+                    border: '1px solid var(--mx-hairline)',
+                  }}
+                >
+                  <SkeletonLines widths={['88%', '72%', '94%', '64%']} height={10} gap={8} />
+                </div>
+              ) : (
+                <pre
+                  className="mono"
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    borderRadius: 'var(--mx-r-md)',
+                    background: 'var(--mx-mantle)',
+                    border: '1px solid var(--mx-hairline)',
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    maxHeight: 180,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {localHostLogs && localHostLogs.lines.length > 0
                     ? localHostLogs.lines.join('\n')
                     : t.localHostNoLogs}
-              </pre>
+                </pre>
+              )}
             </div>
           )}
         </div>
@@ -263,7 +284,15 @@ export function HostDiagnosticsTab({
             <span>{t.hostStorage}</span>
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="mx-btn mx-btn-icon" style={{ width: 28, height: 28 }} onClick={() => void loadStorage()} disabled={loadingStorage}>
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 28, height: 28 }}
+              title={t.refresh}
+              aria-label={t.refresh}
+              onClick={() => void loadStorage()}
+              disabled={loadingStorage}
+            >
               <ChatGlyph name="refresh" size={12} className={loadingStorage ? 'mx-spin' : ''} />
             </button>
             <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={cleaning || !client} onClick={() => void runCleanup(true)}>
@@ -391,7 +420,7 @@ export function HostDiagnosticsTab({
                 style={{
                   margin: 0,
                   padding: '7px 9px',
-                  borderRadius: 8,
+                  borderRadius: 'var(--mx-r-md)',
                   background: 'var(--mx-mantle)',
                   border: '1px solid var(--mx-hairline)',
                   fontSize: 11.5,
@@ -436,7 +465,7 @@ export function HostDiagnosticsTab({
             style={{
               fontSize: 12,
               padding: '7px 9px',
-              borderRadius: 8,
+              borderRadius: 'var(--mx-r-md)',
               background: 'var(--mx-mantle)',
               border: `1px solid ${applyResult.reloadArmed ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
               color: 'var(--mx-text)',

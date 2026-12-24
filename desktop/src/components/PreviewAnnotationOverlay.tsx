@@ -384,13 +384,14 @@ export function PreviewAnnotationOverlay({
           )}
           <button
             type="button"
-            className="mx-btn mx-btn-sm mx-btn-outlined"
+            className="mx-btn mx-btn-icon mx-btn-outlined"
+            style={{ width: 28, height: 28 }}
             disabled={strokes.length === 0 || sending}
             onClick={() => setStrokes((prev) => prev.slice(0, -1))}
+            title="Undo stroke"
             aria-label="Undo stroke"
           >
             <ChatGlyph name="undo" size={13} />
-            <span>Undo</span>
           </button>
           <button
             type="button"
@@ -493,6 +494,7 @@ export function PreviewAnnotationOverlay({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 18, height: 18 }}
+                title="Remove inspected element"
                 aria-label="Remove inspected element"
                 onClick={() => setAttachedElement(null)}
               >
@@ -527,6 +529,7 @@ export function PreviewAnnotationOverlay({
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 18, height: 18 }}
+                title={t.voiceClearNote}
                 aria-label={t.voiceClearNote}
                 onClick={() => setVoiceTranscript('')}
               >
@@ -541,7 +544,7 @@ export function PreviewAnnotationOverlay({
         )}
 
         {error && (
-          <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '4px 8px', borderRadius: 6, background: 'var(--mx-error-container)' }}>
+          <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '4px 8px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
             {error}
           </div>
         )}
@@ -565,6 +568,7 @@ export function PreviewAnnotationOverlay({
             <button
               type="button"
               className={`mx-btn mx-btn-icon mx-btn-outlined`}
+              title={dictating ? t.voiceStop : t.voiceDictate}
               aria-label={dictating ? t.voiceStop : t.voiceDictate}
               aria-pressed={dictating}
               disabled={sending}

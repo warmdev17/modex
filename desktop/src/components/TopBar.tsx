@@ -8,7 +8,7 @@ import { formatKeySpecLabel } from '../lib/keybindings';
 import { applySubagentConnectionState, formatOrchStatusLabel, isActiveSubagentStatus, orchStatusTone } from '../lib/parsers';
 import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { HubStatusMsg } from '../lib/wsClient';
-import type { DetailLevel, HostProfile, OrchestratorRun, SessionUsage, SubagentItem } from '../lib/types';
+import type { HostProfile, OrchestratorRun, SessionUsage, SubagentItem } from '../lib/types';
 
 interface TopBarProps {
   t: Dict;
@@ -23,8 +23,6 @@ interface TopBarProps {
   onTogglePreview?: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
-  detail: DetailLevel;
-  onChangeDetail: (next: DetailLevel) => void;
   activeThreadId: string;
   activeOrchRun?: OrchestratorRun | null;
   sessionTitle: string;
@@ -67,14 +65,12 @@ export function TopBar({
   onTogglePreview,
   terminalOpen,
   onToggleTerminal,
-  detail,
-  onChangeDetail,
   activeThreadId,
   activeOrchRun = null,
   sessionTitle,
   activeAgent,
   workspacePath,
-  showUsage = true,
+  showUsage = false,
   showWorkspacePath = true,
   paletteShortcut = 'ctrl+k',
   inspectorShortcut = 'ctrl+i',
@@ -190,95 +186,78 @@ export function TopBar({
           <UsagePopover t={t} usage={usage} loading={loadingUsage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
         )}
 
-        <div className="mx-seg" role="group" aria-label="Transcript detail">
+        {!activeOrchRun && activeThreadId && runningSubagentsCount > 0 && onOpenSubagents && (
           <button
             type="button"
-            className={`mx-seg-item ${detail === 'vibe' ? 'active' : ''}`}
-            onClick={() => onChangeDetail('vibe')}
-            aria-pressed={detail === 'vibe'}
-          >
-            {t.vibe}
-          </button>
-          <button
-            type="button"
-            className={`mx-seg-item ${detail === 'tech' ? 'active' : ''}`}
-            onClick={() => onChangeDetail('tech')}
-            aria-pressed={detail === 'tech'}
-          >
-            {t.tech}
-          </button>
-        </div>
-
-        {!activeOrchRun && activeThreadId && subagents.length > 0 && onOpenSubagents && (
-          <button
-            type="button"
-            className={`mx-btn mx-btn-sm ${runningSubagentsCount > 0 ? 'mx-btn-outlined' : ''}`}
+            className="mx-btn mx-btn-sm mx-btn-outlined"
+            style={{ height: 32, padding: '0 10px' }}
             onClick={onOpenSubagents}
-            title={t.subagentActivity}
-            aria-label={
-              runningSubagentsCount > 0
-                ? `${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`
-                : `${t.subagentActivity}: ${effectiveSubagents.length}`
-            }
+            title={`${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`}
+            aria-label={`${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`}
           >
-            {runningSubagentsCount > 0 ? (
-              <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-            ) : (
-              <ChatGlyph name="activity" size={14} />
-            )}
-            <span>
-              {runningSubagentsCount > 0
-                ? `${t.agentsLabel} ${runningSubagentsCount}`
-                : `${t.agentsLabel} ${subagents.length}`}
-            </span>
+            <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
+            <span className="tabular">{runningSubagentsCount}</span>
           </button>
         )}
 
         {previewSupported && onTogglePreview && (
           <button
             type="button"
-            className={`mx-btn mx-btn-sm ${previewOpen ? 'mx-btn-outlined' : ''}`}
+            className={`mx-btn mx-btn-icon ${previewOpen ? 'mx-btn-outlined' : ''}`}
+            style={{ position: 'relative' }}
             onClick={onTogglePreview}
-            title={`${t.preview} (${previewHint})`}
+            title={previewPort ? `${t.preview} :${previewPort} (${previewHint})` : `${t.preview} (${previewHint})`}
+            aria-label={previewPort ? `${t.preview} :${previewPort}` : t.preview}
             aria-pressed={previewOpen}
           >
-            {previewPort ? <span className="mx-dot ok" /> : <ChatGlyph name="preview" size={14} />}
-            <span>{previewPort ? `${t.preview} :${previewPort}` : t.preview}</span>
+            <ChatGlyph name="preview" size={16} />
+            {previewPort ? (
+              <span
+                className="mx-dot ok"
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  top: 4,
+                  right: 4,
+                  width: 6,
+                  height: 6,
+                  border: '1.5px solid var(--mx-mantle)',
+                }}
+              />
+            ) : null}
           </button>
         )}
 
         <button
           type="button"
-          className={`mx-btn mx-btn-sm ${terminalOpen ? 'mx-btn-outlined' : ''}`}
+          className={`mx-btn mx-btn-icon ${terminalOpen ? 'mx-btn-outlined' : ''}`}
           onClick={onToggleTerminal}
           title={`${t.terminal} (${terminalHint})`}
+          aria-label={t.terminal}
           aria-pressed={terminalOpen}
         >
-          <ChatGlyph name="terminal" size={14} />
-          <span>{t.terminal}</span>
+          <ChatGlyph name="terminal" size={16} />
         </button>
 
         <button
           type="button"
-          className={`mx-btn mx-btn-sm ${inspectorOpen ? 'mx-btn-outlined' : ''}`}
+          className={`mx-btn mx-btn-icon ${inspectorOpen ? 'mx-btn-outlined' : ''}`}
           onClick={onToggleInspector}
           title={`${t.inspector} (${inspectorHint})`}
+          aria-label={t.inspector}
           aria-pressed={inspectorOpen}
         >
-          <PanelRight size={14} />
-          <span>{t.inspector}</span>
+          <PanelRight size={16} />
         </button>
 
         <button
           type="button"
-          className="mx-btn mx-btn-sm mx-btn-outlined"
+          className="mx-btn mx-btn-icon"
           onClick={onOpenPalette}
           title={`${t.commandPalette} (${paletteHint})`}
+          aria-label={`${t.commandPalette} (${paletteHint})`}
         >
-          <ChatGlyph name="search" size={13} />
-          <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
-            {paletteHint}
-          </span>
+          <ChatGlyph name="search" size={16} />
         </button>
 
         <div className="mx-host-switch-wrap" ref={hostWrapRef}>

@@ -202,8 +202,8 @@ export function ModexSelect({
                     className="mono"
                     style={{
                       fontSize: 10,
-                      padding: '1px 5px',
-                      borderRadius: 6,
+                      padding: '1px 6px',
+                      borderRadius: 'var(--mx-r-pill)',
                       background: 'var(--mx-mantle)',
                       border: '1px solid var(--mx-hairline)',
                       color: 'var(--mx-subtext)',

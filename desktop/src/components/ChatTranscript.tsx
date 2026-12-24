@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
-import { SkeletonLines } from './Skeleton';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
@@ -12,8 +12,9 @@ interface ChatTranscriptProps {
   threadId: string;
   messages: ChatMessage[];
   loadingThread: boolean;
+  loadingOlder?: boolean;
   historyCursor: string | null;
-  detail: DetailLevel;
+  detail?: DetailLevel;
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
@@ -27,6 +28,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   threadId,
   messages,
   loadingThread,
+  loadingOlder = false,
   historyCursor,
   detail,
   client,
@@ -42,6 +44,8 @@ export const ChatTranscript = memo(function ChatTranscript({
   const jumpingRef = useRef(false);
   const jumpTimerRef = useRef<number | null>(null);
   const prevThreadRef = useRef('');
+  const anchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number; prevFirstId: string } | null>(null);
+  const lastPrefetchCursorRef = useRef<string | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const cancelJump = useCallback(() => {
@@ -54,6 +58,21 @@ export const ChatTranscript = memo(function ChatTranscript({
 
   useEffect(() => () => cancelJump(), [cancelJump]);
 
+  const requestLoadOlder = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && messages.length > 0) {
+      anchorRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+        prevFirstId: messages[0]?.id ?? '',
+      };
+    }
+    if (historyCursor) {
+      lastPrefetchCursorRef.current = historyCursor;
+    }
+    onLoadOlder();
+  }, [historyCursor, messages, onLoadOlder]);
+
   const handleStreamingAdvance = useCallback(() => {
     const el = scrollRef.current;
     if (el && pinnedRef.current) {
@@ -64,6 +83,15 @@ export const ChatTranscript = memo(function ChatTranscript({
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (
+      el.scrollTop < 400 &&
+      historyCursor &&
+      !loadingOlder &&
+      !loadingThread &&
+      lastPrefetchCursorRef.current !== historyCursor
+    ) {
+      requestLoadOlder();
+    }
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const isNearBottom = distance < 72;
     if (jumpingRef.current) {
@@ -81,11 +109,27 @@ export const ChatTranscript = memo(function ChatTranscript({
   useEffect(() => {
     if (threadId !== prevThreadRef.current) {
       prevThreadRef.current = threadId;
+      anchorRef.current = null;
+      lastPrefetchCursorRef.current = null;
       cancelJump();
       pinnedRef.current = true;
       setShowJump(false);
     }
   }, [cancelJump, threadId]);
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    const nextFirstId = messages[0]?.id ?? '';
+    if (nextFirstId && nextFirstId !== anchor.prevFirstId) {
+      const delta = el.scrollHeight - anchor.prevScrollHeight;
+      el.scrollTop = anchor.prevScrollTop + delta;
+      anchorRef.current = null;
+    } else if (!loadingOlder) {
+      anchorRef.current = null;
+    }
+  }, [loadingOlder, messages]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -124,6 +168,7 @@ export const ChatTranscript = memo(function ChatTranscript({
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <div
         className="mx-transcript-scroll"
+        style={{ overflowAnchor: 'none' }}
         ref={scrollRef}
         onScroll={handleScroll}
         onWheel={cancelJump}
@@ -131,12 +176,27 @@ export const ChatTranscript = memo(function ChatTranscript({
         onPointerDown={cancelJump}
       >
         <div className="mx-transcript-inner" ref={innerRef}>
-          {historyCursor && (
-            <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={onLoadOlder}>
-                <ChatGlyph name="send" size={13} />
-                <span>{t.loadOlder}</span>
-              </button>
+          {(historyCursor || loadingOlder) && (
+            <div
+              style={{
+                height: 40,
+                minHeight: 40,
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {loadingOlder ? (
+                <div role="status" aria-busy="true" aria-label={t.loadOlder} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Skeleton width={120} height={24} radius={999} />
+                </div>
+              ) : (
+                <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={requestLoadOlder}>
+                  <ChatGlyph name="send" size={13} />
+                  <span>{t.loadOlder}</span>
+                </button>
+              )}
             </div>
           )}
 

@@ -40,9 +40,15 @@ export function CodeBlock({
     <div className="mx-codeblock">
       <div className="mx-codeblock-head">
         <span className="mono">{lang || 'text'}</span>
-        <button type="button" className="mx-btn mx-btn-sm" style={{ height: 22, padding: '0 6px', fontSize: 11 }} onClick={doCopy}>
+        <button
+          type="button"
+          className="mx-btn mx-btn-icon"
+          style={{ width: 24, height: 24 }}
+          title={copied ? t.copied : t.copy}
+          aria-label={copied ? t.copied : t.copy}
+          onClick={doCopy}
+        >
           {copied ? <ChatGlyph name="check" size={12} /> : <ChatGlyph name="copy" size={12} />}
-          <span>{copied ? t.copied : t.copy}</span>
         </button>
       </div>
       <pre>
@@ -144,7 +150,7 @@ export function useModexMarkdownComponents(
         if (!safe) {
           return <span className="mono" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{alt || '[image blocked]'}</span>;
         }
-        return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 8 }} />;
+        return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 'var(--mx-r-md)' }} />;
       },
     }),
     [t, onOpenPreviewLink, onOpenFileLink],

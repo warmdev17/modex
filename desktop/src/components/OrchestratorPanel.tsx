@@ -236,8 +236,9 @@ export function OrchestratorPanel({
     saveGenRef.current++;
     setBusy(false);
     setSavingConfig(false);
-    setLoading(false);
-    setLoadingConfig(false);
+    setRuns([]);
+    setLoading(Boolean(client));
+    setLoadingConfig(Boolean(client));
     setConfig(null);
     setCleanupTarget(null);
     return () => {
@@ -516,6 +517,7 @@ export function OrchestratorPanel({
           style={{ width: 26, height: 26 }}
           onClick={() => void (subTab === 'runs' ? loadRuns() : loadConfigAndAccounts())}
           disabled={subTab === 'runs' ? loading : loadingConfig}
+          title={t.refresh}
           aria-label={t.refresh}
         >
           <RefreshCw size={12} className={(subTab === 'runs' ? loading : loadingConfig) ? 'mx-spin' : ''} />
@@ -531,7 +533,7 @@ export function OrchestratorPanel({
                   <Skeleton width={76} height={13} />
                   <Skeleton width={44} height={11} />
                 </div>
-                <Skeleton width="100%" height={28} radius={8} />
+                <Skeleton width="100%" height={28} radius={999} />
               </div>
             ))}
           </div>
@@ -766,7 +768,7 @@ export function OrchestratorPanel({
                 <div key={i} className="mx-card mx-skeleton-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                     <Skeleton width="52%" height={13} />
-                    <Skeleton width={56} height={18} radius={9} />
+                    <Skeleton width={56} height={18} radius={999} />
                   </div>
                   <SkeletonLines widths={['88%', '64%']} height={11} gap={7} />
                 </div>
@@ -819,7 +821,7 @@ export function OrchestratorPanel({
                     <div
                       style={{
                         padding: '6px 8px',
-                        borderRadius: 8,
+                        borderRadius: 'var(--mx-r-md)',
                         background: 'var(--mx-mantle)',
                         border: '1px solid var(--mx-warning)',
                         fontSize: 12,
@@ -839,7 +841,7 @@ export function OrchestratorPanel({
                         alignItems: 'flex-start',
                         gap: 6,
                         padding: '6px 8px',
-                        borderRadius: 8,
+                        borderRadius: 'var(--mx-r-md)',
                         background: 'var(--mx-error-container)',
                         color: 'var(--mx-danger)',
                         fontSize: 11.5,

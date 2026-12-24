@@ -263,12 +263,14 @@ export function AccountsSection({
         </div>
         <button
           type="button"
-          className="mx-btn mx-btn-sm mx-btn-outlined"
+          className="mx-btn mx-btn-icon mx-btn-outlined"
+          style={{ width: 28, height: 28 }}
           disabled={loading || !client}
+          title={t.refresh}
+          aria-label={t.refresh}
           onClick={() => void loadAccounts(true)}
         >
-          <RefreshCw size={12} className={loading ? 'mx-spin' : ''} />
-          <span>{t.refresh}</span>
+          <RefreshCw size={13} className={loading ? 'mx-spin' : ''} />
         </button>
       </div>
 
@@ -292,7 +294,14 @@ export function AccountsSection({
                 <span>{t.cancelSignIn}</span>
               </button>
             ) : (
-              <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={() => setActiveLogin(null)}>
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 26, height: 26 }}
+                title={t.close}
+                aria-label={t.close}
+                onClick={() => setActiveLogin(null)}
+              >
                 <X size={13} />
               </button>
             )}
@@ -312,7 +321,7 @@ export function AccountsSection({
                       fontWeight: 700,
                       letterSpacing: '0.08em',
                       padding: '6px 12px',
-                      borderRadius: 8,
+                      borderRadius: 'var(--mx-r-md)',
                       background: 'var(--mx-mantle)',
                       border: '1px solid var(--mx-accent)',
                       color: 'var(--mx-accent)',
@@ -322,11 +331,13 @@ export function AccountsSection({
                   </code>
                   <button
                     type="button"
-                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 28, height: 28 }}
+                    title={t.copy}
+                    aria-label={t.copy}
                     onClick={() => void copyText(activeLogin.userCode || '', t.copied)}
                   >
                     <Copy size={12} />
-                    <span>{t.copy}</span>
                   </button>
                 </div>
               )}
@@ -363,7 +374,7 @@ export function AccountsSection({
                       flex: 1,
                       fontSize: 12,
                       padding: '6px 10px',
-                      borderRadius: 8,
+                      borderRadius: 'var(--mx-r-md)',
                       background: 'var(--mx-mantle)',
                       border: '1px solid var(--mx-hairline)',
                       overflowX: 'auto',
@@ -373,11 +384,13 @@ export function AccountsSection({
                   </code>
                   <button
                     type="button"
-                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 28, height: 28 }}
+                    title={t.copy}
+                    aria-label={t.copy}
                     onClick={() => void copyText(activeLogin.command || '', t.copied)}
                   >
                     <Copy size={12} />
-                    <span>{t.copy}</span>
                   </button>
                 </div>
               )}
@@ -398,7 +411,7 @@ export function AccountsSection({
                     <Skeleton width="52%" height={10} />
                   </div>
                 </div>
-                <Skeleton width={76} height={24} radius={8} />
+                <Skeleton width={76} height={24} radius={999} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--mx-hairline)', paddingTop: 8 }}>
                 <Skeleton width="88%" height={12} />
@@ -465,7 +478,7 @@ export function AccountsSection({
                         justifyContent: 'space-between',
                         gap: 8,
                         padding: '6px 8px',
-                        borderRadius: 9,
+                        borderRadius: 'var(--mx-r-card)',
                         background: acc.active ? 'var(--mx-primary-container)' : 'var(--mx-mantle)',
                         border: `1px solid ${acc.active ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
                       }}
@@ -520,6 +533,7 @@ export function AccountsSection({
                             style={{ width: 26, height: 26 }}
                             disabled={!client || Boolean(busyKey)}
                             title={t.deleteAction}
+                            aria-label={`${t.deleteAction} ${acc.label}`}
                             onClick={() => setDeleteTarget({ agent: sum.agent, agentLabel: sum.label, account: acc })}
                           >
                             <Trash2 size={12} />

@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
-import { SkeletonLines } from './Skeleton';
+import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { openExternalUrl } from '../lib/tauriNative';
@@ -504,12 +504,14 @@ export function CloudAccountSection({
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <button
               type="button"
-              className="mx-btn mx-btn-sm mx-btn-outlined"
+              className="mx-btn mx-btn-icon mx-btn-outlined"
+              style={{ width: 28, height: 28 }}
               disabled={refreshing}
+              title={t.refresh}
+              aria-label={t.refresh}
               onClick={() => void loadStatus(true)}
             >
-              <RefreshCw size={12} className={refreshing ? 'mx-spin' : ''} />
-              <span>{t.refresh}</span>
+              <RefreshCw size={13} className={refreshing ? 'mx-spin' : ''} />
             </button>
             <button
               type="button"
@@ -527,8 +529,18 @@ export function CloudAccountSection({
       </div>
 
       {loading ? (
-        <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading Modex Cloud">
-          <SkeletonLines widths={['52%', '78%']} height={11} gap={8} />
+        <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading Modex Cloud" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ padding: '10px 12px', borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+            <SkeletonLines widths={['48%', '70%']} height={11} gap={7} />
+          </div>
+          {[0, 1].map((idx) => (
+            <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+              <div style={{ flex: 1 }}>
+                <SkeletonLines widths={['42%', '56%']} height={10} gap={6} />
+              </div>
+              <Skeleton width={68} height={26} radius={999} />
+            </div>
+          ))}
         </div>
       ) : !status?.signed_in ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -594,7 +606,7 @@ export function CloudAccountSection({
             <div
               style={{
                 padding: '10px 12px',
-                borderRadius: 10,
+                borderRadius: 'var(--mx-r-card)',
                 background: 'var(--mx-mantle)',
                 border: '1px solid var(--mx-hairline)',
                 display: 'flex',
@@ -620,11 +632,13 @@ export function CloudAccountSection({
                   </strong>
                   <button
                     type="button"
-                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 26, height: 26 }}
+                    title={t.cloudCopyCode}
+                    aria-label={t.cloudCopyCode}
                     onClick={() => copyText(pendingLogin.user_code || '', t.cloudVerificationCode)}
                   >
-                    <Copy size={11} />
-                    <span>{t.cloudCopyCode}</span>
+                    <Copy size={12} />
                   </button>
                   {safeBrowserUrl(pendingLogin.verification_url) && (
                     <a
@@ -694,7 +708,7 @@ export function CloudAccountSection({
               gap: 8,
               flexWrap: 'wrap',
               padding: '8px 10px',
-              borderRadius: 10,
+              borderRadius: 'var(--mx-r-card)',
               background: 'var(--mx-mantle)',
               border: '1px solid var(--mx-hairline)',
             }}
@@ -730,7 +744,7 @@ export function CloudAccountSection({
               gap: 8,
               flexWrap: 'wrap',
               padding: '8px 10px',
-              borderRadius: 10,
+              borderRadius: 'var(--mx-r-card)',
               background: 'var(--mx-mantle)',
               border: '1px solid var(--mx-hairline)',
             }}
@@ -770,8 +784,8 @@ export function CloudAccountSection({
                 gap: 8,
                 flexWrap: 'wrap',
                 padding: '6px 10px',
-                borderRadius: 8,
-                background: 'var(--mx-surface0)',
+                borderRadius: 'var(--mx-r-md)',
+                background: 'var(--mx-surface)',
                 border: '1px solid var(--mx-hairline)',
                 fontSize: 11.5,
                 color: 'var(--mx-subtext)',
@@ -782,11 +796,13 @@ export function CloudAccountSection({
               </span>
               <button
                 type="button"
-                className="mx-btn mx-btn-sm"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 24, height: 24 }}
+                title={t.copy}
+                aria-label={t.copy}
                 onClick={() => copyText(relayHintCmd, 'relay command')}
               >
-                <Copy size={11} />
-                <span>{t.copy}</span>
+                <Copy size={12} />
               </button>
             </div>
           )}
@@ -817,14 +833,14 @@ export function CloudAccountSection({
                       flexDirection: 'column',
                       gap: 6,
                       padding: '8px 10px',
-                      borderRadius: 10,
+                      borderRadius: 'var(--mx-r-card)',
                       background: 'var(--mx-mantle)',
                       border: `1px solid ${isActive ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span className={`mx-dot ${ch.online ? 'ok' : ''}`} style={!ch.online ? { background: 'var(--mx-overlay0)' } : undefined} />
+                        <span className={`mx-dot ${ch.online ? 'ok' : ''}`} style={!ch.online ? { background: 'var(--mx-overlay)' } : undefined} />
                         <Server size={14} style={{ color: isActive ? 'var(--mx-accent)' : 'var(--mx-subtext)', flexShrink: 0 }} />
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -848,12 +864,14 @@ export function CloudAccountSection({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                         <button
                           type="button"
-                          className="mx-btn mx-btn-sm mx-btn-outlined"
+                          className="mx-btn mx-btn-icon mx-btn-outlined"
+                          style={{ width: 28, height: 28 }}
                           disabled={isTesting || !canConnect}
+                          title={t.testHost}
+                          aria-label={`${t.testHost} ${ch.name}`}
                           onClick={() => void handleTest(ch)}
                         >
-                          {isTesting ? <RefreshCw size={12} className="mx-spin" /> : <Activity size={12} />}
-                          <span>{t.testHost}</span>
+                          {isTesting ? <RefreshCw size={13} className="mx-spin" /> : <Activity size={13} />}
                         </button>
                         {!isActive && (
                           <button
@@ -869,6 +887,7 @@ export function CloudAccountSection({
                         <button
                           type="button"
                           className="mx-btn mx-btn-icon"
+                          title={`${t.cloudUnlinkHost} ${ch.name}`}
                           aria-label={`${t.cloudUnlinkHost} ${ch.name}`}
                           onClick={() => {
                             setUnlinkTarget(ch);
@@ -885,8 +904,8 @@ export function CloudAccountSection({
                         style={{
                           fontSize: 11,
                           padding: '4px 8px',
-                          borderRadius: 6,
-                          background: res.ok ? 'var(--mx-surface0)' : 'var(--mx-error-container)',
+                          borderRadius: 'var(--mx-r-md)',
+                          background: res.ok ? 'var(--mx-surface)' : 'var(--mx-error-container)',
                           color: res.ok ? 'var(--mx-text)' : 'var(--mx-danger)',
                         }}
                       >
@@ -907,7 +926,7 @@ export function CloudAccountSection({
         <div
           style={{
             padding: '10px 12px',
-            borderRadius: 10,
+            borderRadius: 'var(--mx-r-card)',
             background: 'var(--mx-mantle)',
             border: '1px solid var(--mx-hairline)',
             display: 'flex',
@@ -933,11 +952,13 @@ export function CloudAccountSection({
               </strong>
               <button
                 type="button"
-                className="mx-btn mx-btn-sm mx-btn-outlined"
+                className="mx-btn mx-btn-icon mx-btn-outlined"
+                style={{ width: 26, height: 26 }}
+                title={t.cloudCopyCode}
+                aria-label={t.cloudCopyCode}
                 onClick={() => copyText(pendingLink.user_code || '', t.cloudVerificationCode)}
               >
-                <Copy size={11} />
-                <span>{t.cloudCopyCode}</span>
+                <Copy size={12} />
               </button>
               {safeBrowserUrl(pendingLink.verification_url) && (
                 <a
@@ -963,7 +984,7 @@ export function CloudAccountSection({
       )}
 
       {error && (
-        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 8, background: 'var(--mx-error-container)' }}>
+        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
           {error}
         </div>
       )}

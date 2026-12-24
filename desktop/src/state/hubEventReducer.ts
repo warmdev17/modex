@@ -100,6 +100,7 @@ export interface HubEventDeps {
   refreshCatalogueAndSessions: (wsClient: ModexWSClient, archivedFlag?: boolean, includeAgents?: boolean) => Promise<void>;
   dismissNotificationsForTarget: (threadId?: string, orchRunId?: string, decisionId?: string) => void;
   evaluateAndEmitHubNotification: (ev: HubEventMsg) => void;
+  onMarkUnread?: (threadId: string) => void;
   applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
   remoteArchivedToast: string;
   remoteDeletedToast: string;
@@ -150,6 +151,7 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     refreshCatalogueAndSessions,
     dismissNotificationsForTarget,
     evaluateAndEmitHubNotification,
+    onMarkUnread,
     applyParsedOptions,
     remoteArchivedToast,
     remoteDeletedToast,
@@ -209,6 +211,11 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
         knownDecisionThreadsRef.current.set(dec.id, dec.threadId);
       }
       setDecisions((prev) => (prev.some((d) => d.id === dec.id) ? prev : [...prev, dec]));
+      if (!ev.snapshot && dec.threadId) {
+        onMarkUnread?.(dec.threadId);
+      }
+    } else if (!ev.snapshot && evThread && !isSubagentOrInternalEvent(evThread, p)) {
+      onMarkUnread?.(evThread);
     }
     evaluateAndEmitHubNotification(ev);
     return;
@@ -313,7 +320,16 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     });
   }
 
-  if (ev.event === 'turn/completed' || ev.event === 'error') {
+  if (ev.event === 'turn/completed' || ev.event === 'turn/failed' || ev.event === 'error') {
+    if (!ev.snapshot && evThread && !isSubagentOrInternalEvent(evThread, p)) {
+      if (ev.event === 'turn/completed' || ev.event === 'turn/failed' || p.willRetry === false) {
+        onMarkUnread?.(evThread);
+      }
+    }
+    if (ev.event === 'turn/failed' && evThread && !isSubagentOrInternalEvent(evThread, p)) {
+      threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, evThread);
+      setRunningThreadIds((prev) => removeThreadId(prev, evThread));
+    }
     if (ev.event === 'turn/completed' && evThread) {
       for (const [dId, mappedTid] of knownDecisionThreadsRef.current.entries()) {
         if (mappedTid === evThread) {

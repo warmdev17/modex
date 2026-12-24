@@ -53,8 +53,6 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
         onToggleInspector={vi.fn()}
         terminalOpen={false}
         onToggleTerminal={vi.fn()}
-        detail="vibe"
-        onChangeDetail={vi.fn()}
         activeThreadId=""
         sessionTitle=""
         activeAgent=""
@@ -179,8 +177,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     );
 
     // Run Test on saved remote host.
-    const testBtns = screen.getAllByRole('button', { name: t.testHost });
-    fireEvent.click(testBtns[1]);
+    fireEvent.click(screen.getByRole('button', { name: `${t.testHost} Workstation` }));
     await waitFor(() => expect(onTestHost).toHaveBeenCalledWith('host_remote_1'));
     expect(screen.getByText(/modex-host 0\.1\.0-dev\.98/)).toBeTruthy();
 
@@ -289,8 +286,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     );
 
     // Failed Test shows error panel cleanly.
-    const testBtns = screen.getAllByRole('button', { name: t.testHost });
-    fireEvent.click(testBtns[1]);
+    fireEvent.click(screen.getByRole('button', { name: `${t.testHost} ManagedBox` }));
     await waitFor(() => expect(screen.getByText(/SSH host key mismatch/)).toBeTruthy());
 
     // Delete Cancel leaves host intact and closes dialog.

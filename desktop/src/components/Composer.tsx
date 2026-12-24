@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Shield, ShieldAlert } from 'lucide-react';
-import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
+import { Skeleton } from './Skeleton';
 import type { Dict, Lang } from '../i18n/strings';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
@@ -46,6 +46,8 @@ interface ComposerProps {
   agents: AgentInfo[];
   workspace: string;
   models: ModelInfo[];
+  loadingModels?: boolean;
+  loadingPermissions?: boolean;
   activeModel: string;
   activeEffort: string;
   activeMode: string;
@@ -82,7 +84,7 @@ interface ComposerProps {
   onChangeOption: (optionId: string, value: string) => void;
   onLoadPermissions: () => void;
   onChangePermissionProfile: (profileId: string) => void;
-  onChangeDetail: (d: DetailLevel) => void;
+  onChangeDetail?: (d: DetailLevel) => void;
   onToggleTerminal: () => void;
   onToggleInspector: () => void;
   onOpenSettings: () => void;
@@ -184,6 +186,8 @@ export function Composer({
   agents,
   workspace,
   models,
+  loadingModels = false,
+  loadingPermissions = false,
   activeModel,
   activeEffort,
   activeMode,
@@ -220,7 +224,6 @@ export function Composer({
   onChangeOption,
   onLoadPermissions,
   onChangePermissionProfile,
-  onChangeDetail,
   onToggleTerminal,
   onToggleInspector,
   onOpenSettings,
@@ -654,8 +657,6 @@ export function Composer({
   const builtinCommands: AutocompleteOption[] = [
     { id: 'builtin-plan', label: '/plan', desc: 'Switch to Plan mode', insertText: '/plan', runImmediately: true },
     { id: 'builtin-default', label: '/default', desc: 'Switch to Default build mode', insertText: '/default', runImmediately: true },
-    { id: 'builtin-vibe', label: '/vibe', desc: 'Vibe detail mode (compact steps)', insertText: '/vibe', runImmediately: true },
-    { id: 'builtin-tech', label: '/tech', desc: 'Tech detail mode (expanded steps)', insertText: '/tech', runImmediately: true },
     { id: 'builtin-term', label: '/terminal', desc: 'Toggle PTY Terminal drawer', insertText: '/terminal', runImmediately: true },
     { id: 'builtin-insp', label: '/inspector', desc: 'Toggle Git & Session Inspector', insertText: '/inspector', runImmediately: true },
     { id: 'builtin-snip', label: '/snip', desc: 'Manage or insert prompt snippets', insertText: '/snip', runImmediately: true },
@@ -746,14 +747,6 @@ export function Composer({
     }
     if (clean === '/default' || clean === '/build') {
       onChangeMode(defaultBuildMode);
-      return 'consumed_clear';
-    }
-    if (clean === '/vibe') {
-      onChangeDetail('vibe');
-      return 'consumed_clear';
-    }
-    if (clean === '/tech') {
-      onChangeDetail('tech');
       return 'consumed_clear';
     }
     if (clean === '/terminal') {
@@ -1100,7 +1093,7 @@ export function Composer({
             {stoppingVoice ? t.voiceStopping : dictating ? t.voiceListening : ''}
           </span>
 
-          <div className="mx-composer-bottom">
+          <div className="mx-composer-bottom" style={{ minHeight: 34 }}>
             <div className="mx-composer-left">
               <input
                 ref={fileInputRef}
@@ -1125,17 +1118,11 @@ export function Composer({
                 {uploading ? <Loader2 size={14} className="mx-spin" /> : <ChatGlyph name="attach" size={16} />}
               </button>
 
-              {activeAgent && (
-                <span className="mx-pill" style={{ height: 28 }}>
-                  <AgentIcon agent={activeAgent} size={14} />
-                  <span>{agInfo?.label || activeAgent}</span>
-                </span>
-              )}
-
               <ModelEffortPopover
                 t={t}
                 compact
                 placement="up"
+                loading={loadingModels}
                 hasActiveThread={Boolean(activeThreadId)}
                 agentLabel={agInfo?.label || activeAgent}
                 models={models}
@@ -1155,11 +1142,15 @@ export function Composer({
               />
 
               {supportsPermissions && (
+                loadingPermissions && !permissionState?.profile ? (
+                  <Skeleton circle width={28} height={28} />
+                ) : (
                 <div ref={permRef} className="mx-control-wrap">
                   <button
                     type="button"
-                    className={`mx-btn mx-btn-sm mx-btn-outlined ${permOpen ? 'open' : ''}`}
+                    className={`mx-btn mx-btn-icon mx-btn-outlined ${permOpen ? 'open' : ''}`}
                     style={{
+                      width: 28,
                       height: 28,
                       borderColor:
                         permissionState?.profile === ':danger-full-access'
@@ -1169,17 +1160,20 @@ export function Composer({
                             : undefined,
                       color: permissionState?.profile === ':danger-full-access' ? 'var(--mx-danger)' : undefined,
                     }}
-                    aria-label={t.permissionsLabel}
+                    aria-label={
+                      permissionState?.profile
+                        ? `${t.permissionsLabel}: ${permissionProfileLabel(permissionState.profile)}`
+                        : t.permissionsLabel
+                    }
                     aria-expanded={permOpen}
-                    title={permissionState?.profile ? permissionProfileLabel(permissionState.profile) : t.permissionsLabel}
+                    title={permissionState?.profile ? `${t.permissionsLabel}: ${permissionProfileLabel(permissionState.profile)}` : t.permissionsLabel}
                     onClick={() => {
                       const next = !permOpen;
                       setPermOpen(next);
                       if (next) onLoadPermissions();
                     }}
                   >
-                    {permissionState?.profile === ':danger-full-access' ? <ShieldAlert size={13} /> : <Shield size={13} />}
-                    <span>{permissionState?.profile ? permissionProfileLabel(permissionState.profile) : t.permissionsLabel}</span>
+                    {permissionState?.profile === ':danger-full-access' ? <ShieldAlert size={14} /> : <Shield size={14} />}
                   </button>
 
                   {permOpen && (
@@ -1224,6 +1218,7 @@ export function Composer({
                     </div>
                   )}
                 </div>
+                )
               )}
             </div>
 

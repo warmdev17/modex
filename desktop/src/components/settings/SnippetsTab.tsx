@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Edit3 } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
-import { SkeletonLines } from '../Skeleton';
+import { Skeleton, SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
 import { MAX_SNIPPET_BODY_BYTES, expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../../lib/snippets';
@@ -144,6 +145,7 @@ export function SnippetsTab({
               type="button"
               className="mx-btn mx-btn-icon"
               style={{ width: 28, height: 28 }}
+              title="Refresh snippets"
               aria-label="Refresh snippets"
               disabled={loading}
               onClick={() =>
@@ -246,8 +248,19 @@ export function SnippetsTab({
       />
 
       {loading && snippets.length === 0 ? (
-        <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading snippets">
-          <SkeletonLines widths={['52%', '86%', '64%']} height={11} gap={7} />
+        <div className="mx-sheet-group mx-skeleton-card" aria-busy="true" aria-label="Loading snippets">
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="mx-sheet-row" style={{ gap: 10 }}>
+              <div style={{ flex: 1 }}>
+                <SkeletonLines widths={['36%', '72%']} height={11} gap={7} />
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <Skeleton width={56} height={26} radius={999} />
+                <Skeleton circle width={28} height={28} />
+                <Skeleton circle width={28} height={28} />
+              </div>
+            </div>
+          ))}
         </div>
       ) : filtered.length === 0 ? (
         <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
@@ -296,15 +309,19 @@ export function SnippetsTab({
                 )}
                 <button
                   type="button"
-                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  style={{ width: 28, height: 28 }}
+                  title={`${t.editSnippet} /${s.name}`}
+                  aria-label={`${t.editSnippet} /${s.name}`}
                   onClick={() => openEditForm(s)}
                 >
-                  {t.editSnippet}
+                  <Edit3 size={13} />
                 </button>
                 <button
                   type="button"
                   className="mx-btn mx-btn-icon"
                   style={{ width: 28, height: 28, color: 'var(--mx-danger)' }}
+                  title={`${t.deleteAction} /${s.name}`}
                   aria-label={`${t.deleteAction} /${s.name}`}
                   onClick={() => setPendingDelete(s)}
                 >

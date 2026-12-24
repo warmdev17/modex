@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { ChatGlyph } from './icons/ChatGlyph';
+import { Skeleton } from './Skeleton';
 import { buildXtermTheme, resolveMonoFontStack } from '../theme/applyTheme';
 import type { ModexPalette, SyntaxPalette } from '../theme/catalog';
 import type { Dict } from '../i18n/strings';
@@ -58,6 +59,7 @@ export function TerminalDrawer({
   const [terms, setTerms] = useState<TermSession[]>([]);
   const [activeTermId, setActiveTermId] = useState('');
   const [height, setHeight] = useState(250);
+  const [loadingList, setLoadingList] = useState(false);
   const [creating, setCreating] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -87,6 +89,7 @@ export function TerminalDrawer({
 
   const refreshList = useCallback(async () => {
     if (!client || !open) return;
+    setLoadingList(true);
     try {
       const res = await client.call<Record<string, unknown>>('term/list', workspace ? { workspace } : {});
       const list = Array.isArray(res.terms) ? (res.terms as TermSession[]) : [];
@@ -94,6 +97,8 @@ export function TerminalDrawer({
       setActiveTermId((cur) => (cur && list.some((x) => x.term_id === cur) ? cur : list[0]?.term_id ?? ''));
     } catch {
       // Ignore transient offline error
+    } finally {
+      setLoadingList(false);
     }
   }, [client, open, workspace]);
 
@@ -327,7 +332,12 @@ export function TerminalDrawer({
       <div className="mx-term-bar">
         <div className="mx-term-tabs">
           <ChatGlyph name="terminal" size={14} style={{ color: 'var(--mx-accent)', marginRight: 4 }} />
-          {terms.map((tm, idx) => (
+          {loadingList && terms.length === 0 ? (
+            <div aria-busy="true" aria-label="Loading terminals" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Skeleton width={76} height={22} radius={999} />
+              <Skeleton width={64} height={22} radius={999} />
+            </div>
+          ) : terms.map((tm, idx) => (
             <div
               key={tm.term_id}
               className={`mx-term-tab ${tm.term_id === activeTermId ? 'active' : ''}`}
@@ -345,6 +355,7 @@ export function TerminalDrawer({
                 className="mx-btn mx-btn-icon"
                 style={{ width: 16, height: 16 }}
                 aria-label="Close shell"
+                title="Close shell"
                 onClick={(e) => {
                   e.stopPropagation();
                   void closeTerminal(tm.term_id);
@@ -366,13 +377,22 @@ export function TerminalDrawer({
           </button>
         </div>
 
-        <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={onClose} aria-label={t.close}>
+        <button type="button" className="mx-btn mx-btn-icon" style={{ width: 26, height: 26 }} onClick={onClose} title={t.close} aria-label={t.close}>
           <ChatGlyph name="close" size={14} />
         </button>
       </div>
 
       {activeTermId ? (
         <div className="mx-term-viewport" ref={containerRef} />
+      ) : loadingList ? (
+        <div
+          aria-busy="true"
+          aria-label="Loading terminals"
+          style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 }}
+        >
+          <Skeleton width={220} height={14} radius={999} />
+          <Skeleton width={120} height={28} radius={999} />
+        </div>
       ) : (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--mx-subtext)', fontSize: 13 }}>
           <span>{t.noTerminals}</span>
