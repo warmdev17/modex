@@ -169,4 +169,60 @@ class AttachmentStateTest {
         assertTrue(droppedSummary.contains("1 of 3"))
         assertTrue(droppedSummary.contains("before the connection dropped"))
     }
+
+    @Test fun clearThreadBumpsEpochPreventsInFlightReAppendAndPreservesOtherThreads() {
+        val state = AttachmentState(CoroutineScope(Dispatchers.Unconfined), { null }, { null })
+        state.addRemote("thr-1", RemoteFile("a.txt", "/work/a.txt", false, 12))
+        state.addRemote("thr-2", RemoteFile("b.txt", "/work/b.txt", false, 24))
+        val epoch1 = state.threadClearEpoch("thr-1")
+        val epoch2 = state.threadClearEpoch("thr-2")
+
+        state.clearThread("thr-1")
+
+        assertNull(state.drafts["thr-1"])
+        assertEquals(listOf("/work/b.txt"), state.drafts["thr-2"]?.map { it.path })
+        assertTrue(state.threadClearEpoch("thr-1") > epoch1)
+        assertEquals(epoch2, state.threadClearEpoch("thr-2"))
+
+        // Stale in-flight upload captured before clearThread must NOT re-append.
+        assertFalse(state.appendUploadedDraft("thr-1", Attachment("/att/stale.png", "stale.png", "image", 99), epoch1))
+        assertNull(state.drafts["thr-1"])
+
+        // Other thread's in-flight upload captured at its original epoch still appends.
+        assertTrue(state.appendUploadedDraft("thr-2", Attachment("/att/ok.png", "ok.png", "image", 55), epoch2))
+        assertEquals(listOf("/work/b.txt", "/att/ok.png"), state.drafts["thr-2"]?.map { it.path })
+
+        // New upload started after clearThread captures the bumped epoch and appends normally.
+        val freshEpoch1 = state.threadClearEpoch("thr-1")
+        assertTrue(state.appendUploadedDraft("thr-1", Attachment("/att/new.png", "new.png", "image", 77), freshEpoch1))
+        assertEquals(listOf("/att/new.png"), state.drafts["thr-1"]?.map { it.path })
+
+        state.clear()
+        assertEquals(0L, state.threadClearEpoch("thr-1"))
+        assertEquals(0L, state.threadClearEpoch("thr-2"))
+    }
+
+    @Test fun removeThreadItemsDrainsQueueAndPreparedWithoutDoubleSubtractingInFlight() {
+        val queued1 = "thr-1" to "q1"
+        val queued2 = "thr-2" to "q2"
+        val inFlight1 = "thr-1" to "p1-inflight"
+        val prep1b = "thr-1" to "p1-next"
+        val prep2 = "thr-2" to "p2"
+        val queue = ArrayDeque(listOf(queued1, queued2))
+        val prepared = mutableListOf(inFlight1, prep1b, prep2)
+
+        val result = removeThreadItems(
+            queue = queue,
+            prepared = prepared,
+            inFlight = inFlight1,
+            threadOf = { it.first },
+            thread = "thr-1",
+        )
+
+        assertEquals(listOf(queued2), queue.toList())
+        assertEquals(listOf(prep2), prepared)
+        assertTrue(result.clearedInFlight)
+        assertEquals(3, result.distinctBatchDelta)
+        assertEquals(setOf(queued1, inFlight1, prep1b), result.removed.toSet())
+    }
 }

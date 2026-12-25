@@ -278,6 +278,57 @@ internal suspend fun <T> runQueuedAttachmentUploads(
     return formatBatchUploadSummary(uploaded, total, failedNames, interrupted)
 }
 
+internal data class ThreadUploadFilterResult<T>(
+    val removed: List<T>,
+    val distinctBatchDelta: Int,
+    val clearedInFlight: Boolean,
+)
+
+/**
+ * Removes all items belonging to [thread] from both [queue] and [prepared] while reporting
+ * whether [inFlight] matched and how many distinct batch entries were dropped (without
+ * double-counting [inFlight] when it is also still referenced in [prepared]).
+ */
+internal fun <T> removeThreadItems(
+    queue: ArrayDeque<T>,
+    prepared: MutableList<T>,
+    inFlight: T?,
+    threadOf: (T) -> String,
+    thread: String,
+): ThreadUploadFilterResult<T> {
+    val droppedQueue = mutableListOf<T>()
+    val keptQueue = mutableListOf<T>()
+    for (item in queue) {
+        if (threadOf(item) == thread) droppedQueue += item else keptQueue += item
+    }
+    queue.clear()
+    queue.addAll(keptQueue)
+
+    val droppedPrepared = mutableListOf<T>()
+    val keptPrepared = mutableListOf<T>()
+    for (item in prepared) {
+        if (threadOf(item) == thread) droppedPrepared += item else keptPrepared += item
+    }
+    prepared.clear()
+    prepared.addAll(keptPrepared)
+
+    val clearedInFlight = inFlight != null && threadOf(inFlight) == thread
+    val inFlightInPrepared = clearedInFlight && droppedPrepared.any { it === inFlight }
+    val allRemoved = buildList<T>(droppedQueue.size + droppedPrepared.size + 1) {
+        addAll(droppedQueue)
+        addAll(droppedPrepared)
+        if (clearedInFlight && !inFlightInPrepared) {
+            inFlight?.let(::add)
+        }
+    }
+    val delta = droppedQueue.size + droppedPrepared.size + if (clearedInFlight && !inFlightInPrepared) 1 else 0
+    return ThreadUploadFilterResult(
+        removed = allRemoved,
+        distinctBatchDelta = delta,
+        clearedInFlight = clearedInFlight,
+    )
+}
+
 /** Draft metadata stays in the app ViewModel, scoped to its host and originating thread. */
 internal class AttachmentState(private val scope: CoroutineScope, private val transport: () -> SshTransport?, private val connection: () -> Connection?, private val changed: () -> Unit = {}) {
     private data class QueuedPhoneUpload(
@@ -289,6 +340,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val keepAlive: Any?,
         val appContext: Context?,
         val sendOriginal: Boolean,
+        val clearEpoch: Long = 0L,
     )
 
     private var lastDirectories = emptyMap<String,String>()
@@ -315,8 +367,24 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     private val uploadQueueLock = Any()
     private val uploadQueue = ArrayDeque<QueuedPhoneUpload>()
     private val preparedWaveItems = mutableListOf<QueuedPhoneUpload>()
+    private val threadClearEpochs = mutableMapOf<String, Long>()
     private var inFlightUpload: QueuedPhoneUpload? = null
     private var uploadBatchTotal = 0
+
+    internal fun threadClearEpoch(thread: String): Long =
+        synchronized(uploadQueueLock) { threadClearEpochs[thread] ?: 0L }
+
+    private fun isThreadUploadCurrentLocked(thread: String, capturedEpoch: Long): Boolean =
+        (threadClearEpochs[thread] ?: 0L) == capturedEpoch
+
+    private fun isThreadUploadCurrent(thread: String, capturedEpoch: Long): Boolean =
+        synchronized(uploadQueueLock) { isThreadUploadCurrentLocked(thread, capturedEpoch) }
+
+    internal fun appendUploadedDraft(thread: String, file: Attachment, capturedEpoch: Long): Boolean {
+        if (!isThreadUploadCurrent(thread, capturedEpoch)) return false
+        append(thread, file, clearError = false, countQueued = false)
+        return true
+    }
 
     private data class PreparedWaveItem(
         val item: QueuedPhoneUpload,
@@ -405,6 +473,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
 
     fun clear() {
         cancelActiveOperations()
+        synchronized(uploadQueueLock) { threadClearEpochs.clear() }
         lastDirectories = emptyMap()
         drafts = emptyMap()
         directory = null
@@ -421,21 +490,25 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     fun clearThread(thread: String) {
         drafts = drafts - thread
         lastDirectories = lastDirectories - thread
-        val removed = synchronized(uploadQueueLock) {
-            val kept = mutableListOf<QueuedPhoneUpload>()
-            val dropped = mutableListOf<QueuedPhoneUpload>()
-            for (item in uploadQueue) {
-                if (item.thread == thread) dropped += item else kept += item
+        val result = synchronized(uploadQueueLock) {
+            threadClearEpochs[thread] = (threadClearEpochs[thread] ?: 0L) + 1L
+            val filtered = removeThreadItems(
+                queue = uploadQueue,
+                prepared = preparedWaveItems,
+                inFlight = inFlightUpload,
+                threadOf = { it.thread },
+                thread = thread,
+            )
+            if (filtered.clearedInFlight) {
+                inFlightUpload = null
             }
-            uploadQueue.clear()
-            uploadQueue.addAll(kept)
-            if (dropped.isNotEmpty()) {
-                uploadBatchTotal = (uploadBatchTotal - dropped.size).coerceAtLeast(0)
+            if (filtered.distinctBatchDelta > 0) {
+                uploadBatchTotal = (uploadBatchTotal - filtered.distinctBatchDelta).coerceAtLeast(0)
             }
-            dropped
+            filtered
         }
-        removed.forEach { it.keepAlive?.hashCode() }
-        if (removed.isNotEmpty()) syncPendingUploadCounts()
+        result.removed.forEach { it.keepAlive?.hashCode() }
+        if (result.removed.isNotEmpty()) syncPendingUploadCounts()
     }
     fun addRemote(thread: String, file: RemoteFile) {
         if (thread.isBlank() || file.directory) return
@@ -546,6 +619,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val current = transport() ?: return
         val host = connection() ?: return
         synchronized(uploadQueueLock) {
+            val clearEpoch = threadClearEpochs[thread] ?: 0L
             freshUris.forEach { uri ->
                 uploadQueue.addLast(
                     QueuedPhoneUpload(
@@ -557,6 +631,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                         keepAlive = keepAlive,
                         appContext = appContext,
                         sendOriginal = sendOriginal,
+                        clearEpoch = clearEpoch,
                     ),
                 )
             }
@@ -681,9 +756,19 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                             sizeBytes = declaredSize,
                                         )
                                     }
-                                    synchronized(uploadQueueLock) {
+                                    val stillCurrent = synchronized(uploadQueueLock) {
                                         if (inFlightUpload === item) inFlightUpload = null
-                                        preparedWaveItems += item
+                                        if (isThreadUploadCurrentLocked(item.thread, item.clearEpoch)) {
+                                            preparedWaveItems += item
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (!stillCurrent) {
+                                        prepared.cleanup()
+                                        finishItem(item)
+                                        continue
                                     }
                                     wave += PreparedWaveItem(item = item, prepared = prepared, displayIdx = displayIdx)
                                     // Avoid piling up multiple transcoded video temp files before transferring.
@@ -702,7 +787,9 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                         finishItem(item)
                                         break
                                     }
-                                    failedNames += fallbackLabel.ifBlank { "file $displayIdx" }
+                                    if (isThreadUploadCurrent(item.thread, item.clearEpoch)) {
+                                        failedNames += fallbackLabel.ifBlank { "file $displayIdx" }
+                                    }
                                     finishItem(item)
                                 }
                             }
@@ -734,11 +821,25 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                                 return@withAttachmentUploadChannel
                                             }
                                             val entry = wave[waveIdx]
-                                            synchronized(uploadQueueLock) { inFlightUpload = entry.item }
+                                            val entryCurrent = synchronized(uploadQueueLock) {
+                                                if (isThreadUploadCurrentLocked(entry.item.thread, entry.item.clearEpoch)) {
+                                                    inFlightUpload = entry.item
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            if (!entryCurrent) {
+                                                entry.cleanupOnce()
+                                                finishItem(entry.item)
+                                                reopenedForCurrentItem = false
+                                                waveIdx++
+                                                continue
+                                            }
                                             val totalBytes = entry.prepared.sizeBytes
                                             val initialTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
                                             scope.launch {
-                                                if (isValid() && uploading) {
+                                                if (isValid() && uploading && isThreadUploadCurrent(entry.item.thread, entry.item.clearEpoch)) {
                                                     uploadProgressFraction = uploadProgressFraction(0L, totalBytes)
                                                     progress = formatUploadBatchProgress(entry.prepared.name, entry.displayIdx, initialTotal)
                                                 }
@@ -820,7 +921,9 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                                         interrupted = true
                                                         return@withAttachmentUploadChannel
                                                     }
-                                                    failedNames += entry.prepared.name.ifBlank { "file ${entry.displayIdx}" }
+                                                    if (isThreadUploadCurrent(entry.item.thread, entry.item.clearEpoch)) {
+                                                        failedNames += entry.prepared.name.ifBlank { "file ${entry.displayIdx}" }
+                                                    }
                                                     break
                                                 }
                                             }
@@ -830,10 +933,12 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                                     interrupted = true
                                                     return@withAttachmentUploadChannel
                                                 }
-                                                uploaded++
-                                                scope.launch {
-                                                    if (isValid()) {
-                                                        append(entry.item.thread, file, clearError = false, countQueued = false)
+                                                if (isThreadUploadCurrent(entry.item.thread, entry.item.clearEpoch)) {
+                                                    uploaded++
+                                                    scope.launch {
+                                                        if (isValid()) {
+                                                            appendUploadedDraft(entry.item.thread, file, entry.item.clearEpoch)
+                                                        }
                                                     }
                                                 }
                                             }
