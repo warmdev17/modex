@@ -917,7 +917,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       appendTool({
         id,
         kind: 'thought',
-        title: sanitizeSingleLine(clean).slice(0, 96),
+        title: sanitizeSingleLine(clean).slice(0, 240),
         detail: clean.slice(0, 4000),
         status: asStr(m.status) ? normalizeToolStatus(m.status, null) : 'completed',
         durationMs: dur !== undefined && dur >= 0 ? dur : undefined,

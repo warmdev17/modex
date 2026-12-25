@@ -448,12 +448,12 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
           if (idx >= 0) {
             const nextDetail = (tools[idx].detail ?? '') + delta;
             const updated = [...tools];
-            updated[idx] = { ...tools[idx], detail: nextDetail, title: sanitizeSingleLine(nextDetail).slice(0, 96) };
+            updated[idx] = { ...tools[idx], detail: nextDetail, title: sanitizeSingleLine(nextDetail).slice(0, 240) };
             return updated;
           }
           return [
             ...tools,
-            { id: itemId, kind: 'thought', title: sanitizeSingleLine(delta).slice(0, 96), detail: delta, status: 'running', startedAt: Date.now() },
+            { id: itemId, kind: 'thought', title: sanitizeSingleLine(delta).slice(0, 240), detail: delta, status: 'running', startedAt: Date.now() },
           ];
         };
         if (last && last.role === 'assistant' && last.streaming) {

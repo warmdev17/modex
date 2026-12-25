@@ -164,19 +164,27 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
         const isLast = !nextIsTool;
         const toolKey = tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`;
         const dur = fmtDuration(tool.durationMs);
+        const isThought = tool.kind === 'thought';
+        const fullTitle = (tool.title || (isThought ? t.thoughtLabel : tool.kind)).trim();
         const detailText = tool.detail?.trim() ?? '';
-        const hasDetail = Boolean(detailText && detailText !== tool.title.trim());
+        const isLongTitle = fullTitle.length > 88 || fullTitle.includes('\n');
+        const hasSeparateDetail = Boolean(detailText && detailText !== fullTitle);
+        const expandableDetail = hasSeparateDetail
+          ? (tool.kind === 'command' && isLongTitle && !detailText.includes(fullTitle)
+              ? `$ ${fullTitle}\n\n${detailText}`
+              : detailText)
+          : (isLongTitle ? fullTitle : '');
+        const hasDetail = Boolean(expandableDetail);
         const detailOpen =
           hasDetail &&
           Object.prototype.hasOwnProperty.call(expandedToolIds, toolKey) &&
           Boolean(expandedToolIds[toolKey]);
-        const isThought = tool.kind === 'thought';
         const rowContent = (
           <>
             <span className="mx-step-kind mono">{KIND_LABELS[tool.kind]}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ wordBreak: 'break-word', color: isThought ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
-                {tool.title || (isThought ? t.thoughtLabel : tool.kind)}
+              <div className="mx-step-title" title={fullTitle} style={{ color: isThought ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
+                {fullTitle}
               </div>
             </div>
             {tool.exitCode !== undefined && tool.exitCode !== null && tool.exitCode !== 0 && (
@@ -259,7 +267,7 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
                                 ? t.copyFailed
                                 : t.copy
                           }
-                          onClick={() => handleCopyDetail(toolKey, detailText)}
+                          onClick={() => handleCopyDetail(toolKey, expandableDetail)}
                         >
                           {copiedKey === toolKey ? (
                             <ChatGlyph name="check" size={12} />
@@ -271,7 +279,7 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
                         </button>
                       </div>
                       <div className={`mx-step-detail-content ${isThought ? 'thought' : ''}`}>
-                        {tool.detail}
+                        {expandableDetail}
                       </div>
                     </div>
                   )}

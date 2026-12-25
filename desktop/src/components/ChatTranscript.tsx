@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LiveTurnActivity } from './ActivitySteps';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
@@ -268,33 +268,22 @@ export const ChatTranscript = memo(function ChatTranscript({
             </div>
           ) : (
             <>
-              {messages.map((m, idx) => (
-                <Fragment key={m.id}>
-                  <MessageBubble
-                    t={t}
-                    msg={m}
-                    detail={detail}
-                    hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
-                    client={client}
-                    onPreviewImage={onPreviewImage}
-                    onOpenAttachment={onOpenAttachment}
-                    onOpenPreviewLink={onOpenPreviewLink}
-                    onOpenFileLink={onOpenFileLink}
-                    onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
-                  />
-                  {showLiveActivity && idx === lastUserIdx && (
-                    <LiveTurnActivity
-                      t={t}
-                      tools={activeTurnTools}
-                      liveTitle={activeTurnLiveTitle}
-                      turnStartedAt={turnStartedAt}
-                      stoppingTurn={stoppingTurn}
-                      turnKey={liveTurnKey}
-                    />
-                  )}
-                </Fragment>
+              {messages.map((m) => (
+                <MessageBubble
+                  key={m.id}
+                  t={t}
+                  msg={m}
+                  detail={detail}
+                  hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
+                  client={client}
+                  onPreviewImage={onPreviewImage}
+                  onOpenAttachment={onOpenAttachment}
+                  onOpenPreviewLink={onOpenPreviewLink}
+                  onOpenFileLink={onOpenFileLink}
+                  onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
+                />
               ))}
-              {showLiveActivity && lastUserIdx === -1 && (
+              {showLiveActivity && (
                 <LiveTurnActivity
                   t={t}
                   tools={activeTurnTools}

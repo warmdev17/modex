@@ -190,7 +190,7 @@ class TurnActivityTest {
         val index = extractTurnActivities(entries, ResolvedLanguage.EN)
         val consolidated = buildConsolidatedTranscriptItems(entries, index, activeTurnId = "t2", busy = true)
 
-        // Completed turn t1 -> You, ONE TurnSummary, Assistant. Active turn t2 -> You, ONE LiveTurn, Assistant (zero inline tool rows!).
+        // Completed turn t1 -> You, ONE TurnSummary (top), Assistant. Active turn t2 -> You, Assistant, ONE LiveTurn (bottom tail).
         assertEquals(6, consolidated.size)
         assertEquals("u1", (consolidated[0] as TranscriptDisplayItem.Entry).entry.id)
         val summary = consolidated[1] as TranscriptDisplayItem.TurnSummary
@@ -200,10 +200,19 @@ class TurnActivityTest {
         assertEquals(3, summary.bundle.steps.size)
         assertEquals("a1", (consolidated[2] as TranscriptDisplayItem.Entry).entry.id)
         assertEquals("u2", (consolidated[3] as TranscriptDisplayItem.Entry).entry.id)
-        val liveItem = consolidated[4] as TranscriptDisplayItem.LiveTurn
+        assertEquals("a2", (consolidated[4] as TranscriptDisplayItem.Entry).entry.id)
+        val liveItem = consolidated[5] as TranscriptDisplayItem.LiveTurn
         assertEquals("t2", liveItem.turnId)
         assertTrue(liveItem.hasSteps)
-        assertEquals("a2", (consolidated[5] as TranscriptDisplayItem.Entry).entry.id)
+
+        // Once t2 completes, its TurnSummary jumps to the top above a2.
+        val doneEntries = entries.map { if (it.turnId == "t2") it.copy(status = "completed") else it }
+        val doneIndex = extractTurnActivities(doneEntries, ResolvedLanguage.EN)
+        val doneItems = buildConsolidatedTranscriptItems(doneEntries, doneIndex, activeTurnId = "", busy = false)
+        assertEquals(6, doneItems.size)
+        assertEquals("u2", (doneItems[3] as TranscriptDisplayItem.Entry).entry.id)
+        assertEquals("t2", (doneItems[4] as TranscriptDisplayItem.TurnSummary).turnId)
+        assertEquals("a2", (doneItems[5] as TranscriptDisplayItem.Entry).entry.id)
 
         // Busy with empty entries falls back to a single LiveTurn; idle emits zero items.
         val busyFallback = buildConsolidatedTranscriptItems(emptyList(), TurnActivityIndex.EMPTY, activeTurnId = "tf", busy = true)
