@@ -124,12 +124,26 @@ impl DeepLinkQueue {
     }
 }
 
-#[derive(Default)]
 pub struct TrayBehavior {
     close_to_tray: AtomicBool,
     quitting: AtomicBool,
     focused: AtomicBool,
     last_focused_at: Mutex<Option<Instant>>,
+}
+
+impl Default for TrayBehavior {
+    fn default() -> Self {
+        Self {
+            close_to_tray: AtomicBool::new(true),
+            quitting: AtomicBool::new(false),
+            focused: AtomicBool::new(false),
+            last_focused_at: Mutex::new(None),
+        }
+    }
+}
+
+pub fn should_hide_on_close(close_to_tray: bool, quitting: bool, has_tray: bool) -> bool {
+    close_to_tray && !quitting && has_tray
 }
 
 impl TrayBehavior {
@@ -506,8 +520,49 @@ pub fn parse_wmctrl_window_id(stdout: &str, pid: u32) -> Option<String> {
     None
 }
 
+pub fn parse_niri_window_id(stdout: &str, pid: u32) -> Option<u64> {
+    let windows: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    let list = windows.as_array()?;
+    for entry in list {
+        let Some(entry_pid) = entry.get("pid").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        if entry_pid == u64::from(pid) {
+            return entry.get("id").and_then(|v| v.as_u64());
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_linux_wm_focus(pid: u32) {
+    let niri_socket = std::env::var("NIRI_SOCKET").ok();
+    if niri_socket.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        if let Ok(output) = Command::new("niri")
+            .args(["msg", "-j", "windows"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if output.status.success() {
+                if let Some(wid) =
+                    parse_niri_window_id(&String::from_utf8_lossy(&output.stdout), pid)
+                {
+                    if let Ok(mut child) = Command::new("niri")
+                        .args(["msg", "action", "focus-window", "--id", &wid.to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        let _ = child.wait();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     let hyprland = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
     let sway = std::env::var("SWAYSOCK").ok();
     let i3 = std::env::var("I3SOCK").ok();
@@ -1152,10 +1207,14 @@ pub fn run() {
                         .note_focus_changed(*is_focused);
                 }
                 WindowEvent::CloseRequested { api, .. } => {
-                    let tray = window.app_handle().state::<TrayBehavior>();
-                    if tray.close_to_tray.load(Ordering::SeqCst)
-                        && !tray.quitting.load(Ordering::SeqCst)
-                    {
+                    let app_handle = window.app_handle();
+                    let tray = app_handle.state::<TrayBehavior>();
+                    let has_tray = app_handle.tray_by_id(TRAY_ID).is_some();
+                    if should_hide_on_close(
+                        tray.close_to_tray.load(Ordering::SeqCst),
+                        tray.quitting.load(Ordering::SeqCst),
+                        has_tray,
+                    ) {
                         api.prevent_close();
                         tray.clear_focus_for_hide();
                         let _ = window.hide();
@@ -1198,10 +1257,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error building Modex Desktop application");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
+            let tray = app_handle.state::<TrayBehavior>();
+            let has_tray = app_handle.tray_by_id(TRAY_ID).is_some();
+            if should_hide_on_close(
+                tray.close_to_tray.load(Ordering::SeqCst),
+                tray.quitting.load(Ordering::SeqCst),
+                has_tray,
+            ) {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
             app_handle.state::<BridgeManager>().stop();
         }
+        _ => {}
     });
 }
 
@@ -1610,5 +1681,30 @@ mod tests {
         assert!(!fourth.menu_changed);
         assert!(!fourth.has_badge);
         assert_eq!(fourth.tooltip, "Modex");
+    }
+
+    #[test]
+    fn defaults_close_to_tray_on_and_guards_quit_and_missing_tray() {
+        let behavior = TrayBehavior::default();
+        assert!(behavior.close_to_tray.load(Ordering::SeqCst));
+        assert!(!behavior.quitting.load(Ordering::SeqCst));
+
+        assert!(should_hide_on_close(true, false, true));
+        assert!(!should_hide_on_close(false, false, true));
+        assert!(!should_hide_on_close(true, true, true));
+        assert!(!should_hide_on_close(true, false, false));
+    }
+
+    #[test]
+    fn parses_niri_window_id_for_matching_pid() {
+        let json = r#"[
+            {"id": 280, "pid": 4002181, "app_id": "google-chrome"},
+            {"id": 312, "pid": 9999, "app_id": "modex-desktop"},
+            {"id": 400, "pid": null, "app_id": "orphan"}
+        ]"#;
+        assert_eq!(parse_niri_window_id(json, 9999), Some(312));
+        assert_eq!(parse_niri_window_id(json, 12345), None);
+        assert_eq!(parse_niri_window_id("not-json", 9999), None);
+        assert_eq!(parse_niri_window_id(r#"{"id": 312, "pid": 9999}"#, 9999), None);
     }
 }
