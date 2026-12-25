@@ -25,13 +25,36 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
+internal fun AgentActivityButton(running: Int, onClick: () -> Unit, floating: Boolean = false) {
     val palette = LocalModexPalette.current
     val color = if (running > 0) palette.accent else palette.subtext
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState()
     val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
     val runningState = tr("$running running", "$running đang chạy")
+    val containerColor = if (floating) {
+        when {
+            pressed -> pressedContainerColor(palette.surface, palette)
+            running > 0 -> palette.mantle.copy(alpha = if (palette.isDark) 0.86f else 0.92f)
+            else -> palette.mantle.copy(alpha = 0.86f)
+        }
+    } else {
+        when {
+            pressed -> MaterialTheme.colorScheme.primaryContainer
+            running > 0 -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+            else -> palette.mantle
+        }
+    }
+    val borderColor = if (running > 0) {
+        palette.accent.copy(alpha = if (floating) 0.48f else 0.45f)
+    } else {
+        softHairline(palette)
+    }
+    val innerPadding = if (floating) {
+        Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+    } else {
+        Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+    }
     Box(
         Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button,
@@ -41,15 +64,11 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit) {
     ) {
         Surface(
             shape = CircleShape,
-            color = when {
-                pressed -> MaterialTheme.colorScheme.primaryContainer
-                running > 0 -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-                else -> palette.mantle
-            },
-            border = BorderStroke(0.5.dp, if (running > 0) palette.accent.copy(alpha = 0.45f) else softHairline(palette)),
+            color = containerColor,
+            border = BorderStroke(0.5.dp, borderColor),
         ) {
             Row(
-                Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                innerPadding,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

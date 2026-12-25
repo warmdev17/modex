@@ -88,7 +88,7 @@ internal fun uploadAttachmentsRoot(state: String, home: String): String {
 
 internal const val SFTP_WRITE_CHUNK_BYTES = 31 * 1024
 
-private class StaleAttachmentsRootException(val sftpCause: SftpException) : RuntimeException(sftpCause)
+internal class StaleAttachmentsRootException(val sftpCause: SftpException) : RuntimeException(sftpCause)
 
 private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String, windowsHost: Boolean): String {
     val root = uploadAttachmentsRoot(state, sftp.home)
@@ -146,6 +146,15 @@ internal fun uploadAttachmentOnChannel(
         throw failure
     }
     // Completed uploads are retained for stored sessions and pruned explicitly via host storage/cleanup or `modex cleanup`.
+}
+
+internal fun SshTransport.refreshAttachmentsRoot(sftp: ChannelSftp, state: String): Pair<String, Boolean> {
+    preparedAttachmentsRootCache = null
+    val freshWinHost = useWindowsSftp || isWindowsDrivePath(state) || isSftpWindowsPath(sftp.home)
+    val freshRoot = prepareAttachmentsRoot(sftp, state, freshWinHost).also { canonical ->
+        preparedAttachmentsRootCache = state.trim() to canonical
+    }
+    return freshRoot to freshWinHost
 }
 
 internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String, Boolean) -> T): T =

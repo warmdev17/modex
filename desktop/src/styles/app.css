@@ -1,3 +1,5 @@
+@import './uploadQueue.css';
+@import './transcriptTools.css';
 *,
 *::before,
 *::after {
@@ -936,10 +938,24 @@ textarea:focus-visible,
 }
 
 .mx-steps-list {
-  padding: 4px 4px 4px 8px;
+  margin-top: 4px;
+  padding: 6px 8px 6px 10px;
+  max-height: min(42vh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
   display: flex;
   flex-direction: column;
   gap: 0;
+}
+
+.mx-step-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .mx-step-item {
@@ -1058,6 +1074,7 @@ textarea:focus-visible,
 }
 
 .mx-live-activity-inline {
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1066,8 +1083,13 @@ textarea:focus-visible,
   margin-bottom: 2px;
 }
 
+.mx-live-activity-inline > .mx-steps-collapse {
+  width: 100%;
+}
+
 .mx-live-activity-inline-body {
-  padding: 2px 0 4px 2px;
+  width: 100%;
+  padding: 0;
 }
 
 .mx-live-activity-bar {

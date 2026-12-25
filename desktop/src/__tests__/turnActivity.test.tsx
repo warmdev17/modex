@@ -166,6 +166,88 @@ describe('Unified Antigravity Turn Activity', () => {
     expect(container.querySelector('.mx-step-detail-content.thought')).toBeTruthy();
   });
 
+  it('places live Turn Activity at the bottom of streaming response and moves summary to top on completion', () => {
+    const activeTools: ToolEvent[] = [
+      { id: 'cmd-1', kind: 'command', title: 'pnpm test', status: 'running' },
+    ];
+    const userMsg: ChatMessage = {
+      id: 'u-stream',
+      role: 'user',
+      text: 'Run tests',
+      attachments: [],
+      tools: [],
+      createdAt: Date.now() - 4000,
+    };
+    const streamingMsg: ChatMessage = {
+      id: 'a-stream',
+      role: 'assistant',
+      text: 'Streaming progress...',
+      attachments: [],
+      tools: activeTools,
+      streaming: true,
+      createdAt: Date.now() - 3000,
+    };
+
+    const { container, rerender } = render(
+      <ChatTranscript
+        t={t}
+        threadId="th-order"
+        messages={[userMsg, streamingMsg]}
+        loadingThread={false}
+        historyCursor={null}
+        activeTurnMessageIds={new Set(['a-stream'])}
+        isTurnBusy
+        activeTurnId="turn-order"
+        turnStartedAt={Date.now() - 3000}
+        stoppingTurn={false}
+        activeTurnTools={activeTools}
+        activeTurnLiveTitle="pnpm test"
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const assistantEl = container.querySelector('.mx-msg-assistant') as HTMLElement;
+    const liveBar = screen.getByRole('button', { name: /Turn activity: pnpm test/i });
+    expect(assistantEl).toBeTruthy();
+    expect(assistantEl.querySelector('.mx-steps-card')).toBeNull();
+    expect(assistantEl.compareDocumentPosition(liveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Once completed, live bar disappears from bottom and ActivitySteps renders at top of response.
+    const completedMsg: ChatMessage = {
+      ...streamingMsg,
+      streaming: false,
+      tools: [{ id: 'cmd-1', kind: 'command', title: 'pnpm test', status: 'completed' }],
+    };
+    rerender(
+      <ChatTranscript
+        t={t}
+        threadId="th-order"
+        messages={[userMsg, completedMsg]}
+        loadingThread={false}
+        historyCursor={null}
+        activeTurnMessageIds={new Set()}
+        isTurnBusy={false}
+        activeTurnId=""
+        turnStartedAt={0}
+        stoppingTurn={false}
+        activeTurnTools={[]}
+        activeTurnLiveTitle=""
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('.mx-live-activity-bar')).toBeNull();
+    const completedAssistant = container.querySelector('.mx-msg-assistant') as HTMLElement;
+    const stepsCard = completedAssistant.querySelector('.mx-steps-card') as HTMLElement;
+    const responseText = screen.getByText('Streaming progress...');
+    expect(stepsCard).toBeTruthy();
+    expect(stepsCard.compareDocumentPosition(responseText) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('decodes duration_ms for completed history turns and marks reopened active assistant streaming', () => {
     const msgs = decodeHistoryMessages([
       { id: 'u1', role: 'user', text: 'Check', duration_ms: 8500 },
@@ -186,5 +268,26 @@ describe('Unified Antigravity Turn Activity', () => {
 
     render(<ActivitySteps t={t} tools={msgs[1].tools} durationMs={msgs[1].durationMs} />);
     expect(screen.getByText(/Worked 8s/i)).toBeTruthy();
+  });
+
+  it('truncates long command titles to single-line rows and expands full command on click', () => {
+    const longCmd = `set -euo pipefail && echo "${'very-long-argument-segment-'.repeat(6)}" && ls -la`;
+    const { container } = render(
+      <ActivitySteps
+        t={t}
+        tools={[{ id: 'cmd-long', kind: 'command', title: longCmd, status: 'completed' }]}
+        durationMs={2000}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(longCmd.slice(0, 20)) }));
+    const titleEl = container.querySelector('.mx-step-title');
+    expect(titleEl).toBeTruthy();
+    expect(titleEl?.textContent).toBe(longCmd);
+    const stepToggle = container.querySelector('.mx-step-toggle') as HTMLButtonElement;
+    expect(stepToggle).toBeTruthy();
+    expect(stepToggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(stepToggle);
+    expect(stepToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('.mx-step-detail-content')?.textContent).toBe(longCmd);
   });
 });

@@ -1,0 +1,55 @@
+.mx-upload-queue-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.mx-upload-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 6px 3px 10px;
+  border-radius: var(--mx-r-pill);
+  background: var(--mx-base);
+  border: 1px solid var(--mx-hairline);
+  color: var(--mx-subtext);
+  font-size: var(--mx-ui-sm);
+}
+
+.mx-upload-queue-spinner {
+  flex-shrink: 0;
+  color: var(--mx-accent);
+}
+
+.mx-upload-queue-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mx-upload-queue-cancel {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--mx-r-pill);
+  border: 1px solid var(--mx-hairline);
+  background: transparent;
+  color: var(--mx-danger);
+  font-size: var(--mx-ui-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.mx-upload-queue-cancel:hover {
+  background: var(--mx-error-container);
+  border-color: var(--mx-danger);
+}
+
+.mx-upload-queue-cancel:active {
+  background: var(--mx-press);
+}

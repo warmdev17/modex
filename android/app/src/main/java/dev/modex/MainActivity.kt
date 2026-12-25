@@ -416,6 +416,7 @@ internal fun HostWorkspace(
                 attachments = vm.attachments.drafts[vm.selected.ifBlank { vm.reconnectThread }].orEmpty(),
                 attachmentWorking = vm.attachments.working,
                 attachmentProgress = vm.attachments.progress,
+                attachmentProgressFraction = vm.attachments.uploadProgressFraction,
                 attachmentError = vm.attachments.error.ifBlank { vm.promptDrafts.error },
                 sendOriginalMedia = appPrefs?.sendOriginalMedia ?: false,
                 voiceLanguage = appPrefs?.voiceLanguage,
@@ -456,6 +457,7 @@ internal fun HostWorkspace(
                     )
                 },
                 onRemoveAttachment = { vm.attachments.remove(vm.selected, it) },
+                onCancelUpload = vm.attachments::cancelUploads,
                 onClearAttachmentError = {
                     vm.attachments.clearError()
                     vm.promptDrafts.clearError()

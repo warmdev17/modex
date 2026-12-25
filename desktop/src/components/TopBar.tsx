@@ -1,4 +1,4 @@
-import { Loader2, PanelLeft, PanelRight, Workflow } from 'lucide-react';
+import { Download, ListOrdered, Loader2, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -39,6 +39,12 @@ interface TopBarProps {
   onRefreshUsage: () => void;
   subagents?: SubagentItem[];
   onOpenSubagents?: () => void;
+  hasMessages?: boolean;
+  transcriptSearchOpen?: boolean;
+  promptJumpOpen?: boolean;
+  onOpenTranscriptSearch?: () => void;
+  onOpenPromptJump?: () => void;
+  onExportTranscript?: () => void;
   hubStatus: HubStatusMsg;
   hosts?: HostProfile[];
   activeHostId?: string;
@@ -81,6 +87,12 @@ export function TopBar({
   onRefreshUsage,
   subagents = [],
   onOpenSubagents,
+  hasMessages = false,
+  transcriptSearchOpen = false,
+  promptJumpOpen = false,
+  onOpenTranscriptSearch,
+  onOpenPromptJump,
+  onExportTranscript,
   hubStatus,
   hosts = [],
   activeHostId = 'local',
@@ -140,6 +152,9 @@ export function TopBar({
   const inspectorHint = formatKeySpecLabel(inspectorShortcut) || 'Ctrl+I';
   const terminalHint = formatKeySpecLabel(terminalShortcut) || 'Ctrl+`';
   const previewHint = formatKeySpecLabel(previewShortcut) || 'Ctrl+Shift+L';
+  const searchHint = formatKeySpecLabel('ctrl+f') || 'Ctrl+F';
+  const promptJumpHint = formatKeySpecLabel('ctrl+g') || 'Ctrl+G';
+  const showTranscriptTools = Boolean(activeThreadId) && !activeOrchRun && hasMessages;
   const effectiveSubagents = applySubagentConnectionState(subagents, hubStatus.connected);
   const runningSubagentsCount = effectiveSubagents.filter((s) => isActiveSubagentStatus(s.status)).length;
 
@@ -197,6 +212,44 @@ export function TopBar({
           >
             <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
             <span className="tabular">{runningSubagentsCount}</span>
+          </button>
+        )}
+
+        {showTranscriptTools && onOpenTranscriptSearch && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-icon ${transcriptSearchOpen ? 'mx-btn-outlined' : ''}`}
+            onClick={onOpenTranscriptSearch}
+            title={`${t.transcriptSearchLabel} (${searchHint})`}
+            aria-label={t.transcriptSearchLabel}
+            aria-pressed={transcriptSearchOpen}
+          >
+            <TextSearch size={16} />
+          </button>
+        )}
+
+        {showTranscriptTools && onOpenPromptJump && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-icon ${promptJumpOpen ? 'mx-btn-outlined' : ''}`}
+            onClick={onOpenPromptJump}
+            title={`${t.promptJumpTitle} (${promptJumpHint})`}
+            aria-label={t.promptJumpTitle}
+            aria-pressed={promptJumpOpen}
+          >
+            <ListOrdered size={16} />
+          </button>
+        )}
+
+        {showTranscriptTools && onExportTranscript && (
+          <button
+            type="button"
+            className="mx-btn mx-btn-icon"
+            onClick={onExportTranscript}
+            title={t.exportMarkdown}
+            aria-label={t.exportMarkdown}
+          >
+            <Download size={16} />
           </button>
         )}
 

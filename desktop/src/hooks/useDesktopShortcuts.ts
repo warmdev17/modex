@@ -12,6 +12,9 @@ export interface UseDesktopShortcutsDeps {
   settingsOpen: boolean;
   takeoverConfirmOpen: boolean;
   lightboxOpen: boolean;
+  activeThreadId?: string;
+  transcriptSearchOpen?: boolean;
+  promptJumpOpen?: boolean;
   activeOrchRunId: string;
   activeTurnId: string;
   pendingTurn: boolean;
@@ -19,6 +22,9 @@ export interface UseDesktopShortcutsDeps {
   cycleMode: () => void;
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onOpenTranscriptSearch?: () => void;
+  onCloseTranscriptSearch?: () => void;
+  onOpenPromptJump?: () => void;
   onToggleTerminal: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
@@ -38,6 +44,9 @@ export function useDesktopShortcuts({
   settingsOpen,
   takeoverConfirmOpen,
   lightboxOpen,
+  activeThreadId = '',
+  transcriptSearchOpen = false,
+  promptJumpOpen = false,
   activeOrchRunId,
   activeTurnId,
   pendingTurn,
@@ -45,6 +54,9 @@ export function useDesktopShortcuts({
   cycleMode,
   setPaletteOpen,
   setPreviewOpen,
+  onOpenTranscriptSearch,
+  onCloseTranscriptSearch,
+  onOpenPromptJump,
   onToggleTerminal,
   onToggleSidebar,
   onToggleInspector,
@@ -65,6 +77,7 @@ export function useDesktopShortcuts({
       );
       const anyModalOpen =
         paletteOpen ||
+        promptJumpOpen ||
         projectModalOpen ||
         orchModalOpen ||
         settingsOpen ||
@@ -75,7 +88,7 @@ export function useDesktopShortcuts({
       const inTerminal =
         typeof document !== 'undefined' &&
         document.activeElement instanceof Element &&
-        Boolean(document.activeElement.closest('.mx-term-drawer'));
+        Boolean(document.activeElement.closest('.mx-term-drawer, .xterm'));
 
       const kb = keybindings;
       const evSpec = eventToKeySpec(e);
@@ -96,6 +109,31 @@ export function useDesktopShortcuts({
         if (!anyModalOpen || paletteOpen) {
           e.preventDefault();
           setPaletteOpen((v) => !v);
+          return;
+        }
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (
+        activeThreadId &&
+        !activeOrchRunId &&
+        !blockingModalOpen &&
+        !paletteOpen &&
+        !promptJumpOpen &&
+        !hasDomOverlay &&
+        mod &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const keyLower = e.key.toLowerCase();
+        if (keyLower === 'f' && onOpenTranscriptSearch) {
+          e.preventDefault();
+          onOpenTranscriptSearch();
+          return;
+        }
+        if (keyLower === 'g' && onOpenPromptJump) {
+          e.preventDefault();
+          onOpenPromptJump();
           return;
         }
       }
@@ -157,7 +195,6 @@ export function useDesktopShortcuts({
         return;
       }
 
-      const mod = e.ctrlKey || e.metaKey;
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n' && !anyModalOpen) {
         e.preventDefault();
         onResetToHome();
@@ -165,7 +202,18 @@ export function useDesktopShortcuts({
       }
       if (
         e.key === 'Escape' &&
+        transcriptSearchOpen &&
         !anyModalOpen &&
+        !e.defaultPrevented
+      ) {
+        e.preventDefault();
+        onCloseTranscriptSearch?.();
+        return;
+      }
+      if (
+        e.key === 'Escape' &&
+        !anyModalOpen &&
+        !transcriptSearchOpen &&
         !e.defaultPrevented &&
         !activeOrchRunId &&
         (activeTurnId || pendingTurn)
@@ -178,13 +226,17 @@ export function useDesktopShortcuts({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     activeOrchRunId,
+    activeThreadId,
     activeTurnId,
     cycleMode,
     cycleModeListLength,
     keybindings,
     lightboxOpen,
     onAdjustZoom,
+    onCloseTranscriptSearch,
     onInterruptTurn,
+    onOpenPromptJump,
+    onOpenTranscriptSearch,
     onResetToHome,
     onResetZoom,
     onToggleDetail,
@@ -196,9 +248,11 @@ export function useDesktopShortcuts({
     pendingTurn,
     previewSupported,
     projectModalOpen,
+    promptJumpOpen,
     setPaletteOpen,
     setPreviewOpen,
     settingsOpen,
     takeoverConfirmOpen,
+    transcriptSearchOpen,
   ]);
 }

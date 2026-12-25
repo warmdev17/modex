@@ -51,7 +51,11 @@ internal suspend fun LazyListState.returnToLatest() {
 }
 
 @Composable
-internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit) {
+internal fun ScrollToLatestButtonPill(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     if (!visible) return
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
@@ -60,9 +64,7 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
     val baseBg = if (palette.isDark) palette.surface else palette.base
     val containerBg = if (pressed) pressedContainerColor(baseBg, palette) else baseBg
     Box(
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = 14.dp, bottom = 10.dp)
+        modifier = modifier
             .size(48.dp)
             .clip(CircleShape)
             .clickable(
@@ -85,4 +87,15 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
             }
         }
     }
+}
+
+@Composable
+internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit) {
+    ScrollToLatestButtonPill(
+        visible = visible,
+        onClick = onClick,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 14.dp, bottom = 10.dp),
+    )
 }

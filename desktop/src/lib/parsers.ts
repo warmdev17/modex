@@ -917,7 +917,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       appendTool({
         id,
         kind: 'thought',
-        title: sanitizeSingleLine(clean).slice(0, 96),
+        title: sanitizeSingleLine(clean).slice(0, 240),
         detail: clean.slice(0, 4000),
         status: asStr(m.status) ? normalizeToolStatus(m.status, null) : 'completed',
         durationMs: dur !== undefined && dur >= 0 ? dur : undefined,
@@ -925,12 +925,16 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
     } else if (role === 'assistant' || role === 'plan') {
       const cleanBody = sanitizeUiText(bodyText);
       const atts = parseAttachments(m.attachments);
+      const nativeMessageId = (asStr(m.native_message_id) || asStr(m.nativeMessageId)).trim() || undefined;
       if (!cleanBody.trim() && atts.length === 0) continue;
       const last = out[out.length - 1];
       if (last && last.role === 'assistant' && !last.text.trim() && last.attachments.length === 0) {
         last.id = id;
         last.text = cleanBody;
         last.attachments = atts;
+        if (nativeMessageId) {
+          last.nativeMessageId = nativeMessageId;
+        }
         if (last.durationMs === undefined && lastUserDurationMs !== undefined) {
           last.durationMs = lastUserDurationMs;
         }
@@ -944,6 +948,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         attachments: atts,
         tools: [],
         durationMs: lastUserDurationMs,
+        ...(nativeMessageId ? { nativeMessageId } : {}),
         createdAt: now,
       });
       lastUserDurationMs = undefined;

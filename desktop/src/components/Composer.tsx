@@ -5,9 +5,11 @@ import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
 import { Skeleton } from './Skeleton';
 import type { Dict, Lang } from '../i18n/strings';
+import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
+import { IDLE_UPLOAD_PROGRESS, UploadQueue, type UploadQueueProgress } from '../lib/uploadQueue';
 import {
   appendVoiceTranscript,
   cancelSpeechRecognition,
@@ -233,7 +235,15 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const permRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadQueueProgress>(IDLE_UPLOAD_PROGRESS);
+  const clientRef = useRef(client);
+  clientRef.current = client;
+  const onChangeAttachmentsRef = useRef(onChangeAttachments);
+  onChangeAttachmentsRef.current = onChangeAttachments;
+  const mountedRef = useRef(true);
+  const uploadQueueRef = useRef<UploadQueue<AttachmentItem> | null>(null);
+  const prevClientRef = useRef(client);
+  const prevUploadThreadIdRef = useRef(activeThreadId);
   const [permOpen, setPermOpen] = useState(false);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
@@ -241,6 +251,7 @@ export function Composer({
   const [localDraft, setLocalDraft] = useState(draftText);
   const latestDraftRef = useRef(draftText);
   const lastSyncedRef = useRef(draftText);
+  const historyRef = useRef<ComposerHistory>(new ComposerHistory(draftText));
   const isComposingRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
   const resizeRafRef = useRef<number | null>(null);
@@ -456,11 +467,31 @@ export function Composer({
     };
   }, []);
 
+  const applyHistorySnapshot = (snap: ComposerSnapshot) => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    latestDraftRef.current = snap.text;
+    lastSyncedRef.current = snap.text;
+    setDismissedPopupKey(null);
+    setLocalDraft(snap.text);
+    onChangeDraft(snap.text);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(snap.selectionStart, snap.selectionEnd);
+      }
+    });
+  };
+
   const commitDraftNow = (next: string) => {
     if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
       syncTimerRef.current = null;
     }
+    historyRef.current.record(next, next.length, next.length, { forceBoundary: true });
     latestDraftRef.current = next;
     lastSyncedRef.current = next;
     setLocalDraft(next);
@@ -511,6 +542,7 @@ export function Composer({
     }
     lastSyncedRef.current = draftText;
     latestDraftRef.current = draftText;
+    historyRef.current.reset(draftText);
     setLocalDraft(draftText);
   }, [activeThreadId, draftText]);
 
@@ -808,22 +840,51 @@ export function Composer({
     textareaRef.current?.focus();
   };
 
-  const uploadFiles = async (files: FileList | File[]) => {
-    if (!client) return;
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    setUploading(true);
-    try {
-      const uploaded: AttachmentItem[] = [];
-      for (const f of list) {
-        uploaded.push(await client.uploadAttachment(f));
-      }
-      onChangeAttachments((prev) => [...prev, ...uploaded]);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Upload failed', true);
-    } finally {
-      setUploading(false);
+  useEffect(() => {
+    if (!uploadQueueRef.current) {
+      uploadQueueRef.current = new UploadQueue<AttachmentItem>({
+        uploadFn: (file, signal) => {
+          const activeClient = clientRef.current;
+          if (!activeClient) {
+            return Promise.reject(new Error('Not connected'));
+          }
+          return activeClient.uploadAttachment(file, signal);
+        },
+        onUploaded: (item) => {
+          if (mountedRef.current) {
+            onChangeAttachmentsRef.current((prev) => [...prev, item]);
+          }
+        },
+        onError: (err) => {
+          if (mountedRef.current) {
+            onToastRef.current(err instanceof Error ? err.message : 'Upload failed', true);
+          }
+        },
+        onProgress: (progress) => {
+          if (mountedRef.current) {
+            setUploadProgress(progress);
+          }
+        },
+      });
     }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadQueueRef.current?.cancelAll();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevClientRef.current !== client || prevUploadThreadIdRef.current !== activeThreadId) {
+      prevClientRef.current = client;
+      prevUploadThreadIdRef.current = activeThreadId;
+      uploadQueueRef.current?.cancelAll();
+    }
+  }, [activeThreadId, client]);
+
+  const uploadFiles = (files: FileList | File[]) => {
+    if (!clientRef.current || !uploadQueueRef.current) return;
+    uploadQueueRef.current.enqueue(files);
   };
 
   const submitOrLocal = () => {
@@ -890,6 +951,24 @@ export function Composer({
 
       <div className="mx-composer-inner">
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
+          {uploadProgress.uploading && (
+            <div className="mx-upload-queue-row">
+              <div className="mx-upload-queue-chip" role="status" aria-live="polite">
+                <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
+                <span className="mx-upload-queue-label">
+                  {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
+                </span>
+                <button
+                  type="button"
+                  className="mx-upload-queue-cancel"
+                  onClick={() => uploadQueueRef.current?.cancelAll()}
+                >
+                  {t.cancel}
+                </button>
+              </div>
+            </div>
+          )}
+
           {attachments.length > 0 && (
             <div className="mx-att-row">
               {attachments.map((att, idx) =>
@@ -956,11 +1035,16 @@ export function Composer({
               if (pendingVoicePartsRef.current.length > 0) {
                 const queued = pendingVoicePartsRef.current.splice(0).join(' ');
                 next = appendVoiceTranscript(next, queued);
-                latestDraftRef.current = next;
                 setDismissedPopupKey(null);
                 commitDraftNow(next);
                 return;
               }
+              historyRef.current.record(
+                next,
+                e.currentTarget.selectionStart ?? next.length,
+                e.currentTarget.selectionEnd ?? next.length,
+                { forceBoundary: true },
+              );
               latestDraftRef.current = next;
               setDismissedPopupKey(null);
               setLocalDraft(next);
@@ -968,6 +1052,14 @@ export function Composer({
             }}
             onChange={(e) => {
               const next = e.target.value;
+              if (!isComposingRef.current) {
+                historyRef.current.record(
+                  next,
+                  e.currentTarget.selectionStart ?? next.length,
+                  e.currentTarget.selectionEnd ?? next.length,
+                  { forceBoundary: Math.abs(next.length - latestDraftRef.current.length) > 1 },
+                );
+              }
               latestDraftRef.current = next;
               setDismissedPopupKey(null);
               setLocalDraft(next);
@@ -989,6 +1081,25 @@ export function Composer({
             }}
             onKeyDown={(e) => {
               const composing = isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229;
+              if (!composing) {
+                const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+                const key = e.key.toLowerCase();
+                if (mod && !e.shiftKey && (key === 'z' || e.code === 'KeyZ')) {
+                  e.preventDefault();
+                  const snap = historyRef.current.undo();
+                  if (snap) applyHistorySnapshot(snap);
+                  return;
+                }
+                if (
+                  (mod && !e.shiftKey && (key === 'y' || e.code === 'KeyY')) ||
+                  (mod && e.shiftKey && (key === 'z' || e.code === 'KeyZ'))
+                ) {
+                  e.preventDefault();
+                  const snap = historyRef.current.redo();
+                  if (snap) applyHistorySnapshot(snap);
+                  return;
+                }
+              }
               if (popupOptions.length > 0) {
                 if (e.key === 'Escape') {
                   e.preventDefault();
@@ -1095,12 +1206,11 @@ export function Composer({
               <button
                 type="button"
                 className="mx-composer-circle-btn"
-                disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
                 title={t.attachFiles}
                 aria-label={t.attachFiles}
               >
-                {uploading ? <Loader2 size={14} className="mx-spin" /> : <ChatGlyph name="attach" size={16} />}
+                <ChatGlyph name="attach" size={16} />
               </button>
 
               <ModelEffortPopover

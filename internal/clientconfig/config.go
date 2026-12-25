@@ -223,7 +223,7 @@ func DefaultDesktopConfig() DesktopConfig {
 		ShowTopbarUsage:     false,
 		ShowTopbarPath:      true,
 		ShowComposerHints:   true,
-		CloseToTray:         false,
+		CloseToTray:         true,
 		ExpandedProjects:    []string{},
 		Keybindings:         DefaultDesktopKeybindings(),
 	}

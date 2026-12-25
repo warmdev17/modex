@@ -220,6 +220,10 @@ describe('Desktop Disk Config Sync', () => {
         toggle_sidebar: 'ctrl+\\',
       },
     });
+    expect(bundleToPrefs(makeBundle()).closeToTray).toBe(true);
+    expect(
+      bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, close_to_tray: false } })).closeToTray,
+    ).toBe(false);
   });
 
   it('migrates legacy localStorage once only when both shared_exists and desktop_exists are false', async () => {

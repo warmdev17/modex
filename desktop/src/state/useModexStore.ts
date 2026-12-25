@@ -1,7 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { stringsFor } from '../i18n/strings';
-import { applyDesktopDisplaySettings, applyThemeVariables } from '../theme/applyTheme';
-import { resolveActiveThemeId, resolveThemeAndSyntax } from '../theme/catalog';
 import { resolveBridgeConfig } from '../lib/bridgeConfig';
 import type { NotificationClickPayload } from '../lib/notifications';
 import {
@@ -23,7 +20,6 @@ import {
   resolveActiveTurnStartedAt,
   settleHistoricalRunningTools,
 } from '../lib/parsers';
-import type { TrayRecentChat } from '../lib/tauriNative';
 import { ModexWSClient, type HubEventMsg, type HubStatusMsg } from '../lib/wsClient';
 import type {
   AgentInfo,
@@ -46,13 +42,9 @@ import type {
   EffortOption,
 } from '../lib/types';
 import {
-  PREFS_KEY,
   bundleToPrefs,
   defaultDesktopPrefsSlice,
-  hasLegacyLocalStoragePrefs,
-  loadPrefs,
   normalizeDefaultAgent,
-  normalizePositiveClamp,
   prefsToConfigPatch,
   resolvePreferredHomeModel,
   shouldMigrateLegacyPrefs,
@@ -74,7 +66,15 @@ import { useHostsController } from './useHostsController';
 import { useNotificationsController } from './useNotificationsController';
 import { useOrchestratorController } from './useOrchestratorController';
 import { useSnippetsController } from './useSnippetsController';
+import { useThemeAndPrefs } from './useThemeAndPrefs';
 import { useThreadSessionActions } from './useThreadSessionActions';
+import {
+  RECENT_CHATS_STORAGE_KEY,
+  loadStoredRecentChats,
+  mergeRecentChatsCache,
+  saveStoredRecentChats,
+  useTrayRecentChats,
+} from './useTrayRecentChats';
 
 export type { PersistedPrefs };
 export {
@@ -84,17 +84,19 @@ export {
   syncInitialConfig,
   defaultDesktopPrefsSlice,
   applyThreadsUpdatedToSessionList,
+  RECENT_CHATS_STORAGE_KEY,
+  loadStoredRecentChats,
+  saveStoredRecentChats,
+  mergeRecentChatsCache,
 };
 
 export const DRAFTS_STORAGE_KEY = 'modex.desktop.drafts.v1';
 export const ATTACHMENTS_STORAGE_KEY = 'modex.desktop.attachments.v1';
 export const DISMISSED_SUBAGENTS_STORAGE_KEY = 'modex.desktop.dismissedSubagents.v1';
-export const RECENT_CHATS_STORAGE_KEY = 'modex.desktop.recentChats.v1';
 const MAX_STORED_COMPOSER_KEYS = 64;
 const MAX_STORED_DRAFT_CHARS = 32768;
 const MAX_DISMISSED_SUBAGENT_KEYS = 64;
 const MAX_DISMISSED_SUBAGENTS_PER_KEY = 256;
-const MAX_STORED_RECENT_CHATS = 8;
 
 export function dismissedSubagentKey(hostId: string, threadId: string): string {
   return `${(hostId || 'local').trim()}:${threadId.trim()}`;
@@ -146,87 +148,6 @@ export function partitionClearableSubagents(items: SubagentItem[]): {
     }
   }
   return { kept, clearedIds };
-}
-
-export function loadStoredRecentChats(): TrayRecentChat[] {
-  try {
-    const raw = localStorage.getItem(RECENT_CHATS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const out: TrayRecentChat[] = [];
-    for (const item of parsed.slice(0, MAX_STORED_RECENT_CHATS)) {
-      if (!item || typeof item !== 'object') continue;
-      const r = item as Record<string, unknown>;
-      if (typeof r.thread_id !== 'string' || !r.thread_id.trim()) continue;
-      out.push({
-        host_id: typeof r.host_id === 'string' && r.host_id.trim() ? r.host_id : 'local',
-        host_name: typeof r.host_name === 'string' && r.host_name.trim() ? r.host_name : 'This computer',
-        thread_id: r.thread_id,
-        title: typeof r.title === 'string' ? r.title : r.thread_id,
-        agent: typeof r.agent === 'string' ? r.agent : '',
-        workspace: typeof r.workspace === 'string' ? r.workspace : '',
-        updated_at: typeof r.updated_at === 'number' ? r.updated_at : 0,
-        running: false,
-        unread: false,
-      });
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-export function saveStoredRecentChats(items: TrayRecentChat[]): void {
-  try {
-    const bounded = items.slice(0, MAX_STORED_RECENT_CHATS).map((it) => ({
-      ...it,
-      running: false,
-      unread: false,
-    }));
-    localStorage.setItem(RECENT_CHATS_STORAGE_KEY, JSON.stringify(bounded));
-  } catch {
-    // Ignore storage quota/unavailable errors.
-  }
-}
-
-export function mergeRecentChatsCache(
-  existing: TrayRecentChat[],
-  hostId: string,
-  hostName: string,
-  unarchivedSessions: SessionItem[],
-): TrayRecentChat[] {
-  const cleanHost = (hostId || 'local').trim();
-  const cleanHostName = (hostName || (cleanHost === 'local' ? 'This computer' : cleanHost)).trim();
-  const byKey = new Map<string, TrayRecentChat>();
-  for (const prev of existing) {
-    if (!prev.thread_id) continue;
-    byKey.set(`${prev.host_id}:${prev.thread_id}`, {
-      ...prev,
-      running: false,
-      unread: false,
-    });
-  }
-  for (const s of unarchivedSessions) {
-    if (s.archived || !s.id) continue;
-    byKey.set(`${cleanHost}:${s.id}`, {
-      host_id: cleanHost,
-      host_name: cleanHostName,
-      thread_id: s.id,
-      title: s.title || s.id,
-      agent: s.agent || '',
-      workspace: s.workspace || '',
-      updated_at: s.updatedAt || 0,
-      running: false,
-      unread: false,
-    });
-  }
-  return Array.from(byKey.values())
-    .sort((a, b) => {
-      if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
-      return a.thread_id.localeCompare(b.thread_id);
-    })
-    .slice(0, MAX_STORED_RECENT_CHATS);
 }
 
 export function loadStoredDrafts(): Record<string, string> {
@@ -301,87 +222,48 @@ export function saveStoredAttachments(byThread: Record<string, AttachmentItem[]>
 }
 
 export function useModexStore() {
-  const hadLegacyPrefsRef = useRef<boolean | null>(null);
-  if (hadLegacyPrefsRef.current === null) {
-    hadLegacyPrefsRef.current = hasLegacyLocalStoragePrefs();
-  }
-  const [prefs, setPrefs] = useState<PersistedPrefs>(loadPrefs);
-  const initialPrefsRef = useRef<PersistedPrefs>(prefs);
-  const prefsDirtyBeforeHydrateRef = useRef<boolean>(false);
-  const configHydratedRef = useRef<boolean>(false);
-  const [configHydrated, setConfigHydrated] = useState<boolean>(false);
-  const lastSyncedPatchJsonRef = useRef<string>('');
-  const configSaveTimerRef = useRef<number | null>(null);
-  const [configDir, setConfigDir] = useState<string>('');
-  const [systemDark, setSystemDark] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true,
-  );
-
-  const setPrefsTracked: typeof setPrefs = useCallback((updater) => {
-    if (!configHydratedRef.current) {
-      prefsDirtyBeforeHydrateRef.current = true;
-    }
-    setPrefs(updater);
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-    } catch {
-      // Ignore
-    }
-  }, [prefs]);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
-
-  const activeThemeId = useMemo(
-    () => resolveActiveThemeId(prefs.themeMode, prefs.darkThemeId, prefs.lightThemeId, systemDark),
-    [prefs.themeMode, prefs.darkThemeId, prefs.lightThemeId, systemDark],
-  );
-
-  const { palette, syntax } = useMemo(
-    () => resolveThemeAndSyntax(activeThemeId, prefs.accentId),
-    [activeThemeId, prefs.accentId],
-  );
-
-  useEffect(() => {
-    applyThemeVariables(palette, syntax);
-  }, [palette, syntax]);
-
-  useEffect(() => {
-    applyDesktopDisplaySettings({
-      zoom: prefs.zoom,
-      uiFont: prefs.uiFont,
-      uiFontSize: prefs.uiFontSize,
-      monoFont: prefs.monoFont,
-      monoFontSize: prefs.monoFontSize,
-      terminalFontSize: prefs.terminalFontSize,
-      chatWidth: prefs.chatWidth,
-      density: prefs.density,
-      sidebarPosition: prefs.sidebarPosition,
-      transparentComposer: prefs.transparentComposer,
-    });
-  }, [
-    prefs.chatWidth,
-    prefs.density,
-    prefs.monoFont,
-    prefs.monoFontSize,
-    prefs.sidebarPosition,
-    prefs.terminalFontSize,
-    prefs.transparentComposer,
-    prefs.uiFont,
-    prefs.uiFontSize,
-    prefs.zoom,
-  ]);
-
-  const t = useMemo(() => stringsFor(prefs.lang), [prefs.lang]);
-
   const [client, setClient] = useState<ModexWSClient | null>(null);
+  const clientRef = useRef<ModexWSClient | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeqRef = useRef(1);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+
+  const pushToast = useCallback((text: string, isError = false) => {
+    const id = toastSeqRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, text, isError }]);
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((x) => x.id !== id));
+    }, 4200);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+  const pushToastRef = useRef(pushToast);
+
+  const {
+    t,
+    prefs,
+    prefsRef,
+    setPrefs: setPrefsTracked,
+    configDir,
+    activeThemeId,
+    palette,
+    syntax,
+    hydrateConfig,
+    toggleProjectExpanded,
+    adjustZoom,
+    resetZoom,
+    resetDesktopConfig,
+  } = useThemeAndPrefs({ client, clientRef, pushToast });
+
   const [bridgeError, setBridgeError] = useState<string>('');
   const [hubStatus, setHubStatus] = useState<HubStatusMsg>({ connected: false, reconnecting: true });
   const [defaultWorkspace, setDefaultWorkspace] = useState<string>('');
@@ -395,7 +277,6 @@ export function useModexStore() {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [runningThreadIds, setRunningThreadIds] = useState<Set<string>>(() => new Set());
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
-  const [recentChatsCache, setRecentChatsCache] = useState<TrayRecentChat[]>(loadStoredRecentChats);
   const dismissedSubagentsRef = useRef<Record<string, string[]>>(loadDismissedSubagents());
   const threadTurnEpochRef = useRef<Map<string, number>>(new Map());
   const [showArchived, setShowArchived] = useState<boolean>(false);
@@ -447,19 +328,13 @@ export function useModexStore() {
 
   const [drafts, setDrafts] = useState<Record<string, string>>(loadStoredDrafts);
   const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, AttachmentItem[]>>(loadStoredAttachments);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const toastSeqRef = useRef(1);
-  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const draftsRef = useRef<Record<string, string>>(drafts);
   draftsRef.current = drafts;
   const attachmentsByThreadRef = useRef<Record<string, AttachmentItem[]>>(attachmentsByThread);
   attachmentsByThreadRef.current = attachmentsByThread;
   const bootstrapSyncedRef = useRef(false);
   const pendingCrossHostNavRef = useRef<NotificationClickPayload | null>(null);
-  const prefsRef = useRef<PersistedPrefs>(prefs);
-  prefsRef.current = prefs;
-  const clientRef = useRef<ModexWSClient | null>(null);
   const openGenRef = useRef(1);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshGenRef = useRef(1);
@@ -505,26 +380,6 @@ export function useModexStore() {
       timers.clear();
     };
   }, []);
-
-  const dismissToast = useCallback((id: number) => {
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toastTimersRef.current.delete(id);
-    }
-    setToasts((prev) => prev.filter((x) => x.id !== id));
-  }, []);
-
-  const pushToast = useCallback((text: string, isError = false) => {
-    const id = toastSeqRef.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, text, isError }]);
-    const timer = window.setTimeout(() => {
-      toastTimersRef.current.delete(id);
-      setToasts((prev) => prev.filter((x) => x.id !== id));
-    }, 4200);
-    toastTimersRef.current.set(id, timer);
-  }, []);
-  const pushToastRef = useRef(pushToast);
 
   activeThreadRef.current = activeThreadId;
   sessionsRef.current = sessions;
@@ -1340,52 +1195,36 @@ export function useModexStore() {
         c.connect();
         void hostsCtrl.refreshHostsRef.current(c);
         void snippetsCtrl.refreshSnippetsRef.current({ silent: true, explicitClient: c });
-        void syncInitialConfig(c, initialPrefsRef.current, Boolean(hadLegacyPrefsRef.current))
-          .then(({ bundle, migrated }) => {
-            if (!mounted) return;
-            setConfigDir(bundle.config_dir || '');
-            const diskPrefs = bundleToPrefs(bundle);
-            lastSyncedPatchJsonRef.current = JSON.stringify(prefsToConfigPatch(diskPrefs));
-            configHydratedRef.current = true;
-            if (!migrated && !prefsDirtyBeforeHydrateRef.current) {
-              setPrefs(diskPrefs);
-              if (!activeThreadRef.current) {
-                const prefAgent = diskPrefs.defaultAgent;
-                if (
-                  !userPickedHomeAgentRef.current &&
-                  prefAgent &&
-                  prefAgent !== homeAgentRef.current &&
-                  agentsRef.current.some((a) => a.id === prefAgent && a.ready)
-                ) {
-                  setHomeAgent(prefAgent);
-                  setModels([]);
-                  setHomeModel('');
-                  setHomeEffort('');
-                } else if (
-                  !userPickedHomeModelRef.current &&
-                  homeAgentRef.current &&
-                  modelsRef.current.length > 0
-                ) {
-                  const resolved = resolvePreferredHomeModel(
-                    modelsRef.current,
-                    diskPrefs.defaultModels[homeAgentRef.current],
-                    '',
-                    '',
-                    false,
-                  );
-                  setHomeModel(resolved.model);
-                  setHomeEffort(resolved.effort);
-                }
-              }
+        hydrateConfig(c, () => mounted, (diskPrefs) => {
+          if (!activeThreadRef.current) {
+            const prefAgent = diskPrefs.defaultAgent;
+            if (
+              !userPickedHomeAgentRef.current &&
+              prefAgent &&
+              prefAgent !== homeAgentRef.current &&
+              agentsRef.current.some((a) => a.id === prefAgent && a.ready)
+            ) {
+              setHomeAgent(prefAgent);
+              setModels([]);
+              setHomeModel('');
+              setHomeEffort('');
+            } else if (
+              !userPickedHomeModelRef.current &&
+              homeAgentRef.current &&
+              modelsRef.current.length > 0
+            ) {
+              const resolved = resolvePreferredHomeModel(
+                modelsRef.current,
+                diskPrefs.defaultModels[homeAgentRef.current],
+                '',
+                '',
+                false,
+              );
+              setHomeModel(resolved.model);
+              setHomeEffort(resolved.effort);
             }
-            setConfigHydrated(true);
-          })
-          .catch(() => {
-            if (mounted) {
-              configHydratedRef.current = true;
-              setConfigHydrated(true);
-            }
-          });
+          }
+        });
       })
       .catch((err) => {
         if (mounted) {
@@ -1397,38 +1236,10 @@ export function useModexStore() {
     return () => {
       mounted = false;
       if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
-      if (configSaveTimerRef.current !== null) window.clearTimeout(configSaveTimerRef.current);
       wsInstance?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshCatalogueAndSessions]);
-
-  useEffect(() => {
-    if (!client || !configHydrated) return;
-    const patch = prefsToConfigPatch(prefs);
-    const nextJson = JSON.stringify(patch);
-    if (nextJson === lastSyncedPatchJsonRef.current) return;
-    if (configSaveTimerRef.current !== null) {
-      window.clearTimeout(configSaveTimerRef.current);
-    }
-    configSaveTimerRef.current = window.setTimeout(() => {
-      configSaveTimerRef.current = null;
-      void client
-        .saveConfig(patch)
-        .then(() => {
-          lastSyncedPatchJsonRef.current = nextJson;
-        })
-        .catch(() => {
-          // Non-fatal: keep localStorage cache until next edit or reconnect
-        });
-    }, 250);
-    return () => {
-      if (configSaveTimerRef.current !== null) {
-        window.clearTimeout(configSaveTimerRef.current);
-        configSaveTimerRef.current = null;
-      }
-    };
-  }, [client, configHydrated, prefs]);
 
   useEffect(() => {
     const c = clientRef.current;
@@ -1704,64 +1515,11 @@ export function useModexStore() {
     applyParsedOptions,
     scheduleSessionsRefresh,
     pushToast,
+    connected: hubStatus.connected,
+    loadingThread,
+    refreshCatalogueAndSessions,
+    openThread,
   });
-
-  const toggleProjectExpanded = useCallback(
-    (projectId: string) => {
-      setPrefsTracked((prev) => {
-        const exists = prev.expandedProjects.includes(projectId);
-        return {
-          ...prev,
-          expandedProjects: exists
-            ? prev.expandedProjects.filter((id) => id !== projectId)
-            : [...prev.expandedProjects, projectId],
-        };
-      });
-    },
-    [setPrefsTracked],
-  );
-
-  const adjustZoom = useCallback(
-    (delta: number) => {
-      setPrefsTracked((prev) => ({
-        ...prev,
-        zoom: normalizePositiveClamp(prev.zoom + delta, 80, 150, 100),
-      }));
-    },
-    [setPrefsTracked],
-  );
-
-  const resetZoom = useCallback(() => {
-    setPrefsTracked((prev) => ({ ...prev, zoom: 100 }));
-  }, [setPrefsTracked]);
-
-  const resetDesktopConfig = useCallback(async () => {
-    const c = clientRef.current;
-    if (configSaveTimerRef.current !== null) {
-      window.clearTimeout(configSaveTimerRef.current);
-      configSaveTimerRef.current = null;
-    }
-    if (c) {
-      try {
-        const nextBundle = await c.resetConfig('desktop');
-        const nextPrefs = bundleToPrefs(nextBundle);
-        lastSyncedPatchJsonRef.current = JSON.stringify(prefsToConfigPatch(nextPrefs));
-        configHydratedRef.current = true;
-        prefsDirtyBeforeHydrateRef.current = false;
-        setPrefs(nextPrefs);
-        pushToast(prefsRef.current.lang === 'vi' ? 'Đã đặt lại cài đặt Desktop mặc định' : 'Desktop settings reset to defaults');
-        return;
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Reset failed', true);
-        return;
-      }
-    }
-    setPrefsTracked((prev) => ({
-      ...prev,
-      ...defaultDesktopPrefsSlice(),
-    }));
-    pushToast(prefsRef.current.lang === 'vi' ? 'Đã đặt lại cài đặt Desktop mặc định' : 'Desktop settings reset to defaults');
-  }, [pushToast, setPrefsTracked]);
 
   const setHomeProjectAndWorkspace = useCallback(
     (projectId: string) => {
@@ -1795,23 +1553,17 @@ export function useModexStore() {
     return runningThreadIds;
   }, [activeThreadId, activeTurnId, pendingTurn, runningThreadIds]);
 
-  useEffect(() => {
-    if (showArchived || !bootstrapSyncedRef.current) return;
-    setRecentChatsCache((prev) => {
-      const next = mergeRecentChatsCache(prev, hostsCtrl.activeHostId, hostsCtrl.activeHostName, sessions);
-      saveStoredRecentChats(next);
-      return next;
-    });
-  }, [hostsCtrl.activeHostId, hostsCtrl.activeHostName, sessions, showArchived]);
-
-  const recentChats = useMemo<TrayRecentChat[]>(() => {
-    const activeHost = hostsCtrl.activeHostId;
-    return recentChatsCache.map((item) => ({
-      ...item,
-      running: item.host_id === activeHost && effectiveRunningThreadIds.has(item.thread_id),
-      unread: item.host_id === activeHost && unreadThreadIds.has(item.thread_id),
-    }));
-  }, [effectiveRunningThreadIds, hostsCtrl.activeHostId, recentChatsCache, unreadThreadIds]);
+  const { recentChats } = useTrayRecentChats({
+    activeHostId: hostsCtrl.activeHostId,
+    activeHostName: hostsCtrl.activeHostName,
+    sessions,
+    showArchived,
+    bootstrapSyncedRef,
+    runningThreadIds: effectiveRunningThreadIds,
+    unreadThreadIds,
+    waitingCount: decisions.length,
+    closeToTray: prefs.closeToTray,
+  });
 
   return {
     t,
@@ -1973,5 +1725,6 @@ export function useModexStore() {
     retryHostConnection: hostsCtrl.retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
     loadOlderHistory: threadActions.loadOlderHistory,
+    forkFromMessage: threadActions.forkFromMessage,
   };
 }

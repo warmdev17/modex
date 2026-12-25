@@ -340,7 +340,7 @@ export class ModexWSClient {
     });
   }
 
-  async uploadAttachment(file: File): Promise<AttachmentItem> {
+  async uploadAttachment(file: File, signal?: AbortSignal): Promise<AttachmentItem> {
     const fd = new FormData();
     fd.append('file', file, file.name || 'attachment');
     const resp = await fetch(`${this.cfg.url}/api/attachments`, {
@@ -349,6 +349,7 @@ export class ModexWSClient {
         Authorization: `Bearer ${this.cfg.token}`,
       },
       body: fd,
+      signal,
     });
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');

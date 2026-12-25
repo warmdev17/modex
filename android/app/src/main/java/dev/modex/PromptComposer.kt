@@ -124,9 +124,9 @@ internal fun isCompactLandscapeHeight(screenHeightDp: Int, screenWidthDp: Int): 
     screenHeightDp in 1..499 && screenWidthDp > screenHeightDp
 
 internal fun shouldShowCollapsedComposerStatusBar(
-    runningAgents: Int,
+    @Suppress("UNUSED_PARAMETER") runningAgents: Int,
     modeNeedsSurface: Boolean,
-): Boolean = runningAgents > 0 || modeNeedsSurface
+): Boolean = modeNeedsSurface
 
 @Composable
 private fun ComposerModePill(
@@ -201,6 +201,8 @@ private fun ComposerModePill(
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
+    attachmentProgressFraction: Float? = null,
+    onCancelUpload: (() -> Unit)? = null,
     showDismissAttachmentError: Boolean = true,
     onClearAttachmentError: () -> Unit = {},
     sendOriginalMedia: Boolean = false,
@@ -604,7 +606,8 @@ internal fun PromptComposer(
     )
 
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = if (compactLandscape) 4.dp else 10.dp)) {
-        // Active status strip: completely hidden (0 dp) when idle in Default mode with no running subagents.
+        // Active status strip: completely hidden (0 dp) when idle in Default mode.
+        // Running subagent pills float over ChatPane's bottom-right corner instead of pushing the transcript up.
         if (showStatusStrip) {
             Row(
                 Modifier
@@ -627,10 +630,6 @@ internal fun PromptComposer(
                             onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
                         )
                     }
-                }
-                Spacer(Modifier.weight(1f))
-                if (activeRunningAgents > 0) {
-                    AgentActivityButton(activeRunningAgents, onAgentActivity)
                 }
             }
         }
@@ -763,9 +762,36 @@ internal fun PromptComposer(
                         ) else AttachmentTile(file, loadAttachment, openAttachment, if (removeEnabled) ({ onRemove(file.path) }) else null)
                     }
                 }
-                if (expanded && attachmentWorking) Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(attachmentProgress, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (expanded && attachmentWorking) Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (attachmentProgressFraction == null) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            attachmentProgress,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (attachmentProgressFraction != null) {
+                            LinearProgressIndicator(
+                                progress = { attachmentProgressFraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                                color = palette.accent,
+                                trackColor = palette.surface,
+                            )
+                        }
+                    }
+                    if (onCancelUpload != null) {
+                        IconButton(onClick = onCancelUpload, modifier = Modifier.size(48.dp)) {
+                            ChatGlyph(ChatIcon.Close, tr("Cancel upload", "Hủy tải lên"), color = palette.subtext)
+                        }
+                    }
                 }
                 if (expanded && attachmentError.isNotEmpty()) Row(
                     Modifier.fillMaxWidth(),

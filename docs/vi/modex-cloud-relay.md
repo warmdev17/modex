@@ -72,6 +72,11 @@ hoặc cần duyệt lệnh — không cần thuê VPS hay cấu hình mạng ph
 Modex Cloud chỉ gồm một binary Go tĩnh không phụ thuộc thư viện ngoài và một
 thư mục trạng thái riêng tư (`/var/lib/modex-cloud`, quyền `0700`/`0600`).
 
+> **Template triển khai 1 lệnh:** Bộ Docker Compose + Caddy
+> (`docker-compose.yml`, `Caddyfile`, `Dockerfile`, `.env.example`) và unit
+> `modex-cloud.service` siết quyền (chỉ bind loopback) nằm tại
+> [`deploy/cloud-relay/`](../../deploy/cloud-relay/README.md).
+
 ### 1. Triển khai binary và dịch vụ systemd
 
 Chạy script có sẵn từ máy cá nhân tới bất kỳ VPS Linux `amd64` nào có SSH key

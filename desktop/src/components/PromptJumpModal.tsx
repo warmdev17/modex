@@ -1,0 +1,170 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChatGlyph } from './icons/ChatGlyph';
+import type { Dict } from '../i18n/strings';
+import type { ChatMessage } from '../lib/types';
+
+interface PromptEntry {
+  messageId: string;
+  index: number;
+  preview: string;
+}
+
+interface PromptJumpModalProps {
+  t: Dict;
+  open: boolean;
+  messages: ChatMessage[];
+  onSelectPrompt: (messageId: string) => void;
+  onClose: () => void;
+}
+
+function buildPromptPreview(msg: ChatMessage): string {
+  const collapsed = msg.text.replace(/\s+/g, ' ').trim();
+  if (collapsed) {
+    return collapsed.length > 160 ? `${collapsed.slice(0, 160)}…` : collapsed;
+  }
+  if (msg.attachments.length > 0) {
+    return msg.attachments.map((a) => a.name || a.path).filter(Boolean).join(', ');
+  }
+  return '';
+}
+
+export function PromptJumpModal({
+  t,
+  open,
+  messages,
+  onSelectPrompt,
+  onClose,
+}: PromptJumpModalProps) {
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    setSelected(0);
+    inputRef.current?.focus();
+  }, [open]);
+
+  const prompts = useMemo<PromptEntry[]>(() => {
+    const entries: PromptEntry[] = [];
+    for (const msg of messages) {
+      if (msg.role !== 'user') continue;
+      const preview = buildPromptPreview(msg);
+      if (!preview) continue;
+      entries.push({
+        messageId: msg.id,
+        index: entries.length + 1,
+        preview,
+      });
+    }
+    return entries;
+  }, [messages]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return prompts;
+    return prompts.filter(
+      (entry) =>
+        entry.preview.toLowerCase().includes(q) ||
+        `#${entry.index}`.includes(q) ||
+        String(entry.index) === q,
+    );
+  }, [prompts, query]);
+
+  useEffect(() => {
+    setSelected(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const row = rowRefs.current[selected];
+    if (row && typeof row.scrollIntoView === 'function') {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, selected, filtered]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="mx-modal-backdrop"
+      onMouseDown={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.promptJumpTitle}
+    >
+      <div
+        className="mx-modal-card"
+        style={{ maxWidth: 560 }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="mx-modal-head" style={{ gap: 10 }}>
+          <ChatGlyph name="search" size={16} style={{ color: 'var(--mx-subtext)' }} />
+          <input
+            ref={inputRef}
+            type="text"
+            className="mx-input"
+            style={{ border: 'none', background: 'transparent', padding: 0, height: 28 }}
+            placeholder={t.promptJumpPlaceholder}
+            aria-label={t.promptJumpPlaceholder}
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelected((i) => (filtered.length === 0 ? 0 : Math.min(filtered.length - 1, i + 1)));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelected((i) => Math.max(0, i - 1));
+              } else if (e.key === 'Enter' && filtered[selected]) {
+                e.preventDefault();
+                onSelectPrompt(filtered[selected].messageId);
+                onClose();
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="mx-btn mx-btn-icon"
+            onClick={onClose}
+            aria-label={t.close}
+          >
+            <ChatGlyph name="close" size={15} />
+          </button>
+        </div>
+
+        <div className="mx-modal-body" style={{ padding: 8, gap: 3, maxHeight: 380 }}>
+          {filtered.map((entry, idx) => (
+            <button
+              key={entry.messageId}
+              ref={(el) => {
+                rowRefs.current[idx] = el;
+              }}
+              type="button"
+              className={`mx-popup-row mx-prompt-jump-row ${idx === selected ? 'selected' : ''}`}
+              onClick={() => {
+                onSelectPrompt(entry.messageId);
+                onClose();
+              }}
+            >
+              <span className="mx-prompt-jump-idx">#{entry.index}</span>
+              <span className="mx-prompt-jump-text">{entry.preview}</span>
+            </button>
+          ))}
+          {filtered.length === 0 && (
+            <div style={{ padding: 18, textAlign: 'center', color: 'var(--mx-subtext)', fontSize: 13 }}>
+              {prompts.length === 0 ? t.promptJumpEmpty : t.promptJumpNoMatches}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

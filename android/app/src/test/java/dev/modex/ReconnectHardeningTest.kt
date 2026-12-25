@@ -172,4 +172,67 @@ class ReconnectHardeningTest {
             acceptThread.join(1_000)
         }
     }
+
+    @Test
+    fun deliberateCloseNeverLeaksInterruptAcrossTightRaces() {
+        val (privKey, pin) = generateTestKeyPair()
+        val delaysMs = listOf(0L, 0L, 5L, 5L, 15L, 15L, 30L, 30L)
+        try {
+            delaysMs.forEachIndexed { attempt, delayMs ->
+                val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+                val accepted = CompletableFuture<Socket>()
+                val tunnelOpened = CountDownLatch(1)
+                val acceptThread = Thread {
+                    try {
+                        accepted.complete(server.accept())
+                    } catch (t: Throwable) {
+                        accepted.completeExceptionally(t)
+                    }
+                }.apply { isDaemon = true; start() }
+                val transport = SshTransport()
+                val closer = Thread {
+                    if (tunnelOpened.await(3, TimeUnit.SECONDS)) {
+                        if (delayMs > 0L) Thread.sleep(delayMs)
+                        transport.close()
+                    }
+                }.apply { isDaemon = true; start() }
+                try {
+                    transport.open(
+                        config = testRelayConn(pin),
+                        key = privKey,
+                        journal = JournalState(),
+                        onHello = { fail("Unexpected hello after deliberate close (attempt $attempt)") },
+                        onFrame = { fail("Unexpected frame after deliberate close (attempt $attempt)") },
+                        handshakeTimeoutMs = 5_000L,
+                        relayProxyFactory = { cfg, isFg, onReady ->
+                            RelayProxy(
+                                config = cfg,
+                                readTimeoutMs = 30_000,
+                                pingIntervalMs = 0,
+                                openWebSocketFn = { _, _ ->
+                                    val sock = Socket("127.0.0.1", server.localPort)
+                                    tunnelOpened.countDown()
+                                    RelayWebSocket(sock, sock.getInputStream().buffered(), sock.getOutputStream())
+                                },
+                                isForeground = isFg,
+                                onTunnelReady = onReady,
+                            )
+                        },
+                    )
+                    assertFalse(
+                        "Caller thread interrupt flag leaked on attempt $attempt (delay=${delayMs}ms)",
+                        Thread.currentThread().isInterrupted,
+                    )
+                } finally {
+                    transport.close()
+                    runCatching { accepted.getNow(null)?.close() }
+                    server.close()
+                    closer.join(1_000)
+                    acceptThread.join(1_000)
+                }
+            }
+        } finally {
+            privKey.fill(0)
+        }
+    }
 }

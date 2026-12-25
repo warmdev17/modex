@@ -1,0 +1,411 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { ChatTranscript } from '../components/ChatTranscript';
+import { PromptJumpModal } from '../components/PromptJumpModal';
+import { TopBar } from '../components/TopBar';
+import { TranscriptSearchBar, findTranscriptMatches } from '../components/TranscriptSearchBar';
+import { useDesktopShortcuts } from '../hooks/useDesktopShortcuts';
+import { stringsFor } from '../i18n/strings';
+import { DEFAULT_DESKTOP_KEYBINDINGS } from '../lib/keybindings';
+import type { ChatMessage } from '../lib/types';
+
+const t = stringsFor('en');
+
+function makeMsg(overrides: Partial<ChatMessage> & { id: string; role: ChatMessage['role'] }): ChatMessage {
+  return {
+    text: '',
+    attachments: [],
+    tools: [],
+    createdAt: 1,
+    ...overrides,
+  };
+}
+
+function ShortcutHarness({
+  activeThreadId = 'th-1',
+  transcriptSearchOpen = false,
+  promptJumpOpen = false,
+  activeTurnId = '',
+  onOpenTranscriptSearch,
+  onOpenPromptJump,
+  onInterruptTurn,
+}: {
+  activeThreadId?: string;
+  transcriptSearchOpen?: boolean;
+  promptJumpOpen?: boolean;
+  activeTurnId?: string;
+  onOpenTranscriptSearch: () => void;
+  onOpenPromptJump: () => void;
+  onInterruptTurn: () => void;
+}) {
+  useDesktopShortcuts({
+    keybindings: DEFAULT_DESKTOP_KEYBINDINGS,
+    previewSupported: false,
+    paletteOpen: false,
+    projectModalOpen: false,
+    orchModalOpen: false,
+    settingsOpen: false,
+    takeoverConfirmOpen: false,
+    lightboxOpen: false,
+    activeThreadId,
+    transcriptSearchOpen,
+    promptJumpOpen,
+    activeOrchRunId: '',
+    activeTurnId,
+    pendingTurn: false,
+    cycleModeListLength: 0,
+    cycleMode: vi.fn(),
+    setPaletteOpen: vi.fn(),
+    setPreviewOpen: vi.fn(),
+    onOpenTranscriptSearch,
+    onOpenPromptJump,
+    onToggleTerminal: vi.fn(),
+    onToggleSidebar: vi.fn(),
+    onToggleInspector: vi.fn(),
+    onAdjustZoom: vi.fn(),
+    onResetZoom: vi.fn(),
+    onResetToHome: vi.fn(),
+    onInterruptTurn,
+  });
+  return null;
+}
+
+describe('findTranscriptMatches', () => {
+  it('returns ordered case-insensitive non-overlapping matches with per-message indices', () => {
+    const msgs: ChatMessage[] = [
+      makeMsg({ id: 'm1', role: 'user', text: 'Check Alpha and alpha again' }),
+      makeMsg({ id: 'm2', role: 'assistant', text: 'No match here' }),
+      makeMsg({ id: 'm3', role: 'assistant', text: 'ALPHA aaa' }),
+    ];
+    expect(findTranscriptMatches(msgs, '')).toEqual([]);
+    expect(findTranscriptMatches(msgs, '   ')).toEqual([]);
+    expect(findTranscriptMatches(msgs, 'alpha')).toEqual([
+      { messageId: 'm1', matchIndexInMessage: 0 },
+      { messageId: 'm1', matchIndexInMessage: 1 },
+      { messageId: 'm3', matchIndexInMessage: 0 },
+    ]);
+    expect(findTranscriptMatches(msgs, 'aa')).toEqual([
+      { messageId: 'm3', matchIndexInMessage: 0 },
+    ]);
+  });
+});
+
+describe('TranscriptSearchBar', () => {
+  it('auto-focuses, navigates with Enter / Shift+Enter, shows 0 matches, and closes on Esc', () => {
+    const onChangeQuery = vi.fn();
+    const onNext = vi.fn();
+    const onPrev = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <TranscriptSearchBar
+        t={t}
+        open
+        query="alpha"
+        matchCount={3}
+        activeMatchIndex={1}
+        focusNonce={1}
+        onChangeQuery={onChangeQuery}
+        onNext={onNext}
+        onPrev={onPrev}
+        onClose={onClose}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: t.transcriptSearchLabel }) as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByText('2 / 3')).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onNext).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onPrev).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TranscriptSearchBar
+        t={t}
+        open
+        query="zzz"
+        matchCount={0}
+        activeMatchIndex={0}
+        focusNonce={1}
+        onChangeQuery={onChangeQuery}
+        onNext={onNext}
+        onPrev={onPrev}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByText(t.transcriptSearchNoMatches)).toBeTruthy();
+    expect((screen.getByRole('button', { name: t.transcriptSearchPrev }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: t.transcriptSearchNext }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('PromptJumpModal', () => {
+  it('lists user prompts with indices, filters, and supports keyboard navigation', () => {
+    const onSelectPrompt = vi.fn();
+    const onClose = vi.fn();
+    const msgs: ChatMessage[] = [
+      makeMsg({ id: 'u1', role: 'user', text: 'Explain the auth flow' }),
+      makeMsg({ id: 'a1', role: 'assistant', text: 'Auth uses Ed25519 keys.' }),
+      makeMsg({ id: 'u2', role: 'user', text: 'Fix the transcript scroll jump' }),
+      makeMsg({
+        id: 'u3',
+        role: 'user',
+        text: '',
+        attachments: [{ path: '/tmp/shot.png', name: 'shot.png', kind: 'image' }],
+      }),
+    ];
+
+    render(
+      <PromptJumpModal
+        t={t}
+        open
+        messages={msgs}
+        onSelectPrompt={onSelectPrompt}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByText('#1')).toBeTruthy();
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(screen.getByText('#3')).toBeTruthy();
+    expect(screen.getByText('shot.png')).toBeTruthy();
+    expect(screen.queryByText('Auth uses Ed25519 keys.')).toBeNull();
+
+    const input = screen.getByRole('textbox', { name: t.promptJumpPlaceholder });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSelectPrompt).toHaveBeenCalledWith('u2');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows empty and no-match states and closes on Escape', () => {
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <PromptJumpModal
+        t={t}
+        open
+        messages={[makeMsg({ id: 'a1', role: 'assistant', text: 'only assistant' })]}
+        onSelectPrompt={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByText(t.promptJumpEmpty)).toBeTruthy();
+
+    rerender(
+      <PromptJumpModal
+        t={t}
+        open
+        messages={[makeMsg({ id: 'u1', role: 'user', text: 'Deploy relay' })]}
+        onSelectPrompt={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    const input = screen.getByRole('textbox', { name: t.promptJumpPlaceholder });
+    fireEvent.change(input, { target: { value: 'nonexistent' } });
+    expect(screen.getByText(t.promptJumpNoMatches)).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ChatTranscript search highlight, prompt jump, and Previous prompt pill', () => {
+  it('adds data-message-id, applies match/active classes, scrolls targets, and shows Previous prompt pill', () => {
+    const msgs: ChatMessage[] = [
+      makeMsg({ id: 'u1', role: 'user', text: 'First prompt' }),
+      makeMsg({ id: 'a1', role: 'assistant', text: 'Matching answer one' }),
+      makeMsg({ id: 'u2', role: 'user', text: 'Second prompt' }),
+      makeMsg({ id: 'a2', role: 'assistant', text: 'Matching answer two' }),
+    ];
+
+    const { container, rerender } = render(
+      <ChatTranscript
+        t={t}
+        threadId="thr-1"
+        messages={msgs}
+        loadingThread={false}
+        historyCursor={null}
+        matchingMessageIds={new Set(['a1', 'a2'])}
+        activeSearchMessageId="a2"
+        searchJumpNonce={1}
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const a1El = container.querySelector('[data-message-id="a1"]') as HTMLElement;
+    const a2El = container.querySelector('[data-message-id="a2"]') as HTMLElement;
+    const u1El = container.querySelector('[data-message-id="u1"]') as HTMLElement;
+    const u2El = container.querySelector('[data-message-id="u2"]') as HTMLElement;
+    expect(a1El.classList.contains('mx-msg-search-match')).toBe(true);
+    expect(a2El.classList.contains('mx-msg-search-active')).toBe(true);
+
+    const scrollIntoViewMock = vi.fn();
+    u1El.scrollIntoView = scrollIntoViewMock;
+    u2El.scrollIntoView = scrollIntoViewMock;
+    a2El.scrollIntoView = scrollIntoViewMock;
+
+    const scroller = container.querySelector('.mx-transcript-scroll') as HTMLDivElement;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1400 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 650 });
+    Object.defineProperty(u1El, 'offsetTop', { configurable: true, value: 40 });
+    Object.defineProperty(u2El, 'offsetTop', { configurable: true, value: 480 });
+
+    fireEvent.scroll(scroller);
+
+    const prevPromptBtn = screen.getByRole('button', { name: t.previousPrompt });
+    const jumpLatestBtn = screen.getByRole('button', { name: t.jumpToBottom });
+    expect(prevPromptBtn).toBeTruthy();
+    expect(jumpLatestBtn).toBeTruthy();
+
+    fireEvent.click(prevPromptBtn);
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+
+    scrollIntoViewMock.mockClear();
+    rerender(
+      <ChatTranscript
+        t={t}
+        threadId="thr-1"
+        messages={msgs}
+        loadingThread={false}
+        historyCursor={null}
+        matchingMessageIds={new Set(['a1', 'a2'])}
+        activeSearchMessageId="a2"
+        searchJumpNonce={1}
+        jumpTargetMessageId="u1"
+        jumpTargetNonce={1}
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+  });
+});
+
+describe('Shortcuts and TopBar transcript controls', () => {
+  it('handles Ctrl/Cmd+F and Ctrl/Cmd+G outside .xterm and guards Escape while search is open', () => {
+    const onOpenTranscriptSearch = vi.fn();
+    const onOpenPromptJump = vi.fn();
+    const onInterruptTurn = vi.fn();
+
+    const { container, rerender } = render(
+      <div>
+        <div className="xterm">
+          <textarea data-testid="term-input" />
+        </div>
+        <button type="button" data-testid="chat-btn">Chat</button>
+        <ShortcutHarness
+          activeThreadId="th-1"
+          activeTurnId="turn-1"
+          onOpenTranscriptSearch={onOpenTranscriptSearch}
+          onOpenPromptJump={onOpenPromptJump}
+          onInterruptTurn={onInterruptTurn}
+        />
+      </div>,
+    );
+
+    const termInput = container.querySelector('[data-testid="term-input"]') as HTMLTextAreaElement;
+    termInput.focus();
+    fireEvent.keyDown(termInput, { key: 'f', ctrlKey: true });
+    expect(onOpenTranscriptSearch).not.toHaveBeenCalled();
+
+    const chatBtn = container.querySelector('[data-testid="chat-btn"]') as HTMLButtonElement;
+    chatBtn.focus();
+    fireEvent.keyDown(chatBtn, { key: 'f', ctrlKey: true });
+    fireEvent.keyDown(chatBtn, { key: 'g', metaKey: true });
+    expect(onOpenTranscriptSearch).toHaveBeenCalledTimes(1);
+    expect(onOpenPromptJump).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <div>
+        <button type="button" data-testid="chat-btn">Chat</button>
+        <ShortcutHarness
+          activeThreadId="th-1"
+          transcriptSearchOpen
+          activeTurnId="turn-1"
+          onOpenTranscriptSearch={onOpenTranscriptSearch}
+          onOpenPromptJump={onOpenPromptJump}
+          onInterruptTurn={onInterruptTurn}
+        />
+      </div>,
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onInterruptTurn).not.toHaveBeenCalled();
+  });
+
+  it('shows TopBar transcript tool buttons only when an active thread has messages', () => {
+    const onOpenTranscriptSearch = vi.fn();
+    const onOpenPromptJump = vi.fn();
+    const onExportTranscript = vi.fn();
+
+    const { rerender } = render(
+      <TopBar
+        t={t}
+        sidebarOpen={false}
+        onToggleSidebar={vi.fn()}
+        inspectorOpen={false}
+        onToggleInspector={vi.fn()}
+        terminalOpen={false}
+        onToggleTerminal={vi.fn()}
+        activeThreadId=""
+        sessionTitle=""
+        activeAgent="codex"
+        workspacePath="/repo"
+        usage={null}
+        onRefreshUsage={vi.fn()}
+        hasMessages={false}
+        onOpenTranscriptSearch={onOpenTranscriptSearch}
+        onOpenPromptJump={onOpenPromptJump}
+        onExportTranscript={onExportTranscript}
+        hubStatus={{ connected: true, reconnecting: false }}
+        onRetryHub={vi.fn()}
+        onOpenPalette={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: t.transcriptSearchLabel })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.promptJumpTitle })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.exportMarkdown })).toBeNull();
+
+    rerender(
+      <TopBar
+        t={t}
+        sidebarOpen={false}
+        onToggleSidebar={vi.fn()}
+        inspectorOpen={false}
+        onToggleInspector={vi.fn()}
+        terminalOpen={false}
+        onToggleTerminal={vi.fn()}
+        activeThreadId="th-1"
+        sessionTitle="Power chat"
+        activeAgent="codex"
+        workspacePath="/repo"
+        usage={null}
+        onRefreshUsage={vi.fn()}
+        hasMessages
+        onOpenTranscriptSearch={onOpenTranscriptSearch}
+        onOpenPromptJump={onOpenPromptJump}
+        onExportTranscript={onExportTranscript}
+        hubStatus={{ connected: true, reconnecting: false }}
+        onRetryHub={vi.fn()}
+        onOpenPalette={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: t.transcriptSearchLabel }));
+    fireEvent.click(screen.getByRole('button', { name: t.promptJumpTitle }));
+    fireEvent.click(screen.getByRole('button', { name: t.exportMarkdown }));
+    expect(onOpenTranscriptSearch).toHaveBeenCalledTimes(1);
+    expect(onOpenPromptJump).toHaveBeenCalledTimes(1);
+    expect(onExportTranscript).toHaveBeenCalledTimes(1);
+  });
+});

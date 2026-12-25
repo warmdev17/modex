@@ -256,6 +256,7 @@ internal fun ModexTextField(
     supportingText: String? = null,
     labelAction: (@Composable () -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    showLabel: Boolean = true,
 ) {
     val palette = LocalModexPalette.current
     val baseStyle: TextStyle = if (monospace) {
@@ -264,20 +265,22 @@ internal fun ModexTextField(
         MaterialTheme.typography.bodyMedium
     }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isError) palette.danger else palette.subtext,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .then(if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier),
-            )
-            labelAction?.invoke()
+        if (showLabel) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isError) palette.danger else palette.subtext,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(if (labelAction != null) Modifier.padding(bottom = 4.dp) else Modifier),
+                )
+                labelAction?.invoke()
+            }
         }
         OutlinedTextField(
             value = value,

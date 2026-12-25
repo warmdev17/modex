@@ -7,12 +7,16 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.InputStream
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_PREPARED_WAVE_ITEMS = 4
 
 internal suspend fun <T> runAttachmentUploadBatch(
     items: List<T>,
@@ -88,22 +92,127 @@ internal fun canQueueAttachments(
     queuedForThreadCount >= 0 &&
     existingDraftCount + queuedForThreadCount + incomingCount <= maxAttachments
 
+internal fun uploadProgressFraction(uploadedBytes: Long, totalBytes: Long?): Float? {
+    if (totalBytes == null || totalBytes <= 0L) return null
+    return (uploadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+internal fun formatUploadBytes(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe < 1024L -> "$safe B"
+        safe < 1024L * 1024L -> "${safe / 1024L} KB"
+        else -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+    }
+}
+
+internal fun formatTransferRate(bytesPerSecond: Long): String = "${formatUploadBytes(bytesPerSecond)}/s"
+
+internal class UploadSpeedTracker(
+    startTimeMs: Long,
+    private val smoothingAlpha: Double = 0.35,
+) {
+    private var lastTimeMs: Long = startTimeMs
+    private var lastBytes: Long = 0L
+    var smoothedBytesPerSecond: Long? = null
+        private set
+
+    fun record(totalBytes: Long, nowMs: Long): Long? {
+        val deltaBytes = totalBytes - lastBytes
+        val deltaMs = nowMs - lastTimeMs
+        if (deltaBytes <= 0L || deltaMs < 50L) return smoothedBytesPerSecond
+        val instantBps = (deltaBytes.toDouble() * 1000.0) / deltaMs.toDouble()
+        val prev = smoothedBytesPerSecond
+        val next = if (prev == null) {
+            instantBps
+        } else {
+            smoothingAlpha * instantBps + (1.0 - smoothingAlpha) * prev.toDouble()
+        }
+        lastBytes = totalBytes
+        lastTimeMs = nowMs
+        smoothedBytesPerSecond = next.toLong().coerceAtLeast(0L)
+        return smoothedBytesPerSecond
+    }
+}
+
+internal fun shouldRetryBatchUploadOnChannelDrop(
+    failure: Exception,
+    sshClosed: Boolean,
+    sftpClosed: Boolean,
+    bytesWritten: Long,
+    alreadyReopened: Boolean,
+): Boolean {
+    if (alreadyReopened || sshClosed || !sftpClosed || bytesWritten > 0L) return false
+    if (failure is java.io.FileNotFoundException || failure is IllegalArgumentException) return false
+    return failure is com.jcraft.jsch.JSchException ||
+        failure is com.jcraft.jsch.SftpException ||
+        failure is java.io.IOException
+}
+
 internal fun formatUploadBatchProgress(
     fileName: String,
     completedIndex: Int,
     totalCount: Int,
     uploadedBytes: Long? = null,
+    totalBytes: Long? = null,
+    bytesPerSecond: Long? = null,
 ): String {
-    val prefix = if (totalCount > 1) {
-        trNow("Uploading $fileName ($completedIndex/$totalCount)", "Đang tải $fileName ($completedIndex/$totalCount)")
-    } else {
-        trNow("Uploading $fileName", "Đang tải $fileName")
+    val verb = trNow("Uploading $fileName", "Đang tải $fileName")
+    val hasTotal = totalBytes != null && totalBytes > 0L
+    val hasRate = bytesPerSecond != null && bytesPerSecond > 0L
+    if (uploadedBytes == null) {
+        return if (totalCount > 1) "$verb ($completedIndex/$totalCount)…" else "$verb…"
     }
-    return if (uploadedBytes != null) {
-        "$prefix · ${uploadedBytes / 1024} KiB"
-    } else {
-        "$prefix…"
+    if (!hasTotal && !hasRate) {
+        val prefix = if (totalCount > 1) "$verb ($completedIndex/$totalCount)" else verb
+        return "$prefix · ${uploadedBytes / 1024} KiB"
     }
+    val parts = mutableListOf<String>()
+    if (totalCount > 1) parts += "$completedIndex/$totalCount"
+    if (hasTotal) {
+        val pct = ((uploadedBytes.coerceIn(0L, totalBytes!!) * 100L) / totalBytes).toInt()
+        parts += "$pct%"
+    } else {
+        parts += formatUploadBytes(uploadedBytes)
+    }
+    if (hasRate) parts += formatTransferRate(bytesPerSecond!!)
+    return "$verb (${parts.joinToString(" · ")})"
+}
+
+internal fun formatBatchUploadSummary(
+    uploaded: Int,
+    total: Int,
+    failedNames: List<String>,
+    interrupted: Boolean,
+): String {
+    if (interrupted) {
+        return if (uploaded > 0) {
+            trNow(
+                "Uploaded $uploaded of $total files before the connection dropped. Reconnect and select the remaining files again.",
+                "Đã tải lên $uploaded/$total tệp trước khi mất kết nối. Hãy kết nối lại rồi chọn các tệp còn lại.",
+            )
+        } else {
+            trNow(
+                "Connection dropped during upload. Reconnect and select the files again.",
+                "Mất kết nối khi đang tải lên. Hãy kết nối lại và chọn lại tệp.",
+            )
+        }
+    }
+    if (failedNames.isNotEmpty()) {
+        val sample = failedNames.take(2).joinToString(", ") + if (failedNames.size > 2) ", …" else ""
+        return if (uploaded > 0) {
+            trNow(
+                "Uploaded $uploaded of $total files. Skipped ${failedNames.size} ($sample): check file access and size limits (20 MiB images / 100 MiB files).",
+                "Đã tải lên $uploaded/$total tệp. Bỏ qua ${failedNames.size} tệp ($sample): kiểm tra quyền truy cập và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
+            )
+        } else {
+            trNow(
+                "Could not upload $sample. Check file access, SFTP, and size limits (20 MiB images / 100 MiB files).",
+                "Không thể tải lên $sample. Kiểm tra quyền truy cập tệp, SFTP và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
+            )
+        }
+    }
+    return ""
 }
 
 internal suspend fun <T> runQueuedAttachmentUploads(
@@ -116,9 +225,10 @@ internal suspend fun <T> runQueuedAttachmentUploads(
     uploadOne: suspend (completedSoFar: Int, totalCount: Int, item: T) -> Attachment,
     onUploaded: (T, Attachment) -> Unit,
     onItemFinished: (T) -> Unit = {},
+    initialUploaded: Int = 0,
 ): String {
     var completedSoFar = 0
-    var uploaded = 0
+    var uploaded = initialUploaded
     var lastTotal = 0
     val failedNames = mutableListOf<String>()
     var interrupted = false
@@ -160,36 +270,12 @@ internal suspend fun <T> runQueuedAttachmentUploads(
             onItemFinished(item)
         }
     }
-    if (interrupted) {
-        val total = maxOf(lastTotal, uploaded + failedNames.size + droppedRemaining + remainingQueuedCount())
-        return if (uploaded > 0) {
-            trNow(
-                "Uploaded $uploaded of $total files before the connection dropped. Reconnect and select the remaining files again.",
-                "Đã tải lên $uploaded/$total tệp trước khi mất kết nối. Hãy kết nối lại rồi chọn các tệp còn lại.",
-            )
-        } else {
-            trNow(
-                "Connection dropped during upload. Reconnect and select the files again.",
-                "Mất kết nối khi đang tải lên. Hãy kết nối lại và chọn lại tệp.",
-            )
-        }
+    val total = if (interrupted) {
+        maxOf(lastTotal, uploaded + failedNames.size + droppedRemaining + remainingQueuedCount())
+    } else {
+        maxOf(lastTotal, uploaded + failedNames.size)
     }
-    if (failedNames.isNotEmpty()) {
-        val total = maxOf(lastTotal, uploaded + failedNames.size)
-        val sample = failedNames.take(2).joinToString(", ") + if (failedNames.size > 2) ", …" else ""
-        return if (uploaded > 0) {
-            trNow(
-                "Uploaded $uploaded of $total files. Skipped ${failedNames.size} ($sample): check file access and size limits (20 MiB images / 100 MiB files).",
-                "Đã tải lên $uploaded/$total tệp. Bỏ qua ${failedNames.size} tệp ($sample): kiểm tra quyền truy cập và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
-            )
-        } else {
-            trNow(
-                "Could not upload $sample. Check file access, SFTP, and size limits (20 MiB images / 100 MiB files).",
-                "Không thể tải lên $sample. Kiểm tra quyền truy cập tệp, SFTP và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
-            )
-        }
-    }
-    return ""
+    return formatBatchUploadSummary(uploaded, total, failedNames, interrupted)
 }
 
 /** Draft metadata stays in the app ViewModel, scoped to its host and originating thread. */
@@ -219,19 +305,41 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     var error by mutableStateOf(""); private set
     var attemptedPath by mutableStateOf(""); private set
     var progress by mutableStateOf(""); private set
+    var uploadProgressFraction by mutableStateOf<Float?>(null); private set
     @Volatile var generation = 0; private set
     private var browseContext = ""
     private var uploadJob: Job? = null
     private var browseJob: Job? = null
-    private var activeUploadId = 0L
+    @Volatile private var activeUploadId = 0L
+    @Volatile private var activeUploadStream: InputStream? = null
     private val uploadQueueLock = Any()
     private val uploadQueue = ArrayDeque<QueuedPhoneUpload>()
+    private val preparedWaveItems = mutableListOf<QueuedPhoneUpload>()
     private var inFlightUpload: QueuedPhoneUpload? = null
     private var uploadBatchTotal = 0
+
+    private data class PreparedWaveItem(
+        val item: QueuedPhoneUpload,
+        val prepared: PreparedUploadMedia,
+        val displayIdx: Int,
+        var cleaned: Boolean = false,
+    ) {
+        fun cleanupOnce() {
+            if (!cleaned) {
+                cleaned = true
+                prepared.cleanup()
+            }
+        }
+    }
+
+    private class ReopenUploadChannelSignal : CancellationException("Reopen SFTP upload channel")
 
     private fun computePendingUploadCountsLocked(): Map<String, Int> {
         val counts = mutableMapOf<String, Int>()
         inFlightUpload?.let { counts[it.thread] = (counts[it.thread] ?: 0) + 1 }
+        for (item in preparedWaveItems) {
+            counts[item.thread] = (counts[item.thread] ?: 0) + 1
+        }
         for (item in uploadQueue) {
             counts[item.thread] = (counts[item.thread] ?: 0) + 1
         }
@@ -254,26 +362,45 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         return drained
     }
 
-    fun cancelActiveOperations() {
-        generation++
+    private fun abortUploadWorkerAndQueue() {
         activeUploadId++
         uploadJob?.cancel()
         uploadJob = null
-        browseJob?.cancel()
-        browseJob = null
+        val streamToClose = activeUploadStream
+        activeUploadStream = null
+        if (streamToClose != null) {
+            // Close off Main thread so blocked provider reads abort without risking ANR or closing the SSH session.
+            scope.launch(Dispatchers.IO) { runCatching { streamToClose.close() } }
+        }
         val dropped = synchronized(uploadQueueLock) {
             val all = mutableListOf<QueuedPhoneUpload>()
             inFlightUpload?.let { all += it }
+            all += preparedWaveItems
             all += drainUploadQueueLocked()
             inFlightUpload = null
+            preparedWaveItems.clear()
             uploadBatchTotal = 0
             all
         }
         dropped.forEach { it.keepAlive?.hashCode() }
         pendingUploadCounts = emptyMap()
         uploading = false
-        browsing = false
         progress = ""
+        uploadProgressFraction = null
+    }
+
+    /** Cancels in-flight and queued uploads without closing the underlying SSH session. */
+    fun cancelUploads() {
+        abortUploadWorkerAndQueue()
+        error = ""
+    }
+
+    fun cancelActiveOperations() {
+        generation++
+        abortUploadWorkerAndQueue()
+        browseJob?.cancel()
+        browseJob = null
+        browsing = false
     }
 
     fun clear() {
@@ -445,125 +572,327 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
     private fun startUploadWorker(revision: Int, current: SshTransport, host: Connection) {
         uploading = true
         progress = trNow("Preparing upload…", "Đang chuẩn bị tải lên…")
+        uploadProgressFraction = null
         val uploadId = ++activeUploadId
         uploadJob = scope.launch {
             var batchError = ""
             try {
                 batchError = withContext(Dispatchers.IO) {
-                    val resolvedNames = mutableMapOf<QueuedPhoneUpload, String>()
-                    runQueuedAttachmentUploads(
-                        takeNext = {
-                            synchronized(uploadQueueLock) {
-                                val next = if (uploadQueue.isEmpty()) null else uploadQueue.removeFirst()
-                                inFlightUpload = next
-                                next?.let { it to uploadBatchTotal }
-                            }
-                        },
-                        remainingQueuedCount = { synchronized(uploadQueueLock) { uploadQueue.size } },
-                        clearRemaining = { synchronized(uploadQueueLock) { drainUploadQueueLocked() } },
-                        isStillValid = { generation == revision && activeUploadId == uploadId && transport() === current && !current.isClosed },
-                        isTransportError = { failure ->
-                            failure !is java.io.FileNotFoundException &&
-                                (failure is com.jcraft.jsch.JSchException || current.isClosed)
-                        },
-                        itemLabel = { item -> resolvedNames[item] ?: attachmentName(item.uri.lastPathSegment ?: item.defaultName) },
-                        uploadOne = { completedSoFar, _, item ->
-                            var queriedName: String? = null
-                            var declaredSize: Long? = null
-                            runCatching {
-                                item.resolver.query(item.uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                                    if (cursor.moveToFirst()) {
-                                        val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                        if (n >= 0 && !cursor.isNull(n)) queriedName = cursor.getString(n)
-                                        val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-                                        if (size >= 0 && !cursor.isNull(size)) declaredSize = cursor.getLong(size)
-                                    }
+                    fun isValid() = generation == revision && activeUploadId == uploadId && transport() === current && !current.isClosed
+                    fun isCancelledByUser() = generation != revision || activeUploadId != uploadId
+                    val failedNames = mutableListOf<String>()
+                    var uploaded = 0
+                    var completedOffset = 0
+                    var lastTotal = 0
+                    var interrupted = false
+                    var droppedRemaining = 0
+
+                    fun finishItem(item: QueuedPhoneUpload) {
+                        // Keep platform TransferableContent / InputContentInfo referenced until upload completes.
+                        item.keepAlive?.hashCode()
+                        synchronized(uploadQueueLock) {
+                            if (inFlightUpload === item) inFlightUpload = null
+                            preparedWaveItems.remove(item)
+                        }
+                        if (isValid()) syncPendingUploadCounts(fromBackground = true)
+                    }
+
+                    while (true) {
+                        if (isCancelledByUser()) {
+                            throw CancellationException("Upload cancelled")
+                        }
+                        if (!isValid()) {
+                            interrupted = true
+                            val drained = synchronized(uploadQueueLock) { drainUploadQueueLocked() }
+                            drained.forEach(::finishItem)
+                            droppedRemaining = drained.size
+                            break
+                        }
+
+                        // Phase 1: Prepare up to MAX_PREPARED_WAVE_ITEMS outside fileLock so compression
+                        // never starves remote browsing/previews or leaves an idle SFTP channel open.
+                        val wave = mutableListOf<PreparedWaveItem>()
+                        try {
+                            while (wave.size < MAX_PREPARED_WAVE_ITEMS) {
+                                if (isCancelledByUser()) throw CancellationException("Upload cancelled")
+                                if (!isValid()) {
+                                    interrupted = true
+                                    break
                                 }
-                            }
-                            val declaredMime = item.resolver.getType(item.uri)
-                            val name = resolveUploadFileName(queriedName, item.defaultName, declaredMime, item.fallbackMimeType)
-                            resolvedNames[item] = name
-                            var lastCompressUpdate = 0L
-                            val prepared = if (item.appContext != null) {
-                                prepareUploadMedia(
-                                    appContext = item.appContext,
-                                    resolver = item.resolver,
-                                    uri = item.uri,
-                                    name = name,
-                                    declaredMime = declaredMime,
-                                    declaredSize = declaredSize,
-                                    sendOriginal = item.sendOriginal,
-                                ) { label ->
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastCompressUpdate >= 120) {
-                                        lastCompressUpdate = now
-                                        scope.launch { if (generation == revision && uploading) progress = label }
-                                    }
-                                }
-                            } else {
-                                val kind = attachmentKind(name)
-                                val limit = maxAttachmentBytesFor(kind)
-                                require(declaredSize == null || declaredSize!! <= limit) {
-                                    if (kind == "image") trNow("Image exceeds 20 MiB.", "Ảnh vượt quá 20 MiB.")
-                                    else trNow("File exceeds 100 MiB.", "Tệp vượt quá 100 MiB.")
-                                }
-                                PreparedUploadMedia(
-                                    name = name,
-                                    openStream = { item.resolver.openInputStream(item.uri) ?: error(trNow("Document unavailable.", "Không thể mở tài liệu.")) },
-                                    sizeBytes = declaredSize,
-                                )
-                            }
-                            resolvedNames[item] = prepared.name
-                            try {
-                                if (generation != revision || transport() !== current || current.isClosed) {
-                                    throw java.io.IOException("Upload cancelled")
-                                }
-                                var lastUpdate = 0L
-                                val initialTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
-                                scope.launch {
-                                    if (generation == revision && uploading) {
-                                        progress = formatUploadBatchProgress(prepared.name, completedSoFar + 1, initialTotal)
-                                    }
-                                }
-                                prepared.openStream().use { input ->
-                                    current.uploadAttachment(host.state, prepared.name, input) { bytes ->
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUpdate >= 150) {
-                                            lastUpdate = now
-                                            val liveTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
-                                            scope.launch {
-                                                if (generation == revision && uploading) {
-                                                    progress = formatUploadBatchProgress(prepared.name, completedSoFar + 1, liveTotal, bytes)
-                                                }
+                                val popped = synchronized(uploadQueueLock) {
+                                    val next = if (uploadQueue.isEmpty()) null else uploadQueue.removeFirst()
+                                    inFlightUpload = next
+                                    next?.let { it to uploadBatchTotal }
+                                } ?: break
+                                val (item, totalCount) = popped
+                                lastTotal = maxOf(lastTotal, totalCount)
+                                val displayIdx = ++completedOffset
+                                var fallbackLabel = attachmentName(item.uri.lastPathSegment ?: item.defaultName)
+                                var isVideoItem = false
+                                try {
+                                    var queriedName: String? = null
+                                    var declaredSize: Long? = null
+                                    runCatching {
+                                        item.resolver.query(item.uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                                            if (cursor.moveToFirst()) {
+                                                val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                                if (n >= 0 && !cursor.isNull(n)) queriedName = cursor.getString(n)
+                                                val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+                                                if (size >= 0 && !cursor.isNull(size)) declaredSize = cursor.getLong(size)
                                             }
                                         }
                                     }
+                                    val declaredMime = item.resolver.getType(item.uri)
+                                    val name = resolveUploadFileName(queriedName, item.defaultName, declaredMime, item.fallbackMimeType)
+                                    fallbackLabel = name
+                                    isVideoItem = !item.sendOriginal && (declaredMime?.startsWith("video/") == true || attachmentKind(name) == "video")
+                                    var lastCompressUpdate = 0L
+                                    val prepared = if (item.appContext != null) {
+                                        prepareUploadMedia(
+                                            appContext = item.appContext,
+                                            resolver = item.resolver,
+                                            uri = item.uri,
+                                            name = name,
+                                            declaredMime = declaredMime,
+                                            declaredSize = declaredSize,
+                                            sendOriginal = item.sendOriginal,
+                                        ) { label ->
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastCompressUpdate >= 120) {
+                                                lastCompressUpdate = now
+                                                scope.launch {
+                                                    if (isValid() && uploading) {
+                                                        uploadProgressFraction = null
+                                                        progress = label
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val kind = attachmentKind(name)
+                                        val limit = maxAttachmentBytesFor(kind)
+                                        require(declaredSize == null || declaredSize!! <= limit) {
+                                            if (kind == "image") trNow("Image exceeds 20 MiB.", "Ảnh vượt quá 20 MiB.")
+                                            else trNow("File exceeds 100 MiB.", "Tệp vượt quá 100 MiB.")
+                                        }
+                                        PreparedUploadMedia(
+                                            name = name,
+                                            openStream = { item.resolver.openInputStream(item.uri) ?: error(trNow("Document unavailable.", "Không thể mở tài liệu.")) },
+                                            sizeBytes = declaredSize,
+                                        )
+                                    }
+                                    synchronized(uploadQueueLock) {
+                                        if (inFlightUpload === item) inFlightUpload = null
+                                        preparedWaveItems += item
+                                    }
+                                    wave += PreparedWaveItem(item = item, prepared = prepared, displayIdx = displayIdx)
+                                    // Avoid piling up multiple transcoded video temp files before transferring.
+                                    if (isVideoItem) break
+                                } catch (cancelled: CancellationException) {
+                                    finishItem(item)
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    if (isCancelledByUser()) {
+                                        finishItem(item)
+                                        throw CancellationException("Upload cancelled")
+                                    }
+                                    if (!isValid()) {
+                                        interrupted = true
+                                        droppedRemaining += 1
+                                        finishItem(item)
+                                        break
+                                    }
+                                    failedNames += fallbackLabel.ifBlank { "file $displayIdx" }
+                                    finishItem(item)
                                 }
-                            } finally {
-                                prepared.cleanup()
                             }
-                        },
-                        onUploaded = { item, file ->
-                            scope.launch {
-                                if (generation == revision && transport() === current) {
-                                    append(item.thread, file, clearError = false, countQueued = false)
+
+                            if (interrupted) {
+                                val drained = synchronized(uploadQueueLock) { drainUploadQueueLocked() }
+                                drained.forEach(::finishItem)
+                                droppedRemaining += wave.size + drained.size
+                                break
+                            }
+                            if (wave.isEmpty()) {
+                                val hasQueued = synchronized(uploadQueueLock) { uploadQueue.isNotEmpty() }
+                                if (!hasQueued) break else continue
+                            }
+
+                            // Phase 2: Stream the already-prepared wave sequentially over one ChannelSftp.
+                            var waveIdx = 0
+                            var reopenedForCurrentItem = false
+                            while (waveIdx < wave.size && isValid()) {
+                                var reopenRequested = false
+                                try {
+                                    current.withAttachmentUploadChannel(host.state) { sftp, root, winHost ->
+                                        var activeRoot = root
+                                        var activeWinHost = winHost
+                                        while (waveIdx < wave.size) {
+                                            if (isCancelledByUser()) throw CancellationException("Upload cancelled")
+                                            if (!isValid()) {
+                                                interrupted = true
+                                                return@withAttachmentUploadChannel
+                                            }
+                                            val entry = wave[waveIdx]
+                                            synchronized(uploadQueueLock) { inFlightUpload = entry.item }
+                                            val totalBytes = entry.prepared.sizeBytes
+                                            val initialTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
+                                            scope.launch {
+                                                if (isValid() && uploading) {
+                                                    uploadProgressFraction = uploadProgressFraction(0L, totalBytes)
+                                                    progress = formatUploadBatchProgress(entry.prepared.name, entry.displayIdx, initialTotal)
+                                                }
+                                            }
+                                            var refreshedRoot = false
+                                            var uploadedResult: Attachment? = null
+                                            while (uploadedResult == null) {
+                                                var bytesWritten = 0L
+                                                try {
+                                                    val startMs = System.currentTimeMillis()
+                                                    var lastUpdate = startMs
+                                                    val speedTracker = UploadSpeedTracker(startMs)
+                                                    uploadedResult = entry.prepared.openStream().use { input ->
+                                                        activeUploadStream = input
+                                                        try {
+                                                            uploadAttachmentOnChannel(
+                                                                sftp = sftp,
+                                                                root = activeRoot,
+                                                                name = entry.prepared.name,
+                                                                input = input,
+                                                                progress = { bytes ->
+                                                                    if (isCancelledByUser()) {
+                                                                        throw CancellationException("Upload cancelled")
+                                                                    }
+                                                                    bytesWritten = bytes
+                                                                    val now = System.currentTimeMillis()
+                                                                    val bps = speedTracker.record(bytes, now)
+                                                                    if (now - lastUpdate >= 150) {
+                                                                        lastUpdate = now
+                                                                        val fraction = uploadProgressFraction(bytes, totalBytes)
+                                                                        val liveTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
+                                                                        scope.launch {
+                                                                            if (isValid() && uploading) {
+                                                                                uploadProgressFraction = fraction
+                                                                                progress = formatUploadBatchProgress(
+                                                                                    entry.prepared.name,
+                                                                                    entry.displayIdx,
+                                                                                    liveTotal,
+                                                                                    uploadedBytes = bytes,
+                                                                                    totalBytes = totalBytes,
+                                                                                    bytesPerSecond = bps,
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                },
+                                                                windowsHost = activeWinHost,
+                                                                signalStaleRoot = !refreshedRoot,
+                                                            )
+                                                        } finally {
+                                                            if (activeUploadStream === input) activeUploadStream = null
+                                                        }
+                                                    }
+                                                } catch (stale: StaleAttachmentsRootException) {
+                                                    if (refreshedRoot || isCancelledByUser() || bytesWritten > 0L) throw stale.sftpCause
+                                                    val (freshRoot, freshWinHost) = current.refreshAttachmentsRoot(sftp, host.state)
+                                                    activeRoot = freshRoot
+                                                    activeWinHost = freshWinHost
+                                                    refreshedRoot = true
+                                                } catch (failure: Exception) {
+                                                    if (isCancelledByUser()) {
+                                                        throw CancellationException("Upload cancelled")
+                                                    }
+                                                    if (shouldRetryBatchUploadOnChannelDrop(
+                                                            failure = failure,
+                                                            sshClosed = current.isClosed,
+                                                            sftpClosed = sftp.isClosed,
+                                                            bytesWritten = bytesWritten,
+                                                            alreadyReopened = reopenedForCurrentItem,
+                                                        )
+                                                    ) {
+                                                        reopenedForCurrentItem = true
+                                                        reopenRequested = true
+                                                        throw ReopenUploadChannelSignal()
+                                                    }
+                                                    if (!isValid() || failure !is java.io.FileNotFoundException &&
+                                                        (failure is com.jcraft.jsch.JSchException || current.isClosed || sftp.isClosed)
+                                                    ) {
+                                                        interrupted = true
+                                                        return@withAttachmentUploadChannel
+                                                    }
+                                                    failedNames += entry.prepared.name.ifBlank { "file ${entry.displayIdx}" }
+                                                    break
+                                                }
+                                            }
+                                            val file = uploadedResult
+                                            if (file != null) {
+                                                if (!isValid()) {
+                                                    interrupted = true
+                                                    return@withAttachmentUploadChannel
+                                                }
+                                                uploaded++
+                                                scope.launch {
+                                                    if (isValid()) {
+                                                        append(entry.item.thread, file, clearError = false, countQueued = false)
+                                                    }
+                                                }
+                                            }
+                                            entry.cleanupOnce()
+                                            finishItem(entry.item)
+                                            reopenedForCurrentItem = false
+                                            waveIdx++
+                                        }
+                                    }
+                                } catch (_: ReopenUploadChannelSignal) {
+                                    if (reopenRequested && isValid()) continue
+                                    interrupted = true
+                                    break
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    if (isCancelledByUser()) throw CancellationException("Upload cancelled")
+                                    interrupted = true
+                                    break
                                 }
+                                if (interrupted) break
                             }
-                        },
-                        onItemFinished = { item ->
-                            // Keep platform TransferableContent / InputContentInfo referenced until upload completes.
-                            item.keepAlive?.hashCode()
+                            if (interrupted || !isValid()) {
+                                interrupted = true
+                                val remainingWave = wave.subList(waveIdx, wave.size)
+                                remainingWave.forEach {
+                                    it.cleanupOnce()
+                                    finishItem(it.item)
+                                }
+                                val drained = synchronized(uploadQueueLock) { drainUploadQueueLocked() }
+                                drained.forEach(::finishItem)
+                                droppedRemaining += remainingWave.size + drained.size
+                                break
+                            }
+                        } finally {
+                            wave.forEach { it.cleanupOnce() }
                             synchronized(uploadQueueLock) {
-                                if (inFlightUpload === item) inFlightUpload = null
+                                for (entry in wave) {
+                                    if (inFlightUpload === entry.item) inFlightUpload = null
+                                    preparedWaveItems.remove(entry.item)
+                                }
                             }
-                            syncPendingUploadCounts(fromBackground = true)
-                        },
-                    )
+                        }
+                    }
+
+                    val total = if (interrupted) {
+                        maxOf(
+                            lastTotal,
+                            uploaded + failedNames.size + droppedRemaining + synchronized(uploadQueueLock) { uploadQueue.size },
+                        )
+                    } else {
+                        maxOf(lastTotal, uploaded + failedNames.size)
+                    }
+                    formatBatchUploadSummary(uploaded, total, failedNames, interrupted)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (generation == revision) {
+                if (generation == revision && activeUploadId == uploadId) {
                     batchError = trNow(
                         "Upload stopped. Check SFTP access and size limits (20 MiB images / 100 MiB files).",
                         "Tải lên đã dừng. Kiểm tra SFTP và giới hạn dung lượng (20 MiB ảnh / 100 MiB tệp).",
@@ -577,6 +906,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                     } else {
                         val dropped = synchronized(uploadQueueLock) {
                             inFlightUpload = null
+                            preparedWaveItems.clear()
                             uploadBatchTotal = 0
                             drainUploadQueueLocked()
                         }
@@ -585,6 +915,7 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                         error = batchError
                         uploading = false
                         progress = ""
+                        uploadProgressFraction = null
                     }
                 }
             }

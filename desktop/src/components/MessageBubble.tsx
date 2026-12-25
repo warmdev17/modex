@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { FileCode2, Film } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
@@ -16,12 +16,20 @@ interface MessageBubbleProps {
   msg: ChatMessage;
   detail?: DetailLevel;
   hideActivity?: boolean;
+  connected?: boolean;
+  isBusy?: boolean;
+  loadingThread?: boolean;
+  searchMatch?: boolean;
+  searchActive?: boolean;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
   onOpenFileLink?: (link: ParsedFileLink) => void;
   onStreamingAdvance?: () => void;
+  onEditAndResend?: (text: string) => void;
+  onForkFromMessage?: (nativeMessageId: string) => void;
+  onToast?: (text: string, isError?: boolean) => void;
 }
 
 function ImageAttachmentTile({
@@ -99,14 +107,69 @@ export const MessageBubble = memo(function MessageBubble({
   msg,
   detail,
   hideActivity = false,
+  connected = false,
+  isBusy = false,
+  loadingThread = false,
+  searchMatch = false,
+  searchActive = false,
   client,
   onPreviewImage,
   onOpenAttachment,
   onOpenPreviewLink,
   onOpenFileLink,
   onStreamingAdvance,
+  onEditAndResend,
+  onForkFromMessage,
+  onToast,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyMarkdown = () => {
+    if (!msg.text) return;
+    const write = navigator.clipboard?.writeText(msg.text);
+    if (!write) {
+      onToast?.(t.copyFailed, true);
+      return;
+    }
+    void write
+      .then(() => {
+        setCopied(true);
+        onToast?.(t.copiedMarkdownToast);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 1600);
+      })
+      .catch(() => {
+        onToast?.(t.copyFailed, true);
+      });
+  };
+
+  const searchCls = searchActive
+    ? ' mx-msg-search-active'
+    : searchMatch
+      ? ' mx-msg-search-match'
+      : '';
+  const nativeMessageId = msg.nativeMessageId?.trim() || '';
+  const canFork =
+    !msg.streaming &&
+    Boolean(nativeMessageId) &&
+    connected &&
+    !isBusy &&
+    !loadingThread &&
+    Boolean(onForkFromMessage);
   const isAssistant = msg.role !== 'system' && msg.role !== 'error' && msg.role !== 'user';
   const displayedText = useSmoothStreamingText(
     msg.id,
@@ -123,7 +186,8 @@ export const MessageBubble = memo(function MessageBubble({
   if (msg.role === 'system' || msg.role === 'error') {
     return (
       <div
-        className="mx-msg-system"
+        data-message-id={msg.id}
+        className={`mx-msg-system${searchCls}`}
         style={
           msg.role === 'error'
             ? { background: 'var(--mx-error-container)', borderColor: 'var(--mx-danger)', color: 'var(--mx-danger)' }
@@ -139,7 +203,7 @@ export const MessageBubble = memo(function MessageBubble({
     const imgAtts = msg.attachments.filter((a) => a.kind === 'image');
     const fileAtts = msg.attachments.filter((a) => a.kind !== 'image');
     return (
-      <div className="mx-msg-user">
+      <div data-message-id={msg.id} className={`mx-msg-user${searchCls}`}>
         {imgAtts.length > 0 && (
           <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || msg.text ? 8 : 0 }}>
             {imgAtts.map((att, idx) => (
@@ -190,6 +254,32 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         )}
         {msg.text && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.text}</div>}
+        {msg.text && (
+          <div className="mx-msg-actions">
+            {onEditAndResend && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-icon"
+                style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+                title={t.editAndResend}
+                aria-label={t.editAndResend}
+                onClick={() => onEditAndResend(msg.text)}
+              >
+                <ChatGlyph name="edit" size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+              title={copied ? t.copied : t.copyMarkdown}
+              aria-label={copied ? t.copied : t.copy}
+              onClick={handleCopyMarkdown}
+            >
+              {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -200,7 +290,7 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   return (
-    <div className="mx-msg-assistant">
+    <div data-message-id={msg.id} className={`mx-msg-assistant${searchCls}`}>
       {!hideActivity && (
         <ActivitySteps
           t={t}
@@ -226,27 +316,32 @@ export const MessageBubble = memo(function MessageBubble({
           )}
         </div>
       )}
-      {msg.text && !msg.streaming && (
+      {!msg.streaming && (msg.text || canFork) && (
         <div className="mx-msg-actions">
-          <button
-            type="button"
-            className="mx-btn mx-btn-icon"
-            style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
-            title={copied ? t.copied : t.copy}
-            aria-label={copied ? t.copied : t.copy}
-            onClick={() => {
-              const write = navigator.clipboard?.writeText(msg.text);
-              if (!write) return;
-              void write
-                .then(() => {
-                  setCopied(true);
-                  window.setTimeout(() => setCopied(false), 1600);
-                })
-                .catch(() => undefined);
-            }}
-          >
-            {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
-          </button>
+          {canFork && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+              title={t.forkFromHere}
+              aria-label={t.forkFromHere}
+              onClick={() => onForkFromMessage?.(nativeMessageId)}
+            >
+              <ChatGlyph name="fork" size={13} />
+            </button>
+          )}
+          {msg.text && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+              title={copied ? t.copied : t.copyMarkdown}
+              aria-label={copied ? t.copied : t.copy}
+              onClick={handleCopyMarkdown}
+            >
+              {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
+            </button>
+          )}
         </div>
       )}
     </div>

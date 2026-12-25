@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -16,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -177,6 +180,10 @@ internal fun ChatPane(
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
     liveWork: ChatEntry? = null,
     liveWorkAction: String? = null,
+    activeSearchMatch: TranscriptSearchMatch? = null,
+    searchScrollGeneration: Int = 0,
+    runningAgents: Int = 0,
+    onOpenAgentActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val scope = rememberCoroutineScope()
@@ -241,6 +248,18 @@ internal fun ChatPane(
                 ?.takeIf { it >= 0 }
                 ?: 0
             scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
+        } finally {
+            autoScrolling = false
+        }
+    }
+    LaunchedEffect(activeDraftThread, searchScrollGeneration) {
+        val target = activeSearchMatch ?: return@LaunchedEffect
+        if (searchScrollGeneration <= 0 || displayItems.isEmpty()) return@LaunchedEffect
+        scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+        openAtLatest = false
+        autoScrolling = true
+        try {
+            scroll.animateScrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.displayIndex))
         } finally {
             autoScrolling = false
         }
@@ -430,14 +449,20 @@ internal fun ChatPane(
                 }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+            val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Top),
+                contentPadding = PaddingValues(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 16.dp,
+                    bottom = if (showFloatingAgents) 50.dp else 2.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
-                item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(1.dp)) }
+                item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(0.dp)) }
                 if (!promptJump.active) {
                     if (activePlan != null) {
                         item(key = "plan-review-${planKey(activePlan)}", contentType = "plan") {
@@ -471,6 +496,19 @@ internal fun ChatPane(
                         }
                     },
                 ) { item ->
+                    val isSearchHighlighted = activeSearchMatch != null && activeSearchMatch.key == item.key
+                    val rowModifier = if (isSearchHighlighted) {
+                        val shape = RoundedCornerShape(14.dp)
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.10f))
+                            .border(0.5.dp, palette.accent.copy(alpha = 0.45f), shape)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                    Box(rowModifier) {
                     when (item) {
                         is TranscriptDisplayItem.Entry -> {
                             val entry = item.entry
@@ -558,6 +596,7 @@ internal fun ChatPane(
                             )
                         }
                     }
+                    }
                 }
                 if (hasOlderHistory) {
                     item(key = "history-top", contentType = "history-loader") {
@@ -588,21 +627,38 @@ internal fun ChatPane(
                     }
                 }
             }
-            ScrollToLatestButton(!historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))) {
-                if (promptJump.active) {
-                    openAtLatest = true
-                    scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                    requestingOlder = false
-                    promptJump.onReturnToLatest()
-                } else {
-                    scope.launch {
-                        if (autoScrolling) return@launch
-                        autoScrolling = true
-                        try {
-                            scroll.returnToLatest()
-                            scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                        } finally { autoScrolling = false }
+            val showScrollToLatest = !historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))
+            if (showFloatingAgents || showScrollToLatest) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showFloatingAgents) {
+                        AgentActivityButton(running = runningAgents, onClick = onOpenAgentActivity!!, floating = true)
                     }
+                    ScrollToLatestButtonPill(
+                        visible = showScrollToLatest,
+                        onClick = {
+                            if (promptJump.active) {
+                                openAtLatest = true
+                                scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+                                requestingOlder = false
+                                promptJump.onReturnToLatest()
+                            } else {
+                                scope.launch {
+                                    if (autoScrolling) return@launch
+                                    autoScrolling = true
+                                    try {
+                                        scroll.returnToLatest()
+                                        scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+                                    } finally { autoScrolling = false }
+                                }
+                            }
+                        },
+                    )
                 }
             }
             if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&

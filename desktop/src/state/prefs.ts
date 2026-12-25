@@ -208,7 +208,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     showTopbarUsage: typeof d.show_topbar_usage === 'boolean' ? d.show_topbar_usage : false,
     showTopbarPath: typeof d.show_topbar_path === 'boolean' ? d.show_topbar_path : true,
     showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
-    closeToTray: typeof d.close_to_tray === 'boolean' ? d.close_to_tray : false,
+    closeToTray: typeof d.close_to_tray === 'boolean' ? d.close_to_tray : true,
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
     notifications: normalizeNotificationPrefs(s.notifications),
     keybindings: normalizeDesktopKeybindings(d.keybindings),
@@ -314,7 +314,7 @@ export function defaultDesktopPrefsSlice(): Omit<
     showTopbarUsage: false,
     showTopbarPath: true,
     showComposerHints: true,
-    closeToTray: false,
+    closeToTray: true,
     expandedProjects: [],
     keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
   };

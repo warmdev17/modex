@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import type { Dict } from '../i18n/strings';
 import {
   decodeHistoryMessages,
@@ -91,6 +91,10 @@ export interface UseThreadSessionActionsDeps {
   applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
   scheduleSessionsRefresh: (wsClient: ModexWSClient) => void;
   pushToast: (text: string, isError?: boolean) => void;
+  connected?: boolean;
+  loadingThread?: boolean;
+  refreshCatalogueAndSessions?: (wsClient: ModexWSClient) => Promise<void>;
+  openThread?: (threadId: string, opts?: { agent?: string; workspace?: string }) => Promise<void>;
 }
 
 export function useThreadSessionActions({
@@ -154,7 +158,12 @@ export function useThreadSessionActions({
   applyParsedOptions,
   scheduleSessionsRefresh,
   pushToast,
+  connected = false,
+  loadingThread = false,
+  refreshCatalogueAndSessions,
+  openThread,
 }: UseThreadSessionActionsDeps) {
+  const forkingRef = useRef(false);
   const sendTurnPayload = useCallback(
     async (opts: {
       text?: string;
@@ -1074,6 +1083,74 @@ export function useThreadSessionActions({
     setSubagents,
   ]);
 
+  const forkFromMessage = useCallback(
+    async (messageId: string): Promise<string> => {
+      const cleanMessageId = messageId.trim();
+      const c = clientRef.current;
+      if (
+        !c ||
+        !connected ||
+        !activeThreadId ||
+        !cleanMessageId ||
+        loadingThread ||
+        pendingTurn ||
+        stoppingTurn ||
+        Boolean(activeTurnId) ||
+        forkingRef.current
+      ) {
+        return '';
+      }
+      forkingRef.current = true;
+      try {
+        const params: Record<string, unknown> = {
+          thread_id: activeThreadId,
+          ...(activeWorkspace ? { workspace: activeWorkspace } : {}),
+          message_id: cleanMessageId,
+        };
+        const res = await c.call<Record<string, unknown>>('threads/fork', params);
+        const th = (res?.thread && typeof res.thread === 'object' ? res.thread : {}) as Record<string, unknown>;
+        const forkedId = String(th.id || res?.id || '').trim();
+        if (!forkedId) {
+          pushToast(t.forkFailed, true);
+          return '';
+        }
+        const forkedWorkspace = (typeof th.workspace === 'string' && th.workspace.trim()) || activeWorkspace;
+        if (refreshCatalogueAndSessions) {
+          void refreshCatalogueAndSessions(c);
+        } else {
+          scheduleSessionsRefresh(c);
+        }
+        if (openThread) {
+          await openThread(forkedId, { agent: activeAgent, workspace: forkedWorkspace });
+        }
+        pushToast(t.forkedConversationToast);
+        return forkedId;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : t.forkFailed, true);
+        return '';
+      } finally {
+        forkingRef.current = false;
+      }
+    },
+    [
+      activeAgent,
+      activeThreadId,
+      activeTurnId,
+      activeWorkspace,
+      clientRef,
+      connected,
+      loadingThread,
+      openThread,
+      pendingTurn,
+      pushToast,
+      refreshCatalogueAndSessions,
+      scheduleSessionsRefresh,
+      stoppingTurn,
+      t.forkFailed,
+      t.forkedConversationToast,
+    ],
+  );
+
   return {
     sendTurnPayload,
     sendPrompt,
@@ -1089,5 +1166,6 @@ export function useThreadSessionActions({
     changePermissionProfile,
     refreshUsage,
     loadOlderHistory,
+    forkFromMessage,
   };
 }
