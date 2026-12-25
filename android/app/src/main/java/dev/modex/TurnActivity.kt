@@ -354,6 +354,11 @@ internal fun resolveDisplayTurnTargets(
             is TranscriptDisplayItem.TurnSummary -> {
                 result[item.key] = TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId)
             }
+            is TranscriptDisplayItem.LiveTurn -> {
+                if (item.hasSteps && item.turnKey.isNotBlank()) {
+                    result[item.key] = TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId)
+                }
+            }
             is TranscriptDisplayItem.ActivityGroup -> {
                 var matched: TurnActivityBundle? = null
                 var runningStepKey: String? = null

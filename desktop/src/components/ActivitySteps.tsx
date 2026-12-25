@@ -374,3 +374,96 @@ export function ActivitySteps({ t, tools, durationMs, streaming }: ActivitySteps
     </div>
   );
 }
+
+interface LiveTurnActivityProps {
+  t: Dict;
+  tools: ToolEvent[];
+  liveTitle?: string;
+  turnStartedAt?: number;
+  stoppingTurn?: boolean;
+  turnKey?: string;
+}
+
+export function LiveTurnActivity({
+  t,
+  tools,
+  liveTitle = '',
+  turnStartedAt = 0,
+  stoppingTurn = false,
+  turnKey = '',
+}: LiveTurnActivityProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [turnKey]);
+
+  useEffect(() => {
+    const base = turnStartedAt || Date.now();
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [turnStartedAt, turnKey]);
+
+  const label = stoppingTurn ? t.stoppingTurn : liveTitle || t.working;
+
+  return (
+    <div className="mx-live-activity-inline">
+      {tools.length > 0 ? (
+        <button
+          type="button"
+          className="mx-live-activity-bar clickable"
+          aria-expanded={expanded}
+          aria-label={`${t.turnActivity}: ${label}`}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span className="mx-live-thinking-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+          <span className="mx-live-activity-title">{label}</span>
+          <span className="tabular mx-live-activity-meta">
+            {formatWorkDuration(elapsedMs)}
+          </span>
+          <span className="tabular mx-live-activity-count">
+            {tools.length}
+          </span>
+          {expanded ? (
+            <ChatGlyph name="chevronDown" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
+          ) : (
+            <ChatGlyph name="chevronRight" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
+          )}
+        </button>
+      ) : (
+        <div className="mx-live-activity-bar" role="status" aria-live="polite">
+          <span className="mx-live-thinking-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+          <span className="mx-live-activity-title">{label}</span>
+          <span className="tabular mx-live-activity-meta">
+            {formatWorkDuration(elapsedMs)}
+          </span>
+        </div>
+      )}
+
+      {tools.length > 0 && (
+        <div className={`mx-steps-collapse ${expanded ? 'open' : ''}`} aria-hidden={!expanded}>
+          <div className="mx-steps-collapse-inner">
+            {expanded && (
+              <div className="mx-live-activity-inline-body" role="region" aria-label={t.turnActivity}>
+                <TurnActivityTimeline t={t} tools={tools} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

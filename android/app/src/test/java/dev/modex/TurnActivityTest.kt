@@ -190,8 +190,8 @@ class TurnActivityTest {
         val index = extractTurnActivities(entries, ResolvedLanguage.EN)
         val consolidated = buildConsolidatedTranscriptItems(entries, index, activeTurnId = "t2", busy = true)
 
-        // Completed turn t1 -> You, ONE TurnSummary, Assistant. Active turn t2 -> You, Assistant (zero inline tool rows!).
-        assertEquals(5, consolidated.size)
+        // Completed turn t1 -> You, ONE TurnSummary, Assistant. Active turn t2 -> You, ONE LiveTurn, Assistant (zero inline tool rows!).
+        assertEquals(6, consolidated.size)
         assertEquals("u1", (consolidated[0] as TranscriptDisplayItem.Entry).entry.id)
         val summary = consolidated[1] as TranscriptDisplayItem.TurnSummary
         assertTrue(summary.showPromptWorkTimer)
@@ -200,7 +200,17 @@ class TurnActivityTest {
         assertEquals(3, summary.bundle.steps.size)
         assertEquals("a1", (consolidated[2] as TranscriptDisplayItem.Entry).entry.id)
         assertEquals("u2", (consolidated[3] as TranscriptDisplayItem.Entry).entry.id)
-        assertEquals("a2", (consolidated[4] as TranscriptDisplayItem.Entry).entry.id)
+        val liveItem = consolidated[4] as TranscriptDisplayItem.LiveTurn
+        assertEquals("t2", liveItem.turnId)
+        assertTrue(liveItem.hasSteps)
+        assertEquals("a2", (consolidated[5] as TranscriptDisplayItem.Entry).entry.id)
+
+        // Busy with empty entries falls back to a single LiveTurn; idle emits zero items.
+        val busyFallback = buildConsolidatedTranscriptItems(emptyList(), TurnActivityIndex.EMPTY, activeTurnId = "tf", busy = true)
+        assertEquals(1, busyFallback.size)
+        assertEquals("tf", (busyFallback[0] as TranscriptDisplayItem.LiveTurn).turnId)
+        assertFalse((busyFallback[0] as TranscriptDisplayItem.LiveTurn).hasSteps)
+        assertTrue(buildConsolidatedTranscriptItems(emptyList(), TurnActivityIndex.EMPTY, activeTurnId = "", busy = false).isEmpty())
 
         // Thoughts-only completed turn emits ONE TurnSummary with THOUGHT headline.
         val thoughtEntries = listOf(

@@ -33,6 +33,13 @@ internal sealed class TranscriptDisplayItem {
         val diffAdded: Int = 0,
         val diffRemoved: Int = 0,
     ) : TranscriptDisplayItem()
+    data class LiveTurn(
+        override val key: String,
+        val turnKey: String,
+        val turnId: String,
+        val focusStepKey: String?,
+        val hasSteps: Boolean = false,
+    ) : TranscriptDisplayItem()
 }
 
 internal fun isWorkEntryFailed(entry: ChatEntry): Boolean {
@@ -226,6 +233,7 @@ internal fun buildConsolidatedTranscriptItems(
     }
 
     val lastBucketIdx = buckets.lastIndex
+    var emittedLiveTurn = false
     buckets.forEachIndexed { idx, bucket ->
         val isLastBucket = idx == lastBucketIdx
         val prompt = bucket.prompt
@@ -256,7 +264,21 @@ internal fun buildConsolidatedTranscriptItems(
             ?: prompt?.let { turnActivities.forPrompt(it) }
             ?: bucket.entries.firstOrNull { it.turnId.isNotBlank() }?.turnId?.let { turnActivities.byTurnId[it] }
 
-        if (!isActiveBucket && bundle != null && bundle.steps.isNotEmpty()) {
+        if (isActiveBucket) {
+            val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
+                ?: activeTurnId.takeIf(String::isNotBlank)
+                ?: bundle?.steps?.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+            val resolvedTurnKey = bundle?.turnKey.orEmpty()
+            val liveKeyId = resolvedTurnKey.ifBlank { resolvedTurnId.ifBlank { "active" } }
+            result += TranscriptDisplayItem.LiveTurn(
+                key = uniqueKey("live-turn:$liveKeyId"),
+                turnKey = resolvedTurnKey,
+                turnId = resolvedTurnId,
+                focusStepKey = bundle?.steps?.lastOrNull { it.running }?.key ?: bundle?.steps?.lastOrNull()?.key,
+                hasSteps = bundle?.steps?.isNotEmpty() == true,
+            )
+            emittedLiveTurn = true
+        } else if (bundle != null && bundle.steps.isNotEmpty()) {
             val (diffAdded, diffRemoved) = resolveBundleDiffTotals(bundle)
             val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
                 ?: bundle.steps.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
@@ -277,6 +299,19 @@ internal fun buildConsolidatedTranscriptItems(
                 result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
             }
         }
+    }
+
+    if (busy && !emittedLiveTurn) {
+        val fallbackBundle = activeTurnId.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
+        val fallbackTurnKey = fallbackBundle?.turnKey.orEmpty()
+        val liveKeyId = fallbackTurnKey.ifBlank { activeTurnId.ifBlank { "active" } }
+        result += TranscriptDisplayItem.LiveTurn(
+            key = uniqueKey("live-turn:$liveKeyId"),
+            turnKey = fallbackTurnKey,
+            turnId = activeTurnId,
+            focusStepKey = fallbackBundle?.steps?.lastOrNull { it.running }?.key ?: fallbackBundle?.steps?.lastOrNull()?.key,
+            hasSteps = fallbackBundle?.steps?.isNotEmpty() == true,
+        )
     }
 
     return result

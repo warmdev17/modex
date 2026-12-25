@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Shield, ShieldAlert } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
-import { TurnActivityTimeline } from './ActivitySteps';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
 import { Skeleton } from './Skeleton';
@@ -33,10 +32,8 @@ import type {
   SessionOption,
   SessionPermissionState,
   SlashCommand,
-  ToolEvent,
   WorkspaceFile,
 } from '../lib/types';
-import { formatWorkDuration } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ComposerProps {
@@ -60,9 +57,7 @@ interface ComposerProps {
   executorOption: SessionOption | null;
   permissionState: SessionPermissionState | null;
   activeTurnId: string;
-  turnStartedAt: number;
-  activeTurnTools?: ToolEvent[];
-  activeTurnLiveTitle?: string;
+  turnStartedAt?: number;
   pendingTurn: boolean;
   stoppingTurn: boolean;
   draftText: string;
@@ -202,9 +197,6 @@ export function Composer({
   executorOption,
   permissionState,
   activeTurnId,
-  turnStartedAt,
-  activeTurnTools = [],
-  activeTurnLiveTitle = '',
   pendingTurn,
   stoppingTurn,
   draftText,
@@ -243,8 +235,6 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const [liveActivityOpen, setLiveActivityOpen] = useState(false);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
   const [dismissedPopupKey, setDismissedPopupKey] = useState<string | null>(null);
@@ -596,23 +586,6 @@ export function Composer({
   }, [permOpen]);
 
   useEffect(() => {
-    if (!isBusy) {
-      setElapsedMs(0);
-      setLiveActivityOpen(false);
-      return;
-    }
-    const base = turnStartedAt || Date.now();
-    const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [isBusy, turnStartedAt]);
-
-  useEffect(() => {
-    setLiveActivityOpen(false);
-  }, [activeThreadId]);
-
-  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     if (resizeRafRef.current !== null) {
@@ -916,84 +889,6 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
-        {isBusy && (
-          <div className="mx-live-activity-wrap">
-            {activeTurnTools.length > 0 && (
-              <div
-                className={`mx-steps-collapse ${liveActivityOpen ? 'open' : ''}`}
-                aria-hidden={!liveActivityOpen}
-              >
-                <div className="mx-steps-collapse-inner">
-                  {liveActivityOpen && (
-                    <div className="mx-live-activity-panel" role="region" aria-label={t.turnActivity}>
-                      <div className="mx-live-activity-head">
-                        <span>{t.turnActivity}</span>
-                        <button
-                          type="button"
-                          className="mx-btn mx-btn-icon"
-                          style={{ width: 24, height: 24 }}
-                          aria-label={t.close}
-                          title={t.close}
-                          onClick={() => setLiveActivityOpen(false)}
-                        >
-                          <ChatGlyph name="close" size={13} />
-                        </button>
-                      </div>
-                      <div className="mx-live-activity-body">
-                        <TurnActivityTimeline t={t} tools={activeTurnTools} />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-            {activeTurnTools.length > 0 ? (
-              <button
-                type="button"
-                className="mx-live-activity-bar clickable"
-                aria-expanded={liveActivityOpen}
-                aria-label={`${t.turnActivity}: ${activeTurnLiveTitle || (stoppingTurn ? t.stoppingTurn : t.working)}`}
-                onClick={() => setLiveActivityOpen((v) => !v)}
-              >
-                <span className="mx-live-thinking-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span className="mx-live-activity-title">
-                  {stoppingTurn ? t.stoppingTurn : activeTurnLiveTitle || t.working}
-                </span>
-                <span className="tabular mx-live-activity-meta">
-                  {formatWorkDuration(elapsedMs)}
-                </span>
-                <span className="tabular mx-live-activity-count">
-                  {activeTurnTools.length}
-                </span>
-                {liveActivityOpen ? (
-                  <ChatGlyph name="chevronDown" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
-                ) : (
-                  <ChatGlyph name="chevronRight" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
-                )}
-              </button>
-            ) : (
-              <div className="mx-live-activity-bar" role="status" aria-live="polite">
-                <span className="mx-live-thinking-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span className="mx-live-activity-title">
-                  {stoppingTurn ? t.stoppingTurn : activeTurnLiveTitle || t.working}
-                </span>
-                <span className="tabular mx-live-activity-meta">
-                  {formatWorkDuration(elapsedMs)}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
           {attachments.length > 0 && (
             <div className="mx-att-row">

@@ -21,9 +21,8 @@ class LandscapeAndComposerLayoutTest {
 
     @Test
     fun collapsedStatusStripHidesWhenIdleDefaultAndShowsWhenActive() {
-        assertFalse(shouldShowCollapsedComposerStatusBar(workActive = false, runningAgents = 0, modeNeedsSurface = false))
-        assertTrue(shouldShowCollapsedComposerStatusBar(workActive = true, runningAgents = 0, modeNeedsSurface = false))
-        assertTrue(shouldShowCollapsedComposerStatusBar(workActive = false, runningAgents = 2, modeNeedsSurface = false))
-        assertTrue(shouldShowCollapsedComposerStatusBar(workActive = false, runningAgents = 0, modeNeedsSurface = true))
+        assertFalse(shouldShowCollapsedComposerStatusBar(runningAgents = 0, modeNeedsSurface = false))
+        assertTrue(shouldShowCollapsedComposerStatusBar(runningAgents = 2, modeNeedsSurface = false))
+        assertTrue(shouldShowCollapsedComposerStatusBar(runningAgents = 0, modeNeedsSurface = true))
     }
 }

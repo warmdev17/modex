@@ -662,6 +662,12 @@ export function App() {
                     historyCursor={store.historyCursor}
                     detail={store.prefs.detail}
                     activeTurnMessageIds={activeTurnState.activeMessageIds}
+                    isTurnBusy={Boolean(store.activeTurnId) || store.pendingTurn}
+                    activeTurnId={store.activeTurnId}
+                    turnStartedAt={store.turnStartedAt}
+                    stoppingTurn={store.stoppingTurn}
+                    activeTurnTools={activeTurnState.activeTools}
+                    activeTurnLiveTitle={activeTurnState.liveTitle}
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
                     onPreviewImage={handlePreviewImage}
@@ -764,8 +770,6 @@ export function App() {
                 permissionState={store.permissionState}
                 activeTurnId={store.activeTurnId}
                 turnStartedAt={store.turnStartedAt}
-                activeTurnTools={activeTurnState.activeTools}
-                activeTurnLiveTitle={activeTurnState.liveTitle}
                 pendingTurn={store.pendingTurn}
                 stoppingTurn={store.stoppingTurn}
                 draftText={store.draftText}

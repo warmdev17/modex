@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ActivitySteps } from '../components/ActivitySteps';
+import { ChatTranscript } from '../components/ChatTranscript';
 import { Composer } from '../components/Composer';
-import { MessageBubble } from '../components/MessageBubble';
 import { stringsFor } from '../i18n/strings';
 import { decodeHistoryMessages, settleHistoricalRunningTools } from '../lib/parsers';
 import { extractActiveTurnState, formatTurnActivityHeadline } from '../lib/turnActivity';
@@ -64,11 +64,19 @@ describe('Unified Antigravity Turn Activity', () => {
     expect(thoughtOnly).toEqual({ leadKind: 'thought', headline: 'Weighing tradeoffs', failedCount: 0 });
   });
 
-  it('hides duplicate activity inside active MessageBubble and renders clickable live bar above Composer without footer spinner', () => {
+  it('anchors live Turn Activity inside ChatTranscript under active user message and keeps Composer clean', () => {
     const activeTools: ToolEvent[] = [
       { id: 'th-1', kind: 'thought', title: 'Checking repo', detail: 'Full reasoning text here', status: 'completed' },
       { id: 'cmd-1', kind: 'command', title: 'git status', detail: 'On branch main', status: 'running' },
     ];
+    const userMsg: ChatMessage = {
+      id: 'u-live',
+      role: 'user',
+      text: 'Inspect repo',
+      attachments: [],
+      tools: [],
+      createdAt: Date.now() - 4000,
+    };
     const streamingMsg: ChatMessage = {
       id: 'a-live',
       role: 'assistant',
@@ -81,7 +89,23 @@ describe('Unified Antigravity Turn Activity', () => {
 
     const { container } = render(
       <>
-        <MessageBubble t={t} msg={streamingMsg} hideActivity client={null} onPreviewImage={vi.fn()} />
+        <ChatTranscript
+          t={t}
+          threadId="th-1"
+          messages={[userMsg, streamingMsg]}
+          loadingThread={false}
+          historyCursor={null}
+          activeTurnMessageIds={new Set(['a-live'])}
+          isTurnBusy
+          activeTurnId="turn-live"
+          turnStartedAt={Date.now() - 3000}
+          stoppingTurn={false}
+          activeTurnTools={activeTools}
+          activeTurnLiveTitle="git status"
+          client={null}
+          onLoadOlder={vi.fn()}
+          onPreviewImage={vi.fn()}
+        />
         <Composer
           t={t}
           client={null}
@@ -100,9 +124,6 @@ describe('Unified Antigravity Turn Activity', () => {
           executorOption={null}
           permissionState={null}
           activeTurnId="turn-live"
-          turnStartedAt={Date.now() - 3000}
-          activeTurnTools={activeTools}
-          activeTurnLiveTitle="git status"
           pendingTurn={false}
           stoppingTurn={false}
           draftText=""
@@ -129,10 +150,12 @@ describe('Unified Antigravity Turn Activity', () => {
 
     // No blank message row or duplicate ActivitySteps inside transcript
     expect(container.querySelector('.mx-msg-assistant')).toBeNull();
-    // No duplicate spinner in composer pulse footer
+    // No duplicate spinner in composer pulse footer and no live bar sticky in composer
     expect(container.querySelector('.mx-composer-pulse .mx-spin')).toBeNull();
-    // Single clickable live bar right above composer expands inline Turn activity panel
+    expect(container.querySelector('.mx-composer-outer .mx-live-activity-bar')).toBeNull();
+    // Single clickable live bar inside transcript expands inline Turn activity region
     const liveBar = screen.getByRole('button', { name: /Turn activity: git status/i });
+    expect(container.querySelector('.mx-transcript-inner')?.contains(liveBar)).toBe(true);
     expect(liveBar.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(liveBar);
     expect(liveBar.getAttribute('aria-expanded')).toBe('true');

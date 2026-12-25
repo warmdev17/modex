@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { LiveTurnActivity } from './ActivitySteps';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { ParsedFileLink } from '../lib/fileLinks';
-import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
+import type { AttachmentItem, ChatMessage, DetailLevel, ToolEvent } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ChatTranscriptProps {
@@ -16,6 +17,12 @@ interface ChatTranscriptProps {
   historyCursor: string | null;
   detail?: DetailLevel;
   activeTurnMessageIds?: Set<string>;
+  isTurnBusy?: boolean;
+  activeTurnId?: string;
+  turnStartedAt?: number;
+  stoppingTurn?: boolean;
+  activeTurnTools?: ToolEvent[];
+  activeTurnLiveTitle?: string;
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
@@ -33,6 +40,12 @@ export const ChatTranscript = memo(function ChatTranscript({
   historyCursor,
   detail,
   activeTurnMessageIds,
+  isTurnBusy = false,
+  activeTurnId = '',
+  turnStartedAt = 0,
+  stoppingTurn = false,
+  activeTurnTools = [],
+  activeTurnLiveTitle = '',
   client,
   onLoadOlder,
   onPreviewImage,
@@ -166,6 +179,15 @@ export const ChatTranscript = memo(function ChatTranscript({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
+  const lastUserIdx = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'user') return i;
+    }
+    return -1;
+  })();
+  const showLiveActivity = isTurnBusy && !loadingThread;
+  const liveTurnKey = activeTurnId || (lastUserIdx >= 0 ? messages[lastUserIdx].id : '');
+
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <div
@@ -245,21 +267,44 @@ export const ChatTranscript = memo(function ChatTranscript({
               </div>
             </div>
           ) : (
-            messages.map((m) => (
-              <MessageBubble
-                key={m.id}
-                t={t}
-                msg={m}
-                detail={detail}
-                hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
-                client={client}
-                onPreviewImage={onPreviewImage}
-                onOpenAttachment={onOpenAttachment}
-                onOpenPreviewLink={onOpenPreviewLink}
-                onOpenFileLink={onOpenFileLink}
-                onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
-              />
-            ))
+            <>
+              {messages.map((m, idx) => (
+                <Fragment key={m.id}>
+                  <MessageBubble
+                    t={t}
+                    msg={m}
+                    detail={detail}
+                    hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
+                    client={client}
+                    onPreviewImage={onPreviewImage}
+                    onOpenAttachment={onOpenAttachment}
+                    onOpenPreviewLink={onOpenPreviewLink}
+                    onOpenFileLink={onOpenFileLink}
+                    onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
+                  />
+                  {showLiveActivity && idx === lastUserIdx && (
+                    <LiveTurnActivity
+                      t={t}
+                      tools={activeTurnTools}
+                      liveTitle={activeTurnLiveTitle}
+                      turnStartedAt={turnStartedAt}
+                      stoppingTurn={stoppingTurn}
+                      turnKey={liveTurnKey}
+                    />
+                  )}
+                </Fragment>
+              ))}
+              {showLiveActivity && lastUserIdx === -1 && (
+                <LiveTurnActivity
+                  t={t}
+                  tools={activeTurnTools}
+                  liveTitle={activeTurnLiveTitle}
+                  turnStartedAt={turnStartedAt}
+                  stoppingTurn={stoppingTurn}
+                  turnKey={liveTurnKey}
+                />
+              )}
+            </>
           )}
         </div>
       </div>

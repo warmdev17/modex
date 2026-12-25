@@ -1,18 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ActivitySteps } from '../components/ActivitySteps';
-import { Composer } from '../components/Composer';
+import { ActivitySteps, LiveTurnActivity } from '../components/ActivitySteps';
 import { stringsFor } from '../i18n/strings';
 import {
   formatWorkDuration,
   resolveActiveTurnStartedAt,
   resolveTurnStartedAtFromEvent,
 } from '../lib/parsers';
-import type { AgentInfo, ToolEvent } from '../lib/types';
-
-const TEST_AGENTS: AgentInfo[] = [
-  { id: 'codex', label: 'Codex', ready: true, capabilities: ['steer', 'plan_mode'] },
-];
+import type { ToolEvent } from '../lib/types';
 
 describe('Active Turn Timer Parity with Android', () => {
   const t = stringsFor('en');
@@ -62,54 +57,17 @@ describe('Active Turn Timer Parity with Android', () => {
     expect(resolveTurnStartedAtFromEvent({ turn: { id: 't1' } }, now)).toBe(0);
   });
 
-  it('renders Composer elapsed timer in Xm Ys format from turnStartedAt instead of raw seconds', () => {
+  it('renders LiveTurnActivity elapsed timer in Xm Ys format from turnStartedAt instead of raw seconds', () => {
     const now = 1_700_000_000_000;
     const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
     try {
       render(
-        <Composer
+        <LiveTurnActivity
           t={t}
-          client={null}
-          workspace="/repo"
-          activeThreadId="thr-1"
-          activeTurnId="turn-1"
+          tools={[]}
           turnStartedAt={now - 125_000}
-          pendingTurn={false}
           stoppingTurn={false}
-          draftText=""
-          onChangeDraft={vi.fn()}
-          attachments={[]}
-          onChangeAttachments={vi.fn()}
-          slashCommands={[]}
-          agents={TEST_AGENTS}
-          activeAgent="codex"
-          models={[]}
-          activeModel="gpt-5-codex"
-          activeEffort=""
-          activeMode="default"
-          availableModes={['default', 'plan']}
-          modeOptions={[
-            { id: 'default', label: 'Default' },
-            { id: 'plan', label: 'Plan' },
-          ]}
-          thoughtOptions={[]}
-          plannerOption={null}
-          executorOption={null}
-          permissionState={null}
-          onSend={vi.fn()}
-          onInterrupt={vi.fn()}
-          onChangeModel={vi.fn()}
-          onChangeEffort={vi.fn()}
-          onChangeMode={vi.fn()}
-          onChangeOption={vi.fn()}
-          onLoadPermissions={vi.fn()}
-          onChangePermissionProfile={vi.fn()}
-          onChangeDetail={vi.fn()}
-          onToggleTerminal={vi.fn()}
-          onToggleInspector={vi.fn()}
-          onOpenSettings={vi.fn()}
-          onPreviewImage={vi.fn()}
-          onToast={vi.fn()}
+          turnKey="turn-1"
         />,
       );
       expect(screen.getByText('Working')).toBeTruthy();
