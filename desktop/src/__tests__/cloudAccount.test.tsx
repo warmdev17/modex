@@ -204,7 +204,7 @@ describe('CloudAccountSection', () => {
     );
 
     await screen.findByText('Studio PC');
-    fireEvent.click(screen.getByRole('button', { name: t.testHost }));
+    fireEvent.click(screen.getByRole('button', { name: `${t.testHost} Studio PC` }));
     await waitFor(() => expect(screen.getByText(/42 ms/)).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: t.connectHost }));

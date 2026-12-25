@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -82,7 +84,7 @@ internal fun AppUpdateCard(
 
     Surface(
         color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(0.5.dp, softHairline(palette)),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -108,7 +110,7 @@ internal fun AppUpdateCard(
                         color = palette.text,
                     )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         color = palette.surface,
                         border = BorderStroke(0.5.dp, softHairline(palette)),
                     ) {
@@ -116,19 +118,18 @@ internal fun AppUpdateCard(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onCheck,
                     enabled = !busy,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(tr("Check", "Kiểm tra"), softWrap = false)
+                    ChatGlyph(ChatIcon.Refresh, tr("Check for app updates", "Kiểm tra cập nhật ứng dụng"), color = palette.accent)
                 }
             }
 
@@ -147,11 +148,7 @@ internal fun AppUpdateCard(
 
             when (state.phase) {
                 AppUpdatePhase.CHECKING, AppUpdatePhase.VERIFYING -> {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = palette.accent,
-                        trackColor = palette.surface,
-                    )
+                    SkeletonLine(0.54f, height = 11.dp)
                 }
                 AppUpdatePhase.DOWNLOADING -> {
                     val total = state.totalBytes.coerceAtLeast(release?.apkSizeBytes ?: 0L)

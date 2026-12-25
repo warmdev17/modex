@@ -422,6 +422,14 @@ func renderCheckpointPreviewModalWithPalette(m *Model, termWidth, maxHeight int,
 	if len(rows) > maxRows {
 		rows = rows[:maxRows]
 	}
+	blank := ""
+	if bg != "" {
+		blank = lipgloss.NewStyle().Background(bg).Width(innerW).Render("")
+	}
+	targetRows := min(maxRows, 12)
+	for len(rows) < targetRows {
+		rows = append(rows, blank)
+	}
 
 	content := titleBar + "\n" + sep + "\n" + strings.Join(rows, "\n")
 	if transparent {

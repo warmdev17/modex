@@ -84,8 +84,8 @@ internal fun InAppNotificationOverlay(
         exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .modexTopBarInsets(extraHorizontal = 12.dp)
+            .padding(vertical = 8.dp),
     ) {
         val item = displayedBanner ?: return@AnimatedVisibility
         val isActive = banner?.id == item.id

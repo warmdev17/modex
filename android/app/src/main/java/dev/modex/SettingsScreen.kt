@@ -91,7 +91,7 @@ internal fun SettingsOverlayScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .safeDrawingPadding(),
+            .modexScreenContentInsets(includeIme = false),
     ) {
         Row(
             Modifier
@@ -286,14 +286,6 @@ internal fun SettingsContent(
                     fontWeight = FontWeight.SemiBold,
                     color = palette.text,
                 )
-                Text(
-                    tr(
-                        "Switch the Modex interface immediately without interrupting active sessions.",
-                        "Đổi ngôn ngữ giao diện Modex ngay lập tức mà không ngắt phiên đang chạy.",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
-                )
                 ModexSegmentedControl(
                     options = listOf(
                         AppLanguage.SYSTEM to tr("System", "Theo máy"),
@@ -354,12 +346,12 @@ internal fun SettingsContent(
                     if (appPrefs.themeMode == ThemeMode.SYSTEM) {
                         Surface(
                             color = controlTrackColor(palette),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = CircleShape,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
                                     trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
@@ -372,14 +364,6 @@ internal fun SettingsContent(
                         }
                     }
                 }
-                Text(
-                    tr(
-                        "Match system Dark/Light automatically or lock one preset.",
-                        "Tự chuyển Tối/Sáng theo máy hoặc chọn cố định một giao diện.",
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
-                )
                 ModexSegmentedControl(
                     options = listOf(
                         ThemeMode.SYSTEM to tr("System", "Theo máy"),
@@ -443,110 +427,27 @@ internal fun SettingsContent(
             )
         }
 
-        // 1c. Chat Experience card (Vibe Code / Developer / Custom visibility modes)
-        val profile = appPrefs.experienceProfile
+        // 1c. Chat display toggle (single clean Antigravity Remote experience; header usage off by default)
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        tr("Chat experience", "Trải nghiệm chat"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (profile == ExperienceProfile.CUSTOM) {
-                        Surface(
-                            color = controlTrackColor(palette),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 24.dp),
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            ) {
-                                Text(
-                                    tr("Custom", "Tùy chỉnh"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.subtext,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-                ModexSegmentedControl(
-                    options = listOf(
-                        ExperienceProfile.VIBE_CODE to "Vibe Code",
-                        ExperienceProfile.DEVELOPER to tr("Developer", "Kỹ thuật"),
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsToggleRow(
+                    title = tr("Show usage in chat header", "Hiện hạn mức trên tiêu đề chat"),
+                    subtitle = tr(
+                        "Display Context · 5h · 7d above chat. Always available in the right drawer.",
+                        "Hiện Context · 5h · 7d trên thanh tiêu đề. Luôn xem được trong ngăn phải.",
                     ),
-                    selected = profile.takeUnless { it == ExperienceProfile.CUSTOM },
-                    onSelect = { appPrefs.applyExperienceProfile(it) },
-                )
-                Text(
-                    when (profile) {
-                        ExperienceProfile.VIBE_CODE -> tr(
-                            "Groups tool steps cleanly; compacts file diffs.",
-                            "Gom bước gọn gàng và thu gọn bảng diff.",
-                        )
-                        ExperienceProfile.DEVELOPER -> tr(
-                            "Shows each tool step inline; keeps diffs compact.",
-                            "Hiện từng bước lệnh và thu gọn bảng diff.",
-                        )
-                        ExperienceProfile.CUSTOM -> tr(
-                            "Custom mix of agent log grouping and diff views.",
-                            "Tùy chỉnh riêng mức log agent và bảng diff.",
-                        )
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
-                    minLines = 2,
-                    maxLines = 2,
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Text(
-                    tr("Agent logs", "Log agent"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.subtext,
-                )
-                ModexSegmentedControl(
-                    options = listOf(
-                        AgentLogMode.GROUPED to tr("Grouped", "Gom gọn"),
-                        AgentLogMode.DETAILED to tr("Detailed", "Chi tiết"),
-                        AgentLogMode.HIDDEN to tr("Hidden", "Ẩn"),
-                    ),
-                    selected = appPrefs.agentLogMode,
-                    onSelect = appPrefs::updateAgentLogMode,
-                    compact = true,
-                )
-                Text(
-                    tr("Code diffs", "Xem Diff"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.subtext,
-                )
-                ModexSegmentedControl(
-                    options = listOf(
-                        DiffDisplayMode.COMPACT to tr("Compact", "Thu gọn"),
-                        DiffDisplayMode.EXPANDED to tr("Expanded", "Mở sẵn"),
-                        DiffDisplayMode.HIDDEN to tr("Hidden", "Ẩn"),
-                    ),
-                    selected = appPrefs.diffDisplayMode,
-                    onSelect = appPrefs::updateDiffDisplayMode,
-                    compact = true,
+                    checked = appPrefs.showHeaderUsage,
+                    onCheckedChange = appPrefs::updateShowHeaderUsage,
                 )
             }
         }
 
-        // 2. Notifications card (Heads-up + In-App Banners + Test)
+        // 2. Notifications card (Heads-up + In-App Banners + collapsible diagnostics)
+        var showNotifDiagnostics by rememberSaveable { mutableStateOf(false) }
         Surface(
             color = palette.mantle,
             shape = RoundedCornerShape(16.dp),
@@ -597,8 +498,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("In-app banner alerts", "Thanh thông báo trong ứng dụng"),
                     subtitle = tr(
-                        "Slide a banner at the top when another session finishes or needs your response",
-                        "Trượt thanh thông báo ở cạnh trên khi phiên khác chạy xong hoặc cần phản hồi",
+                        "Slide a banner when another session updates",
+                        "Hiện thanh trượt khi phiên khác có cập nhật",
                     ),
                     checked = notifPrefs.inAppBanners,
                     onCheckedChange = { checked ->
@@ -608,8 +509,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Action required", "Cần phản hồi"),
                     subtitle = tr(
-                        "Heads-up pop-up for approvals and questions waiting on you",
-                        "Hiển thị nổi khi có yêu cầu duyệt lệnh hoặc câu hỏi chờ bạn trả lời",
+                        "Approvals and questions waiting on you",
+                        "Yêu cầu duyệt lệnh và câu hỏi chờ bạn",
                     ),
                     checked = notifPrefs.actionRequired,
                     onCheckedChange = { checked ->
@@ -620,8 +521,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Turn updates", "Cập nhật lượt chạy"),
                     subtitle = tr(
-                        "Heads-up pop-up when an agent finishes or fails a run",
-                        "Hiển thị nổi trên màn hình khi agent chạy xong hoặc gặp lỗi",
+                        "When an agent finishes or fails a run",
+                        "Khi agent chạy xong hoặc gặp lỗi",
                     ),
                     checked = notifPrefs.turnUpdates,
                     onCheckedChange = { checked ->
@@ -632,8 +533,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Hide chat titles on lock screen", "Ẩn tiêu đề trên màn hình khóa"),
                     subtitle = tr(
-                        "Show only host and agent status while locked",
-                        "Chỉ hiện tên máy chủ và trạng thái agent khi khóa màn hình",
+                        "Show only host and status while locked",
+                        "Chỉ hiện máy chủ và trạng thái khi khóa",
                     ),
                     checked = notifPrefs.hideTitlesOnLockScreen,
                     onCheckedChange = { checked ->
@@ -642,61 +543,82 @@ internal fun SettingsContent(
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { showNotifDiagnostics = !showNotifDiagnostics },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            testNoticeKind = ""
-                            notifier.sendTestInAppNotification()
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Test in-app", "Thử trong app"), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val posted = notifier.sendTestSystemNotification()
-                            testNoticeKind = if (posted) "sent" else "denied"
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Test pop-up", "Thử nổi màn hình"), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        tr(
-                            "Heads-up pop-up uses Android’s High-importance channel.",
-                            "Thông báo nổi dùng kênh ưu tiên cao của Android.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
+                        tr("Test & channel settings", "Thử thông báo & cài đặt kênh"),
+                        style = MaterialTheme.typography.labelLarge,
                         color = palette.subtext,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        onClick = ::openHeadsUpChannelSettings,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                    ChatGlyph(
+                        if (showNotifDiagnostics) ChatIcon.ChevronDown else ChatIcon.ChevronRight,
+                        color = palette.subtext,
+                        glyphSize = 16.dp,
+                    )
+                }
+                if (showNotifDiagnostics) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(tr("Channel settings", "Cài đặt kênh"))
+                        OutlinedButton(
+                            onClick = {
+                                testNoticeKind = ""
+                                notifier.sendTestInAppNotification()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Test in-app", "Thử trong app"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val posted = notifier.sendTestSystemNotification()
+                                testNoticeKind = if (posted) "sent" else "denied"
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Test pop-up", "Thử nổi màn hình"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                }
-                val testNotice = when (testNoticeKind) {
-                    "sent" -> tr(
-                        "Sent a heads-up alert. If it did not pop up on screen, enable Floating notifications in Channel settings.",
-                        "Đã gửi thông báo nổi. Nếu chưa bật lên màn hình, hãy bật Thông báo nổi trong Cài đặt kênh.",
-                    )
-                    "denied" -> tr(
-                        "Notification permission is off. Tap Enable notifications above first.",
-                        "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
-                    )
-                    else -> ""
-                }
-                if (testNotice.isNotBlank()) {
-                    Text(testNotice, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            tr(
+                                "Uses Android’s High-importance channel.",
+                                "Dùng kênh ưu tiên cao của Android.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = ::openHeadsUpChannelSettings,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Channel settings", "Cài đặt kênh"))
+                        }
+                    }
+                    val testNotice = when (testNoticeKind) {
+                        "sent" -> tr(
+                            "Sent a heads-up alert. Enable Floating notifications in Channel settings if hidden.",
+                            "Đã gửi thông báo nổi. Bật Thông báo nổi trong Cài đặt kênh nếu chưa hiện.",
+                        )
+                        "denied" -> tr(
+                            "Notification permission is off. Tap Enable notifications above first.",
+                            "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
+                        )
+                        else -> ""
+                    }
+                    if (testNotice.isNotBlank()) {
+                        Text(testNotice, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                    }
                 }
             }
         }
@@ -717,8 +639,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Reconnect on open", "Tự kết nối lại khi mở app"),
                     subtitle = tr(
-                        "Reconnect saved hosts when Modex returns to the foreground. Prompts and approvals are never resent automatically.",
-                        "Tự nối lại các máy chủ đã lưu khi mở lại Modex. Tin nhắn và yêu cầu duyệt không bao giờ tự gửi lại.",
+                        "Reconnect saved hosts on foreground; never resends prompts.",
+                        "Tự nối lại khi mở app; không bao giờ gửi lại tin nhắn.",
                     ),
                     checked = manager.reconnectOnOpen,
                     onCheckedChange = manager::reconnectOnOpen,
@@ -727,8 +649,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Sleep idle connections in background", "Tự ngủ kết nối nền khi rảnh"),
                     subtitle = tr(
-                        "Disconnect idle hosts after 3 minutes in the background to save battery; stays connected while agents are working and reconnects automatically when you return.",
-                        "Tự ngắt máy chủ rảnh sau 3 phút chạy nền để tiết kiệm pin; vẫn giữ kết nối khi agent đang chạy và tự nối lại ngay khi bạn mở lại app.",
+                        "Pause idle hosts after 3 min in background to save battery.",
+                        "Ngắt máy chủ rảnh sau 3 phút chạy nền để tiết kiệm pin.",
                     ),
                     checked = appPrefs.backgroundIdleSleep,
                     onCheckedChange = appPrefs::updateBackgroundIdleSleep,
@@ -737,8 +659,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Auto-suggest Live Preview", "Tự gợi ý Live Preview"),
                     subtitle = tr(
-                        "Show a 1-tap Open bar above the composer when a web dev server is detected in this workspace",
-                        "Hiện thanh Mở nhanh phía trên ô nhập khi phát hiện web dev server trong workspace",
+                        "Quick-open detected web dev servers above the composer.",
+                        "Gợi ý mở nhanh web dev server phát hiện trong workspace.",
                     ),
                     checked = appPrefs.autoSuggestPreview,
                     onCheckedChange = appPrefs::updateAutoSuggestPreview,
@@ -747,8 +669,8 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
                     subtitle = tr(
-                        "Upload full-resolution photos and videos instead of auto-compressing on your phone (up to 20 MiB images / 100 MiB files)",
-                        "Tải nguyên bản ảnh và video thay vì tự nén trên điện thoại (tối đa 20 MiB ảnh / 100 MiB tệp)",
+                        "Skip auto-compression (up to 20 MiB images / 100 MiB files).",
+                        "Giữ nguyên chất lượng gốc (20 MiB ảnh / 100 MiB tệp).",
                     ),
                     checked = appPrefs.sendOriginalMedia,
                     onCheckedChange = appPrefs::updateSendOriginalMedia,

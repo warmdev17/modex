@@ -47,14 +47,24 @@ internal fun NativeCommandPicker(
                     fontWeight = FontWeight.SemiBold,
                     color = palette.subtext,
                 )
-                TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(tr("Refresh", "Làm mới"), style = MaterialTheme.typography.labelSmall)
+                IconButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.size(36.dp)) {
+                    ChatGlyph(
+                        ChatIcon.Refresh,
+                        tr("Refresh commands", "Làm mới danh sách lệnh"),
+                        color = if (loading) palette.subtext.copy(alpha = 0.5f) else palette.subtext,
+                        glyphSize = 18.dp,
+                    )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                     ChatGlyph(ChatIcon.Close, tr("Close commands", "Đóng danh sách lệnh"), color = palette.subtext)
                 }
             }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = palette.accent, trackColor = palette.surface)
+            if (loading && matches.isEmpty()) {
+                val pulse = rememberSkeletonPulse("commandsPickerSkeleton")
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    repeat(3) { SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value) }
+                }
+            }
             if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             if (matches.isEmpty() && !loading && status.isEmpty()) {
                 Text(

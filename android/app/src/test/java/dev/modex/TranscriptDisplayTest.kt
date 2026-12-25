@@ -66,7 +66,7 @@ class TranscriptDisplayTest {
         val full = buildTranscriptDisplayItems(listOf(fc1, fc2, read, fc3))
         assertEquals(3, full.size)
         assertTrue(full[0] is TranscriptDisplayItem.DiffSummary)
-        assertTrue(full[1] is TranscriptDisplayItem.Entry)
+        assertTrue(full[1] is TranscriptDisplayItem.ActivityGroup)
         assertTrue(full[2] is TranscriptDisplayItem.DiffSummary)
         assertEquals(afterSecond.single().key, full[0].key)
         assertNotEquals(full[0].key, full[2].key)
@@ -78,32 +78,33 @@ class TranscriptDisplayTest {
         assertEquals(afterSecond.single().key, withRunning[0].key)
     }
 
-    @Test fun autoLoadEarlierAndPrependAnchorGuardAgainstCascadesAndJumps() {
-        // Following latest at bottom with visible items (even when <= 4 items fit on screen) must NOT spam loadEarlier.
-        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 4, firstVisibleItemIndex = 0, displayItemsEmpty = false, openAtLatest = false, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = false))
+    @Test fun autoLoadEarlierAndReversedIndexHelpersSupportReverseLayoutPagination() {
+        // Following latest at bottom (lastVisibleIndex far from tail) must NOT spam loadEarlier.
+        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 20, lastVisibleItemIndex = 4, displayItemsEmpty = false, openAtLatest = false, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = false))
         // Expanding a diff pauses followLatest without user scrolling up -> must NOT trigger loadEarlier.
-        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 4, firstVisibleItemIndex = 0, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = false, requestingOlder = false))
-        // User scrolled up near top -> auto-load triggers once (caller clears allowAutoLoadEarlier).
-        assertTrue(shouldAutoLoadEarlier(totalItemsCount = 12, firstVisibleItemIndex = 2, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = true, requestingOlder = false))
-        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 12, firstVisibleItemIndex = 5, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = true, requestingOlder = false))
+        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 20, lastVisibleItemIndex = 18, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = false, requestingOlder = false))
+        // User scrolled up within prefetch threshold (remaining <= 12) -> auto-load triggers once.
+        assertTrue(shouldAutoLoadEarlier(totalItemsCount = 20, lastVisibleItemIndex = 7, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = true, requestingOlder = false))
+        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 20, lastVisibleItemIndex = 6, displayItemsEmpty = false, openAtLatest = false, followLatest = false, allowAutoLoadEarlier = true, requestingOlder = false))
         // Empty visible display (e.g. hidden reasoning-only page) still loads earlier automatically.
-        assertTrue(shouldAutoLoadEarlier(totalItemsCount = 1, firstVisibleItemIndex = 0, displayItemsEmpty = true, openAtLatest = true, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = false))
-        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 1, firstVisibleItemIndex = 0, displayItemsEmpty = true, openAtLatest = true, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = true))
+        assertTrue(shouldAutoLoadEarlier(totalItemsCount = 1, lastVisibleItemIndex = 0, displayItemsEmpty = true, openAtLatest = true, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = false))
+        assertFalse(shouldAutoLoadEarlier(totalItemsCount = 1, lastVisibleItemIndex = 0, displayItemsEmpty = true, openAtLatest = true, followLatest = true, allowAutoLoadEarlier = false, requestingOlder = true))
 
-        // Prepend anchor restoration computes exact post-prepend LazyColumn index with/without history-top.
-        val oldFirst = ChatEntry("m10", "Codex", "Existing first", turnId = "t10")
-        val prepended = buildTranscriptDisplayItems(listOf(
-            ChatEntry("m8", "You", "Older 1", turnId = "t8"),
-            ChatEntry("m9", "Codex", "Older 2", turnId = "t9"),
-            oldFirst,
-        ))
-        val anchorKey = buildTranscriptDisplayItems(listOf(oldFirst)).single().key
-        assertEquals(3, resolvePrependAnchorTarget(prepended, anchorKey, hasOlderHistory = true))
-        assertEquals(2, resolvePrependAnchorTarget(prepended, anchorKey, hasOlderHistory = false))
-        assertEquals(null, resolvePrependAnchorTarget(buildTranscriptDisplayItems(listOf(oldFirst)), anchorKey, hasOlderHistory = true))
+        // Reverse index mapping maps display item 0 (oldest) to tail and last item (newest) to footerItemCount.
+        assertEquals(3, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 0))
+        assertEquals(2, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 1))
+        assertEquals(1, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 2))
+        assertEquals(0, resolveReversedDisplayIndex(displayItemsSize = 0, footerItemCount = 1, displayItemIndex = 0))
+
+        // resolveTopVisibleDisplayIndex scans visual top-down by item key, ignoring footer and history-top keys.
+        val keyMap = mapOf("k0" to 0, "k1" to 1, "k2" to 2)
+        assertEquals(1, resolveTopVisibleDisplayIndex(listOf("history-bottom", "k2", "k1", "history-top"), keyMap, displayItemsSize = 3))
+        assertEquals(0, resolveTopVisibleDisplayIndex(listOf("history-bottom", "k0", "history-top"), keyMap, displayItemsSize = 3))
+        assertEquals(2, resolveTopVisibleDisplayIndex(listOf("k2"), keyMap, displayItemsSize = 3))
+        assertEquals(3, resolveTopVisibleDisplayIndex(listOf("history-bottom", "history-top"), keyMap, displayItemsSize = 3))
     }
 
-    @Test fun groupedModeCoalescesWorkSpanAcrossInterleavedEditsAndPropagatesErrors() {
+    @Test fun groupedModeSplitsInterleavedWorkAndEditsChronologicallyAndPropagatesErrors() {
         val you = ChatEntry("u1", "You", "Fix bug", turnId = "t1")
         val cmd1 = ChatEntry("c1", "command", "", status = "completed", command = "Read a.kt", turnId = "t1")
         val fc1 = ChatEntry("fc1", "file_change", "+a", status = "completed", command = "a.kt", turnId = "t1")
@@ -111,21 +112,25 @@ class TranscriptDisplayTest {
         val fc2 = ChatEntry("fc2", "file_change", "+b", status = "completed", command = "b.kt", turnId = "t1")
         val answer = ChatEntry("a1", "Assistant", "Done.", turnId = "t1")
 
-        val groupedBeforeMore = buildTranscriptDisplayItems(listOf(you, cmd1), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
-        val grouped = buildTranscriptDisplayItems(listOf(you, cmd1, fc1, cmd2, fc2, answer), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
-        assertEquals(4, grouped.size)
-        val grp = grouped[1] as TranscriptDisplayItem.ActivityGroup
-        assertEquals((groupedBeforeMore[1] as TranscriptDisplayItem.ActivityGroup).key, grp.key)
-        assertEquals(listOf("c1", "c2"), grp.entries.map { it.id })
-        assertFalse(grp.running)
-        assertTrue(grp.hasError)
-        assertEquals(1, grp.errorCount)
-        assertTrue(grouped[2] is TranscriptDisplayItem.DiffSummary)
-        assertEquals(2, (grouped[2] as TranscriptDisplayItem.DiffSummary).summary.files.size)
-        assertEquals("a1", (grouped[3] as TranscriptDisplayItem.Entry).entry.id)
+        val groupedBeforeMore = buildTranscriptDisplayItems(listOf(you, cmd1))
+        val grouped = buildTranscriptDisplayItems(listOf(you, cmd1, fc1, cmd2, fc2, answer))
+        assertEquals(6, grouped.size)
+        val grp1 = grouped[1] as TranscriptDisplayItem.ActivityGroup
+        assertEquals((groupedBeforeMore[1] as TranscriptDisplayItem.ActivityGroup).key, grp1.key)
+        assertEquals(listOf("c1"), grp1.entries.map { it.id })
+        val diff1 = grouped[2] as TranscriptDisplayItem.DiffSummary
+        assertEquals(listOf("fc1"), diff1.sourceEntries.map { it.id })
+        val grp2 = grouped[3] as TranscriptDisplayItem.ActivityGroup
+        assertEquals(listOf("c2"), grp2.entries.map { it.id })
+        assertFalse(grp2.running)
+        assertTrue(grp2.hasError)
+        assertEquals(1, grp2.errorCount)
+        val diff2 = grouped[4] as TranscriptDisplayItem.DiffSummary
+        assertEquals(listOf("fc2"), diff2.sourceEntries.map { it.id })
+        assertEquals("a1", (grouped[5] as TranscriptDisplayItem.Entry).entry.id)
     }
 
-    @Test fun hiddenModeOmitsWorkLogsAndDiffsWhileKeepingConversationEntries() {
+    @Test fun alwaysGroupsWorkLogsAndCompactsCompletedDiffsChronologically() {
         val timeline = listOf(
             ChatEntry("u1", "You", "Check status", turnId = "t1"),
             ChatEntry("c1", "command", "", status = "completed", command = "git status", turnId = "t1"),
@@ -133,15 +138,14 @@ class TranscriptDisplayTest {
             ChatEntry("fc1", "file_change", "+x", status = "completed", command = "a.kt", turnId = "t1"),
             ChatEntry("a1", "Assistant", "All clean.", turnId = "t1"),
         )
-        val bothHidden = buildTranscriptDisplayItems(timeline, AgentLogMode.HIDDEN, DiffDisplayMode.HIDDEN)
-        assertEquals(listOf("u1", "a1"), bothHidden.map { (it as TranscriptDisplayItem.Entry).entry.id })
-
-        val logHiddenKeepDiff = buildTranscriptDisplayItems(timeline, AgentLogMode.HIDDEN, DiffDisplayMode.COMPACT)
-        assertEquals(3, logHiddenKeepDiff.size)
-        assertTrue(logHiddenKeepDiff[1] is TranscriptDisplayItem.DiffSummary)
-
-        val detailedHideDiff = buildTranscriptDisplayItems(timeline, AgentLogMode.DETAILED, DiffDisplayMode.HIDDEN)
-        assertEquals(listOf("u1", "c1", "w1", "a1"), detailedHideDiff.map { (it as TranscriptDisplayItem.Entry).entry.id })
+        val items = buildTranscriptDisplayItems(timeline)
+        assertEquals(4, items.size)
+        assertEquals("u1", (items[0] as TranscriptDisplayItem.Entry).entry.id)
+        val group = items[1] as TranscriptDisplayItem.ActivityGroup
+        assertEquals(listOf("c1", "w1"), group.entries.map { it.id })
+        val diff = items[2] as TranscriptDisplayItem.DiffSummary
+        assertEquals(listOf("fc1"), diff.sourceEntries.map { it.id })
+        assertEquals("a1", (items[3] as TranscriptDisplayItem.Entry).entry.id)
     }
 
     @Test fun groupedModePlacesDiffBeforeRunningWorkGroupOrWhenDiffStartedFirst() {
@@ -152,7 +156,7 @@ class TranscriptDisplayTest {
         val answer = ChatEntry("a1", "Assistant", "Running tests now.", turnId = "t1")
 
         // Diff started first, then a command started running.
-        val diffFirst = buildTranscriptDisplayItems(listOf(you, fc1, cmdRunning, answer), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        val diffFirst = buildTranscriptDisplayItems(listOf(you, fc1, cmdRunning, answer))
         assertEquals(4, diffFirst.size)
         assertTrue(diffFirst[1] is TranscriptDisplayItem.DiffSummary)
         assertTrue(diffFirst[2] is TranscriptDisplayItem.ActivityGroup)
@@ -160,10 +164,12 @@ class TranscriptDisplayTest {
         assertEquals("a1", (diffFirst[3] as TranscriptDisplayItem.Entry).entry.id)
 
         // Work started first, completed a diff, and a follow-up command is currently still inProgress.
-        val runningAfterDiff = buildTranscriptDisplayItems(listOf(you, cmdDone, fc1, cmdRunning), AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
-        assertEquals(3, runningAfterDiff.size)
-        assertTrue(runningAfterDiff[1] is TranscriptDisplayItem.DiffSummary)
-        assertTrue(runningAfterDiff[2] is TranscriptDisplayItem.ActivityGroup)
-        assertTrue((runningAfterDiff[2] as TranscriptDisplayItem.ActivityGroup).running)
+        val runningAfterDiff = buildTranscriptDisplayItems(listOf(you, cmdDone, fc1, cmdRunning))
+        assertEquals(4, runningAfterDiff.size)
+        assertTrue(runningAfterDiff[1] is TranscriptDisplayItem.ActivityGroup)
+        assertFalse((runningAfterDiff[1] as TranscriptDisplayItem.ActivityGroup).running)
+        assertTrue(runningAfterDiff[2] is TranscriptDisplayItem.DiffSummary)
+        assertTrue(runningAfterDiff[3] is TranscriptDisplayItem.ActivityGroup)
+        assertTrue((runningAfterDiff[3] as TranscriptDisplayItem.ActivityGroup).running)
     }
 }

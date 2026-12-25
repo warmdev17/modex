@@ -3,10 +3,10 @@ package dev.modex
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,7 +103,7 @@ internal fun HostStorageCard(
                         color = palette.text,
                     )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         color = palette.surface,
                         border = BorderStroke(0.5.dp, softHairline(palette)),
                     ) {
@@ -110,28 +111,25 @@ internal fun HostStorageCard(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onRefresh,
                     enabled = !state.loading && !state.cleaning,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(tr("Refresh", "Làm mới"), softWrap = false)
+                    ChatGlyph(ChatIcon.Refresh, tr("Refresh host storage", "Làm mới dung lượng máy chủ"), color = palette.accent)
                 }
             }
 
-            if (state.loading || state.cleaning) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (status == null && (state.loading || state.cleaning)) {
+                SkeletonLine(0.75f, height = 11.dp)
+                SkeletonLine(0.62f, height = 11.dp)
+                SkeletonLine(0.50f, height = 11.dp)
             }
 
             when {
@@ -443,11 +441,11 @@ internal fun HostStorageCleanupSheet(
                             )
                         }
                         state.previewing -> {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = palette.accent,
-                                trackColor = palette.base,
-                            )
+                            val pulse = rememberSkeletonPulse("storagePreviewSkeleton")
+                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SkeletonLine(0.72f, height = 11.dp, modifier = Modifier.graphicsLayer { alpha = pulse.value })
+                                SkeletonLine(0.48f, height = 11.dp, modifier = Modifier.graphicsLayer { alpha = pulse.value })
+                            }
                             Text(
                                 tr("Calculating reclaimable host storage…", "Đang tính toán dung lượng có thể thu hồi…"),
                                 style = MaterialTheme.typography.bodySmall,

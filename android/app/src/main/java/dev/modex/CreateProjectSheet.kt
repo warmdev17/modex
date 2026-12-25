@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -347,12 +348,12 @@ internal fun CreateProjectSheet(
                         onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },
                         enabled = connected && !creating,
                         color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                         border = BorderStroke(0.5.dp, palette.hairline),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {

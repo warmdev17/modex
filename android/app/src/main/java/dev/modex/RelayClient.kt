@@ -287,10 +287,19 @@ internal object RelayClient {
         return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), SecureRandom()) }.socketFactory
     }
 
-    internal fun openSocket(uri: URI, tlsPin: String, timeoutMs: Int): Socket =
-        openSocketPair(uri, tlsPin, timeoutMs).first
+    internal fun openSocket(
+        uri: URI,
+        tlsPin: String,
+        timeoutMs: Int,
+        onSocketCreated: ((Socket) -> Unit)? = null,
+    ): Socket = openSocketPair(uri, tlsPin, timeoutMs, onSocketCreated).first
 
-    private fun openSocketPair(uri: URI, tlsPin: String, timeoutMs: Int): Pair<Socket, Socket?> {
+    private fun openSocketPair(
+        uri: URI,
+        tlsPin: String,
+        timeoutMs: Int,
+        onSocketCreated: ((Socket) -> Unit)? = null,
+    ): Pair<Socket, Socket?> {
         val scheme = uri.scheme?.lowercase() ?: throw RelayConnectException("config", "Relay URL must include https:// or wss://.")
         val secure = when (scheme) {
             "https", "wss" -> true
@@ -308,6 +317,7 @@ internal object RelayClient {
         raw.tcpNoDelay = true
         raw.keepAlive = true
         raw.soTimeout = timeoutMs
+        onSocketCreated?.invoke(raw)
         raw.connect(InetSocketAddress(host, port), timeoutMs)
         if (!secure) return raw to null
 
@@ -429,6 +439,7 @@ internal object RelayClient {
         token: String?,
         bodyJson: String? = null,
         timeoutMs: Int = 10_000,
+        onSocketCreated: ((Socket) -> Unit)? = null,
     ): Pair<Int, String> {
         val uri = URI(url)
         val path = buildString {
@@ -436,7 +447,7 @@ internal object RelayClient {
             if (!uri.rawQuery.isNullOrBlank()) append("?").append(uri.rawQuery)
         }
         val bodyBytes = bodyJson?.toByteArray(StandardCharsets.UTF_8)
-        openSocket(uri, tlsPin, timeoutMs).use { socket ->
+        openSocket(uri, tlsPin, timeoutMs, onSocketCreated).use { socket ->
             val out = socket.getOutputStream()
             val req = buildString {
                 append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
@@ -458,8 +469,13 @@ internal object RelayClient {
         }
     }
 
-    private fun httpGetJson(url: String, tlsPin: String, token: String?, timeoutMs: Int): Pair<Int, String> =
-        httpJson("GET", url, tlsPin, token, null, timeoutMs)
+    internal fun httpGetJson(
+        url: String,
+        tlsPin: String,
+        token: String?,
+        timeoutMs: Int,
+        onSocketCreated: ((Socket) -> Unit)? = null,
+    ): Pair<Int, String> = httpJson("GET", url, tlsPin, token, null, timeoutMs, onSocketCreated)
 
     internal fun openNotificationWebSocket(
         url: String,
@@ -514,6 +530,7 @@ internal object RelayClient {
         hostId: String,
         token: String,
         timeoutMs: Int = 8000,
+        onSocketCreated: ((Socket) -> Unit)? = null,
     ): Pair<URI, String> {
         val base = normalizeControlBase(controlUrl)
         val cacheKey = "$base|$tlsPin"
@@ -521,7 +538,7 @@ internal object RelayClient {
         var cached = popCache[cacheKey]?.takeIf { it.expiresAtMs > now }
         if (cached == null) {
             try {
-                val (status, body) = httpGetJson("$base/v1/relays", tlsPin, token, timeoutMs)
+                val (status, body) = httpGetJson("$base/v1/relays", tlsPin, token, timeoutMs, onSocketCreated)
                 if (status == 401) throw RelayConnectException("auth", "Relay token was rejected.")
                 if (status == 200) {
                     val json = JSONObject(body)
@@ -571,7 +588,7 @@ internal object RelayClient {
             var hostRtts = emptyMap<String, Int>()
             var homePop = ""
             runCatching {
-                val (status, body) = httpGetJson("$base/v1/hosts", tlsPin, token, timeoutMs)
+                val (status, body) = httpGetJson("$base/v1/hosts", tlsPin, token, timeoutMs, onSocketCreated)
                 if (status == 200) {
                     val hosts = JSONObject(body).optJSONArray("hosts")
                     if (hosts != null) {
@@ -602,8 +619,14 @@ internal object RelayClient {
         return URI("$chosenWsBase/v1/client/ws?host_id=$encodedHost") to effectivePin
     }
 
-    internal fun openWebSocket(wsUri: URI, tlsPin: String, token: String, timeoutMs: Int = 15000): RelayWebSocket {
-        val (socket, underlying) = openSocketPair(wsUri, tlsPin, timeoutMs)
+    internal fun openWebSocket(
+        wsUri: URI,
+        tlsPin: String,
+        token: String,
+        timeoutMs: Int = 15000,
+        onSocketCreated: ((Socket) -> Unit)? = null,
+    ): RelayWebSocket {
+        val (socket, underlying) = openSocketPair(wsUri, tlsPin, timeoutMs, onSocketCreated)
         try {
             val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val wsKey = Base64.getEncoder().encodeToString(nonce)

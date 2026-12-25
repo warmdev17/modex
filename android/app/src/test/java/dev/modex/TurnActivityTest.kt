@@ -93,7 +93,7 @@ class TurnActivityTest {
 
         val baseEntries = listOf(u1, c1, u2, c2)
         val index = extractTurnActivities(baseEntries, ResolvedLanguage.EN)
-        val display = buildTranscriptDisplayItems(baseEntries, AgentLogMode.GROUPED, DiffDisplayMode.COMPACT)
+        val display = buildTranscriptDisplayItems(baseEntries)
         val resolved = resolveDisplayTurnBundles(display, index)
 
         val firstPromptBundle = resolved[display[0].key]
@@ -143,5 +143,34 @@ class TurnActivityTest {
         assertEquals(1_100L, merged.entries[1].startedAtMs)
         assertEquals(800L, merged.entries[2].durationMs)
         assertEquals(2_400L, merged.entries[2].startedAtMs)
+    }
+
+    @Test fun resolveDisplayTurnTargetsDeepLinksCommandsGroupsAndDiffSummaries() {
+        val entries = listOf(
+            ChatEntry(id = "u1", role = "You", text = "Fix it", status = "completed", turnId = "t1"),
+            ChatEntry(id = "r1", role = "reasoning", text = "Inspecting", status = "completed", turnId = "t1"),
+            ChatEntry(id = "c1", role = "command", command = "ls -la", status = "completed", turnId = "t1"),
+            ChatEntry(id = "c2", role = "command", command = "go test ./...", status = "failed", exitCode = 1, turnId = "t1"),
+            ChatEntry(id = "f1", role = "file_change", command = "main.go", text = "+ok", status = "completed", turnId = "t1"),
+            ChatEntry(id = "c3", role = "command", command = "go vet ./...", status = "completed", turnId = "t1"),
+        )
+        val index = extractTurnActivities(entries, ResolvedLanguage.EN)
+        val grouped = buildTranscriptDisplayItems(entries)
+        val targets = resolveDisplayTurnTargets(grouped, index)
+
+        val promptTarget = targets[grouped[0].key]
+        val group1Target = targets[grouped[2].key]
+        val diffTarget = targets[grouped[3].key]
+        val group2Target = targets[grouped[4].key]
+
+        assertNotNull(promptTarget)
+        assertNull(promptTarget!!.focusStepKey)
+        assertEquals(promptTarget.turnKey, group1Target?.turnKey)
+        // Group 1 contains completed c1 + failed c2 -> focus step prefers failed c2!
+        assertEquals(index.byPromptKey["prompt:u1"]!!.steps[2].key, group1Target?.focusStepKey)
+        // DiffSummary maps directly to the file_change step f1!
+        assertEquals(index.byPromptKey["prompt:u1"]!!.steps[3].key, diffTarget?.focusStepKey)
+        // Group 2 maps to c3!
+        assertEquals(index.byPromptKey["prompt:u1"]!!.steps[4].key, group2Target?.focusStepKey)
     }
 }

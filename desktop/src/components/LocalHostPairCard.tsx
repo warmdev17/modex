@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, QrCode, RefreshCw, Smartphone, X } from 'lucide-react';
+import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { PairSessionStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -22,6 +23,7 @@ function formatCountdown(expiresAt?: string, nowMs = Date.now()): string {
 
 export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps) {
   const [state, setState] = useState<PairSessionStatus>({ status: 'idle' });
+  const [loadingStatus, setLoadingStatus] = useState(true);
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [errorMsg, setErrorMsg] = useState('');
@@ -32,6 +34,8 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       setState(next);
     } catch {
       // Ignore transient poll errors
+    } finally {
+      setLoadingStatus(false);
     }
   }, [client]);
 
@@ -128,7 +132,11 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
         )}
       </div>
 
-      {!isWaiting && state.status !== 'paired' && (
+      {loadingStatus ? (
+        <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading phone pairing status">
+          <SkeletonLines widths={['72%', '48%']} height={11} gap={7} />
+        </div>
+      ) : !isWaiting && state.status !== 'paired' && (
         <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
           {t.pairPhoneDesc}
         </div>
@@ -142,7 +150,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
             style={{
               width: 184,
               height: 184,
-              borderRadius: 10,
+              borderRadius: 'var(--mx-r-card)',
               background: '#ffffff',
               border: '1px solid var(--mx-hairline)',
               flexShrink: 0,
@@ -167,9 +175,15 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
             )}
             {state.uri && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={() => void handleCopyUri()}>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  style={{ width: 28, height: 28 }}
+                  title={t.pairCopyUri}
+                  aria-label={t.pairCopyUri}
+                  onClick={() => void handleCopyUri()}
+                >
                   <Copy size={12} />
-                  <span>{t.pairCopyUri}</span>
                 </button>
               </div>
             )}
@@ -184,7 +198,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
             alignItems: 'center',
             gap: 8,
             padding: '8px 10px',
-            borderRadius: 8,
+            borderRadius: 'var(--mx-r-md)',
             background: 'var(--mx-mantle)',
             border: '1px solid var(--mx-accent)',
             fontSize: 12.5,
@@ -201,7 +215,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       )}
 
       {(isTerminalFail || errorMsg) && (
-        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 8, background: 'var(--mx-error-container)' }}>
+        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
           {errorMsg || state.error || t.pairFailed}
         </div>
       )}

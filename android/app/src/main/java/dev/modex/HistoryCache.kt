@@ -34,6 +34,15 @@ internal fun resolveActivePromptAnchor(
     latestPromptAnchor: PromptAnchor?,
 ): PromptAnchor? = if (jumpedHistory != null) jumpedHistory.promptAnchor else latestPromptAnchor
 
+internal fun resolveOlderPromptAnchor(
+    incoming: PromptAnchor?,
+    previous: PromptAnchor?,
+    nextCursor: String,
+    mergedEntries: List<ChatEntry>,
+): PromptAnchor? = incoming ?: previous?.takeIf { anchor ->
+    nextCursor.isNotBlank() && (anchor.id.isBlank() || mergedEntries.none { it.id == anchor.id })
+}
+
 internal data class PromptJumpState(
     val anchor: PromptAnchor? = null,
     val jumpedMessages: List<ChatEntry>? = null,

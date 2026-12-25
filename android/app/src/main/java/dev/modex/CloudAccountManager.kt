@@ -393,6 +393,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         }
     }
 
+    internal fun copyDevicePrivateKey(): ByteArray? = devicePrivateKey?.copyOf()
+
     /**
      * Provisions or updates a local HostProfile bound to this Cloud host using the
      * phone's on-device Ed25519 private key and the host's advertised SSH user & pin.

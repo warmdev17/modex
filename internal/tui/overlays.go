@@ -283,15 +283,9 @@ func renderModalOverlayStateWithPalette(title, filter string, items []PickerOpti
 		}
 	}
 
-	maxRows := maxHeight - 9
-	if hasAnySubtitle {
-		maxRows = maxHeight - 11
-	}
+	maxRows := maxHeight - 11
 	if transparent {
-		maxRows = maxHeight - 10
-		if hasAnySubtitle {
-			maxRows = maxHeight - 12
-		}
+		maxRows = maxHeight - 12
 	}
 	if maxRows < 4 {
 		maxRows = 4
@@ -441,18 +435,18 @@ func renderModalOverlayStateWithPalette(title, filter string, items []PickerOpti
 		}
 	}
 
-	content := titleBar + "\n" + modalBlank + "\n" + filterBar + "\n" + filterSep + "\n" + strings.Join(listLines, "\n")
-	if hasAnySubtitle {
-		divider := optBg(lipgloss.NewStyle().Foreground(pal.Surface1), containerBg).Width(innerW).Render(strings.Repeat("─", innerW))
-		desc := " "
-		if len(items) > 0 && selected >= 0 && selected < len(items) {
-			if cleanSub := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(items[selected].Subtitle), 0)); cleanSub != "" {
-				desc = ansi.Truncate(cleanSub, max(10, rowInnerW), "…")
-			}
-		}
-		descBar := optBg(lipgloss.NewStyle().Foreground(pal.Subtext), inputBg).Width(innerW).Padding(0, 1).Render(desc)
-		content += "\n" + divider + "\n" + descBar
+	for len(listLines) < maxRows {
+		listLines = append(listLines, modalBlank)
 	}
+	divider := optBg(lipgloss.NewStyle().Foreground(pal.Surface1), containerBg).Width(innerW).Render(strings.Repeat("─", innerW))
+	desc := " "
+	if len(items) > 0 && selected >= 0 && selected < len(items) {
+		if cleanSub := strings.TrimSpace(singleLineTruncate(hubclient.SanitizeTerminalText(items[selected].Subtitle), 0)); cleanSub != "" {
+			desc = ansi.Truncate(cleanSub, max(10, rowInnerW), "…")
+		}
+	}
+	descBar := optBg(lipgloss.NewStyle().Foreground(pal.Subtext), inputBg).Width(innerW).Padding(0, 1).Render(desc)
+	content := titleBar + "\n" + modalBlank + "\n" + filterBar + "\n" + filterSep + "\n" + strings.Join(listLines, "\n") + "\n" + divider + "\n" + descBar
 
 	if transparent {
 		box := lipgloss.NewStyle().
@@ -858,7 +852,7 @@ func renderSidebar(m *Model, width, height int) string {
 			lines = append(lines, wrapRow("  "+renderBoneLineWithPalette(wBar, bg, pal)))
 		}
 	} else if len(visSessions) == 0 {
-		lines = append(lines, wrapRow(muted("  (none yet · /new)")))
+		lines = append(lines, wrapRow(muted("  (none yet · /new)")), blankRow, blankRow)
 	} else {
 		limit := 6
 		if len(visSessions) < limit {
@@ -900,8 +894,13 @@ func renderSidebar(m *Model, width, height int) string {
 	}
 
 	lines = append(lines, blankRow, wrapRow(sectionTitle("WORKERS")))
-	if len(m.workers) == 0 {
-		lines = append(lines, wrapRow(muted("  (no background workers)")))
+	if !m.bootstrapLoaded && len(m.workers) == 0 {
+		for _, frac := range []int{58, 44} {
+			wBar := min(max(6, innerW-4), max(6, innerW*frac/100))
+			lines = append(lines, wrapRow("  "+renderBoneLineWithPalette(wBar, bg, pal)))
+		}
+	} else if len(m.workers) == 0 {
+		lines = append(lines, wrapRow(muted("  (no background workers)")), blankRow)
 	} else {
 		limit := 4
 		if len(m.workers) < limit {
@@ -915,8 +914,13 @@ func renderSidebar(m *Model, width, height int) string {
 	}
 
 	lines = append(lines, blankRow, wrapRow(sectionTitle("WORKTREES")))
-	if len(m.worktrees) == 0 {
-		lines = append(lines, wrapRow(muted("  (single workspace)")))
+	if !m.bootstrapLoaded && len(m.worktrees) == 0 {
+		for _, frac := range []int{54, 42} {
+			wBar := min(max(6, innerW-4), max(6, innerW*frac/100))
+			lines = append(lines, wrapRow("  "+renderBoneLineWithPalette(wBar, bg, pal)))
+		}
+	} else if len(m.worktrees) == 0 {
+		lines = append(lines, wrapRow(muted("  (single workspace)")), blankRow)
 	} else {
 		limit := 4
 		if len(m.worktrees) < limit {
@@ -950,7 +954,7 @@ func renderSidebarUsageLinesWithPalette(m *Model, innerW int, bg lipgloss.Color,
 	pal = pal.resolved()
 	u := m.usage
 	if u == nil {
-		if m.usageLoading {
+		if m.usageLoading || !m.bootstrapLoaded {
 			pad := "  "
 			if bg != "" {
 				pad = lipgloss.NewStyle().Background(bg).Render("  ")
@@ -960,7 +964,7 @@ func renderSidebarUsageLinesWithPalette(m *Model, innerW int, bg lipgloss.Color,
 				pad + renderBoneLineWithPalette(min(max(6, innerW-4), max(6, innerW*50/100)), bg, pal),
 			}
 		}
-		return []string{muted("  (type /usage to load)")}
+		return []string{muted("  (type /usage to load)"), ""}
 	}
 
 	styledText := func(fg lipgloss.Color, text string) string {
@@ -1225,6 +1229,10 @@ func renderUsageModalWithPalette(m *Model, termWidth, maxHeight int, accent lipg
 
 	if len(rows) > maxRows {
 		rows = rows[:maxRows]
+	}
+	targetRows := min(maxRows, 12)
+	for len(rows) < targetRows {
+		rows = append(rows, blank)
 	}
 
 	content := titleBar + "\n" + headerSep + "\n" + strings.Join(rows, "\n")

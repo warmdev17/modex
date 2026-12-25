@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
@@ -8,7 +8,7 @@ import type { DetailLevel, ToolEvent } from '../lib/types';
 interface ActivityStepsProps {
   t: Dict;
   tools: ToolEvent[];
-  detail: DetailLevel;
+  detail?: DetailLevel;
   streaming?: boolean;
 }
 
@@ -29,8 +29,33 @@ function fmtDuration(ms?: number): string {
   return formatWorkDuration(ms);
 }
 
-export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProps) {
-  const [expanded, setExpanded] = useState(false);
+interface ActivityWave {
+  key: string;
+  isFileWave: boolean;
+  items: Array<{ tool: ToolEvent; toolIdx: number }>;
+}
+
+function splitChronologicalWaves(tools: ToolEvent[]): ActivityWave[] {
+  const waves: ActivityWave[] = [];
+  for (let i = 0; i < tools.length; i++) {
+    const tool = tools[i];
+    const isFileWave = tool.kind === 'file';
+    const prev = waves[waves.length - 1];
+    if (prev && prev.isFileWave === isFileWave) {
+      prev.items.push({ tool, toolIdx: i });
+    } else {
+      waves.push({
+        key: `wave-${i}-${isFileWave ? 'file' : 'work'}`,
+        isFileWave,
+        items: [{ tool, toolIdx: i }],
+      });
+    }
+  }
+  return waves;
+}
+
+export function ActivitySteps({ t, tools, streaming }: ActivityStepsProps) {
+  const [expandedWaves, setExpandedWaves] = useState<Record<string, boolean>>({});
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [showAllCompletedAgents, setShowAllCompletedAgents] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -46,57 +71,13 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
     };
   }, []);
 
-  useEffect(() => {
-    if (detail === 'vibe') {
-      setExpanded(false);
-      setExpandedToolIds({});
-      setShowAllCompletedAgents(false);
-      setCopiedKey(null);
-      setCopyFailedKey(null);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    }
-  }, [detail]);
+  const waves = useMemo(() => splitChronologicalWaves(tools), [tools]);
 
   if (tools.length === 0) return null;
 
-  const runningTool = [...tools].reverse().find((x) => x.status === 'running');
-  const failedCount = tools.filter((x) => x.status === 'failed').length;
-  const completedCount = tools.length - (runningTool ? 1 : 0);
-
-  const completedAgentIndices: number[] = [];
-  for (let i = 0; i < tools.length; i++) {
-    const tool = tools[i];
-    if (tool.kind === 'agent' && tool.status !== 'running' && tool.status !== 'failed') {
-      completedAgentIndices.push(i);
-    }
-  }
-  const canFoldAgents = completedAgentIndices.length > DEFAULT_VISIBLE_FINISHED_SUBAGENTS;
-  const hiddenAgentIndices =
-    canFoldAgents && !showAllCompletedAgents
-      ? new Set(completedAgentIndices.slice(0, completedAgentIndices.length - DEFAULT_VISIBLE_FINISHED_SUBAGENTS))
-      : null;
-
-  if (detail === 'vibe') {
-    if (!runningTool && !streaming) return null;
-    const liveTitle = runningTool
-      ? runningTool.title || KIND_LABELS[runningTool.kind]
-      : t.thoughtLabel;
-    return (
-      <div className="mx-steps-live" role="status" aria-live="polite">
-        <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {t.working} · {liveTitle}
-        </span>
-      </div>
-    );
-  }
-
-  const summaryText = runningTool
-    ? `${t.working} · ${runningTool.title || KIND_LABELS[runningTool.kind]}`
-    : `${completedCount} ${t.stepsCompleted}${failedCount > 0 ? ` · ${failedCount} failed` : ''}`;
+  const toggleWave = (waveKey: string) => {
+    setExpandedWaves((prev) => ({ ...prev, [waveKey]: !prev[waveKey] }));
+  };
 
   const toggleToolDetail = (key: string) => {
     setExpandedToolIds((prev) => ({
@@ -138,187 +119,251 @@ export function ActivitySteps({ t, tools, detail, streaming }: ActivityStepsProp
     }
   };
 
-  type RenderRow =
-    | { kind: 'fold'; count: number }
-    | { kind: 'tool'; tool: ToolEvent; toolIdx: number };
-
-  const visibleRows: RenderRow[] = [];
-  let emittedFoldControl = false;
-  for (let toolIdx = 0; toolIdx < tools.length; toolIdx++) {
-    if (hiddenAgentIndices?.has(toolIdx)) {
-      if (!emittedFoldControl) {
-        emittedFoldControl = true;
-        visibleRows.push({ kind: 'fold', count: hiddenAgentIndices.size });
-      }
-      continue;
-    }
-    visibleRows.push({ kind: 'tool', tool: tools[toolIdx], toolIdx });
-  }
+  const anyRunning = tools.some((x) => x.status === 'running');
+  const activeTool = [...tools].reverse().find((x) => x.status === 'running');
 
   return (
     <div className="mx-steps-card">
-      <button
-        type="button"
-        className="mx-steps-summary"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-      >
-        {runningTool || streaming ? (
-          <Loader2 size={14} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-        ) : expanded ? (
-          <ChatGlyph name="chevronDown" size={14} />
-        ) : (
-          <ChatGlyph name="chevronRight" size={14} />
-        )}
-        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {summaryText}
-        </span>
-        <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
-          {tools.length}
-        </span>
-      </button>
+      {streaming && anyRunning && (
+        <div className="mx-live-thinking" role="status" aria-live="polite">
+          <span className="mx-live-thinking-dots" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {t.working} · {activeTool?.title || KIND_LABELS[activeTool?.kind ?? 'thought']}
+          </span>
+        </div>
+      )}
 
-      {expanded && (
-        <div className="mx-steps-list">
-          {visibleRows.map((row, rowIdx) => {
-            if (row.kind === 'fold') {
-              return (
-                <div key="__folded_completed_agents__" className="mx-step-fold-row">
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                    {t.subagentsHiddenInline.replace('{count}', String(row.count))}
-                  </span>
-                  <button
-                    type="button"
-                    className="mx-btn mx-btn-sm"
-                    style={{ height: 22, fontSize: 11 }}
-                    onClick={() => setShowAllCompletedAgents(true)}
-                  >
-                    {t.subagentsShowMore.replace('{count}', String(row.count))}
-                  </button>
-                </div>
-              );
+      {waves.map((wave) => {
+        const waveRunning = wave.items.find((x) => x.tool.status === 'running')?.tool;
+        const failedCount = wave.items.filter((x) => x.tool.status === 'failed').length;
+        const completedCount = wave.items.length - (waveRunning ? 1 : 0);
+        const expanded = Boolean(expandedWaves[wave.key]);
+
+        const completedAgentIndices: number[] = [];
+        for (const entry of wave.items) {
+          if (entry.tool.kind === 'agent' && entry.tool.status !== 'running' && entry.tool.status !== 'failed') {
+            completedAgentIndices.push(entry.toolIdx);
+          }
+        }
+        const canFoldAgents = completedAgentIndices.length > DEFAULT_VISIBLE_FINISHED_SUBAGENTS;
+        const hiddenAgentIndices =
+          canFoldAgents && !showAllCompletedAgents
+            ? new Set(completedAgentIndices.slice(0, completedAgentIndices.length - DEFAULT_VISIBLE_FINISHED_SUBAGENTS))
+            : null;
+
+        const summaryText = waveRunning
+          ? `${t.working} · ${waveRunning.title || KIND_LABELS[waveRunning.kind]}`
+          : wave.isFileWave
+            ? `${wave.items.length} file${wave.items.length === 1 ? '' : 's'} changed${failedCount > 0 ? ` · ${failedCount} failed` : ''}`
+            : `${completedCount} ${t.stepsCompleted}${failedCount > 0 ? ` · ${failedCount} failed` : ''}`;
+
+        type RenderRow =
+          | { kind: 'fold'; count: number }
+          | { kind: 'tool'; tool: ToolEvent; toolIdx: number };
+
+        const visibleRows: RenderRow[] = [];
+        let emittedFoldControl = false;
+        for (const entry of wave.items) {
+          if (hiddenAgentIndices?.has(entry.toolIdx)) {
+            if (!emittedFoldControl) {
+              emittedFoldControl = true;
+              visibleRows.push({ kind: 'fold', count: hiddenAgentIndices.size });
             }
-            const { tool, toolIdx } = row;
-            const prevIsTool = rowIdx > 0 && visibleRows[rowIdx - 1].kind === 'tool';
-            const nextIsTool = rowIdx < visibleRows.length - 1 && visibleRows[rowIdx + 1].kind === 'tool';
-            const isFirst = !prevIsTool;
-            const isLast = !nextIsTool;
-            const toolKey = tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`;
-            const dur = fmtDuration(tool.durationMs);
-            const detailText = tool.detail?.trim() ?? '';
-            const hasDetail = Boolean(detailText && detailText !== tool.title.trim());
-            const detailOpen =
-              hasDetail &&
-              Object.prototype.hasOwnProperty.call(expandedToolIds, toolKey) &&
-              Boolean(expandedToolIds[toolKey]);
-            const isThought = tool.kind === 'thought';
-            const rowContent = (
-              <>
-                <span className="mx-step-kind mono">{KIND_LABELS[tool.kind]}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ wordBreak: 'break-word', color: isThought ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
-                    {tool.title || (isThought ? t.thoughtLabel : tool.kind)}
-                  </div>
-                </div>
-                {tool.exitCode !== undefined && tool.exitCode !== null && tool.exitCode !== 0 && (
-                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-danger)', flexShrink: 0 }}>
-                    exit {tool.exitCode}
-                  </span>
-                )}
-                {dur && (
-                  <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', flexShrink: 0 }}>
-                    {dur}
-                  </span>
-                )}
-                {hasDetail && (
-                  detailOpen ? (
-                    <ChatGlyph name="chevronDown" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
-                  ) : (
-                    <ChatGlyph name="chevronRight" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
-                  )
-                )}
-              </>
-            );
+            continue;
+          }
+          visibleRows.push({ kind: 'tool', tool: entry.tool, toolIdx: entry.toolIdx });
+        }
 
-            return (
-              <div key={toolKey} className="mx-step-item">
-                <div className="mx-step-rail" aria-hidden="true">
-                  <span className={`mx-step-rail-seg top ${isFirst ? 'hidden' : ''}`} />
-                  <span className="mx-step-rail-node">
-                    {tool.status === 'running' ? (
-                      <Loader2 size={12} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
-                    ) : tool.status === 'failed' ? (
-                      <ChatGlyph name="error" size={12} style={{ color: 'var(--mx-danger)' }} />
-                    ) : isThought ? (
-                      <span className="mx-step-thought-dot" />
-                    ) : (
-                      <ChatGlyph name="check" size={12} style={{ color: 'var(--mx-success)' }} />
-                    )}
-                  </span>
-                  <span className={`mx-step-rail-seg bottom ${isLast ? 'hidden' : ''}`} />
-                </div>
-                <div className="mx-step-body">
-                  {hasDetail ? (
-                    <button
-                      type="button"
-                      className="mx-step-toggle"
-                      aria-expanded={detailOpen}
-                      onClick={() => toggleToolDetail(toolKey)}
-                    >
-                      {rowContent}
-                    </button>
-                  ) : (
-                    <div className="mx-step-row">{rowContent}</div>
-                  )}
-                  {detailOpen && (
-                    <div className="mx-step-detail-box">
-                      <div className="mx-step-detail-head">
-                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>
-                          {isThought ? t.thoughtLabel : KIND_LABELS[tool.kind].toLowerCase()}
+        return (
+          <div key={wave.key} className="mx-steps-wave">
+            <button
+              type="button"
+              className="mx-steps-summary"
+              onClick={() => toggleWave(wave.key)}
+              aria-expanded={expanded}
+            >
+              {waveRunning || (streaming && wave.key === waves[waves.length - 1]?.key && !anyRunning) ? (
+                <span className="mx-live-thinking-dots" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              ) : wave.isFileWave ? (
+                <ChatGlyph name="file" size={13} style={{ flexShrink: 0, color: 'var(--mx-accent)' }} />
+              ) : expanded ? (
+                <ChatGlyph name="chevronDown" size={13} />
+              ) : (
+                <ChatGlyph name="chevronRight" size={13} />
+              )}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {summaryText}
+              </span>
+              <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', opacity: 0.78 }}>
+                {wave.items.length}
+              </span>
+            </button>
+
+            {expanded && (
+              <div className="mx-steps-list">
+                {visibleRows.map((row, rowIdx) => {
+                  if (row.kind === 'fold') {
+                    return (
+                      <div key="__folded_completed_agents__" className="mx-step-fold-row">
+                        <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
+                          {t.subagentsHiddenInline.replace('{count}', String(row.count))}
                         </span>
                         <button
                           type="button"
                           className="mx-btn mx-btn-sm"
-                          style={{ height: 22, fontSize: 11, color: copyFailedKey === toolKey ? 'var(--mx-danger)' : undefined }}
-                          onClick={() => handleCopyDetail(toolKey, detailText)}
+                          style={{ height: 22, fontSize: 11 }}
+                          onClick={() => setShowAllCompletedAgents(true)}
                         >
-                          {copiedKey === toolKey ? (
-                            <ChatGlyph name="check" size={11} />
-                          ) : copyFailedKey === toolKey ? (
-                            <ChatGlyph name="error" size={11} />
-                          ) : (
-                            <ChatGlyph name="copy" size={11} />
-                          )}
-                          <span>
-                            {copiedKey === toolKey
-                              ? t.copied
-                              : copyFailedKey === toolKey
-                                ? t.copyFailed
-                                : t.copy}
-                          </span>
+                          {t.subagentsShowMore.replace('{count}', String(row.count))}
                         </button>
                       </div>
-                      <div className="mx-step-detail-content">{tool.detail}</div>
+                    );
+                  }
+                  const { tool, toolIdx } = row;
+                  const prevIsTool = rowIdx > 0 && visibleRows[rowIdx - 1].kind === 'tool';
+                  const nextIsTool = rowIdx < visibleRows.length - 1 && visibleRows[rowIdx + 1].kind === 'tool';
+                  const isFirst = !prevIsTool;
+                  const isLast = !nextIsTool;
+                  const toolKey = tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`;
+                  const dur = fmtDuration(tool.durationMs);
+                  const detailText = tool.detail?.trim() ?? '';
+                  const hasDetail = Boolean(detailText && detailText !== tool.title.trim());
+                  const detailOpen =
+                    hasDetail &&
+                    Object.prototype.hasOwnProperty.call(expandedToolIds, toolKey) &&
+                    Boolean(expandedToolIds[toolKey]);
+                  const isThought = tool.kind === 'thought';
+                  const rowContent = (
+                    <>
+                      <span className="mx-step-kind mono">{KIND_LABELS[tool.kind]}</span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ wordBreak: 'break-word', color: isThought ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
+                          {tool.title || (isThought ? t.thoughtLabel : tool.kind)}
+                        </div>
+                      </div>
+                      {tool.exitCode !== undefined && tool.exitCode !== null && tool.exitCode !== 0 && (
+                        <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-danger)', flexShrink: 0 }}>
+                          exit {tool.exitCode}
+                        </span>
+                      )}
+                      {dur && (
+                        <span className="mono tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)', flexShrink: 0 }}>
+                          {dur}
+                        </span>
+                      )}
+                      {hasDetail && (
+                        detailOpen ? (
+                          <ChatGlyph name="chevronDown" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
+                        ) : (
+                          <ChatGlyph name="chevronRight" size={13} style={{ marginTop: 2, color: 'var(--mx-subtext)' }} />
+                        )
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <div key={toolKey} className="mx-step-item">
+                      <div className="mx-step-rail" aria-hidden="true">
+                        <span className={`mx-step-rail-seg top ${isFirst ? 'hidden' : ''}`} />
+                        <span className="mx-step-rail-node">
+                          {tool.status === 'running' ? (
+                            <Loader2 size={12} className="mx-spin" style={{ color: 'var(--mx-accent)' }} />
+                          ) : tool.status === 'failed' ? (
+                            <ChatGlyph name="error" size={12} style={{ color: 'var(--mx-danger)' }} />
+                          ) : isThought ? (
+                            <span className="mx-step-thought-dot" />
+                          ) : (
+                            <ChatGlyph name="check" size={12} style={{ color: 'var(--mx-success)' }} />
+                          )}
+                        </span>
+                        <span className={`mx-step-rail-seg bottom ${isLast ? 'hidden' : ''}`} />
+                      </div>
+                      <div className="mx-step-body">
+                        {hasDetail ? (
+                          <button
+                            type="button"
+                            className="mx-step-toggle"
+                            aria-expanded={detailOpen}
+                            onClick={() => toggleToolDetail(toolKey)}
+                          >
+                            {rowContent}
+                          </button>
+                        ) : (
+                          <div className="mx-step-row">{rowContent}</div>
+                        )}
+                        {detailOpen && (
+                          <div className="mx-step-detail-box">
+                            <div className="mx-step-detail-head">
+                              <span className="mono" style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>
+                                {isThought ? t.thoughtLabel : KIND_LABELS[tool.kind].toLowerCase()}
+                              </span>
+                              <button
+                                type="button"
+                                className="mx-btn mx-btn-icon"
+                                style={{
+                                  width: 24,
+                                  height: 24,
+                                  color: copyFailedKey === toolKey ? 'var(--mx-danger)' : undefined,
+                                }}
+                                aria-label={
+                                  copiedKey === toolKey
+                                    ? t.copied
+                                    : copyFailedKey === toolKey
+                                      ? t.copyFailed
+                                      : t.copy
+                                }
+                                title={
+                                  copiedKey === toolKey
+                                    ? t.copied
+                                    : copyFailedKey === toolKey
+                                      ? t.copyFailed
+                                      : t.copy
+                                }
+                                onClick={() => handleCopyDetail(toolKey, detailText)}
+                              >
+                                {copiedKey === toolKey ? (
+                                  <ChatGlyph name="check" size={12} />
+                                ) : copyFailedKey === toolKey ? (
+                                  <ChatGlyph name="error" size={12} />
+                                ) : (
+                                  <ChatGlyph name="copy" size={12} />
+                                )}
+                              </button>
+                            </div>
+                            <div className="mx-step-detail-content">{tool.detail}</div>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
+                  );
+                })}
+                {canFoldAgents && showAllCompletedAgents && (
+                  <div className="mx-step-fold-row" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm"
+                      style={{ height: 22, fontSize: 11 }}
+                      onClick={() => setShowAllCompletedAgents(false)}
+                    >
+                      {t.subagentsHideOlder}
+                    </button>
+                  </div>
+                )}
               </div>
-            );
-          })}
-          {canFoldAgents && showAllCompletedAgents && (
-            <div className="mx-step-fold-row" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="mx-btn mx-btn-sm"
-                style={{ height: 22, fontSize: 11 }}
-                onClick={() => setShowAllCompletedAgents(false)}
-              >
-                {t.subagentsHideOlder}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

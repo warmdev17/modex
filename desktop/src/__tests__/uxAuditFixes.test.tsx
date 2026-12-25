@@ -83,32 +83,36 @@ describe('ModexSelect Portal, Activity Vibe/Tech, Ctrl+M Shortcut, and Shimmer S
     }
   });
 
-  it('hides completed steps in Vibe mode and keeps Tech steps collapsed until clicked, with per-tool detail toggles', () => {
+  it('renders single borderless Antigravity activity waves with live thinking dots and inline detail toggles', () => {
     const completedTools: ToolEvent[] = [
       { id: 'cmd-1', kind: 'command', title: 'git status', detail: 'On branch main\nnothing to commit', status: 'completed' },
       { id: 'read-1', kind: 'read', title: 'src/App.tsx', status: 'completed' },
     ];
 
     const { container, rerender } = render(
-      <ActivitySteps t={t} tools={completedTools} detail="vibe" streaming={false} />,
+      <ActivitySteps t={t} tools={completedTools} streaming={false} />,
     );
-    expect(container.firstChild).toBeNull();
-
-    // While running in Vibe mode, shows compact single-line live status pill.
-    const runningTools: ToolEvent[] = [
-      { id: 'cmd-run', kind: 'command', title: 'pnpm test', status: 'running' },
-    ];
-    rerender(<ActivitySteps t={t} tools={runningTools} detail="vibe" streaming />);
-    expect(screen.getByText(/Working · pnpm test/)).toBeTruthy();
-
-    // Tech mode renders collapsed summary bar by default, expands steps on click, and expands tool detail on demand.
-    rerender(<ActivitySteps t={t} tools={completedTools} detail="tech" streaming={false} />);
+    // Completed steps stay visible as a quiet borderless collapsible wave summary.
     const summaryBtn = screen.getByRole('button', { name: /2 steps completed/i });
     expect(summaryBtn.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText('git status')).toBeNull();
 
-    fireEvent.click(summaryBtn);
-    expect(summaryBtn.getAttribute('aria-expanded')).toBe('true');
+    // While running, renders flush-left live thinking dots alongside live status.
+    const runningTools: ToolEvent[] = [
+      { id: 'cmd-run', kind: 'command', title: 'pnpm test', status: 'running' },
+    ];
+    rerender(<ActivitySteps t={t} tools={runningTools} streaming />);
+    expect(container.querySelector('.mx-live-thinking-dots')).toBeTruthy();
+    expect(screen.getAllByText(/Working · pnpm test/).length).toBeGreaterThanOrEqual(1);
+
+    // Completed wave expands inline and expands tool detail on demand.
+    rerender(<ActivitySteps t={t} tools={completedTools} streaming={false} />);
+    const completedSummaryBtn = screen.getByRole('button', { name: /2 steps completed/i });
+    expect(completedSummaryBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('git status')).toBeNull();
+
+    fireEvent.click(completedSummaryBtn);
+    expect(completedSummaryBtn.getAttribute('aria-expanded')).toBe('true');
     const rowToggle = screen.getByRole('button', { name: /git status/i });
     expect(rowToggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText(/On branch main/)).toBeNull();

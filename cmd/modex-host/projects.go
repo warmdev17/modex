@@ -10,13 +10,16 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/warmdev/modex/internal/antigravity"
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/claude"
 	"github.com/warmdev/modex/internal/conversation"
 	"github.com/warmdev/modex/internal/execution"
+	"github.com/warmdev/modex/internal/hoststate"
 	"github.com/warmdev/modex/internal/opencode"
 	"github.com/warmdev/modex/internal/projects"
 	"github.com/warmdev/modex/internal/runtime"
+	"os"
 )
 
 type codexProjectProvider struct {
@@ -39,6 +42,7 @@ func (c *codexProjectProvider) ListProjects(ctx context.Context) ([]projects.Ext
 	}
 	cursor := ""
 	var out []projects.ExternalProject
+	seenRoots := make(map[string]struct{})
 	for pageIdx := 0; pageIdx < 20; pageIdx++ {
 		params := map[string]any{"limit": 100}
 		if cursor != "" {
@@ -48,7 +52,7 @@ func (c *codexProjectProvider) ListProjects(ctx context.Context) ([]projects.Ext
 		value, err := bridge.HandleEvents(ctx, c.cwd, bridge.Command{Method: "projects/list", Params: encoded}, c.codex, nil)
 		if err != nil {
 			if len(out) > 0 {
-				return out, nil
+				break
 			}
 			return nil, err
 		}
@@ -63,13 +67,16 @@ func (c *codexProjectProvider) ListProjects(ctx context.Context) ([]projects.Ext
 			Next *string `json:"next_cursor"`
 		}
 		if json.Unmarshal(mustJSON(value), &page) != nil {
-			return out, nil
+			break
 		}
 		for _, item := range page.Data {
 			roots := make([]string, 0, len(item.Roots))
 			for _, r := range item.Roots {
 				if r.Path != "" {
 					roots = append(roots, r.Path)
+					if canon, err := hoststate.CanonicalPath(r.Path); err == nil {
+						seenRoots[canon] = struct{}{}
+					}
 				}
 			}
 			if item.ID != "" && len(roots) > 0 {
@@ -86,11 +93,70 @@ func (c *codexProjectProvider) ListProjects(ctx context.Context) ([]projects.Ext
 		}
 		cursor = *page.Next
 	}
+	// Also discover workspaces used by Codex CLI threads that lack a native Desktop project entry.
+	threadCursor := ""
+	for pageIdx := 0; pageIdx < 5; pageIdx++ {
+		params := map[string]any{"all_workspaces": true, "archived": false, "limit": 100}
+		if threadCursor != "" {
+			params["cursor"] = threadCursor
+		}
+		encoded, _ := json.Marshal(params)
+		value, err := bridge.HandleEvents(ctx, c.cwd, bridge.Command{Method: "threads/list", Params: encoded}, c.codex, nil)
+		if err != nil {
+			break
+		}
+		var page struct {
+			Data []struct {
+				CWD       string `json:"cwd"`
+				Workspace string `json:"workspace"`
+			} `json:"data"`
+			Next *string `json:"next_cursor"`
+		}
+		if json.Unmarshal(mustJSON(value), &page) != nil {
+			break
+		}
+		for _, t := range page.Data {
+			rawWS := strings.TrimSpace(t.CWD)
+			if rawWS == "" {
+				rawWS = strings.TrimSpace(t.Workspace)
+			}
+			if rawWS == "" {
+				continue
+			}
+			canon, err := hoststate.CanonicalPath(rawWS)
+			if err != nil || filepath.Dir(canon) == canon || hoststate.IsStandaloneWorkspace(canon) {
+				continue
+			}
+			if _, dup := seenRoots[canon]; dup {
+				continue
+			}
+			st, err := os.Stat(canon)
+			if err != nil || !st.IsDir() {
+				continue
+			}
+			seenRoots[canon] = struct{}{}
+			name := filepath.Base(canon)
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = canon
+			}
+			sum := sha256.Sum256([]byte(canon))
+			out = append(out, projects.ExternalProject{
+				ID:     "codex-ws:" + hex.EncodeToString(sum[:12]),
+				Name:   name,
+				Roots:  []string{canon},
+				Source: "codex",
+			})
+		}
+		if page.Next == nil || *page.Next == "" || *page.Next == threadCursor {
+			break
+		}
+		threadCursor = *page.Next
+	}
 	return out, nil
 }
 
 func (c *codexProjectProvider) DeleteProject(ctx context.Context, id string) error {
-	if c == nil || c.codex == nil {
+	if c == nil || c.codex == nil || strings.HasPrefix(id, "codex-ws:") {
 		return nil
 	}
 	encoded, _ := json.Marshal(map[string]any{"project_id": id, "confirm": true})
@@ -186,6 +252,51 @@ func (c *claudeProjectProvider) ListProjects(ctx context.Context) ([]projects.Ex
 }
 
 func (c *claudeProjectProvider) DeleteProject(context.Context, string) error {
+	return nil
+}
+
+type antigravityProjectProvider struct {
+	router *antigravity.Router
+}
+
+func newAntigravityProjectProvider(r *antigravity.Router) projects.ExternalProvider {
+	if r == nil {
+		return nil
+	}
+	return &antigravityProjectProvider{router: r}
+}
+
+func (a *antigravityProjectProvider) Source() string { return "antigravity" }
+
+func (a *antigravityProjectProvider) ListProjects(ctx context.Context) ([]projects.ExternalProject, error) {
+	if a == nil || a.router == nil {
+		return nil, nil
+	}
+	items, err := a.router.DiscoverProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]projects.ExternalProject, 0, len(items))
+	for _, item := range items {
+		if item.Path == "" {
+			continue
+		}
+		name := filepath.Base(item.Path)
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			name = item.Path
+		}
+		sum := sha256.Sum256([]byte(item.Path))
+		out = append(out, projects.ExternalProject{
+			ID:     "agy:" + hex.EncodeToString(sum[:12]),
+			Name:   name,
+			Roots:  []string{item.Path},
+			Source: "antigravity",
+		})
+	}
+	return out, nil
+}
+
+func (a *antigravityProjectProvider) DeleteProject(context.Context, string) error {
 	return nil
 }
 
@@ -660,13 +771,28 @@ func applyProjectAnnotation(ctx context.Context, pm *projects.Manager, storedPro
 		ws, _ = thread["workspace"].(string)
 	}
 	existingID, _ := thread["projectId"].(string)
+	var matched string
+	var hasMatch bool
+	if ws != "" {
+		matched, hasMatch = pm.MatchWorkspace(ctx, ws)
+	}
 	if existingID != "" {
-		if (ws != "" && pm.IsHiddenWorkspace(ws)) || (strings.HasPrefix(existingID, "proj_") && !pm.KnowsProject(existingID)) {
+		if (ws != "" && pm.IsHiddenWorkspace(ws)) || !pm.KnowsProject(existingID) {
 			delete(thread, "projectId")
 			existingID = ""
 		} else if ws != "" {
-			if matched, ok := pm.MatchWorkspace(ctx, ws); ok && strings.HasPrefix(matched, "proj_") {
+			if strings.HasPrefix(existingID, "proj_") {
+				if hasMatch && strings.HasPrefix(matched, "proj_") {
+					thread["projectId"] = matched
+				}
+				return
+			}
+			if hasMatch && (strings.HasPrefix(matched, "proj_") || !pm.ProjectMatchesWorkspace(existingID, ws)) {
 				thread["projectId"] = matched
+				return
+			}
+			if !pm.ProjectMatchesWorkspace(existingID, ws) {
+				delete(thread, "projectId")
 				return
 			}
 			return
@@ -678,10 +804,8 @@ func applyProjectAnnotation(ctx context.Context, pm *projects.Manager, storedPro
 		thread["projectId"] = storedProjectID
 		return
 	}
-	if ws != "" {
-		if matched, ok := pm.MatchWorkspace(ctx, ws); ok {
-			thread["projectId"] = matched
-		}
+	if hasMatch {
+		thread["projectId"] = matched
 	}
 }
 
@@ -776,7 +900,7 @@ func newOpenCodeProjectInterceptorWithActivity(
 			if err != nil {
 				return nil, true, err
 			}
-			if source != "modex" {
+			if source != "modex" && !strings.HasPrefix(projectID, "opencode-ws:") {
 				return nil, false, nil
 			}
 			// Strip Modex proj_* before delegating to standalone opencode.HandleEvents

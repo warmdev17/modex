@@ -31,9 +31,6 @@ internal fun Instrumentation.qrPairingSmoke() {
     val origDarkTheme = app.appPrefs.darkThemeId
     val origLightTheme = app.appPrefs.lightThemeId
     val origAccent = app.appPrefs.accentId
-    val origLogMode = app.appPrefs.agentLogMode
-    val origDiffMode = app.appPrefs.diffDisplayMode
-    val origOnboarded = app.appPrefs.onboardingCompleted
 
     fun saveShot(name: String) {
         val dir = File(targetContext.filesDir, "p11-shots").apply { mkdirs() }
@@ -100,9 +97,6 @@ internal fun Instrumentation.qrPairingSmoke() {
             app.appPrefs.restoreForTest(
                 themeId = "catppuccin-mocha",
                 accentId = "theme",
-                agentLogMode = origLogMode,
-                diffDisplayMode = origDiffMode,
-                onboardingCompleted = true,
                 themeMode = ThemeMode.DARK,
                 darkThemeId = "catppuccin-mocha",
                 lightThemeId = origLightTheme,
@@ -220,9 +214,6 @@ internal fun Instrumentation.qrPairingSmoke() {
                 app.appPrefs.restoreForTest(
                     themeId = origTheme,
                     accentId = origAccent,
-                    agentLogMode = origLogMode,
-                    diffDisplayMode = origDiffMode,
-                    onboardingCompleted = origOnboarded,
                     themeMode = origThemeMode,
                     darkThemeId = origDarkTheme,
                     lightThemeId = origLightTheme,

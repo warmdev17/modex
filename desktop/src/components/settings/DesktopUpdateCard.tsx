@@ -214,7 +214,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
               style={{
                 margin: 0,
                 padding: '7px 9px',
-                borderRadius: 8,
+                borderRadius: 'var(--mx-r-md)',
                 background: 'var(--mx-mantle)',
                 border: '1px solid var(--mx-hairline)',
                 fontSize: 11.5,
@@ -258,7 +258,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
           style={{
             fontSize: 11.5,
             padding: '8px 10px',
-            borderRadius: 8,
+            borderRadius: 'var(--mx-r-md)',
             background: 'var(--mx-mantle)',
             border: '1px solid var(--mx-accent)',
             color: 'var(--mx-text)',

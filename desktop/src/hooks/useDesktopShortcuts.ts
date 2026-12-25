@@ -22,7 +22,7 @@ export interface UseDesktopShortcutsDeps {
   onToggleTerminal: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
-  onToggleDetail: () => void;
+  onToggleDetail?: () => void;
   onAdjustZoom: (delta: number) => void;
   onResetZoom: () => void;
   onResetToHome: () => void;
@@ -135,7 +135,7 @@ export function useDesktopShortcuts({
         onToggleInspector();
         return;
       }
-      if (matchesKeySpec(e, kb.toggle_detail)) {
+      if (onToggleDetail && matchesKeySpec(e, kb.toggle_detail)) {
         e.preventDefault();
         onToggleDetail();
         return;

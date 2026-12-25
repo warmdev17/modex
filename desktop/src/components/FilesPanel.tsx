@@ -34,7 +34,7 @@ export function FilesPanel({
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [truncated, setTruncated] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(client && workspace));
   const [error, setError] = useState('');
   const reqGenRef = useRef(0);
 
@@ -84,6 +84,7 @@ export function FilesPanel({
     setFiles([]);
     setTruncated(false);
     setError('');
+    setLoading(Boolean(client && workspace));
   }, [workspace, client]);
 
   useEffect(() => {
@@ -133,6 +134,7 @@ export function FilesPanel({
           style={{ width: 30, height: 30, flexShrink: 0 }}
           onClick={() => void loadFiles(query)}
           disabled={loading}
+          title={t.refresh}
           aria-label={t.refresh}
         >
           <RefreshCw size={13} className={loading ? 'mx-spin' : ''} />

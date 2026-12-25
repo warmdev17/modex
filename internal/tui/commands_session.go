@@ -46,6 +46,7 @@ func (m *Model) loadAgentsFastCmd() tea.Cmd {
 	if hub == nil {
 		return nil
 	}
+	m.agentsLoading = true
 	return func() tea.Msg {
 		actx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -71,6 +72,7 @@ func (m *Model) loadModelsCmd(agentID string) tea.Cmd {
 	if hub == nil || strings.TrimSpace(agentID) == "" {
 		return nil
 	}
+	m.modelsLoading = true
 	return func() tea.Msg {
 		mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -659,6 +661,7 @@ func (m *Model) loadOlderHistoryCmd() tea.Cmd {
 }
 
 func (m *Model) loadPermissionsCmd(applyProfile string) tea.Cmd {
+	m.permissionsLoading = true
 	hub := m.hub
 	gen := m.openGen
 	tid := m.threadID

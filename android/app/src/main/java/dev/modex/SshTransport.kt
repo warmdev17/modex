@@ -230,6 +230,7 @@ class SshTransport {
     @Volatile private var relayProxy: RelayProxy? = null
     @Volatile private var closed = false
     @Volatile private var abortedByProbe = false
+    @Volatile private var openThread: Thread? = null
     internal val isClosed: Boolean get() = closed
     internal val usingRelay: Boolean get() = relayProxy != null
     private val inboundFrames = java.util.concurrent.atomic.AtomicLong(0L)
@@ -273,6 +274,7 @@ class SshTransport {
             handshakeState = if (closed) 1 else 0
             abortedByTimeout = false
         }
+        openThread = Thread.currentThread()
         var stage = "config"
         var heartbeat: Thread? = null
         var handshakeWatchdog: Thread? = null
@@ -521,6 +523,10 @@ class SshTransport {
             }
             val stderr = if (timedOut && !abortedByProbe) "" else ((error as? AttachAttemptException)?.stderr ?: lastAttachStderr)
             throw connectionFailure(effectiveStage, cause, stderr)
+        } finally {
+            if (openThread === Thread.currentThread()) {
+                openThread = null
+            }
         }
     }
 
@@ -753,6 +759,10 @@ class SshTransport {
 
     fun close() {
         closed = true
+        val opening = openThread
+        if (opening != null && opening !== Thread.currentThread()) {
+            opening.interrupt()
+        }
         synchronized(handshakeLock) {
             if (handshakeState == 0) {
                 handshakeState = 1

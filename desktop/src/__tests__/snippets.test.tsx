@@ -381,7 +381,7 @@ describe('Prompt Snippets helpers, Composer, SettingsModal, and Store sync', () 
     );
 
     // Edit existing snippet keeps Slug input disabled (immutable).
-    const editButtons = screen.getAllByRole('button', { name: t.editSnippet });
+    const editButtons = screen.getAllByRole('button', { name: new RegExp(`^${t.editSnippet}\\b`) });
     fireEvent.click(editButtons[0]);
     const slugInput = screen.getByLabelText(t.snippetNameLabel) as HTMLInputElement;
     expect(slugInput.disabled).toBe(true);

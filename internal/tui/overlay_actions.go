@@ -21,6 +21,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return opts
 	case OverlayAgentPicker:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		var opts []PickerOption
 		for _, ag := range m.agents {
 			badge := "ready"
@@ -68,6 +71,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayModelPicker:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		userDef := m.userDefaultChoiceFor(m.agentID)
 		var opts []PickerOption
 		for _, md := range m.models {
@@ -158,6 +164,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayPermissionsPicker:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		if m.threadID == "" {
 			cur := firstNonEmpty(m.permissionMode, "host-default")
 			presets := []struct{ id, title, desc string }{
@@ -194,6 +203,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayAccountsPicker:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		var opts []PickerOption
 		if m.activeLogin != nil && m.activeLogin.Mode == "device_code" && m.activeLogin.LoginID != "" {
 			opts = append(opts, PickerOption{
@@ -266,6 +278,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayStashPicker:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		opts := []PickerOption{{
 			ID:       "stash-save",
 			Title:    "Save working changes (git stash -u)",
@@ -294,6 +309,9 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 		}
 		return filterPickerOptions(opts, m.ovFilter)
 	case OverlayOrchOverview:
+		if m.isActiveOverlayLoading() {
+			return nil
+		}
 		opts := []PickerOption{{
 			ID:       "orch-refresh",
 			Title:    "Refresh Orchestrator roles & runs",
@@ -944,6 +962,8 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.subagentShowAll = false
 			m.ovFilter = ""
 			m.ovSelected = 0
+		case chosen.ID == "__subagent_clear_done__":
+			m.clearCompletedSubagents()
 		case strings.HasPrefix(chosen.ID, "sub:"):
 			id := strings.TrimPrefix(chosen.ID, "sub:")
 			for _, it := range m.subagents {
@@ -1249,6 +1269,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 	case "new_chat":
 		m.pendingResume = false
 		m.overlay = OverlayAgentPicker
+		if len(m.agents) == 0 && !m.agentsLoading && m.hub != nil && m.connected {
+			return m, m.loadAgentsFastCmd()
+		}
 	case "go_home":
 		return m, m.resetToHome()
 	case "switch_session":
@@ -1307,6 +1330,9 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 			return m, m.showNotice("Cannot change model while a turn is running — press Esc to stop first", true)
 		}
 		m.overlay = OverlayModelPicker
+		if len(m.models) == 0 && !m.modelsLoading && m.hub != nil && m.connected && m.agentID != "" {
+			return m, m.loadModelsCmd(m.agentID)
+		}
 	case "set_default_model":
 		return m, m.setDefaultModelForAgent(m.agentID, m.modelID, m.effort)
 	case "clear_default_model":

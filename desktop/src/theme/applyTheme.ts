@@ -153,6 +153,7 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
     '--mx-mantle': palette.mantle,
     '--mx-crust': palette.crust,
     '--mx-surface': palette.surface,
+    '--mx-surface1': palette.hairline,
     '--mx-surface-variant': surfaceVariant,
     '--mx-overlay': palette.overlay,
     '--mx-hairline': palette.hairline,

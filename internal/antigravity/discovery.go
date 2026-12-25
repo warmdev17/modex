@@ -4,11 +4,63 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/warmdev/modex/internal/acp"
+	"github.com/warmdev/modex/internal/hoststate"
 )
+
+// DiscoveredProject represents a workspace discovered from active Antigravity chats.
+type DiscoveredProject struct {
+	Path      string
+	UpdatedAt int64
+}
+
+// DiscoverProjects returns unique existing workspaces from cached/persisted
+// non-deleted, non-archived Antigravity chats for Modex's read-only external
+// project overlay. Never spawns ACP discovery so projects/list and threads/list
+// stay non-blocking even when Antigravity is slow or offline.
+func (r *Router) DiscoverProjects(_ context.Context) ([]DiscoveredProject, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.Lock()
+	latest := make(map[string]int64)
+	for _, c := range r.chats {
+		if c == nil || c.Deleted || c.Archived || strings.TrimSpace(c.Workspace) == "" {
+			continue
+		}
+		canon, err := hoststate.CanonicalPath(c.Workspace)
+		if err != nil || filepath.Dir(canon) == canon || hoststate.IsStandaloneWorkspace(canon) {
+			continue
+		}
+		ts := effectiveChatUpdatedAtMs(c)
+		if cur, ok := latest[canon]; !ok || ts > cur {
+			latest[canon] = ts
+		}
+	}
+	r.mu.Unlock()
+
+	out := make([]DiscoveredProject, 0, len(latest))
+	for p, updatedAt := range latest {
+		st, err := os.Stat(p)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		out = append(out, DiscoveredProject{Path: p, UpdatedAt: updatedAt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out, nil
+}
 
 type nativeSessionKey struct{ workspace, id string }
 

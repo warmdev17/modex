@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -385,6 +386,9 @@ internal fun WorkspaceGitSheet(
 
         if (status != null && status.isRepo) {
             GitBranchSummaryStrip(status = status, palette = palette, appLang = appLang)
+        } else if (git.statusLoading && status == null) {
+            val pulse = rememberSkeletonPulse("gitHeaderSkeleton")
+            SkeletonBox(Modifier.fillMaxWidth().padding(vertical = 2.dp), height = 34.dp, shape = CircleShape)
         }
 
         val changesCount = status?.totalChangesCount ?: 0
@@ -450,19 +454,9 @@ internal fun WorkspaceGitSheet(
 
             when {
                 git.statusLoading && status == null -> {
-                    Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.5.dp, hairline),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                            Text(tr("Inspecting repository…", "Đang kiểm tra repo…"), style = MaterialTheme.typography.bodyMedium, color = palette.subtext)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(3) {
+                            SkeletonCard(lines = listOf(0.62f, 0.38f), contentDesc = tr("Inspecting repository", "Đang kiểm tra repo"))
                         }
                     }
                 }

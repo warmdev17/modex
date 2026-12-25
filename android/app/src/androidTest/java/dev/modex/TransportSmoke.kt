@@ -11,11 +11,6 @@ class TransportSmoke : Instrumentation() {
     override fun onCreate(arguments: Bundle) { super.onCreate(arguments); args = arguments; start() }
     override fun onStart() {
         val preview = args.getString("preview")
-        if (preview != "theme-experience" && preview != "upgrade") {
-            runOnMainSync {
-                (targetContext.applicationContext as? ModexApplication)?.appPrefs?.markOnboardingCompletedIfNeeded()
-            }
-        }
         if (preview == "theme-experience") { themeAndExperienceSmoke(args); return }
         if (args.getString("preview") == "stream-render") { streamingRenderSmoke(); return }
         if (args.getString("preview") == "stream-performance") { streamingPerformanceSmoke(); return }

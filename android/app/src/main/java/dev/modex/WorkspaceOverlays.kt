@@ -67,7 +67,8 @@ internal class WorkspaceUiState(
     val handoffSheetArgsState: MutableState<Pair<String, String>?>,
     val showAgentActivityState: MutableState<Boolean>,
     val showOpenCodeModeState: MutableState<Boolean>,
-    val openTurnActivityKeyState: MutableState<String?>,
+    val openTurnActivityTargetState: MutableState<TurnActivityTarget?>,
+    val previewGalleryState: MutableState<List<Attachment>>,
 ) {
     var deletingProject by deletingProjectState
     var deleting by deletingThreadState
@@ -75,6 +76,7 @@ internal class WorkspaceUiState(
     var renameInput by renameInputState
     var showTakeover by showTakeoverState
     var preview by previewAttachmentState
+    var previewGallery by previewGalleryState
     var sessionsOpen by sessionsOpenState
     var showSessionSheet by showSessionSheetState
     var expandSessionStatusOnOpen by expandSessionStatusOnOpenState
@@ -107,7 +109,7 @@ internal class WorkspaceUiState(
     var handoffSheetArgs by handoffSheetArgsState
     var showAgentActivity by showAgentActivityState
     var showOpenCodeMode by showOpenCodeModeState
-    var openTurnActivityKey by openTurnActivityKeyState
+    var openTurnActivityTarget by openTurnActivityTargetState
 
     fun openAgentsOrchestrator(
         tab: Int,
@@ -174,7 +176,8 @@ internal fun rememberWorkspaceUiState(
     val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
-    val openTurnActivityKeyState = remember(host, selected) { mutableStateOf<String?>(null) }
+    val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
+    val previewGalleryState = remember(host, selected) { mutableStateOf<List<Attachment>>(emptyList()) }
 
     return remember(
         host,
@@ -228,7 +231,8 @@ internal fun rememberWorkspaceUiState(
             handoffSheetArgsState = handoffSheetArgsState,
             showAgentActivityState = showAgentActivityState,
             showOpenCodeModeState = showOpenCodeModeState,
-            openTurnActivityKeyState = openTurnActivityKeyState,
+            openTurnActivityTargetState = openTurnActivityTargetState,
+            previewGalleryState = previewGalleryState,
         )
     }
 }
@@ -273,7 +277,15 @@ internal fun WorkspaceInlineDialogsOverlay(
         TakeoverDialog(sessions.titles[connection.takeoverSession] ?: connection.takeoverSession, connection.onTakeover) { ui.showTakeover = false }
     }
     ui.preview?.let { file ->
-        AttachmentViewer(file, composer.loadAttachment, connection.host) { ui.preview = null }
+        AttachmentViewer(
+            file = file,
+            load = composer.loadAttachment,
+            host = connection.host,
+            gallery = ui.previewGallery,
+        ) {
+            ui.preview = null
+            ui.previewGallery = emptyList()
+        }
     }
     ui.editing?.let { text ->
         ReplaceDraftDialog(onConfirm = { onApplyEdit(text) }, onDismiss = { ui.editing = null })
@@ -342,12 +354,13 @@ internal fun WorkspaceAgentActivityOverlay(
         )
     } else if (ui.showAgentActivity && agents.isNotEmpty()) {
         AgentActivitySheet(
-            agents,
-            !chat.promptJump.active && chat.hasOlderHistory,
-            chat.olderHistoryLoading,
-            chat.onOlderHistory,
-            chat.onOpenAgent.takeIf { chat.agentConversation != null },
+            agents = agents,
+            hasOlder = !chat.promptJump.active && chat.hasOlderHistory,
+            loading = chat.olderHistoryLoading,
+            onLoadOlder = chat.onOlderHistory,
+            onOpenAgent = chat.onOpenAgent.takeIf { chat.agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(runtime.sessionAgent, it) },
+            onClearCompleted = { chat.onClearCompletedSubagents(sessions.selected, agents) },
         ) { ui.showAgentActivity = false }
     }
 }
@@ -477,6 +490,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     previewBindings: PreviewWorkspaceBindings,
     agentOrchestratorBindings: AgentOrchestratorBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
+    agents: List<AgentTimeline> = emptyList(),
     agentLabel: String,
     usesOptionsModel: Boolean,
     usesSessionOptions: Boolean,
@@ -609,6 +623,21 @@ internal fun WorkspaceSessionDrawerOverlay(
             statusLoading = runtime.sessionStatusLoading,
             statusError = runtime.sessionStatusError,
             onRefreshStatus = runtime.onRefreshSessionStatus,
+            showSubagentsRow = runtime.sessionCapabilities.subagents && agents.isNotEmpty(),
+            subagentsBadge = run {
+                val running = agents.count { it.isActiveAgent() }
+                val done = agents.size - running
+                when {
+                    running > 0 && done > 0 -> tr("$running running · $done done", "$running chạy · $done xong")
+                    running > 0 -> tr("$running running", "$running chạy")
+                    done > 0 -> tr("$done done", "$done xong")
+                    else -> null
+                }
+            },
+            onOpenSubagents = {
+                onDismissFocus()
+                ui.showAgentActivity = true
+            },
             showAgentsOrchestrator = connection.connected && (runtime.backendCapabilities.agentAccounts || runtime.backendCapabilities.orchestratorConfig),
             agentsOrchestratorBadge = when {
                 agentOrchestratorBindings.agentAccounts.isNotEmpty() -> "${agentOrchestratorBindings.agentAccounts.count { it.ready }}/${agentOrchestratorBindings.agentAccounts.size}"

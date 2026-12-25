@@ -45,7 +45,7 @@ class ModexDesignSystemGuardTest {
     @Test
     fun noButtonOverridesFullPillShapeWithRoundedCornerShape() {
         val srcDir = resolveSourceDir()
-        val buttonStart = Regex("""\b(Button|OutlinedButton|FilledTonalButton|FilledIconButton)\s*\(""")
+        val buttonStart = Regex("""\b(Button|OutlinedButton|FilledTonalButton|FilledIconButton|FilterChip|InputChip)\s*\(""")
         val offenders = mutableListOf<String>()
         val files = srcDir.listFiles { file -> file.extension == "kt" && file.name != "ModexButtons.kt" }
             ?.sortedBy { it.name }
@@ -96,9 +96,69 @@ class ModexDesignSystemGuardTest {
             }
         }
         assertTrue(
-            "Buttons must inherit CircleShape Full-Pill default from ModexButtons.kt:\n" +
+            "Buttons and chips must inherit CircleShape Full-Pill default from ModexButtons.kt:\n" +
                 offenders.joinToString("\n"),
             offenders.isEmpty(),
+        )
+    }
+
+    @Test
+    fun segmentedControlAndPickerUseConcentricFullPill() {
+        val sheetsFile = File(resolveSourceDir(), "ModexSheets.kt")
+        val content = sheetsFile.readText()
+
+        fun extractFunctionBody(signature: String): String {
+            val start = content.indexOf(signature)
+            assertTrue("Expected $signature in ${sheetsFile.name}", start >= 0)
+            val braceStart = content.indexOf('{', start)
+            assertTrue("Expected opening brace for $signature", braceStart >= 0)
+            var depth = 0
+            var i = braceStart
+            var inLineComment = false
+            var inBlockComment = false
+            var inString = false
+            var inChar = false
+            while (i < content.length) {
+                val ch = content[i]
+                val next = content.getOrNull(i + 1)
+                when {
+                    inLineComment -> if (ch == '\n') inLineComment = false
+                    inBlockComment -> if (ch == '*' && next == '/') { inBlockComment = false; i++ }
+                    inString -> if (ch == '\\') i++ else if (ch == '"') inString = false
+                    inChar -> if (ch == '\\') i++ else if (ch == '\'') inChar = false
+                    ch == '/' && next == '/' -> { inLineComment = true; i++ }
+                    ch == '/' && next == '*' -> { inBlockComment = true; i++ }
+                    ch == '"' -> inString = true
+                    ch == '\'' -> inChar = true
+                    ch == '{' -> depth++
+                    ch == '}' -> {
+                        depth--
+                        if (depth == 0) return content.substring(braceStart, i + 1)
+                    }
+                }
+                i++
+            }
+            error("Unbalanced braces in $signature")
+        }
+
+        val segmentedBody = extractFunctionBody("internal fun <T> ModexSegmentedControl(")
+        val pickerBody = extractFunctionBody("internal fun ModexPickerButton(")
+
+        assertTrue(
+            "ModexSegmentedControl must use CircleShape instead of RoundedCornerShape",
+            !segmentedBody.contains("RoundedCornerShape") && segmentedBody.contains("CircleShape"),
+        )
+        assertTrue(
+            "ModexSegmentedControl must not use clickable Surface(onClick = ...) to avoid M3 minimumInteractiveComponentSize vertical padding distortion",
+            !Regex("""Surface\s*\([^)]*\bonClick\s*=""").containsMatchIn(segmentedBody),
+        )
+        assertTrue(
+            "ModexSegmentedControl must use exactly one outer Surface track (never nest an inner Surface inside segments)",
+            Regex("""\bSurface\s*\(""").findAll(segmentedBody).count() == 1,
+        )
+        assertTrue(
+            "ModexPickerButton must use CircleShape instead of RoundedCornerShape",
+            !pickerBody.contains("RoundedCornerShape") && pickerBody.contains("CircleShape"),
         )
     }
 }

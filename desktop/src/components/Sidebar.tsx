@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ShieldAlert, Workflow } from 'lucide-react';
+import { Download, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -371,24 +371,17 @@ export function Sidebar({
               placeholder={t.searchSessions}
             />
           </div>
-          <div className="mx-seg">
-            <button
-              type="button"
-              className={`mx-seg-item ${!showArchived ? 'active' : ''}`}
-              style={{ padding: '0 8px', height: 24, fontSize: 11.5 }}
-              onClick={() => onSetShowArchived(false)}
-            >
-              {t.activeTab}
-            </button>
-            <button
-              type="button"
-              className={`mx-seg-item ${showArchived ? 'active' : ''}`}
-              style={{ padding: '0 8px', height: 24, fontSize: 11.5 }}
-              onClick={() => onSetShowArchived(true)}
-            >
-              {t.archivedTab}
-            </button>
-          </div>
+          <button
+            type="button"
+            className={`mx-btn mx-btn-icon ${showArchived ? 'mx-btn-outlined' : ''}`}
+            style={{ width: 30, height: 30, flexShrink: 0 }}
+            onClick={() => onSetShowArchived(!showArchived)}
+            aria-pressed={showArchived}
+            aria-label={showArchived ? t.activeTab : t.archivedTab}
+            title={showArchived ? `${t.archivedTab} — ${t.activeTab}` : t.archivedTab}
+          >
+            <ChatGlyph name="archive" size={15} />
+          </button>
         </div>
       </div>
 
@@ -424,11 +417,12 @@ export function Sidebar({
                     {onNewOrchestratorRun && (
                       <button
                         type="button"
-                        className="mx-btn mx-btn-sm mx-orch-new-btn"
+                        className="mx-btn mx-btn-icon mx-orch-new-btn"
                         onClick={onNewOrchestratorRun}
+                        title={t.newOrchRun}
+                        aria-label={t.newOrchRun}
                       >
-                        <ChatGlyph name="attach" size={11} />
-                        <span>{t.newOrchRun}</span>
+                        <ChatGlyph name="attach" size={12} />
                       </button>
                     )}
                   </div>
@@ -603,21 +597,21 @@ export function Sidebar({
         {desktopUpdateVersion && onOpenDesktopUpdate && (
           <button
             type="button"
-            className="mx-pill"
+            className="mx-btn mx-btn-icon"
             data-testid="sidebar-desktop-update-badge"
             onClick={onOpenDesktopUpdate}
             style={{
-              height: 20,
-              fontSize: 10,
-              padding: '0 6px',
+              width: 24,
+              height: 24,
               flexShrink: 0,
               color: 'var(--mx-accent)',
-              borderColor: 'var(--mx-accent)',
-              cursor: 'pointer',
+              borderColor: 'color-mix(in srgb, var(--mx-accent) 55%, transparent)',
+              background: 'color-mix(in srgb, var(--mx-accent) 12%, transparent)',
             }}
+            aria-label={`${t.desktopUpdateAvailableBadge}: ${desktopUpdateVersion}`}
             title={`${t.desktopUpdateAvailableBadge}: ${desktopUpdateVersion}`}
           >
-            {t.desktopUpdateAvailableBadge}
+            <Download size={12} />
           </button>
         )}
       </div>

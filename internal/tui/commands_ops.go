@@ -12,6 +12,7 @@ import (
 )
 
 func (m *Model) loadAccountsCmd(refresh bool) tea.Cmd {
+	m.accountsLoading = true
 	hub := m.hub
 	hostGen := m.hostGen
 	ws := m.workspace
@@ -159,6 +160,7 @@ func (m *Model) cancelAccountLoginCmd(loginID string) tea.Cmd {
 }
 
 func (m *Model) loadOrchOverviewCmd() tea.Cmd {
+	m.orchOverviewLoading = true
 	hub := m.hub
 	hostGen := m.hostGen
 	ws := m.orchWorkspace()
@@ -504,6 +506,7 @@ func (m *Model) orchRunFollowUpCmd(runID, message string, replan bool) tea.Cmd {
 }
 
 func (m *Model) loadStashesCmd() tea.Cmd {
+	m.stashesLoading = true
 	hub := m.hub
 	gen := m.openGen
 	tid := m.threadID

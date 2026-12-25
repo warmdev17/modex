@@ -33,9 +33,6 @@ internal fun Instrumentation.hostReloadSmoke() {
     val origDarkTheme = app.appPrefs.darkThemeId
     val origLightTheme = app.appPrefs.lightThemeId
     val origAccent = app.appPrefs.accentId
-    val origLogMode = app.appPrefs.agentLogMode
-    val origDiffMode = app.appPrefs.diffDisplayMode
-    val origOnboarded = app.appPrefs.onboardingCompleted
 
     fun saveShot(name: String) {
         val dir = File(targetContext.filesDir, "phase8-shots").apply { mkdirs() }
@@ -121,9 +118,6 @@ internal fun Instrumentation.hostReloadSmoke() {
             app.appPrefs.restoreForTest(
                 themeId = "catppuccin-mocha",
                 accentId = "theme",
-                agentLogMode = origLogMode,
-                diffDisplayMode = origDiffMode,
-                onboardingCompleted = true,
                 themeMode = ThemeMode.DARK,
                 darkThemeId = "catppuccin-mocha",
                 lightThemeId = origLightTheme,
@@ -294,10 +288,12 @@ internal fun Instrumentation.hostReloadSmoke() {
             }
         }
         waitNode("VI unsupported badge") { it.text?.toString() == "Cần cập nhật" }
-        val refreshText = waitNode("VI Refresh button") { it.text?.toString() == "Làm mới" }
-        val bounds = Rect().also(refreshText::getBoundsInScreen)
-        check(bounds.width() > 20 && bounds.height() > 10 && bounds.right <= activity.resources.displayMetrics.widthPixels) {
-            "Refresh button clipped in compact VI 1.3x layout: $bounds"
+        val refreshBtn = waitNode("VI Refresh icon button") {
+            it.contentDescription?.toString() == "Làm mới trạng thái tải lại"
+        }
+        val bounds = Rect().also(refreshBtn::getBoundsInScreen)
+        check(bounds.width() >= 20 && bounds.height() >= 20 && bounds.right <= activity.resources.displayMetrics.widthPixels) {
+            "Refresh icon button clipped in compact VI 1.3x layout: $bounds"
         }
         SystemClock.sleep(250)
         saveShot("host-settings-compact-vi")
@@ -314,9 +310,6 @@ internal fun Instrumentation.hostReloadSmoke() {
                 app.appPrefs.restoreForTest(
                     themeId = origTheme,
                     accentId = origAccent,
-                    agentLogMode = origLogMode,
-                    diffDisplayMode = origDiffMode,
-                    onboardingCompleted = origOnboarded,
                     themeMode = origThemeMode,
                     darkThemeId = origDarkTheme,
                     lightThemeId = origLightTheme,

@@ -42,7 +42,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             maxWidth: 460,
             background: 'var(--mx-mantle, #181825)',
             border: '0.5px solid var(--mx-hairline, #45475A)',
-            borderRadius: 12,
+            borderRadius: 'var(--mx-r-card, 16px)',
             padding: 20,
             display: 'flex',
             flexDirection: 'column',
@@ -67,7 +67,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               style={{
                 height: 34,
                 padding: '0 14px',
-                borderRadius: 10,
+                borderRadius: 'var(--mx-r-pill, 999px)',
                 border: 'none',
                 background: 'var(--mx-accent, #89B4FA)',
                 color: '#11111B',

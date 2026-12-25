@@ -220,7 +220,7 @@ func DefaultDesktopConfig() DesktopConfig {
 		TerminalOpen:        false,
 		TransparentComposer: false,
 		SendOnEnter:         true,
-		ShowTopbarUsage:     true,
+		ShowTopbarUsage:     false,
 		ShowTopbarPath:      true,
 		ShowComposerHints:   true,
 		CloseToTray:         false,

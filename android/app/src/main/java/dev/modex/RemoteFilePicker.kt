@@ -168,13 +168,8 @@ internal fun RemoteFilePicker(
                         }
                     }
                 }
-                if (working || error.isNotEmpty() || !connected) {
+                if (error.isNotEmpty() || !connected) {
                     when {
-                        working -> Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val loadingFilesDesc = tr("Loading files", "Đang tải tệp")
-                            CircularProgressIndicator(Modifier.size(16.dp).semantics { contentDescription = loadingFilesDesc }, strokeWidth = 2.dp)
-                            Text(tr("Loading files…", "Đang tải tệp…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-                        }
                         error.isNotEmpty() -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(error, Modifier.weight(1f), color = palette.danger, style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = { onBrowse(retryPath) }, enabled = connected, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Retry", "Thử lại")) }
@@ -183,7 +178,12 @@ internal fun RemoteFilePicker(
                     }
                 }
                 LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    if (directory != null && files.isEmpty()) item {
+                    if (working && files.isEmpty()) item(key = "remote-files-skeleton") {
+                        val pulse = rememberSkeletonPulse("remoteFilesSkeleton")
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            repeat(6) { SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value) }
+                        }
+                    } else if (directory != null && files.isEmpty()) item {
                         if (search.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(tr("No matching items.", "Không có mục phù hợp."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                             TextButton(onClick = { search = "" }, modifier = Modifier.heightIn(min = 48.dp)) { Text(tr("Clear search", "Xóa tìm kiếm")) }

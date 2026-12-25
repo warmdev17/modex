@@ -28,10 +28,22 @@ internal fun ReferencePicker(
     Column(Modifier.fillMaxWidth().semantics { contentDescription = refsDesc }) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("Add to prompt", "Thêm vào prompt"), style = MaterialTheme.typography.labelLarge, color = palette.subtext, modifier = Modifier.weight(1f))
-            TextButton(onClick = onRefresh, enabled = !loading) { Text(tr("Refresh", "Làm mới")) }
+            IconButton(onClick = onRefresh, enabled = !loading) {
+                ChatGlyph(
+                    ChatIcon.Refresh,
+                    tr("Refresh references", "Làm mới tham chiếu"),
+                    color = if (loading) palette.subtext.copy(alpha = 0.5f) else palette.subtext,
+                    glyphSize = 18.dp,
+                )
+            }
             IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close reference suggestions", "Đóng gợi ý tham chiếu")) }
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.surface)
+        if (loading && matches.isEmpty()) {
+            val pulse = rememberSkeletonPulse("refsPickerSkeleton")
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                repeat(3) { SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value) }
+            }
+        }
         if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         if (matches.isEmpty() && !loading && status.isEmpty()) Text(
             if (catalog.entries.isEmpty()) tr("No skills or plugins found for this project.", "Không tìm thấy kỹ năng hoặc plugin nào cho dự án này.")

@@ -1,5 +1,6 @@
 package dev.modex
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 // Built-in runtime identifiers retained solely for legacy-host compatibility and brand icons.
@@ -57,6 +58,23 @@ internal data class ChatAgent(
     val activeAccountLabel: String = "",
     val multiAccount: Boolean = false,
 )
+
+internal fun ChatAgent.toJson(): JSONObject = JSONObject()
+    .put("id", id)
+    .put("label", label)
+    .put("ready", ready)
+    .put("reason", reason)
+    .apply {
+        capabilities?.let { caps -> put("capabilities", JSONArray(caps.toList())) }
+    }
+    .put("auth_status", authStatus)
+    .put("auth_summary", authSummary)
+    .put("active_account_id", activeAccountId)
+    .put("active_account_label", activeAccountLabel)
+    .put("multi_account", multiAccount)
+
+internal fun chatAgentsToJson(agents: List<ChatAgent>): JSONObject =
+    JSONObject().put("data", JSONArray().apply { agents.forEach { put(it.toJson()) } })
 
 internal fun readChatAgents(result: JSONObject): List<ChatAgent> {
     val data = result.optJSONArray("data") ?: return emptyList()
@@ -329,25 +347,42 @@ internal data class ModelOption(
     val isDefault: Boolean = false,
 )
 
+internal fun ModelOption.toJson(): JSONObject = JSONObject()
+    .put("model", model)
+    .put("displayName", name)
+    .put("defaultReasoningEffort", defaultEffort)
+    .put("isDefault", isDefault)
+    .put(
+        "supportedReasoningEfforts",
+        JSONArray().apply {
+            efforts.forEach { (effort, desc) ->
+                put(JSONObject().put("reasoningEffort", effort).put("description", desc))
+            }
+        },
+    )
+
+internal fun readModelOption(entry: JSONObject): ModelOption? {
+    val model = entry.optString("model")
+    if (model.isBlank() || !validModelId(model)) return null
+    val raw = entry.optJSONArray("supportedReasoningEfforts")
+    val efforts = (0 until (raw?.length() ?: 0)).mapNotNull effort@{ j ->
+        val item = raw?.optJSONObject(j) ?: return@effort null
+        val effort = item.optString("reasoningEffort")
+        if (effort.isBlank() || !validEffort(effort)) null else effort to item.optString("description")
+    }.distinctBy { it.first }
+    return ModelOption(
+        model = model,
+        name = entry.optString("displayName").ifBlank { model },
+        defaultEffort = entry.optString("defaultReasoningEffort"),
+        efforts = efforts,
+        isDefault = entry.optBoolean("isDefault", entry.optBoolean("is_default", false)),
+    )
+}
+
 internal fun readModels(result: JSONObject): List<ModelOption> {
     val data = result.optJSONArray("data") ?: return emptyList()
     return (0 until data.length()).mapNotNull { i ->
-        val entry = data.optJSONObject(i) ?: return@mapNotNull null
-        val model = entry.optString("model")
-        if (model.isBlank() || !validModelId(model)) return@mapNotNull null
-        val raw = entry.optJSONArray("supportedReasoningEfforts")
-        val efforts = (0 until (raw?.length() ?: 0)).mapNotNull effort@ { j ->
-            val item = raw?.optJSONObject(j) ?: return@effort null
-            val effort = item.optString("reasoningEffort")
-            if (effort.isBlank() || !validEffort(effort)) null else effort to item.optString("description")
-        }.distinctBy { it.first }
-        ModelOption(
-            model = model,
-            name = entry.optString("displayName").ifBlank { model },
-            defaultEffort = entry.optString("defaultReasoningEffort"),
-            efforts = efforts,
-            isDefault = entry.optBoolean("isDefault", entry.optBoolean("is_default", false)),
-        )
+        data.optJSONObject(i)?.let(::readModelOption)
     }
 }
 
@@ -389,7 +424,9 @@ internal data class RuntimeScope(val agent: String, val workspace: String) {
     init { require(validRuntimeId(agent)) }
 }
 
-internal const val MODEL_CATALOGUE_FRESH_TTL_MS = 120_000L
+internal const val MODEL_CATALOGUE_FRESH_TTL_MS = 900_000L
+
+internal const val MODEL_CATALOGUE_PERSIST_MAX_SCOPES = 16
 
 internal data class CachedModelCatalogue(
     val models: List<ModelOption>,
@@ -406,6 +443,22 @@ internal fun modelCatalogueCacheScope(
     workspace = if (capabilities.requiresStartModel) workspace else "",
 )
 
+internal fun modelCatalogueCacheSnapshotToJson(
+    snapshot: List<Pair<RuntimeScope, CachedModelCatalogue>>,
+    maxScopes: Int = MODEL_CATALOGUE_PERSIST_MAX_SCOPES,
+): JSONArray = JSONArray().apply {
+    snapshot.takeLast(maxScopes).forEach { (scope, entry) ->
+        put(
+            JSONObject()
+                .put("agent", scope.agent)
+                .put("workspace", scope.workspace)
+                .put("status", entry.status)
+                .put("fetched_at_ms", entry.fetchedAtMs)
+                .put("data", JSONArray().apply { entry.models.forEach { put(it.toJson()) } }),
+        )
+    }
+}
+
 internal class ModelCatalogueCache(
     private val freshTtlMs: Long = MODEL_CATALOGUE_FRESH_TTL_MS,
     private val maxEntries: Int = 32,
@@ -414,6 +467,8 @@ internal class ModelCatalogueCache(
 
     fun get(scope: RuntimeScope): CachedModelCatalogue? = entries[scope]
 
+    fun entriesSnapshot(): List<Pair<RuntimeScope, CachedModelCatalogue>> = entries.toList()
+
     fun isFresh(scope: RuntimeScope, nowMs: Long): Boolean {
         val entry = entries[scope] ?: return false
         return nowMs >= entry.fetchedAtMs && (nowMs - entry.fetchedAtMs) < freshTtlMs
@@ -421,19 +476,37 @@ internal class ModelCatalogueCache(
 
     fun put(scope: RuntimeScope, models: List<ModelOption>, status: String, nowMs: Long) {
         entries.remove(scope)
-        val iter = entries.entries.iterator()
-        while (iter.hasNext()) {
-            val existing = iter.next().value
-            if (nowMs < existing.fetchedAtMs || (nowMs - existing.fetchedAtMs) >= freshTtlMs) {
-                iter.remove()
-            }
-        }
         entries[scope] = CachedModelCatalogue(models, status, nowMs)
         while (entries.size > maxEntries) {
             val oldest = entries.entries.iterator()
             if (!oldest.hasNext()) break
             oldest.next()
             oldest.remove()
+        }
+    }
+
+    fun toJson(maxScopes: Int = MODEL_CATALOGUE_PERSIST_MAX_SCOPES): JSONArray =
+        modelCatalogueCacheSnapshotToJson(entriesSnapshot(), maxScopes)
+
+    fun restore(data: JSONArray?) {
+        entries.clear()
+        if (data == null) return
+        val start = (data.length() - maxEntries).coerceAtLeast(0)
+        for (i in start until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val agent = item.optCleanString("agent")
+            if (!validRuntimeId(agent)) continue
+            val workspace = item.optCleanString("workspace", trim = false)
+            val status = item.optCleanString("status")
+            val fetchedAtMs = (item.opt("fetched_at_ms") as? Number)?.toLong()?.takeIf { it >= 0L } ?: 0L
+            val modelsArray = item.optJSONArray("data") ?: continue
+            val models = (0 until modelsArray.length()).mapNotNull { j ->
+                modelsArray.optJSONObject(j)?.let(::readModelOption)
+            }.distinctBy { it.model }
+            if (models.isEmpty() && status.isBlank()) continue
+            val scope = RuntimeScope(agent, workspace)
+            entries.remove(scope)
+            entries[scope] = CachedModelCatalogue(models, status, fetchedAtMs)
         }
     }
 

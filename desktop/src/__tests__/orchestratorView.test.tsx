@@ -110,7 +110,7 @@ describe('First-class Orchestrator UI components', () => {
     expect(screen.queryByText('Run 6')).toBeNull();
     expect(screen.getByText(`${t.showAllRuns} (6)`)).toBeTruthy();
 
-    fireEvent.click(screen.getByText(t.newOrchRun));
+    fireEvent.click(screen.getByRole('button', { name: t.newOrchRun }));
     expect(onNewRun).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByText(`${t.showAllRuns} (6)`));

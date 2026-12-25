@@ -130,7 +130,7 @@ export function HomeLaunchView({
         </div>
 
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8, minHeight: 28 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.agentLabel}</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {onSetDefaultAgent && selectedAgentInfo?.ready && (
@@ -274,22 +274,24 @@ export function HomeLaunchView({
           )}
         </div>
 
-        {supportsPermissions && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.permissionModeLabel}</span>
-            <div style={{ flex: '0 1 240px', minWidth: 185 }}>
-              <ModexSelect
-                value={homePermissionMode}
-                options={permOptions}
-                ariaLabel={t.permissionModeLabel}
-                placement="up"
-                icon={<Shield size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
-                minMenuWidth={290}
-                onChange={onSelectPermissionMode}
-              />
-            </div>
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 34 }}>
+          {supportsPermissions ? (
+            <>
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.permissionModeLabel}</span>
+              <div style={{ flex: '0 1 240px', minWidth: 185 }}>
+                <ModexSelect
+                  value={homePermissionMode}
+                  options={permOptions}
+                  ariaLabel={t.permissionModeLabel}
+                  placement="up"
+                  icon={<Shield size={13} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />}
+                  minMenuWidth={290}
+                  onChange={onSelectPermissionMode}
+                />
+              </div>
+            </>
+          ) : null}
+        </div>
       </div>
     </div>
   );

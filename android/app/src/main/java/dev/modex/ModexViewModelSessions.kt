@@ -89,7 +89,8 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
     if (older && (cursor.isBlank() || olderHistoryLoading || historyLoading || historyJumpLoading)) return
     if (older) { olderHistoryLoading = true; error = "" } else historyLoading = true
     val gen = if (mode == HistoryMode.JUMP_OLDER) jumpGeneration else 0L
-    val params = withWorkspace(JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 10), selectedWorkspace)
+    val limit = if (mode == HistoryMode.OLDER || mode == HistoryMode.JUMP_OLDER) 25 else 15
+    val params = withWorkspace(JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", limit), selectedWorkspace)
     if (cursor.isNotBlank()) params.put("cursor", cursor)
     request("threads/read", params, selected)?.let {
         historyRequests[it] = HistoryRequest(
@@ -105,13 +106,13 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
 
 internal fun ModexViewModel.jumpToPromptImpl(anchor: PromptAnchor) {
     if (!connected || selected.isBlank() || ownedThread != selected ||
-        historyLoading || olderHistoryLoading || historyJumpLoading ||
+        historyLoading || historyJumpLoading ||
         anchor.cursor.isBlank()) return
     val gen = ++jumpGeneration
     historyJumpLoading = true
     error = ""
     val params = withWorkspace(
-        JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 10).put("cursor", anchor.cursor),
+        JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", 15).put("cursor", anchor.cursor),
         selectedWorkspace,
     )
     request("threads/read", params, selected)?.let {

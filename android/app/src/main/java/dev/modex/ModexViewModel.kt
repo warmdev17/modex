@@ -106,6 +106,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     var historyLoading by mutableStateOf(false); internal set
     var takeoverThread by mutableStateOf(""); internal set
     internal var saveJob: Job? = null
+    internal var connectJob: Job? = null
     var connected by mutableStateOf(false); internal set
     var usingRelay by mutableStateOf(false); internal set
     var connecting by mutableStateOf(false); internal set
@@ -136,6 +137,12 @@ class ModexViewModel(application: Application, internal val storageName: String 
     var answeringDecisionIds by mutableStateOf(setOf<String>()); internal set
     internal val queuedAnswerRequests = mutableMapOf<Long, String>()
     internal val knownSubagentIds = LinkedHashSet<String>()
+    internal var dismissedSubagents by mutableStateOf<Map<String, Map<String, Int>>>(emptyMap())
+    internal fun clearCompletedSubagents(threadId: String, agents: List<AgentTimeline>) {
+        dismissedSubagents = markCompletedSubagentsDismissed(dismissedSubagents, threadId, agents)
+    }
+    internal fun visibleSubagents(threadId: String, raw: List<AgentTimeline>): List<AgentTimeline> =
+        filterVisibleSubagents(dismissedSubagents, threadId, raw)
     val stopping: Boolean get() = sessions.stopping
     val busy: Boolean get() = sessions.busy
     val activeTurnId: String get() = sessions.activeTurnId
@@ -424,11 +431,12 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); internal set
     var agyModeRestoreRequired by mutableStateOf(false); internal set
-    val sessionAgent: String get() = threadAgents[selected] ?: legacyInferAgentFromThreadId(selected, defaultChatAgent(backendCapabilities))
+    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting) reconnectThread else "" }
+    val sessionAgent: String get() = threadAgents[effectiveSelectedThread] ?: legacyInferAgentFromThreadId(effectiveSelectedThread, defaultChatAgent(backendCapabilities))
     internal val sessionCapabilities: BackendCapabilities get() = runtimeCapabilities(backendCapabilities, chatAgents, sessionAgent)
     internal fun runtimeDefaultModel(agent: String) = runtimeDefaultModelImpl(agent)
-    val sessionModel: String get() = choiceForImpl().model
-    val sessionEffort: String get() = choiceForImpl().effort
+    val sessionModel: String get() = choiceForImpl(effectiveSelectedThread).model
+    val sessionEffort: String get() = choiceForImpl(effectiveSelectedThread).effort
 
     internal val nativeCommands = NativeCommandsState()
     internal val references = ReferenceCatalogState()
@@ -738,5 +746,31 @@ class ModexViewModel(application: Application, internal val storageName: String 
         val app = getApplication<ModexApplication>()
         app.sessions.remove(storageName, this)
         if (app.session === this) app.session = null
+    }
+}
+
+internal fun markCompletedSubagentsDismissed(
+    current: Map<String, Map<String, Int>>,
+    threadId: String,
+    agents: List<AgentTimeline>,
+): Map<String, Map<String, Int>> {
+    if (threadId.isBlank()) return current
+    val completed = agents.filterNot { it.isActiveAgent() }
+    if (completed.isEmpty()) return current
+    val prev = current[threadId].orEmpty()
+    val updated = prev + completed.associate { it.id to it.milestones.size }
+    return (current + (threadId to updated)).entries.toList().takeLast(32).associate { it.key to it.value }
+}
+
+internal fun filterVisibleSubagents(
+    dismissedByThread: Map<String, Map<String, Int>>,
+    threadId: String,
+    raw: List<AgentTimeline>,
+): List<AgentTimeline> {
+    val dismissed = dismissedByThread[threadId].orEmpty()
+    if (dismissed.isEmpty()) return raw
+    return raw.filter { agent ->
+        val count = dismissed[agent.id] ?: return@filter true
+        agent.isActiveAgent() || agent.milestones.size > count
     }
 }

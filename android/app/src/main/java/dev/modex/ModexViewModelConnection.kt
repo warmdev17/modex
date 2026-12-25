@@ -201,6 +201,11 @@ internal fun ModexViewModel.restoreSavedState() {
             }
             modelChoices = loadedChoices
             hostChoice = readModelChoice(data.optJSONObject("host_choice")) ?: ModelChoice()
+            data.optJSONObject("chat_agents")?.let { rawAgents ->
+                val restoredAgents = readChatAgents(rawAgents)
+                if (restoredAgents.isNotEmpty()) chatAgents = restoredAgents
+            }
+            modelCatalogueCache.restore(data.optJSONArray("model_catalogue_cache"))
             lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
             lastProjectParent = data.optString("last_project_parent")
             expandedProjects = readExpandedProjects(data.optJSONArray("expanded_projects"))
@@ -220,6 +225,19 @@ internal fun ModexViewModel.restoreSavedState() {
                     if (grouped.isNotEmpty()) sharedThreadPages.seed(agentId, grouped, sidebar.updatedAtMs)
                 }
                 if (sidebar.updatedAtMs.isNotEmpty()) threads = sharedThreadPages.ids
+            }
+            val prefAgent = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
+            val seedAgent = prefAgent.takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
+                ?: lastThread.takeIf(String::isNotBlank)?.let { threadAgents[it] }
+                ?: defaultChatAgent(backendCapabilities)
+            val seedCaps = runtimeCapabilities(backendCapabilities, chatAgents, seedAgent)
+            val seedScope = modelCatalogueCacheScope(seedAgent, "", seedCaps)
+            modelCatalogueCache.get(seedScope)?.let { cached ->
+                models = cached.models
+                modelCatalogStatus = cached.status
+                newChatModels = cached.models
+                newChatModelCatalogStatus = cached.status
+                newChatModelsScope = seedScope
             }
             // A stored selection is display data, not a remote writer lease.
             sessions.clearSelection()
@@ -303,6 +321,8 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                 val clientIdSnap = clientId
                 val modelChoicesSnap = modelChoices
                 val hostChoiceSnap = hostChoice
+                val chatAgentsSnap = chatAgents
+                val catalogueCacheSnap = modelCatalogueCache.entriesSnapshot()
                 val selectedWorkspaceSnap = selectedWorkspace
                 val attachmentDirsJson = attachments.directoriesJson()
                 val activeTurnsJson = sessions.activityJson()
@@ -329,6 +349,8 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                             val snapshot = JSONObject().put("connection", c.toJson())
                                 .put("key", Base64.encodeToString(privateKey, Base64.NO_WRAP)).put("instance", instanceSnap).put("cursor", cursorSnap).put("client_id", clientIdSnap).put("selected", selectedSnap)
                                 .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
+                                .put("chat_agents", chatAgentsToJson(chatAgentsSnap))
+                                .put("model_catalogue_cache", modelCatalogueCacheSnapshotToJson(catalogueCacheSnap))
                                 .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
                                 .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                                 .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
@@ -428,11 +450,14 @@ internal fun ModexViewModel.probeActiveTransportImpl(timeoutMs: Long, refreshAft
 }
 
 internal fun ModexViewModel.detachConnectingTransportImpl() {
+    val staleJob = connectJob
+    connectJob = null
     val stale = transport
     transport = null
     rpcQueue?.close()
     rpcQueue = null
     connecting = false
+    staleJob?.cancel()
     stale?.close()
 }
 
@@ -442,13 +467,21 @@ internal fun ModexViewModel.retryConnectNowImpl(value: Connection? = savedConnec
     val recovering = reconnecting || hadUnexpectedDrop || sleptForBackgroundIdle
     cancelBackgroundIdleSleepImpl()
     cancelAutoReconnectImpl(stopServiceIfIdle = false)
-    if (connecting || transport != null) {
+    if (connecting || transport != null || connectJob != null) {
         detachConnectingTransportImpl()
     }
+    RelayClient.clearCache()
     hadUnexpectedDrop = false
     sleptForBackgroundIdle = false
     error = ""
     if (recovering) reconnecting = true
+    if (value != null && savedConnection != null && value != savedConnection &&
+        value.pin == savedConnection?.pin && value.user == savedConnection?.user && value.state == savedConnection?.state
+    ) {
+        config = value
+        savedConnection = value
+        schedulePersistImpl(urgent = true)
+    }
     connectInternalImpl(target, fromAutoReconnect = recovering)
 }
 
@@ -611,6 +644,8 @@ internal fun ModexViewModel.forgetImpl() {
     threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
+    chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
+    dismissedSubagents = emptyMap()
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
 }
 
@@ -645,6 +680,8 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     pendingProjects = null
     sharedThreadPages.reset()
     resetCatalogueCacheImpl(clearVisible = true)
+    chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
+    dismissedSubagents = emptyMap()
     agentsLoading = false
     agentsDiscovered = false
     titles = emptyMap()
@@ -725,7 +762,8 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
     val copy = key!!.copyOf()
     val originalJournal = journal
     val attachClientId = clientId
-    viewModelScope.launch(Dispatchers.IO) {
+    connectJob?.cancel()
+    connectJob = viewModelScope.launch(Dispatchers.IO) {
         var everConnected = false
         var retryableFailure = false
         var pendingError = ""
@@ -789,25 +827,40 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                                     schedulePersistImpl(urgent = true)
                                 }
                             }
-                            hostOps.resetHostReloadState()
-                            hostOps.resetHostStorageState()
-                            hostOps.resetHostUpdateState()
-                            hostOps.resetHostDoctorState()
-                            hostOps.resetHostExtensionsState()
+                            val hostWasReloading = hostOps.hostReloadState.status?.committing == true ||
+                                hostOps.hostReloadState.status?.draining == true ||
+                                hostOps.hostOpsRefreshing
+                            if (hostWasReloading) {
+                                hostOps.beginTransientReconnect()
+                            } else {
+                                hostOps.resetHostReloadState()
+                                hostOps.resetHostStorageState()
+                                hostOps.resetHostUpdateState()
+                                hostOps.resetHostDoctorState()
+                                hostOps.resetHostExtensionsState()
+                            }
                             if (isHostDrainingError(error)) error = ""
                             val resumeThread = reconnectPlan.resumeThread
                             if (resumeThread.isEmpty()) reconnectThread = ""
                             connecting = false; connected = true; usingRelay = current.usingRelay; threadListLoading = false
-                            resetCatalogueCacheImpl(clearVisible = true)
+                            if (hostWasReloading) {
+                                hostOps.endTransientReconnect()
+                            }
+                            invalidateCatalogueRequestsImpl()
                             val defaultAgent = defaultChatAgent(capabilities)
-                            chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
+                            if (chatAgents.isEmpty()) {
+                                chatAgents = listOf(ChatAgent(defaultAgent, capabilities.label, true))
+                            }
                             agentsLoading = false
                             agentsDiscovered = false
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
                             request("status", JSONObject())
-                            scopeNewChat(defaultAgent, "")
+                            val preferredSeed = runCatching { getApplication<ModexApplication>().appPrefs.defaultAgent }.getOrDefault("")
+                                .takeIf { id -> id.isNotBlank() && chatAgents.any { it.id == id && it.ready } }
+                                ?: defaultAgent
+                            scopeNewChat(preferredSeed, "")
                             runningThreads.filterNot { orchestratorState.isStepThread(it) }.take(32).forEach(::observe)
                             if (resumeThread.isNotBlank()) {
                                 select(resumeThread)
@@ -905,11 +958,15 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                     projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
                 }
                 invalidateSessionRequestsImpl(); failPendingNotificationCallbacksImpl("Connection dropped"); leaveSessionImpl()
-                hostOps.resetHostReloadState()
-                hostOps.resetHostStorageState()
-                hostOps.resetHostUpdateState()
-                hostOps.resetHostDoctorState()
-                hostOps.resetHostExtensionsState()
+                if (willRetry || hostOps.hostReloadState.status?.draining == true || hostOps.hostReloadState.status?.committing == true) {
+                    hostOps.beginTransientReconnect()
+                } else {
+                    hostOps.resetHostReloadState()
+                    hostOps.resetHostStorageState()
+                    hostOps.resetHostUpdateState()
+                    hostOps.resetHostDoctorState()
+                    hostOps.resetHostExtensionsState()
+                }
                 if (droppedThread.isNotBlank()) reconnectThread = droppedThread
                 hadUnexpectedDrop = nextUnexpectedDropState(
                     wasConnectedOrRetrying = wasConnectedOrRetrying,
@@ -971,6 +1028,9 @@ internal fun ModexViewModel.disconnectImpl() {
     rpcQueue?.close()
     rpcQueue = null
     attachments.cancelActiveOperations()
+    val staleConnectJob = connectJob
+    connectJob = null
+    staleConnectJob?.cancel()
     val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
     orchestratorState.resetState()
     hostOps.resetHostReloadState()

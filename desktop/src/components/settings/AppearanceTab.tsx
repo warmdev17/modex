@@ -189,7 +189,10 @@ export function AppearanceTab({
                 </div>
                 <button
                   type="button"
-                  className="mx-btn mx-btn-sm mx-btn-outlined"
+                  className="mx-btn mx-btn-icon mx-btn-outlined"
+                  style={{ width: 28, height: 28 }}
+                  title={t.copyPath}
+                  aria-label={t.copyPath}
                   onClick={() => {
                     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                       void navigator.clipboard.writeText(configDir).then(
@@ -201,8 +204,7 @@ export function AppearanceTab({
                     }
                   }}
                 >
-                  <ChatGlyph name="copy" size={12} />
-                  <span>{t.copyPath}</span>
+                  <ChatGlyph name="copy" size={13} />
                 </button>
               </div>
             )}

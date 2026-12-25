@@ -4,16 +4,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use std::time::{Duration, Instant};
+use tauri::image::Image;
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, UserAttentionType, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 const MAX_DEEP_LINK_QUEUE: usize = 16;
 const MAX_DEEP_LINK_LEN: usize = 4096;
 const DEEP_LINK_EVENT: &str = "modex://deep-link";
+const TRAY_ID: &str = "modex-tray";
+const MAX_TRAY_RECENT_CHATS: usize = 3;
+const MAX_TRAY_TITLE_CHARS: usize = 42;
+const MAX_TRAY_HOST_CHARS: usize = 16;
+const TRAY_CLICK_FOCUS_GRACE: Duration = Duration::from_millis(350);
+const DEFERRED_FOCUS_DELAY: Duration = Duration::from_millis(50);
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BridgeConfig {
@@ -120,6 +128,461 @@ impl DeepLinkQueue {
 pub struct TrayBehavior {
     close_to_tray: AtomicBool,
     quitting: AtomicBool,
+    focused: AtomicBool,
+    last_focused_at: Mutex<Option<Instant>>,
+}
+
+impl TrayBehavior {
+    fn note_focus_changed(&self, is_focused: bool) {
+        let was_focused = self.focused.swap(is_focused, Ordering::SeqCst);
+        if is_focused {
+            if let Ok(mut guard) = self.last_focused_at.lock() {
+                *guard = None;
+            }
+        } else if was_focused {
+            if let Ok(mut guard) = self.last_focused_at.lock() {
+                *guard = Some(Instant::now());
+            }
+        }
+    }
+
+    fn clear_focus_for_hide(&self) {
+        self.focused.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.last_focused_at.lock() {
+            *guard = None;
+        }
+    }
+
+    fn should_hide_on_click(&self, visible: bool, minimized: bool, is_focused: bool) -> bool {
+        let cached_focused = self.focused.load(Ordering::SeqCst);
+        let last_focused_at = self.last_focused_at.lock().ok().and_then(|g| *g);
+        should_hide_on_tray_click(
+            visible,
+            minimized,
+            is_focused,
+            cached_focused,
+            last_focused_at,
+            Instant::now(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrayRecentChat {
+    #[serde(default)]
+    pub host_id: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrayStatePayload {
+    #[serde(default)]
+    pub recent_chats: Vec<TrayRecentChat>,
+    #[serde(default)]
+    pub unread_count: usize,
+    #[serde(default)]
+    pub waiting_count: usize,
+    #[serde(default)]
+    pub running_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayUpdateDiff {
+    pub badge_changed: bool,
+    pub tooltip_changed: bool,
+    pub menu_changed: bool,
+    pub has_badge: bool,
+    pub tooltip: String,
+    pub recent_chats: Vec<TrayRecentChat>,
+}
+
+pub struct TrayDynamicState {
+    recent_chats: Vec<TrayRecentChat>,
+    menu_labels: Vec<String>,
+    has_badge: bool,
+    tooltip: String,
+    base_icon: Option<Image<'static>>,
+    badged_icon: Option<Image<'static>>,
+}
+
+impl Default for TrayDynamicState {
+    fn default() -> Self {
+        Self {
+            recent_chats: Vec::new(),
+            menu_labels: Vec::new(),
+            has_badge: false,
+            tooltip: "Modex".to_string(),
+            base_icon: None,
+            badged_icon: None,
+        }
+    }
+}
+
+impl TrayDynamicState {
+    fn set_icons(&mut self, base: Option<Image<'static>>, badged: Option<Image<'static>>) {
+        self.base_icon = base;
+        self.badged_icon = badged;
+    }
+
+    pub fn apply_update(
+        &mut self,
+        recent_chats: Vec<TrayRecentChat>,
+        unread_count: usize,
+        waiting_count: usize,
+        running_count: usize,
+    ) -> TrayUpdateDiff {
+        let next_chats: Vec<TrayRecentChat> = recent_chats
+            .into_iter()
+            .take(MAX_TRAY_RECENT_CHATS)
+            .collect();
+        let next_labels: Vec<String> = next_chats.iter().map(format_recent_chat_label).collect();
+        let has_badge = unread_count > 0 || waiting_count > 0;
+        let tooltip = format_tray_tooltip(unread_count, waiting_count, running_count);
+
+        let badge_changed = has_badge != self.has_badge;
+        let tooltip_changed = tooltip != self.tooltip;
+        let menu_changed = next_labels != self.menu_labels;
+
+        self.recent_chats = next_chats.clone();
+        self.menu_labels = next_labels;
+        self.has_badge = has_badge;
+        self.tooltip = tooltip.clone();
+
+        TrayUpdateDiff {
+            badge_changed,
+            tooltip_changed,
+            menu_changed,
+            has_badge,
+            tooltip,
+            recent_chats: next_chats,
+        }
+    }
+}
+
+pub fn should_hide_on_tray_click(
+    visible: bool,
+    minimized: bool,
+    is_focused: bool,
+    cached_focused: bool,
+    last_focused_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    visible
+        && !minimized
+        && (is_focused
+            || cached_focused
+            || last_focused_at
+                .is_some_and(|t| now.saturating_duration_since(t) < TRAY_CLICK_FOCUS_GRACE))
+}
+
+pub fn sanitize_tray_label(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let normalized = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>();
+    let collapsed = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut head: String = collapsed.chars().take(max_chars - 1).collect();
+    let trimmed_len = head.trim_end().len();
+    head.truncate(trimmed_len);
+    head.push('…');
+    head
+}
+
+pub fn format_recent_chat_label(chat: &TrayRecentChat) -> String {
+    let status = chat.status.trim().to_ascii_lowercase();
+    let prefix = match status.as_str() {
+        "waiting" | "unread" | "attention" | "needs_attention" | "approval" | "question" => "● ",
+        "running" | "streaming" | "working" | "in_progress" => "◐ ",
+        "" if chat.unread => "● ",
+        "" if chat.running => "◐ ",
+        _ => "",
+    };
+    let mut title = sanitize_tray_label(&chat.title, MAX_TRAY_TITLE_CHARS);
+    if title.is_empty() {
+        title = sanitize_tray_label(&chat.thread_id, MAX_TRAY_TITLE_CHARS);
+    }
+    if title.is_empty() {
+        title = "Untitled".to_string();
+    }
+    let host = sanitize_tray_label(&chat.host_name, MAX_TRAY_HOST_CHARS);
+    if host.is_empty() {
+        format!("{prefix}{title}")
+    } else {
+        format!("{prefix}{title} · {host}")
+    }
+}
+
+pub fn format_tray_tooltip(unread_count: usize, waiting_count: usize, running_count: usize) -> String {
+    let mut parts = Vec::new();
+    if waiting_count > 0 {
+        parts.push(format!("{waiting_count} waiting"));
+    }
+    if unread_count > 0 {
+        parts.push(format!("{unread_count} unread"));
+    }
+    if running_count > 0 {
+        parts.push(format!("{running_count} running"));
+    }
+    if parts.is_empty() {
+        "Modex".to_string()
+    } else {
+        format!("Modex — {}", parts.join(" · "))
+    }
+}
+
+pub fn percent_encode_uri_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+pub fn build_tray_open_uri(host_id: &str, thread_id: &str) -> Option<String> {
+    let host = host_id.trim();
+    let thread = thread_id.trim();
+    if host.is_empty() || thread.is_empty() {
+        return None;
+    }
+    let uri = format!(
+        "modex://open?host={}&thread={}",
+        percent_encode_uri_component(host),
+        percent_encode_uri_component(thread)
+    );
+    is_valid_modex_deep_link(&uri).then_some(uri)
+}
+
+fn source_over_rgba(dst: [u8; 4], src_rgb: [u8; 3], src_alpha: f32) -> [u8; 4] {
+    let sa = src_alpha.clamp(0.0, 1.0);
+    if sa <= 0.0 {
+        return dst;
+    }
+    let da = dst[3] as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    let blend = |dc: u8, sc: u8| -> u8 {
+        let d = dc as f32 / 255.0;
+        let s = sc as f32 / 255.0;
+        (((s * sa + d * da * (1.0 - sa)) / out_a) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [
+        blend(dst[0], src_rgb[0]),
+        blend(dst[1], src_rgb[1]),
+        blend(dst[2], src_rgb[2]),
+        (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+pub fn composite_tray_badge_rgba(base_rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4));
+    if expected != Some(base_rgba.len()) || width == 0 || height == 0 {
+        return base_rgba.to_vec();
+    }
+    let mut out = base_rgba.to_vec();
+    let size = width.min(height) as f32;
+    let cx = width as f32 - size * 0.21875;
+    let cy = size * 0.21875;
+    let outer_r = size * 0.1875;
+    let inner_r = size * 0.11875;
+    const OUTLINE_RGB: [u8; 3] = [0x1E, 0x1E, 0x2E];
+    const BADGE_RGB: [u8; 3] = [0xFF, 0x5C, 0x77];
+
+    for y in 0..height {
+        let dy = (y as f32 + 0.5) - cy;
+        for x in 0..width {
+            let dx = (x as f32 + 0.5) - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let outer_a = (outer_r + 0.5 - dist).clamp(0.0, 1.0);
+            if outer_a <= 0.0 {
+                continue;
+            }
+            let idx = ((y * width + x) * 4) as usize;
+            let mut px = [out[idx], out[idx + 1], out[idx + 2], out[idx + 3]];
+            px = source_over_rgba(px, OUTLINE_RGB, outer_a);
+            let inner_a = (inner_r + 0.5 - dist).clamp(0.0, 1.0);
+            if inner_a > 0.0 {
+                px = source_over_rgba(px, BADGE_RGB, inner_a);
+            }
+            out[idx..idx + 4].copy_from_slice(&px);
+        }
+    }
+    out
+}
+
+pub fn linux_wm_focus_commands(
+    pid: u32,
+    hyprland: Option<&str>,
+    sway: Option<&str>,
+    i3: Option<&str>,
+    display: Option<&str>,
+    wayland_display: Option<&str>,
+) -> Vec<(&'static str, Vec<String>)> {
+    let has = |val: Option<&str>| val.is_some_and(|s| !s.trim().is_empty());
+    if has(hyprland) {
+        return vec![(
+            "hyprctl",
+            vec![
+                "dispatch".to_string(),
+                "focuswindow".to_string(),
+                format!("pid:{pid}"),
+            ],
+        )];
+    }
+    if has(sway) {
+        return vec![(
+            "swaymsg",
+            vec![format!("[pid={pid}]"), "focus".to_string()],
+        )];
+    }
+    if has(i3) {
+        return vec![(
+            "i3-msg",
+            vec![format!("[pid={pid}]"), "focus".to_string()],
+        )];
+    }
+    if has(display) && !has(wayland_display) {
+        return vec![(
+            "xdotool",
+            vec![
+                "search".to_string(),
+                "--pid".to_string(),
+                pid.to_string(),
+                "windowactivate".to_string(),
+            ],
+        )];
+    }
+    Vec::new()
+}
+
+pub fn parse_wmctrl_window_id(stdout: &str, pid: u32) -> Option<String> {
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let wid = parts.next()?;
+        let _desktop = parts.next();
+        let line_pid = parts.next()?.parse::<u32>().ok()?;
+        if line_pid == pid && wid.starts_with("0x") {
+            return Some(wid.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_wm_focus(pid: u32) {
+    let hyprland = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+    let sway = std::env::var("SWAYSOCK").ok();
+    let i3 = std::env::var("I3SOCK").ok();
+    let display = std::env::var("DISPLAY").ok();
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let commands = linux_wm_focus_commands(
+        pid,
+        hyprland.as_deref(),
+        sway.as_deref(),
+        i3.as_deref(),
+        display.as_deref(),
+        wayland_display.as_deref(),
+    );
+    if commands.is_empty() {
+        return;
+    }
+
+    let is_x11_fallback = commands.first().is_some_and(|(bin, _)| *bin == "xdotool");
+    if is_x11_fallback {
+        if let Ok(output) = Command::new("wmctrl")
+            .arg("-lp")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if output.status.success() {
+                if let Some(wid) =
+                    parse_wmctrl_window_id(&String::from_utf8_lossy(&output.stdout), pid)
+                {
+                    if let Ok(mut child) = Command::new("wmctrl")
+                        .args(["-i", "-a", &wid])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        let _ = child.wait();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    for (bin, args) in commands {
+        if let Ok(mut child) = Command::new(bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn focus_window_native_windows(win: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+    if let Ok(raw_hwnd) = win.hwnd() {
+        let hwnd: HWND = raw_hwnd.0 as HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
 }
 
 pub fn is_valid_modex_deep_link(raw: &str) -> bool {
@@ -149,12 +612,39 @@ fn push_and_emit_deep_link(app: &tauri::AppHandle, uri: String) {
     let _ = app.emit(DEEP_LINK_EVENT, uri);
 }
 
+fn hide_main_window(app: &tauri::AppHandle) {
+    app.state::<TrayBehavior>().clear_focus_for_hide();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+}
+
 fn show_and_focus_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
-        let _ = win.set_focus();
+        #[cfg(windows)]
+        focus_window_native_windows(&win);
     }
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // Avoid tao 0.38.0's async visibility race after show()/unminimize().
+        std::thread::sleep(DEFERRED_FOCUS_DELAY);
+        let main_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if let Some(win) = main_handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                #[cfg(windows)]
+                focus_window_native_windows(&win);
+                let _ = win.set_focus();
+                let _ = win.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
+        #[cfg(target_os = "linux")]
+        spawn_linux_wm_focus(std::process::id());
+    });
 }
 
 pub fn candidate_modex_paths_for_os(
@@ -347,32 +837,104 @@ fn spawn_modex_bridge() -> Result<RunningBridge, String> {
     }
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Show Modex", true, None::<&str>)?;
-    let hide_item = MenuItem::with_id(app, "hide", "Hide to Tray", true, None::<&str>)?;
-    let sep = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Modex", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &hide_item, &sep, &quit_item])?;
+fn load_tray_icons(app: &tauri::App) -> (Option<Image<'static>>, Option<Image<'static>>) {
+    match Image::from_bytes(TRAY_ICON_PNG) {
+        Ok(img) => {
+            let width = img.width();
+            let height = img.height();
+            let base_rgba = img.rgba().to_vec();
+            let badged_rgba = composite_tray_badge_rgba(&base_rgba, width, height);
+            let base = Image::new_owned(base_rgba, width, height);
+            let badged = Image::new_owned(badged_rgba, width, height);
+            (Some(base), Some(badged))
+        }
+        Err(err) => {
+            eprintln!("modex tray icon decode failed: {err}");
+            let fallback = app.default_window_icon().cloned().map(Image::to_owned);
+            (fallback.clone(), fallback)
+        }
+    }
+}
 
-    let mut builder = TrayIconBuilder::with_id("modex-tray")
+fn build_tray_menu(
+    app: &tauri::AppHandle,
+    recent_chats: &[TrayRecentChat],
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let mut recent_items: Vec<MenuItem<tauri::Wry>> = Vec::new();
+    for (idx, chat) in recent_chats.iter().take(MAX_TRAY_RECENT_CHATS).enumerate() {
+        recent_items.push(MenuItem::with_id(
+            app,
+            format!("recent:{idx}"),
+            format_recent_chat_label(chat),
+            true,
+            None::<&str>,
+        )?);
+    }
+    let sep_recent = if recent_items.is_empty() {
+        None
+    } else {
+        Some(PredefinedMenuItem::separator(app)?)
+    };
+    let show_item = MenuItem::with_id(app, "show", "Show Modex", true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", "Hide Modex", true, None::<&str>)?;
+    let sep_actions = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+
+    let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::with_capacity(recent_items.len() + 5);
+    for item in &recent_items {
+        refs.push(item);
+    }
+    if let Some(sep) = &sep_recent {
+        refs.push(sep);
+    }
+    refs.push(&show_item);
+    refs.push(&hide_item);
+    refs.push(&sep_actions);
+    refs.push(&quit_item);
+    Menu::with_items(app, &refs)
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let (base_icon, badged_icon) = load_tray_icons(app);
+    if let Ok(mut state) = app.state::<Mutex<TrayDynamicState>>().lock() {
+        state.set_icons(base_icon.clone(), badged_icon);
+    }
+    let menu = build_tray_menu(app.handle(), &[])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Modex")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app_handle, event| match event.id.as_ref() {
-            "show" => show_and_focus_main(app_handle),
-            "hide" => {
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.hide();
+        .on_menu_event(|app_handle, event| {
+            let id = event.id.as_ref();
+            if let Some(idx_str) = id.strip_prefix("recent:") {
+                if let Ok(idx) = idx_str.parse::<usize>() {
+                    let chat = app_handle
+                        .state::<Mutex<TrayDynamicState>>()
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.recent_chats.get(idx).cloned());
+                    show_and_focus_main(app_handle);
+                    if let Some(chat) = chat {
+                        if let Some(uri) = build_tray_open_uri(&chat.host_id, &chat.thread_id) {
+                            push_and_emit_deep_link(app_handle, uri);
+                        }
+                    }
                 }
+                return;
             }
-            "quit" => {
-                app_handle
-                    .state::<TrayBehavior>()
-                    .quitting
-                    .store(true, Ordering::SeqCst);
-                app_handle.exit(0);
+            match id {
+                "show" => show_and_focus_main(app_handle),
+                "hide" => hide_main_window(app_handle),
+                "quit" => {
+                    app_handle
+                        .state::<TrayBehavior>()
+                        .quitting
+                        .store(true, Ordering::SeqCst);
+                    app_handle.exit(0);
+                }
+                _ => {}
             }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -384,8 +946,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let app_handle = tray.app_handle();
                 if let Some(win) = app_handle.get_webview_window("main") {
                     let visible = win.is_visible().unwrap_or(false);
-                    if visible {
-                        let _ = win.set_focus();
+                    let minimized = win.is_minimized().unwrap_or(false);
+                    let is_focused = win.is_focused().unwrap_or(false);
+                    if app_handle
+                        .state::<TrayBehavior>()
+                        .should_hide_on_click(visible, minimized, is_focused)
+                    {
+                        hide_main_window(app_handle);
                     } else {
                         show_and_focus_main(app_handle);
                     }
@@ -393,11 +960,56 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    if let Some(icon) = base_icon.or_else(|| app.default_window_icon().cloned().map(Image::to_owned))
+    {
+        builder = builder.icon(icon);
     }
     let _tray = builder.build(app)?;
     Ok(())
+}
+
+#[tauri::command]
+fn update_tray_state(
+    app: tauri::AppHandle,
+    tray_state: State<'_, Mutex<TrayDynamicState>>,
+    payload: TrayStatePayload,
+) {
+    let (diff, next_icon) = {
+        let Ok(mut state) = tray_state.lock() else {
+            return;
+        };
+        let diff = state.apply_update(
+            payload.recent_chats,
+            payload.unread_count,
+            payload.waiting_count,
+            payload.running_count,
+        );
+        let icon = if diff.badge_changed {
+            if diff.has_badge {
+                state.badged_icon.clone()
+            } else {
+                state.base_icon.clone()
+            }
+        } else {
+            None
+        };
+        (diff, icon)
+    };
+
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if let Some(icon) = next_icon {
+        let _ = tray.set_icon(Some(icon));
+    }
+    if diff.tooltip_changed {
+        let _ = tray.set_tooltip(Some(diff.tooltip.as_str()));
+    }
+    if diff.menu_changed {
+        if let Ok(menu) = build_tray_menu(&app, &diff.recent_chats) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
 }
 
 #[tauri::command]
@@ -412,13 +1024,11 @@ fn restart_bridge(state: State<'_, BridgeManager>) -> Result<BridgeConfig, Strin
 
 #[tauri::command]
 fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window unavailable".to_string())?;
-    let _ = win.unminimize();
-    let _ = win.show();
-    win.set_focus()
-        .map_err(|e| format!("failed focusing main window: {e}"))
+    if app.get_webview_window("main").is_none() {
+        return Err("main window unavailable".to_string());
+    }
+    show_and_focus_main(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -529,18 +1139,29 @@ pub fn run() {
         .manage(BridgeManager::default())
         .manage(DeepLinkQueue::default())
         .manage(TrayBehavior::default())
+        .manage(Mutex::new(TrayDynamicState::default()))
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let tray = window.app_handle().state::<TrayBehavior>();
-                if tray.close_to_tray.load(Ordering::SeqCst)
-                    && !tray.quitting.load(Ordering::SeqCst)
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                WindowEvent::Focused(is_focused) => {
+                    window
+                        .app_handle()
+                        .state::<TrayBehavior>()
+                        .note_focus_changed(*is_focused);
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let tray = window.app_handle().state::<TrayBehavior>();
+                    if tray.close_to_tray.load(Ordering::SeqCst)
+                        && !tray.quitting.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        tray.clear_focus_for_hide();
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -570,6 +1191,7 @@ pub fn run() {
             restart_bridge,
             focus_main_window,
             set_close_to_tray,
+            update_tray_state,
             take_pending_deep_links,
             open_downloaded_installer
         ])
@@ -742,5 +1364,251 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn composites_tray_badge_preserving_dimensions_and_transparent_corners() {
+        let base_img = tauri::image::Image::from_bytes(TRAY_ICON_PNG).expect("valid 32x32 icon");
+        assert_eq!(base_img.width(), 32);
+        assert_eq!(base_img.height(), 32);
+        let base = base_img.rgba();
+        let badged = composite_tray_badge_rgba(base, 32, 32);
+        assert_eq!(badged.len(), base.len());
+
+        let px = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+
+        // Transparent rounded corners stay completely untouched.
+        for &(x, y) in &[(0, 0), (31, 0), (0, 31), (31, 31)] {
+            assert_eq!(px(&badged, x, y), px(base, x, y), "corner ({x},{y}) altered");
+            assert_eq!(px(&badged, x, y)[3], 0, "corner ({x},{y}) should stay transparent");
+        }
+
+        // Top-right badge center (25, 7) is solid coral (#FF5C77).
+        assert_eq!(px(&badged, 25, 7), [0xFF, 0x5C, 0x77, 0xFF]);
+        // Surrounding outline ring around the dot uses dark #1E1E2E.
+        assert_eq!(px(&badged, 25, 2), [0x1E, 0x1E, 0x2E, 0xFF]);
+        // Bottom-left quadrant remains byte-identical.
+        assert_eq!(px(&badged, 6, 24), px(base, 6, 24));
+
+        // Blank transparent canvas also composites cleanly without edge halos.
+        let blank = vec![0u8; 32 * 32 * 4];
+        let blank_badged = composite_tray_badge_rgba(&blank, 32, 32);
+        assert_eq!(px(&blank_badged, 31, 0)[3], 0);
+        assert_eq!(px(&blank_badged, 25, 7), [0xFF, 0x5C, 0x77, 0xFF]);
+
+        // Mismatched buffer lengths return unchanged bytes without panicking.
+        let short = vec![1u8, 2, 3];
+        assert_eq!(composite_tray_badge_rgba(&short, 32, 32), short);
+    }
+
+    #[test]
+    fn sanitizes_and_truncates_utf8_tray_labels_safely() {
+        assert_eq!(
+            sanitize_tray_label("  Sửa\n\tlỗi\r\n   đăng nhập  ", 48),
+            "Sửa lỗi đăng nhập"
+        );
+        let long_vi = "Điều phối đa tác tử tiếng Việt có dấu rất dài";
+        let truncated = sanitize_tray_label(long_vi, 12);
+        assert_eq!(truncated.chars().count(), 12);
+        assert!(truncated.ends_with('…'));
+        assert_eq!(sanitize_tray_label("x", 1), "x");
+        assert_eq!(sanitize_tray_label("xy", 1), "…");
+        assert_eq!(sanitize_tray_label("abc", 0), "");
+        assert_eq!(sanitize_tray_label("\u{0000}\n\t ", 20), "");
+
+        let waiting = TrayRecentChat {
+            host_id: "h1".into(),
+            host_name: "Máy\nchính".into(),
+            thread_id: "t1".into(),
+            title: "Cập nhật giao diện\tđiện thoại".into(),
+            status: "waiting".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_recent_chat_label(&waiting),
+            "● Cập nhật giao diện điện thoại · Máy chính"
+        );
+
+        let running = TrayRecentChat {
+            status: "running".into(),
+            title: "   ".into(),
+            host_name: String::new(),
+            ..waiting.clone()
+        };
+        assert_eq!(format_recent_chat_label(&running), "◐ t1");
+
+        let idle = TrayRecentChat {
+            status: "idle".into(),
+            title: "\u{0007}".into(),
+            thread_id: String::new(),
+            host_name: String::new(),
+            host_id: "h1".into(),
+            ..Default::default()
+        };
+        assert_eq!(format_recent_chat_label(&idle), "Untitled");
+
+        // Exact frontend shape from tauriNative.ts (booleans, no `status`, extra fields ignored).
+        let fe_json = r#"{
+            "recent_chats": [
+                {
+                    "host_id": "local",
+                    "host_name": "This computer",
+                    "thread_id": "cx-1",
+                    "title": "Fix tray",
+                    "agent": "codex",
+                    "workspace": "/home/me/app",
+                    "updated_at": 1735000000,
+                    "running": true,
+                    "unread": true
+                },
+                {
+                    "host_id": "vps",
+                    "host_name": "VPS",
+                    "thread_id": "cx-2",
+                    "title": "Run tests",
+                    "agent": "codex",
+                    "workspace": "/srv/app",
+                    "updated_at": 1735000001,
+                    "running": true,
+                    "unread": false
+                }
+            ],
+            "unread_count": 1,
+            "waiting_count": 2,
+            "running_count": 1
+        }"#;
+        let payload: TrayStatePayload = serde_json::from_str(fe_json).expect("valid FE payload");
+        assert_eq!(payload.unread_count, 1);
+        assert_eq!(payload.waiting_count, 2);
+        assert_eq!(payload.running_count, 1);
+        assert_eq!(
+            format_recent_chat_label(&payload.recent_chats[0]),
+            "● Fix tray · This computer"
+        );
+        assert_eq!(
+            format_recent_chat_label(&payload.recent_chats[1]),
+            "◐ Run tests · VPS"
+        );
+    }
+
+    #[test]
+    fn builds_percent_encoded_tray_deep_link_uris() {
+        let uri = build_tray_open_uri("vps 1/a&b=c", "tiếng việt#2?x%y")
+            .expect("valid uri");
+        assert_eq!(
+            uri,
+            "modex://open?host=vps%201%2Fa%26b%3Dc&thread=ti%E1%BA%BFng%20vi%E1%BB%87t%232%3Fx%25y"
+        );
+        assert!(is_valid_modex_deep_link(&uri));
+
+        assert_eq!(
+            build_tray_open_uri("host-1.local_2~x", "cx-9"),
+            Some("modex://open?host=host-1.local_2~x&thread=cx-9".to_string())
+        );
+        assert!(build_tray_open_uri("  ", "cx-9").is_none());
+        assert!(build_tray_open_uri("local", "\t").is_none());
+    }
+
+    #[test]
+    fn formats_tray_tooltip_from_nonzero_counts() {
+        assert_eq!(format_tray_tooltip(0, 0, 0), "Modex");
+        assert_eq!(
+            format_tray_tooltip(2, 1, 3),
+            "Modex — 1 waiting · 2 unread · 3 running"
+        );
+        assert_eq!(format_tray_tooltip(0, 0, 4), "Modex — 4 running");
+    }
+
+    #[test]
+    fn decides_left_click_hide_with_focus_loss_grace_window() {
+        let now = Instant::now();
+        let just_lost = Some(now - Duration::from_millis(120));
+        let stale_lost = Some(now - Duration::from_millis(400));
+
+        assert!(should_hide_on_tray_click(true, false, true, false, None, now));
+        assert!(should_hide_on_tray_click(true, false, false, true, None, now));
+        assert!(should_hide_on_tray_click(true, false, false, false, just_lost, now));
+        assert!(!should_hide_on_tray_click(true, false, false, false, stale_lost, now));
+        assert!(!should_hide_on_tray_click(true, true, true, true, just_lost, now));
+        assert!(!should_hide_on_tray_click(false, false, true, true, just_lost, now));
+    }
+
+    #[test]
+    fn selects_linux_wm_focus_command_and_parses_wmctrl_pid_exactly() {
+        assert_eq!(
+            linux_wm_focus_commands(42, Some("sig"), Some("/tmp/sway"), Some("/tmp/i3"), Some(":0"), Some("wayland-0")),
+            vec![("hyprctl", vec!["dispatch".into(), "focuswindow".into(), "pid:42".into()])]
+        );
+        assert_eq!(
+            linux_wm_focus_commands(42, None, Some("/tmp/sway"), Some("/tmp/i3"), Some(":0"), Some("wayland-0")),
+            vec![("swaymsg", vec!["[pid=42]".into(), "focus".into()])]
+        );
+        assert_eq!(
+            linux_wm_focus_commands(42, Some(" "), None, Some("/tmp/i3"), Some(":0"), None),
+            vec![("i3-msg", vec!["[pid=42]".into(), "focus".into()])]
+        );
+        assert!(
+            linux_wm_focus_commands(42, None, None, None, Some(":0"), Some("wayland-0")).is_empty()
+        );
+        assert_eq!(
+            linux_wm_focus_commands(42, None, None, None, Some(":0"), None),
+            vec![("xdotool", vec!["search".into(), "--pid".into(), "42".into(), "windowactivate".into()])]
+        );
+
+        let wmctrl_out = "\
+0x01000001  0 4200 host Other
+0x02000002  0 42   host Modex
+";
+        assert_eq!(parse_wmctrl_window_id(wmctrl_out, 42), Some("0x02000002".to_string()));
+        assert_eq!(parse_wmctrl_window_id(wmctrl_out, 99), None);
+    }
+
+    #[test]
+    fn caps_recent_chats_and_diffs_tray_dynamic_state() {
+        let make_chat = |n: usize, status: &str| TrayRecentChat {
+            host_id: format!("h{n}"),
+            host_name: format!("Host {n}"),
+            thread_id: format!("t{n}"),
+            title: format!("Chat {n}"),
+            status: status.to_string(),
+            ..Default::default()
+        };
+        let mut state = TrayDynamicState::default();
+        let chats = vec![
+            make_chat(0, "waiting"),
+            make_chat(1, "running"),
+            make_chat(2, "idle"),
+            make_chat(3, "unread"),
+        ];
+        let first = state.apply_update(chats.clone(), 0, 1, 1);
+        assert!(first.badge_changed);
+        assert!(first.tooltip_changed);
+        assert!(first.menu_changed);
+        assert!(first.has_badge);
+        assert_eq!(first.recent_chats.len(), 3);
+        assert_eq!(first.recent_chats[2].thread_id, "t2");
+
+        // Identical update triggers no redundant tray icon/tooltip/menu writes.
+        let second = state.apply_update(chats.clone(), 0, 1, 1);
+        assert!(!second.badge_changed);
+        assert!(!second.tooltip_changed);
+        assert!(!second.menu_changed);
+
+        // Changing only running_count updates tooltip only (no icon badge or menu churn).
+        let third = state.apply_update(chats.clone(), 0, 1, 2);
+        assert!(!third.badge_changed);
+        assert!(third.tooltip_changed);
+        assert!(!third.menu_changed);
+
+        // Clearing waiting/unread clears the badge dot and updates tooltip.
+        let fourth = state.apply_update(chats, 0, 0, 0);
+        assert!(fourth.badge_changed);
+        assert!(fourth.tooltip_changed);
+        assert!(!fourth.menu_changed);
+        assert!(!fourth.has_badge);
+        assert_eq!(fourth.tooltip, "Modex");
     }
 }

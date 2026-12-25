@@ -30,17 +30,16 @@ internal fun ChatTranscriptEntry(
     showWork: Boolean,
     loadAttachment: suspend (Attachment) -> File,
     onPreview: (Attachment) -> Unit,
+    onPreviewGallery: ((Attachment, List<Attachment>) -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onForkFromHere: (() -> Unit)? = null,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
-    turnActivity: TurnActivityBundle? = null,
-    agentLogMode: AgentLogMode = AgentLogMode.DETAILED,
-    onOpenTurnActivity: ((String) -> Unit)? = null,
+    turnTarget: TurnActivityTarget? = null,
+    onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
-    val appLang = LocalAppLanguage.current
     MessageActions(entry.text, onEdit, onForkFromHere) {
         when (entry.role) {
             "You" -> Column(Modifier.fillMaxWidth()) {
@@ -49,8 +48,21 @@ internal fun ChatTranscriptEntry(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (entry.attachments.isNotEmpty()) {
                                 val attachScroll = rememberScrollState()
+                                val imageGallery = remember(entry.attachments) { entry.attachments.filter { it.kind == "image" } }
                                 Row(Modifier.fillMaxWidth().yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    entry.attachments.forEach { file -> AttachmentTile(file, loadAttachment, { onPreview(file) }) }
+                                    entry.attachments.forEach { file ->
+                                        AttachmentTile(
+                                            file = file,
+                                            load = loadAttachment,
+                                            onOpen = {
+                                                if (file.kind == "image" && onPreviewGallery != null && imageGallery.size > 1) {
+                                                    onPreviewGallery(file, imageGallery)
+                                                } else {
+                                                    onPreview(file)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                             if (entry.text.isNotBlank()) {
@@ -75,55 +87,44 @@ internal fun ChatTranscriptEntry(
                         }
                     }
                 }
-                if (showWork && entry.status != "inProgress") {
-                    val canOpenActivity = turnActivity != null &&
-                        turnActivity.steps.isNotEmpty() &&
-                        agentLogMode != AgentLogMode.HIDDEN &&
-                        onOpenTurnActivity != null
+                if (showWork && entry.status != "inProgress" && entry.status.isNotBlank()) {
+                    val canOpenActivity = turnTarget != null && onOpenTurnActivity != null
                     if (canOpenActivity) {
-                        val bundle = turnActivity!!
-                        val countsText = remember(bundle, appLang) { formatTurnActivitySummaryCounts(bundle, appLang) }
+                        val target = turnTarget!!
                         val interaction = remember { MutableInteractionSource() }
                         val pressed by interaction.collectModexPressedAsState()
                         val openLabel = tr("Open turn activity", "Mở hoạt động lượt chạy")
-                        Row(
-                            Modifier.padding(top = 4.dp)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (pressed) palette.surface.copy(alpha = 0.65f) else Color.Transparent)
+                        Box(
+                            Modifier
+                                .padding(top = 4.dp)
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
                                 .clickable(
                                     interactionSource = interaction,
                                     indication = null,
                                     role = Role.Button,
                                     onClickLabel = openLabel,
-                                    onClick = { onOpenTurnActivity?.invoke(bundle.turnKey) },
+                                    onClick = { onOpenTurnActivity?.invoke(target) },
                                 )
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (entry.status.isNotBlank()) {
-                                WorkTimer(entry)
-                                Text("·", color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-                            }
-                            Text(
-                                countsText,
-                                color = palette.subtext,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 14.dp)
+                            WorkTimer(entry)
                         }
-                    } else if (entry.status.isNotBlank()) {
-                        Box(Modifier.padding(top = 6.dp, start = 4.dp)) {
+                    } else {
+                        Box(Modifier.padding(top = 6.dp, start = 2.dp)) {
                             WorkTimer(entry)
                         }
                     }
                 }
             }
-            "command", "web", "file_change" -> CommandCard(entry)
+            "command", "web", "file_change" -> CommandCard(
+                entry = entry,
+                onOpenTurnActivity = turnTarget?.let { target ->
+                    onOpenTurnActivity?.let { open -> { open(target) } }
+                },
+            )
             else -> {
                 val isStreaming = entry.status == "inProgress" && (entry.role == "Codex" || entry.role == "plan")
                 val displayText = rememberPacedStreamingText("${entry.turnId}:${entry.id}", entry.text, isStreaming)

@@ -18,10 +18,17 @@ internal fun ActivityList(
     hostNames: Map<String, String>,
     connectedHosts: Set<String>,
     cloudHosts: Set<String> = emptySet(),
+    loading: Boolean = false,
     onOpen: (String, String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    if (activities.isEmpty()) {
+    if (activities.isEmpty() && loading) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(3) {
+                SkeletonCard(lines = listOf(0.5f, 0.35f), contentDesc = tr("Loading activity", "Đang tải hoạt động"))
+            }
+        }
+    } else if (activities.isEmpty()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             ChatGlyph(ChatIcon.Activity, color = palette.subtext)
             Text(tr("Nothing needs attention", "Chưa có mục nào cần chú ý"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))

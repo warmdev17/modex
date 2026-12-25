@@ -79,17 +79,8 @@ internal fun shouldHideSavedHostUnderCloud(
 
 @Composable
 private fun CloudHostSkeletonCard(palette: ModexPalette) {
-    val transition = rememberInfiniteTransition(label = "cloudHostSkeleton")
-    val pulse = transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.90f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "cloudHostSkeletonAlpha",
-    )
     val loadingLabel = tr("Loading linked computers", "Đang tải danh sách máy tính đã liên kết")
+    val pulse = rememberSkeletonPulse("cloudHostSkeleton")
     Surface(
         color = palette.mantle,
         shape = RoundedCornerShape(16.dp),
@@ -103,22 +94,22 @@ private fun CloudHostSkeletonCard(palette: ModexPalette) {
                 .graphicsLayer { alpha = pulse.value },
         ) {
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(palette.surface))
+                SkeletonBox(Modifier.size(44.dp), height = 44.dp, shape = RoundedCornerShape(10.dp))
                 Column(
                     Modifier.weight(1f).padding(horizontal = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.width(124.dp).height(14.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
-                    Box(Modifier.width(176.dp).height(11.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
+                    SkeletonBox(Modifier.width(124.dp), height = 14.dp, shape = CircleShape)
+                    SkeletonBox(Modifier.width(176.dp), height = 11.dp, shape = CircleShape)
                 }
-                Box(Modifier.width(46.dp).height(10.dp).clip(RoundedCornerShape(6.dp)).background(palette.surface))
+                SkeletonBox(Modifier.width(46.dp), height = 10.dp, shape = CircleShape)
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Spacer(Modifier.weight(1f))
-                Box(Modifier.width(88.dp).height(40.dp).clip(CircleShape).background(palette.surface))
+                SkeletonBox(Modifier.width(88.dp), height = 40.dp, shape = CircleShape)
             }
         }
     }
@@ -140,14 +131,8 @@ private fun notificationPermissionGranted(context: Context) =
 internal fun ConnectionHome() {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
-    val appPrefs = app.appPrefs
     val manager = app.connections
     val cloud = app.cloudAccount
-    LaunchedEffect(manager.profiles.size, cloud.session) {
-        if (manager.profiles.isNotEmpty() || cloud.session != null) {
-            appPrefs.markOnboardingCompletedIfNeeded()
-        }
-    }
     val notificationPreferences = remember { context.getSharedPreferences("notification-permission", Context.MODE_PRIVATE) }
     var notificationAllowed by remember { mutableStateOf(notificationPermissionGranted(context)) }
     val notifications = remember(context) { NotificationManagerCompat.from(context) }
@@ -468,44 +453,54 @@ internal fun ConnectionHome() {
                 onBack = { appSettingsOpen = false },
             )
         }
-    } else if (shouldShowWelcomeSetup(appPrefs.onboardingCompleted, manager.profiles.size, cloud.session != null)) {
-        WelcomeSetupScreen(
-            onComplete = { chosen -> appPrefs.completeOnboarding(chosen) },
-        )
     } else {
         val palette = LocalModexPalette.current
         Scaffold(
-            modifier = Modifier.safeDrawingPadding(),
             containerColor = palette.base,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                Column {
-                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                    NavigationBar(containerColor = palette.mantle) {
-                        listOf(
-                            Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
-                            Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
-                            Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
-                            Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
-                        ).forEach { (key, label, icon) ->
-                            NavigationBarItem(
-                                selected = page == key,
-                                onClick = { page = key },
-                                icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
-                                label = { Text(label) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedIconColor = palette.accent,
-                                    selectedTextColor = palette.accent,
-                                    unselectedIconColor = palette.subtext,
-                                    unselectedTextColor = palette.subtext,
-                                ),
-                            )
+                Surface(color = palette.mantle) {
+                    Column(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        NavigationBar(
+                            containerColor = palette.mantle,
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            modifier = Modifier
+                                .navigationBarsPadding()
+                                .modexSymmetricCutoutHorizontalPadding(),
+                        ) {
+                            listOf(
+                                Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                                Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                                Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                                Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                            ).forEach { (key, label, icon) ->
+                                NavigationBarItem(
+                                    selected = page == key,
+                                    onClick = { page = key },
+                                    icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
+                                    label = { Text(label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedIconColor = palette.accent,
+                                        selectedTextColor = palette.accent,
+                                        unselectedIconColor = palette.subtext,
+                                        unselectedTextColor = palette.subtext,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .statusBarsPadding()
+                    .modexSymmetricCutoutHorizontalPadding(16.dp),
+            ) {
                 val pageTitle = when (page) {
                     "Hosts" -> tr("Hosts", "Máy chủ")
                     "Activity" -> tr("Activity", "Hoạt động")
@@ -541,6 +536,7 @@ internal fun ConnectionHome() {
                     hostNames = manager.profiles.associate { it.id to it.name },
                     connectedHosts = connectedHosts,
                     cloudHosts = manager.profiles.filter { manager.controller(it.id).savedConnection?.isCloudHost() == true }.map { it.id }.toSet(),
+                    loading = manager.profiles.any { manager.controller(it.id).let { c -> c.connecting || c.reconnecting } },
                 ) { hostId, threadId ->
                     opened = hostId; targetThread = threadId; editor = false
                     val vm = manager.controller(hostId)
@@ -592,13 +588,21 @@ internal fun ConnectionHome() {
                     if (cloudHostError.isNotBlank()) {
                         Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
                     }
-                    if (cloudSession == null && visible.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (cloudSession == null && visible.isEmpty()) Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         ChatGlyph(ChatIcon.Computer, color = palette.subtext)
-                        Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
-                        Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+                        Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+                        Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
                         Button(
                             onClick = { page = "Account" },
-                            modifier = Modifier.padding(top = 16.dp).heightIn(min = 48.dp),
+                            modifier = Modifier.padding(top = 12.dp).heightIn(min = 48.dp),
                         ) { Text(tr("Sign in to Modex Cloud", "Đăng nhập Modex Cloud")) }
                         OutlinedButton(
                             onClick = { homeQrPairOpen = true },
@@ -609,8 +613,7 @@ internal fun ConnectionHome() {
                             Spacer(Modifier.width(8.dp))
                             Text(tr("Pair via QR code", "Ghép nối bằng mã QR"), maxLines = 1, softWrap = false)
                         }
-                    }
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                    } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                         if (cloudSession != null) {
                             item(key = "cloud-header") {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -620,8 +623,16 @@ internal fun ConnectionHome() {
                                         color = palette.subtext,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    TextButton(onClick = cloud::refresh, enabled = !cloud.syncing, modifier = Modifier.heightIn(min = 40.dp)) {
-                                        Text(if (cloud.syncing) tr("Syncing…", "Đang đồng bộ…") else tr("Refresh", "Làm mới"))
+                                    IconButton(
+                                        onClick = cloud::refresh,
+                                        enabled = !cloud.syncing,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        if (cloud.syncing) {
+                                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                        } else {
+                                            ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.accent)
+                                        }
                                     }
                                 }
                             }
@@ -739,8 +750,23 @@ internal fun ConnectionHome() {
                                                     cloudHostError = ""
                                                     if (linkedProfile != null && hostActive) {
                                                         editor = false; targetThread = ""; opened = linkedProfile.id
-                                                        if (shouldKickCloudHostReconnect(vm.connected, vm.connecting, vm.reconnecting)) {
-                                                            vm.retryConnectNow()
+                                                        if (!vm.connected) {
+                                                            val fresh = cloud.session?.let { sess ->
+                                                                val saved = vm.savedConnection
+                                                                if (saved != null && ch.sshUser.isNotBlank() && ch.sshHostPin.isNotBlank()) {
+                                                                    saved.copy(
+                                                                        user = ch.sshUser,
+                                                                        pin = ch.sshHostPin,
+                                                                        state = ch.stateDir,
+                                                                        relayUrl = sess.serverUrl,
+                                                                        relayToken = sess.token,
+                                                                        platform = cloudHostPlatform(ch.stateDir),
+                                                                    )
+                                                                } else saved
+                                                            }
+                                                            if (shouldKickCloudHostReconnect(vm.connected, vm.connecting, vm.reconnecting) || vm.connecting) {
+                                                                vm.retryConnectNow(fresh)
+                                                            }
                                                         }
                                                     } else {
                                                         cloud.prepareCloudHostConnection(ch, manager).fold(

@@ -42,12 +42,35 @@ internal class HostOpsHolder(
     var hostExtensionsState by mutableStateOf(hostExtensionsController.state)
         private set
 
+    var hostOpsRefreshing by mutableStateOf(false)
+        private set
+    val hasSnapshot: Boolean
+        get() = hostReloadState.status != null ||
+            hostUpdateState.checkResult != null ||
+            hostStorageState.status != null ||
+            hostDoctorState.report != null ||
+            hostExtensionsState.snapshot != null
+
+    fun beginTransientReconnect() {
+        hostReloadJob?.cancel()
+        hostReloadJob = null
+        hostReloadPollJob?.cancel()
+        hostReloadPollJob = null
+        hostReloadGeneration++
+        hostOpsRefreshing = true
+    }
+
+    fun endTransientReconnect() {
+        hostOpsRefreshing = false
+    }
+
     fun resetHostReloadState() {
         hostReloadJob?.cancel()
         hostReloadJob = null
         hostReloadPollJob?.cancel()
         hostReloadPollJob = null
         hostReloadGeneration++
+        hostOpsRefreshing = false
         hostReloadState = HostReloadUiState()
     }
 

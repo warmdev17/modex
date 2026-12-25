@@ -129,8 +129,11 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
   useEffect(() => {
     diffGenRef.current++;
     opGenRef.current++;
+    setStatus(null);
+    setBranches([]);
+    setStashes([]);
     setBusy(false);
-    setLoading(false);
+    setLoading(Boolean(client && workspace && activeThreadId));
     setLoadingDiff(false);
     setSelectedDiff(null);
     setDiscardTarget(null);
@@ -140,7 +143,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
       loadGenRef.current++;
       opGenRef.current++;
     };
-  }, [loadGit]);
+  }, [activeThreadId, client, loadGit, workspace]);
 
   const baseParams = (): Record<string, unknown> => ({
     workspace,
@@ -382,7 +385,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         alignItems: 'center',
         gap: 6,
         padding: '4px 6px',
-        borderRadius: 7,
+        borderRadius: 'var(--mx-r-sm)',
         background: selectedDiff?.path === f.path && selectedDiff.staged === f.staged ? 'var(--mx-surface)' : 'transparent',
       }}
     >
@@ -441,6 +444,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
           style={{ width: 22, height: 22 }}
           disabled={locked}
           title="Discard changes"
+          aria-label={`Discard changes ${f.path}`}
           onClick={() => setDiscardTarget(f)}
         >
           <RotateCcw size={12} />
@@ -452,6 +456,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         style={{ width: 22, height: 22 }}
         disabled={locked}
         title={f.staged ? 'Unstage' : 'Stage'}
+        aria-label={`${f.staged ? 'Unstage' : 'Stage'} ${f.path}`}
         onClick={() => stageOp({ paths: [f.path], unstage: f.staged })}
       >
         {f.staged ? <Minus size={12} /> : <Plus size={12} />}
@@ -465,7 +470,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         <div className="mx-card mx-skeleton-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Skeleton circle width={14} height={14} />
-            <Skeleton width="68%" height={24} radius={8} />
+            <Skeleton width="68%" height={28} radius={999} />
           </div>
           <Skeleton width="45%" height={11} />
         </div>
@@ -509,7 +514,15 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
               <span className="mono" style={{ fontSize: 12.5 }}>{status?.branch || 'HEAD'}</span>
             )}
           </div>
-          <button type="button" className="mx-btn mx-btn-icon" style={{ width: 28, height: 28 }} onClick={loadGit} disabled={loading}>
+          <button
+            type="button"
+            className="mx-btn mx-btn-icon"
+            style={{ width: 28, height: 28 }}
+            title={t.refresh}
+            aria-label={t.refresh}
+            onClick={loadGit}
+            disabled={loading}
+          >
             <RefreshCw size={13} className={loading ? 'mx-spin' : ''} />
           </button>
         </div>
@@ -578,24 +591,25 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
             {onOpenInEditor && !selectedDiffDeleted && (
               <button
                 type="button"
-                className="mx-btn mx-btn-sm"
-                style={{ height: 22, fontSize: 11, padding: '0 6px', flexShrink: 0 }}
+                className="mx-btn mx-btn-icon"
+                style={{ width: 24, height: 24, flexShrink: 0 }}
                 onClick={() => onOpenInEditor(selectedDiff.path)}
                 title={t.openInEditor}
                 aria-label={`${t.openInEditor} ${selectedDiff.path}`}
               >
-                <ExternalLink size={11} />
+                <ExternalLink size={12} />
               </button>
             )}
             {onOpenFile && !selectedDiffDeleted && (
               <button
                 type="button"
-                className="mx-btn mx-btn-sm"
-                style={{ height: 22, fontSize: 11, padding: '0 6px', flexShrink: 0 }}
+                className="mx-btn mx-btn-icon"
+                style={{ width: 24, height: 24, flexShrink: 0 }}
+                title={t.gitViewFile}
+                aria-label={`${t.gitViewFile} ${selectedDiff.path}`}
                 onClick={() => onOpenFile(selectedDiff.path, selectedDiff.path.split(/[\\/]/).pop() || selectedDiff.path)}
               >
-                <Eye size={11} />
-                <span>{t.gitViewFile}</span>
+                <Eye size={12} />
               </button>
             )}
           </div>
@@ -717,7 +731,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
                     flexDirection: 'column',
                     gap: 4,
                     padding: '6px 8px',
-                    borderRadius: 8,
+                    borderRadius: 'var(--mx-r-card)',
                     background: 'var(--mx-mantle)',
                     border: '1px solid var(--mx-hairline)',
                   }}
@@ -746,6 +760,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
                       style={{ width: 24, height: 24, marginLeft: 'auto' }}
                       disabled={locked}
                       title={t.gitStashDrop}
+                      aria-label={`${t.gitStashDrop} ${s.ref}`}
                       onClick={() => setDropTarget(s)}
                     >
                       <Trash2 size={12} />

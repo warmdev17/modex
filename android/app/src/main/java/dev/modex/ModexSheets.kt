@@ -2,12 +2,15 @@ package dev.modex
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -152,48 +155,70 @@ internal fun <T> ModexSegmentedControl(
     compact: Boolean = false,
     selectedAccent: ((T) -> Color?)? = null,
 ) {
+    if (options.isEmpty()) return
     val palette = LocalModexPalette.current
+    val inset = 4.dp
     val horizontalPad = if (compact) 8.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     val hairline = softHairline(palette)
     Surface(
         color = controlTrackColor(palette),
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(3.dp).selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = inset)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(inset),
         ) {
             options.forEach { (value, label) ->
                 val isSelected = value == selected
                 val customTint = if (isSelected) selectedAccent?.invoke(value) else null
-                Surface(
-                    onClick = { if (enabled && !isSelected) onSelect(value) },
-                    enabled = enabled,
-                    color = when {
-                        !isSelected -> Color.Transparent
-                        customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        else -> controlThumbColor(palette)
-                    },
-                    shape = RoundedCornerShape(11.dp),
-                    border = when {
-                        customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
-                        isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
-                        else -> null
-                    },
+                val interaction = remember(value) { MutableInteractionSource() }
+                val pressed by interaction.collectModexPressedAsState(enabled)
+                val baseThumbColor = when {
+                    !isSelected -> Color.Transparent
+                    customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                    else -> controlThumbColor(palette)
+                }
+                val pillColor = when {
+                    pressed && enabled && !isSelected -> palette.surface.copy(alpha = 0.45f)
+                    pressed && enabled -> pressedContainerColor(baseThumbColor, palette)
+                    else -> baseThumbColor
+                }
+                val pillBorder = when {
+                    customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                    isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    else -> null
+                }
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 42.dp)
-                        .semantics {
-                            this.selected = isSelected
-                            this.role = Role.Tab
-                        },
+                        .fillMaxHeight()
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = isSelected,
+                            enabled = enabled,
+                            role = Role.Tab,
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { if (!isSelected) onSelect(value) },
+                        )
+                        .padding(vertical = inset),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(pillColor, CircleShape)
+                            .then(if (pillBorder != null) Modifier.border(pillBorder, CircleShape) else Modifier)
+                            .padding(horizontal = horizontalPad, vertical = 8.dp),
                     ) {
                         Text(
                             label,
@@ -305,14 +330,14 @@ internal fun ModexPickerButton(
         enabled = enabled,
         color = containerColor,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
-        shape = RoundedCornerShape(14.dp),
+        shape = CircleShape,
         border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             leading?.invoke()
             Text(
@@ -423,7 +448,7 @@ internal fun ModexBottomSheet(
             Modifier.fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp)
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -737,14 +762,19 @@ internal fun WorkspaceFilePicker(
                     fontWeight = FontWeight.SemiBold,
                     color = palette.subtext,
                 )
-                TextButton(onClick = onRefresh, enabled = !loading, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text(tr("Refresh", "Làm mới"), style = MaterialTheme.typography.labelSmall)
+                IconButton(onClick = onRefresh, enabled = !loading, modifier = Modifier.size(48.dp)) {
+                    ChatGlyph(ChatIcon.Refresh, tr("Refresh workspace files", "Làm mới tệp workspace"), color = palette.accent)
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     ChatGlyph(ChatIcon.Close, tr("Close workspace files", "Đóng danh sách tệp workspace"), color = palette.subtext)
                 }
             }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp), color = palette.accent, trackColor = palette.surface)
+            if (loading && files.isEmpty() && filteredRefs.isEmpty()) {
+                val pulse = rememberSkeletonPulse("wsFilesSkeleton")
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    repeat(3) { SkeletonListRow(leadingSize = 16.dp, pulseAlpha = pulse.value) }
+                }
+            }
             if (status.isNotEmpty()) Text(status, Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             if (files.isEmpty() && filteredRefs.isEmpty() && !loading && status.isEmpty()) {
                 Text(
@@ -933,6 +963,9 @@ internal fun SessionConfigDrawer(
     statusLoading: Boolean,
     statusError: String,
     onRefreshStatus: () -> Unit,
+    showSubagentsRow: Boolean = false,
+    subagentsBadge: String? = null,
+    onOpenSubagents: () -> Unit = {},
     showAgentsOrchestrator: Boolean = false,
     agentsOrchestratorBadge: String? = null,
     onOpenAgentsOrchestrator: () -> Unit = {},
@@ -969,7 +1002,7 @@ internal fun SessionConfigDrawer(
         modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionMenuDesc },
     ) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            Modifier.fillMaxSize().modexScreenContentInsets(),
         ) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
@@ -1311,8 +1344,10 @@ internal fun SessionConfigDrawer(
                                 if (statusError.isNotBlank()) {
                                     Text(statusError, style = MaterialTheme.typography.bodySmall, color = palette.danger)
                                 }
-                                if (statusLoading) {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
+                                if (statusLoading && status == null) {
+                                    SkeletonLine(0.55f, height = 12.dp)
+                                    SkeletonBox(Modifier.fillMaxWidth(), height = 6.dp, shape = CircleShape)
+                                    SkeletonLine(0.42f, height = 12.dp)
                                 }
                                 val used = status?.contextTokens
                                 val window = status?.contextWindow
@@ -1388,6 +1423,18 @@ internal fun SessionConfigDrawer(
                                 onClick = onRefreshStatus,
                             )
                         }
+                    }
+                }
+
+                if (showSubagentsRow) {
+                    SheetGroupCard {
+                        SheetActionRow(
+                            icon = ChatIcon.Activity,
+                            title = tr("Subagents", "Tác nhân phụ"),
+                            value = subagentsBadge,
+                            showChevron = true,
+                            onClick = { onDismiss(); onOpenSubagents() },
+                        )
                     }
                 }
 

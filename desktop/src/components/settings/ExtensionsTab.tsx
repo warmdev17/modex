@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { AgentIcon } from '../icons/BrandIcons';
-import { SkeletonLines } from '../Skeleton';
+import { Skeleton, SkeletonLines } from '../Skeleton';
 import type { Dict } from '../../i18n/strings';
 import type {
   HostExtensionsSnapshot,
@@ -298,13 +298,14 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
         </div>
         <button
           type="button"
-          className="mx-btn mx-btn-sm mx-btn-outlined"
+          className="mx-btn mx-btn-icon mx-btn-outlined"
+          style={{ width: 28, height: 28, marginLeft: 'auto' }}
           disabled={!client || loading}
+          title={t.refresh}
+          aria-label={t.refresh}
           onClick={() => void loadExtensions()}
-          style={{ marginLeft: 'auto' }}
         >
           <RefreshCw size={13} className={loading ? 'mx-spin' : undefined} />
-          <span>{t.refresh}</span>
         </button>
       </div>
 
@@ -314,7 +315,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
         <div
           style={{
             padding: 12,
-            borderRadius: 10,
+            borderRadius: 'var(--mx-r-md)',
             border: '0.5px solid var(--mx-danger)',
             background: 'var(--mx-error-container)',
             color: 'var(--mx-danger)',
@@ -327,7 +328,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
         <div
           style={{
             padding: 12,
-            borderRadius: 10,
+            borderRadius: 'var(--mx-r-md)',
             border: '0.5px solid var(--mx-danger)',
             background: 'var(--mx-error-container)',
             color: 'var(--mx-danger)',
@@ -337,7 +338,29 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
           {error}
         </div>
       ) : loading && !snapshot ? (
-        <SkeletonLines widths={['88%', '74%', '92%', '60%']} />
+        <div aria-busy="true" aria-label="Loading extensions" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {[0, 1, 2].map((idx) => (
+            <div
+              key={idx}
+              className="mx-skeleton-card"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                padding: '10px 12px',
+                borderRadius: 'var(--mx-r-card)',
+                background: 'var(--mx-mantle)',
+                border: '0.5px solid var(--mx-hairline)',
+              }}
+            >
+              <Skeleton circle width={18} height={18} />
+              <div style={{ flex: 1 }}>
+                <SkeletonLines widths={['48%', '76%']} height={11} gap={7} />
+              </div>
+              <Skeleton width={38} height={22} radius={999} />
+            </div>
+          ))}
+        </div>
       ) : (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -395,7 +418,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                         alignItems: 'center',
                         gap: 12,
                         padding: '10px 12px',
-                        borderRadius: 12,
+                        borderRadius: 'var(--mx-r-card)',
                         background: 'var(--mx-surface)',
                         border: '0.5px solid var(--mx-hairline)',
                       }}
@@ -450,7 +473,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                       alignItems: 'center',
                       gap: 12,
                       padding: '10px 12px',
-                      borderRadius: 12,
+                      borderRadius: 'var(--mx-r-card)',
                       background: 'var(--mx-surface)',
                       border: '0.5px solid var(--mx-hairline)',
                     }}

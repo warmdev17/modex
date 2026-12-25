@@ -375,12 +375,12 @@ internal fun OrchestratorPane(
                             Surface(
                                 onClick = { onBackToSourceChat(run.sourceThreadId) },
                                 color = palette.surface,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
                                 border = BorderStroke(0.5.dp, palette.hairline),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 Row(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -420,7 +420,7 @@ internal fun OrchestratorPane(
                                         onClick = onOpenPreview,
                                         enabled = connected,
                                         color = palette.surface,
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = CircleShape,
                                         border = BorderStroke(
                                             0.5.dp,
                                             if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
@@ -430,7 +430,7 @@ internal fun OrchestratorPane(
                                             .semantics { contentDescription = liveDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -465,14 +465,14 @@ internal fun OrchestratorPane(
                                         onClick = onOpenCheckpoints,
                                         enabled = connected,
                                         color = palette.surface,
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = CircleShape,
                                         border = BorderStroke(0.5.dp, palette.hairline),
                                         modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = cpDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -507,14 +507,14 @@ internal fun OrchestratorPane(
                                         onClick = onOpenGit,
                                         enabled = connected,
                                         color = palette.surface,
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = CircleShape,
                                         border = BorderStroke(0.5.dp, palette.hairline),
                                         modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = gitDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {

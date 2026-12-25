@@ -35,17 +35,23 @@ internal fun turnActivityEntryBaseKey(entry: ChatEntry): String = if (entry.id.i
     "legacy:${entry.turnId.length}:${entry.turnId}:${entry.role}:${entry.text.hashCode()}"
 }
 
+internal data class TurnActivityTarget(
+    val turnKey: String,
+    val focusStepKey: String? = null,
+)
+
 internal data class TurnActivityIndex(
     val byPromptKey: Map<String, TurnActivityBundle>,
     val byTurnId: Map<String, TurnActivityBundle>,
     val byKey: Map<String, TurnActivityBundle>,
     val byEntryKey: Map<String, TurnActivityBundle> = emptyMap(),
+    val stepKeyByEntryKey: Map<String, String> = emptyMap(),
 ) {
     fun forPrompt(entry: ChatEntry): TurnActivityBundle? =
         byPromptKey[promptActivityKey(entry)] ?: entry.turnId.takeIf(String::isNotBlank)?.let { byTurnId[it] }
 
     companion object {
-        val EMPTY = TurnActivityIndex(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+        val EMPTY = TurnActivityIndex(emptyMap(), emptyMap(), emptyMap(), emptyMap(), emptyMap())
     }
 }
 
@@ -63,6 +69,7 @@ internal fun extractTurnActivities(
     val byTurnId = linkedMapOf<String, TurnActivityBundle>()
     val byKey = linkedMapOf<String, TurnActivityBundle>()
     val byEntryKey = linkedMapOf<String, TurnActivityBundle>()
+    val stepKeyByEntryKey = linkedMapOf<String, String>()
     val keyOccurrences = mutableMapOf<String, Int>()
     val entryKeyOccurrences = mutableMapOf<String, Int>()
 
@@ -70,7 +77,7 @@ internal fun extractTurnActivities(
     var activePrompt: ChatEntry? = null
     var activePromptEntryKey: String? = null
     var activeSteps = mutableListOf<TurnActivityStep>()
-    var activeStepEntryKeys = mutableListOf<String>()
+    var activeStepEntryKeys = mutableListOf<Pair<String, String>>()
     var bucketStepOccurrences = mutableMapOf<String, Int>()
 
     fun uniqueKey(base: String): String {
@@ -109,7 +116,10 @@ internal fun extractTurnActivities(
             )
             byKey[turnKey] = bundle
             activePromptEntryKey?.let { ek -> byEntryKey[ek] = bundle }
-            activeStepEntryKeys.forEach { ek -> byEntryKey[ek] = bundle }
+            activeStepEntryKeys.forEach { (ek, sk) ->
+                byEntryKey[ek] = bundle
+                stepKeyByEntryKey[ek] = sk
+            }
             activePrompt?.let { prompt ->
                 byPromptKey.putIfAbsent(promptActivityKey(prompt), bundle)
                 val turnId = prompt.turnId.ifBlank {
@@ -249,7 +259,7 @@ internal fun extractTurnActivities(
                     }
                 }
                 activeSteps += step
-                activeStepEntryKeys += entryKey
+                activeStepEntryKeys += (entryKey to stepKey)
             }
             else -> Unit
         }
@@ -260,16 +270,55 @@ internal fun extractTurnActivities(
         byTurnId = byTurnId,
         byKey = byKey,
         byEntryKey = byEntryKey,
+        stepKeyByEntryKey = stepKeyByEntryKey,
     )
 }
 
-internal fun resolveDisplayTurnBundles(
+internal fun compactActivityEntryTitle(
+    entry: ChatEntry,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String = when (entry.role) {
+    "web" -> entry.command.ifBlank { trNow("Web search", "Tìm kiếm web", lang) }
+    "file_change" -> {
+        val paths = entry.command.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val running = entry.status == "inProgress"
+        val interrupted = entry.status in listOf("interrupted", "cancelled", "canceled")
+        val failed = isWorkEntryFailed(entry)
+        when (paths.size) {
+            0 -> trNow("File changes", "Thay đổi tệp", lang)
+            1 -> {
+                val base = paths.single().substringAfterLast('/')
+                when {
+                    running -> trNow("Editing $base", "Đang sửa $base", lang)
+                    failed || interrupted -> trNow("File changes $base", "Thay đổi tệp $base", lang)
+                    else -> trNow("Edited $base", "Đã sửa $base", lang)
+                }
+            }
+            else -> when {
+                running -> trNow("Editing ${paths.size} files", "Đang sửa ${paths.size} tệp", lang)
+                failed || interrupted -> trNow("File changes ${paths.size} files", "Thay đổi ${paths.size} tệp", lang)
+                else -> trNow("Edited ${paths.size} files", "Đã sửa ${paths.size} tệp", lang)
+            }
+        }
+    }
+    else -> {
+        val hasActivity = entry.activity.isNotBlank()
+        if (hasActivity) {
+            entry.activity.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        } else {
+            unwrapShellCommand(entry.command).trim().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                .ifBlank { trNow("Shell command", "Lệnh shell", lang) }
+        }
+    }
+}
+
+internal fun resolveDisplayTurnTargets(
     displayItems: List<TranscriptDisplayItem>,
     turnActivities: TurnActivityIndex,
-): Map<String, TurnActivityBundle> {
+): Map<String, TurnActivityTarget> {
     if (turnActivities.byEntryKey.isEmpty() && turnActivities.byPromptKey.isEmpty()) return emptyMap()
     val occurrences = mutableMapOf<String, Int>()
-    val result = HashMap<String, TurnActivityBundle>(displayItems.size)
+    val result = HashMap<String, TurnActivityTarget>(displayItems.size)
     fun nextEntryKey(entry: ChatEntry): String {
         val base = turnActivityEntryBaseKey(entry)
         val seen = occurrences.getOrDefault(base, 0)
@@ -280,31 +329,76 @@ internal fun resolveDisplayTurnBundles(
         when (item) {
             is TranscriptDisplayItem.Entry -> {
                 val entry = item.entry
-                if (entry.role == "You") {
-                    val ek = nextEntryKey(entry)
-                    val bundle = turnActivities.byEntryKey[ek] ?: turnActivities.forPrompt(entry)
-                    if (bundle != null) result[item.key] = bundle
-                } else if (entry.role == "command" || entry.role == "web") {
-                    nextEntryKey(entry)
+                when (entry.role) {
+                    "You" -> {
+                        val ek = nextEntryKey(entry)
+                        val bundle = turnActivities.byEntryKey[ek] ?: turnActivities.forPrompt(entry)
+                        if (bundle != null && bundle.steps.isNotEmpty()) {
+                            result[item.key] = TurnActivityTarget(bundle.turnKey, null)
+                        }
+                    }
+                    "command", "web", "file_change" -> {
+                        val ek = nextEntryKey(entry)
+                        val bundle = turnActivities.byEntryKey[ek]
+                            ?: entry.turnId.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
+                        val stepKey = turnActivities.stepKeyByEntryKey[ek]
+                        if (bundle != null && bundle.steps.isNotEmpty()) {
+                            result[item.key] = TurnActivityTarget(bundle.turnKey, stepKey)
+                        }
+                    }
+                    "reasoning" -> if (entry.text.isNotBlank()) nextEntryKey(entry)
+                    else -> Unit
                 }
             }
             is TranscriptDisplayItem.ActivityGroup -> {
                 var matched: TurnActivityBundle? = null
+                var runningStepKey: String? = null
+                var failedStepKey: String? = null
+                var firstStepKey: String? = null
                 for (entry in item.entries) {
                     val ek = nextEntryKey(entry)
-                    if (matched == null) {
-                        matched = turnActivities.byEntryKey[ek]
-                    }
+                    val stepKey = turnActivities.stepKeyByEntryKey[ek]
+                    if (matched == null) matched = turnActivities.byEntryKey[ek]
+                    if (firstStepKey == null && stepKey != null) firstStepKey = stepKey
+                    if (runningStepKey == null && entry.status == "inProgress" && stepKey != null) runningStepKey = stepKey
+                    if (failedStepKey == null && isWorkEntryFailed(entry) && stepKey != null) failedStepKey = stepKey
                 }
                 if (matched == null) {
                     matched = item.entries.firstOrNull()?.turnId?.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
                 }
                 if (matched != null && matched.steps.isNotEmpty()) {
-                    result[item.key] = matched
+                    result[item.key] = TurnActivityTarget(
+                        turnKey = matched.turnKey,
+                        focusStepKey = runningStepKey ?: failedStepKey ?: firstStepKey,
+                    )
                 }
             }
-            is TranscriptDisplayItem.DiffSummary -> Unit
+            is TranscriptDisplayItem.DiffSummary -> {
+                var matched: TurnActivityBundle? = null
+                var firstStepKey: String? = null
+                for (entry in item.sourceEntries) {
+                    val ek = nextEntryKey(entry)
+                    if (matched == null) matched = turnActivities.byEntryKey[ek]
+                    if (firstStepKey == null) firstStepKey = turnActivities.stepKeyByEntryKey[ek]
+                }
+                if (matched != null && matched.steps.isNotEmpty()) {
+                    result[item.key] = TurnActivityTarget(matched.turnKey, firstStepKey)
+                }
+            }
         }
+    }
+    return result
+}
+
+internal fun resolveDisplayTurnBundles(
+    displayItems: List<TranscriptDisplayItem>,
+    turnActivities: TurnActivityIndex,
+): Map<String, TurnActivityBundle> {
+    val targets = resolveDisplayTurnTargets(displayItems, turnActivities)
+    if (targets.isEmpty()) return emptyMap()
+    val result = HashMap<String, TurnActivityBundle>(targets.size)
+    targets.forEach { (itemKey, target) ->
+        turnActivities.byKey[target.turnKey]?.let { result[itemKey] = it }
     }
     return result
 }

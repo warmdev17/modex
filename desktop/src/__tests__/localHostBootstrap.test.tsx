@@ -48,6 +48,8 @@ function makeMockStore(overrides: Record<string, unknown> = {}) {
     allSessions: [],
     orchestratorRuns: [],
     runningThreadIds: new Set<string>(),
+    unreadThreadIds: new Set<string>(),
+    recentChats: [],
     activeHostId: 'local',
     activeHostName: 'This computer',
     activeHostTransport: 'local',

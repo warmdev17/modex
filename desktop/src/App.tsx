@@ -30,6 +30,7 @@ import {
   parseNotificationOpenUri,
   setTauriCloseToTray,
   subscribeDeepLinks,
+  updateTauriTrayState,
 } from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
 import { resolveMonoFontStack } from './theme/applyTheme';
@@ -271,10 +272,6 @@ export function App() {
     () => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen })),
     [store.setPrefs],
   );
-  const toggleDetail = useCallback(
-    () => store.setPrefs((p) => ({ ...p, detail: p.detail === 'tech' ? 'vibe' : 'tech' })),
-    [store.setPrefs],
-  );
 
   useDesktopShortcuts({
     keybindings: store.prefs.keybindings,
@@ -295,7 +292,6 @@ export function App() {
     onToggleTerminal: toggleTerminal,
     onToggleSidebar: toggleSidebar,
     onToggleInspector: toggleInspector,
-    onToggleDetail: toggleDetail,
     onAdjustZoom: store.adjustZoom,
     onResetZoom: store.resetZoom,
     onResetToHome: store.resetToHome,
@@ -320,6 +316,18 @@ export function App() {
   useEffect(() => {
     void setTauriCloseToTray(store.prefs.closeToTray);
   }, [store.prefs.closeToTray]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void updateTauriTrayState({
+        recent_chats: store.recentChats.slice(0, 3),
+        unread_count: store.unreadThreadIds.size,
+        waiting_count: store.decisions.length,
+        running_count: store.runningThreadIds.size,
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [store.decisions.length, store.recentChats, store.runningThreadIds.size, store.unreadThreadIds.size]);
 
   useEffect(() => {
     const activeClient = store.client;
@@ -425,8 +433,6 @@ export function App() {
         onTogglePreview={() => previewCtrl.setPreviewOpen((v) => !v)}
         terminalOpen={store.prefs.terminalOpen}
         onToggleTerminal={toggleTerminal}
-        detail={store.prefs.detail}
-        onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
         activeThreadId={store.activeThreadId}
         activeOrchRun={activeOrchRun}
         sessionTitle={activeSession?.title ?? ''}
@@ -645,6 +651,7 @@ export function App() {
                     threadId={store.activeThreadId}
                     messages={store.messages}
                     loadingThread={store.loadingThread}
+                    loadingOlder={store.loadingOlder}
                     historyCursor={store.historyCursor}
                     detail={store.prefs.detail}
                     client={store.client}
@@ -736,6 +743,8 @@ export function App() {
                 agents={store.agents}
                 workspace={effectiveWorkspace}
                 models={store.models}
+                loadingModels={store.loadingModels}
+                loadingPermissions={store.loadingPermissions}
                 activeModel={effectiveModel}
                 activeEffort={effectiveEffort}
                 activeMode={effectiveMode}
@@ -770,7 +779,6 @@ export function App() {
                 onChangeOption={(id, val) => void store.changeOption(id, val)}
                 onLoadPermissions={() => void store.loadPermissionProfiles()}
                 onChangePermissionProfile={(p) => void store.changePermissionProfile(p)}
-                onChangeDetail={(detail) => store.setPrefs((p) => ({ ...p, detail }))}
                 onToggleTerminal={toggleTerminal}
                 onToggleInspector={toggleInspector}
                 onOpenSettings={() => openSettingsModal('appearance')}
@@ -949,6 +957,7 @@ export function App() {
             permissionState={store.permissionState}
             agents={store.agents}
             subagents={store.subagents}
+            onClearCompletedSubagents={store.clearCompletedSubagents}
             usage={store.usage}
             loadingUsage={store.loadingUsage}
             goal={store.goal}

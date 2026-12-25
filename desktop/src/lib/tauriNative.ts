@@ -60,12 +60,40 @@ export async function openExternalUrl(rawUrl: string): Promise<boolean> {
   return false;
 }
 
+export interface TrayRecentChat {
+  host_id: string;
+  host_name: string;
+  thread_id: string;
+  title: string;
+  agent: string;
+  workspace: string;
+  updated_at: number;
+  running: boolean;
+  unread: boolean;
+}
+
+export interface TrayStatePayload {
+  recent_chats: TrayRecentChat[];
+  unread_count: number;
+  waiting_count: number;
+  running_count: number;
+}
+
 export async function setTauriCloseToTray(enabled: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
     await invoke('set_close_to_tray', { enabled });
   } catch {
     // Ignore on platforms/builds without tray support
+  }
+}
+
+export async function updateTauriTrayState(payload: TrayStatePayload): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('update_tray_state', { payload });
+  } catch {
+    // Safe no-op on builds/platforms without tray state command
   }
 }
 

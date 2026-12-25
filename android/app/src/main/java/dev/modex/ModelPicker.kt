@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -190,11 +192,18 @@ internal fun ReasoningControl(
     val lang = LocalAppLanguage.current
     val palette = LocalModexPalette.current
     if (loading && model == null) {
-        Text(
-            tr("Effort · Loading…", "Mức suy luận · Đang tải…"),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.subtext,
-        )
+        val pulse = rememberSkeletonPulse("effortSkeleton")
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                SkeletonBox(Modifier.width(72.dp).graphicsLayer { alpha = pulse.value }, height = 14.dp, shape = CircleShape)
+                SkeletonBox(Modifier.width(56.dp).graphicsLayer { alpha = pulse.value }, height = 14.dp, shape = CircleShape)
+            }
+            SkeletonBox(Modifier.fillMaxWidth().graphicsLayer { alpha = pulse.value }, height = 32.dp, shape = CircleShape)
+            SkeletonBox(Modifier.fillMaxWidth(0.72f).graphicsLayer { alpha = pulse.value }, height = 11.dp, shape = CircleShape)
+        }
         return
     }
     val choices = remember(model?.efforts, lang) {

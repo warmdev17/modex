@@ -97,3 +97,67 @@ func TestRouterListProjectsMissingServiceReturnsEmpty(t *testing.T) {
 		t.Fatalf("expected empty list, got %+v", got)
 	}
 }
+
+func TestClientListProjectsIncludesGlobalSessionWorkspaces(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	nativeDir := filepath.Join(home, "Workspace", "oc-native")
+	globalDir := filepath.Join(home, "Workspace", "oc-plain")
+	standaloneDir := filepath.Join(home, "Documents", "Modex")
+	missingDir := filepath.Join(home, "Workspace", "gone")
+	for _, d := range []string{nativeDir, globalDir, standaloneDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/project":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "global", "name": "Global", "canonical": "/"},
+				{"id": "p-native", "name": "OC Native", "canonical": nativeDir},
+			})
+		case "/api/session":
+			if r.URL.Query().Get("project") != "global" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"id": "s1", "projectID": "global", "location": map[string]string{"directory": globalDir}},
+					{"id": "s2", "projectID": "global", "location": map[string]string{"directory": nativeDir}},
+					{"id": "s3", "projectID": "global", "parentID": "s1", "location": map[string]string{"directory": filepath.Join(home, "Workspace", "child")}},
+					{"id": "s4", "projectID": "global", "location": map[string]string{"directory": standaloneDir}},
+					{"id": "s5", "projectID": "global", "location": map[string]string{"directory": missingDir}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, srv.Client(), home)
+	got, err := client.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("ListProjects: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 projects (native + global non-git), got %+v", got)
+	}
+	if got[0].ID != "p-native" {
+		t.Fatalf("expected native project first, got %+v", got[0])
+	}
+	wantGlobal, err := hoststate.CanonicalPath(globalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[1].Name != "oc-plain" || len(got[1].Roots) != 1 || got[1].Roots[0] != wantGlobal {
+		t.Fatalf("unexpected global session project: %+v", got[1])
+	}
+	if len(got[1].ID) <= len("opencode-ws:") || got[1].ID[:len("opencode-ws:")] != "opencode-ws:" {
+		t.Fatalf("expected opencode-ws: id prefix, got %q", got[1].ID)
+	}
+}

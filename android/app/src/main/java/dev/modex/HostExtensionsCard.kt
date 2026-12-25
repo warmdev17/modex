@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChipDefaults
@@ -110,7 +112,7 @@ internal fun HostExtensionsCard(
                     )
                     Surface(
                         color = badgeColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = CircleShape,
                     ) {
                         Text(
                             badgeLabel,
@@ -121,25 +123,17 @@ internal fun HostExtensionsCard(
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onRefresh,
                     enabled = !state.loading && !state.unsupported,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(
-                        tr("Refresh", "Làm mới"),
-                        softWrap = false,
-                    )
+                    ChatGlyph(ChatIcon.Refresh, tr("Refresh Skills & MCP", "Làm mới Kỹ năng & MCP"), color = palette.accent)
                 }
             }
 
-            if (state.loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (snap == null && state.loading) {
+                SkeletonLine(0.78f, height = 11.dp)
             }
 
             Text(
@@ -240,7 +234,6 @@ private fun HostExtensionsSheet(
                     selected = filterKey == "all",
                     onClick = { filterKey = "all" },
                     label = { Text(tr("All", "Tất cả")) },
-                    shape = RoundedCornerShape(10.dp),
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                         selectedLabelColor = palette.accent,
@@ -256,7 +249,6 @@ private fun HostExtensionsSheet(
                         selected = filterKey == key,
                         onClick = { filterKey = key },
                         label = { Text(label) },
-                        shape = RoundedCornerShape(10.dp),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = palette.accent.copy(alpha = 0.16f),
                             selectedLabelColor = palette.accent,

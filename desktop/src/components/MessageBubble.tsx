@@ -14,7 +14,7 @@ import type { ModexWSClient } from '../lib/wsClient';
 interface MessageBubbleProps {
   t: Dict;
   msg: ChatMessage;
-  detail: DetailLevel;
+  detail?: DetailLevel;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
@@ -192,11 +192,6 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
-  const hasRunningTool = msg.tools.some((x) => x.status === 'running');
-  if (detail === 'vibe' && !msg.text.trim() && msg.attachments.length === 0 && !msg.streaming && !hasRunningTool) {
-    return null;
-  }
-
   const markdownText = msg.streaming ? displayedText : msg.text;
 
   return (
@@ -222,8 +217,10 @@ export const MessageBubble = memo(function MessageBubble({
         <div className="mx-msg-actions">
           <button
             type="button"
-            className="mx-btn mx-btn-sm"
-            style={{ height: 24, fontSize: 11, color: 'var(--mx-subtext)' }}
+            className="mx-btn mx-btn-icon"
+            style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+            title={copied ? t.copied : t.copy}
+            aria-label={copied ? t.copied : t.copy}
             onClick={() => {
               const write = navigator.clipboard?.writeText(msg.text);
               if (!write) return;
@@ -235,8 +232,7 @@ export const MessageBubble = memo(function MessageBubble({
                 .catch(() => undefined);
             }}
           >
-            {copied ? <ChatGlyph name="check" size={12} /> : <ChatGlyph name="copy" size={12} />}
-            <span>{copied ? t.copied : t.copy}</span>
+            {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
           </button>
         </div>
       )}

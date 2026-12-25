@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -130,7 +131,7 @@ internal fun HostUpdateCard(
                         color = palette.text,
                     )
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         color = palette.surface,
                         border = BorderStroke(0.5.dp, softHairline(palette)),
                     ) {
@@ -138,28 +139,23 @@ internal fun HostUpdateCard(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                TextButton(
+                IconButton(
                     onClick = onCheck,
                     enabled = !state.checking && !state.updating,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Text(tr("Check", "Kiểm tra"), softWrap = false)
+                    ChatGlyph(ChatIcon.Refresh, tr("Check for host updates", "Kiểm tra cập nhật máy chủ"), color = palette.accent)
                 }
             }
 
-            if (state.checking || state.updating) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
+            if (check == null && (state.checking || state.updating)) {
+                SkeletonLine(0.45f, height = 11.dp)
             }
 
             when {

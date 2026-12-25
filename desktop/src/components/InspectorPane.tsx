@@ -1,3 +1,4 @@
+import { FolderOpen, GitBranch, History, SlidersHorizontal, Workflow } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { FilesPanel } from './FilesPanel';
 import { SessionInspector } from './SessionInspector';
@@ -26,6 +27,7 @@ interface InspectorPaneProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
+  onClearCompletedSubagents?: () => void;
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -58,6 +60,7 @@ export function InspectorPane({
   permissionState,
   agents,
   subagents = [],
+  onClearCompletedSubagents,
   usage,
   loadingUsage = false,
   goal,
@@ -79,24 +82,28 @@ export function InspectorPane({
   return (
     <aside className="mx-inspector" aria-label={t.inspector}>
       <div className="mx-inspector-head">
-        <div className="mx-seg" style={{ flex: 1 }}>
+        <div className="mx-seg" role="tablist" aria-label={t.inspector} style={{ flex: 1 }}>
           {(
             [
-              ['session', t.tabSession],
-              ['files', t.tabFiles],
-              ['git', t.tabGit],
-              ['checkpoints', t.tabCheckpoints],
-              ['orch', t.tabOrchestrator],
-            ] as Array<[InspectorTab, string]>
-          ).map(([id, label]) => (
+              ['session', t.tabSession, <SlidersHorizontal size={14} />],
+              ['files', t.tabFiles, <FolderOpen size={14} />],
+              ['git', t.tabGit, <GitBranch size={14} />],
+              ['checkpoints', t.tabCheckpoints, <History size={14} />],
+              ['orch', t.tabOrchestrator, <Workflow size={14} />],
+            ] as Array<[InspectorTab, string, React.ReactNode]>
+          ).map(([id, label, icon]) => (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={tab === id}
+              aria-label={label}
+              title={label}
               className={`mx-seg-item ${tab === id ? 'active' : ''}`}
-              style={{ flex: 1, justifyContent: 'center', padding: '0 4px', fontSize: 11.5, whiteSpace: 'nowrap' }}
+              style={{ flex: 1, justifyContent: 'center', padding: '0 4px' }}
               onClick={() => onChangeTab(id)}
             >
-              {label}
+              {icon}
             </button>
           ))}
         </div>
@@ -121,6 +128,7 @@ export function InspectorPane({
             permissionState={permissionState}
             agents={agents}
             subagents={subagents}
+            onClearCompletedSubagents={onClearCompletedSubagents}
             usage={usage}
             loadingUsage={loadingUsage}
             goal={goal}

@@ -354,12 +354,12 @@ private fun PreviewAnnotationDock(
                         onClick = onToggleIssues,
                         enabled = !sending,
                         color = if (includeIssues) palette.surface else palette.mantle,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = CircleShape,
                         border = BorderStroke(0.5.dp, if (includeIssues) palette.danger else palette.hairline),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -504,7 +504,7 @@ private fun PreviewAnnotationDock(
                     },
                     enabled = !sending,
                     maxLines = 3,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = modexOutlinedTextFieldColors(),
                     modifier = Modifier.weight(1f).semantics { contentDescription = annotationFeedbackDesc },
                 )
@@ -512,7 +512,7 @@ private fun PreviewAnnotationDock(
                     onClick = onStartVoice,
                     enabled = !sending,
                     color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                     border = BorderStroke(0.5.dp, if (voiceTranscript.isNotBlank()) palette.accent else palette.hairline),
                     modifier = Modifier.size(48.dp).semantics { contentDescription = voiceFeedbackDesc },
                 ) {

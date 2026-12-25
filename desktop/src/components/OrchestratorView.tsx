@@ -184,7 +184,7 @@ export function OrchestratorView({
             <div aria-busy="true" aria-label="Loading orchestrator run" className="mx-card" style={{ gap: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                 <Skeleton width="46%" height={16} />
-                <Skeleton width={80} height={22} radius={9} />
+                <Skeleton width={80} height={22} radius={999} />
               </div>
               <SkeletonLines widths={['92%', '74%', '56%']} height={12} gap={8} />
             </div>
@@ -663,7 +663,7 @@ export function OrchestratorView({
                             <div
                               style={{
                                 padding: '6px 9px',
-                                borderRadius: 8,
+                                borderRadius: 'var(--mx-r-md)',
                                 background: 'var(--mx-error-container)',
                                 color: 'var(--mx-danger)',
                                 fontSize: 12,

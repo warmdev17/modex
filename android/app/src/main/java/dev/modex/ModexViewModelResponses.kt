@@ -458,8 +458,11 @@ private fun ModexViewModel.applyResponseSuccess(
             val default = defaultChatAgent(backendCapabilities)
             val reportedById = reported.associateBy { it.id }
             val defaultEntry = reportedById[default] ?: ChatAgent(default, backendCapabilities.label, true)
-            chatAgents = (listOf(defaultEntry) + reported).distinctBy { it.id }
+            val nextAgents = (listOf(defaultEntry) + reported).distinctBy { it.id }
+            val agentsChanged = nextAgents != chatAgents
+            chatAgents = nextAgents
             sharedThreadPages.ensureAgents(chatAgents.map { it.id })
+            if (agentsChanged) schedulePersistImpl(urgent = false)
         }
         "threads/status" -> {
             sessionStatusLoading = hasVisibleSessionStatusLoadingImpl(); sessionStatusError = ""; modeUncertain = false
@@ -612,8 +615,22 @@ private fun ModexViewModel.applyResponseSuccess(
                     accumulated.isEmpty() -> "No models advertised."
                     else -> ""
                 }
+                val previous = modelCatalogueCache.get(cacheScope)
+                val cacheChanged = previous == null || previous.models != accumulated || previous.status != finalStatus
                 modelCatalogueCache.put(cacheScope, accumulated, finalStatus, System.currentTimeMillis())
-                updateCatalogueImpl(scoped.key, accumulated, finalStatus, cacheScope = cacheScope, loading = false)
+                val scopeMismatch = (scoped.key == "new-models" && newChatModelsScope != cacheScope) ||
+                    (scoped.key == "orch-role-models" && orchestratorState.orchestratorRoleModelsScope != cacheScope)
+                val visibleStatus = when (scoped.key) {
+                    "session-models" -> modelCatalogStatus
+                    "orch-role-models" -> orchestratorState.orchestratorRoleModelsStatus
+                    else -> newChatModelCatalogStatus
+                }
+                if (catalogueImpl(scoped.key) != accumulated || visibleStatus != finalStatus || scopeMismatch) {
+                    updateCatalogueImpl(scoped.key, accumulated, finalStatus, cacheScope = cacheScope, loading = false)
+                } else {
+                    clearCatalogueLoadingFlagImpl(scoped.key)
+                }
+                if (cacheChanged) schedulePersistImpl(urgent = false)
             }
         }
         "threads/list" -> {
@@ -796,10 +813,11 @@ private fun ModexViewModel.applyResponseSuccess(
                         error = "History cursor did not advance. Reopen this session."
                         return false
                     }
+                    val mergedJumpEntries = mergeHistoryEntries(entries, currentJump.entries)
                     jumpedHistory = currentJump.copy(
-                        entries = mergeHistoryEntries(entries, currentJump.entries),
+                        entries = mergedJumpEntries,
                         cursor = cursor,
-                        promptAnchor = incomingAnchor,
+                        promptAnchor = resolveOlderPromptAnchor(incomingAnchor, currentJump.promptAnchor, cursor, mergedJumpEntries),
                     )
                     error = ""
                     return false
@@ -816,7 +834,12 @@ private fun ModexViewModel.applyResponseSuccess(
                     } else {
                         val previous = visibleHistory ?: return false
                         if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return false }
-                        previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor, promptAnchor = incomingAnchor).also { historyCache.remember(selected, it) }
+                        val mergedEntries = mergeHistoryEntries(entries, messages)
+                        previous.copy(
+                            entries = mergedEntries,
+                            cursor = cursor,
+                            promptAnchor = resolveOlderPromptAnchor(incomingAnchor, previous.promptAnchor, cursor, mergedEntries),
+                        ).also { historyCache.remember(selected, it) }
                     }
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
                     if (isHistoryReadErrorBanner(error)) error = ""

@@ -21,7 +21,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -115,26 +118,42 @@ private data class AttachmentSaveToast(
 )
 
 @Composable
-internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> File, host: String = "", onDismiss: () -> Unit) {
+internal fun AttachmentViewer(
+    file: Attachment,
+    load: suspend (Attachment) -> File,
+    host: String = "",
+    gallery: List<Attachment> = emptyList(),
+    onDismiss: () -> Unit,
+) {
+    val pages = remember(file, gallery) {
+        if (gallery.size > 1 && gallery.any { it.path == file.path }) gallery else listOf(file)
+    }
+    val initialPage = remember(file.path, pages) {
+        pages.indexOfFirst { it.path == file.path }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage) { pages.size }
+    val activeFile = pages.getOrElse(pagerState.currentPage) { file }
+    val isGallery = pages.size > 1
+    var activePageScale by remember(activeFile.path) { mutableFloatStateOf(1f) }
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
-    var localPath by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
-    var image by remember(file.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    var rawText by remember(file.path) { mutableStateOf<String?>(null) }
-    var text by remember(file.path) { mutableStateOf<AnnotatedString?>(null) }
-    var copied by remember(file.path) { mutableStateOf(false) }
-    var loadError by remember(file.path) { mutableStateOf("") }
-    var previewError by remember(file.path) { mutableStateOf("") }
-    var actionError by rememberSaveable(host, file.path, file.name, file.size) { mutableStateOf("") }
-    var loading by remember(file.path) { mutableStateOf(true) }
-    var saving by remember(file.path) { mutableStateOf(false) }
-    var toast by remember(file.path) { mutableStateOf<AttachmentSaveToast?>(null) }
-    var lastToast by remember(file.path) { mutableStateOf<AttachmentSaveToast?>(null) }
-    var toastNonce by remember(file.path) { mutableIntStateOf(0) }
-    var pending by rememberSaveable(host, file.path, file.name, file.size, saver = PendingAttachmentExportStateSaver) {
+    var localPath by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size) { mutableStateOf("") }
+    var image by remember(activeFile.path) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var rawText by remember(activeFile.path) { mutableStateOf<String?>(null) }
+    var text by remember(activeFile.path) { mutableStateOf<AnnotatedString?>(null) }
+    var copied by remember(activeFile.path) { mutableStateOf(false) }
+    var loadError by remember(activeFile.path) { mutableStateOf("") }
+    var previewError by remember(activeFile.path) { mutableStateOf("") }
+    var actionError by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size) { mutableStateOf("") }
+    var loading by remember(activeFile.path) { mutableStateOf(true) }
+    var saving by remember(activeFile.path) { mutableStateOf(false) }
+    var toast by remember(activeFile.path) { mutableStateOf<AttachmentSaveToast?>(null) }
+    var lastToast by remember(activeFile.path) { mutableStateOf<AttachmentSaveToast?>(null) }
+    var toastNonce by remember(activeFile.path) { mutableIntStateOf(0) }
+    var pending by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size, saver = PendingAttachmentExportStateSaver) {
         mutableStateOf<PendingAttachmentExport?>(null)
     }
     val local = localPath.takeIf { it.isNotBlank() }?.let(::File)
@@ -155,7 +174,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
     fun openUri(uri: Uri, mime: String, chooser: Boolean = false) {
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            .apply { clipData = ClipData.newRawUri(file.name, uri) }
+            .apply { clipData = ClipData.newRawUri(activeFile.name, uri) }
         context.startActivity(if (chooser) Intent.createChooser(view, trNow("Open attachment", "Mở tệp đính kèm")) else view)
     }
     fun save(inDownloads: Boolean, write: suspend () -> AttachmentDownloadResult) {
@@ -185,19 +204,19 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
         val uri = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
         val staged = pending
         pending = null
-        val source = staged?.sourceFor(host, file)
+        val source = staged?.sourceFor(host, activeFile)
         if (uri != null && source != null) save(false) {
             val saved = saveAttachmentToUri(context, source, uri)
             val resolvedMime = context.contentResolver.getType(saved) ?: staged.mime
             AttachmentDownloadResult(saved, resolvedMime, AttachmentDownloadStatus.SAVED)
         }
     }
-    LaunchedEffect(file.path, revision, palette, syntax) {
+    LaunchedEffect(activeFile.path, revision, palette, syntax) {
         loading = true; loadError = ""; previewError = ""; image = null; rawText = null; text = null; copied = false
         try {
-            val downloaded = load(file)
+            val downloaded = load(activeFile)
             localPath = downloaded.absolutePath
-            if (file.kind == "image") {
+            if (activeFile.kind == "image") {
                 image = try { imagePreview(downloaded) }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { null }
@@ -207,8 +226,8 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 rawText = loadedText
                 text = loadedText?.let { raw ->
                     withContext(Dispatchers.Default) {
-                        if (file.name.endsWith(".json", true)) jsonPreview(raw, palette, syntax)
-                        else highlightCode(raw, file.name, syntax)
+                        if (activeFile.name.endsWith(".json", true)) jsonPreview(raw, palette, syntax)
+                        else highlightCode(raw, activeFile.name, syntax)
                     }
                 }
             }
@@ -226,15 +245,29 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 ) {
                     IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close preview", "Đóng xem trước")) }
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        val parent = file.path.substringBeforeLast('/', "")
+                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        val parent = activeFile.path.substringBeforeLast('/', "")
                         if (parent.isNotBlank()) {
                             Text(parent, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
                         }
                     }
+                    if (isGallery) {
+                        Surface(
+                            color = palette.surface,
+                            shape = CircleShape,
+                            modifier = Modifier.padding(end = 6.dp),
+                        ) {
+                            Text(
+                                "${pagerState.currentPage + 1} / ${pages.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.subtext,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     rawText?.let { textToCopy ->
                         IconButton(onClick = {
-                            if (copyToClipboard(context, file.name, textToCopy)) copied = true else notifyCopyFailed(context)
+                            if (copyToClipboard(context, activeFile.name, textToCopy)) copied = true else notifyCopyFailed(context)
                         }) {
                             ChatGlyph(
                                 if (copied) ChatIcon.Check else ChatIcon.Copy,
@@ -246,13 +279,96 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    when {
+                    if (isGallery) {
+                        HorizontalPager(
+                            state = pagerState,
+                            userScrollEnabled = activePageScale <= 1.05f,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { pageIdx ->
+                            val pageFile = pages[pageIdx]
+                            val pageImage by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pageFile.path, revision) {
+                                if (pageFile.kind == "image") {
+                                    value = runCatching { imagePreview(load(pageFile)) }.getOrNull()
+                                }
+                            }
+                            var scale by remember(pageFile.path) { mutableFloatStateOf(1f) }
+                            var offset by remember(pageFile.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                            var containerSize by remember(pageFile.path) { mutableStateOf(IntSize.Zero) }
+                            LaunchedEffect(pagerState.currentPage, scale) {
+                                if (pageIdx == pagerState.currentPage) activePageScale = scale
+                            }
+                            fun clampOffset(raw: androidx.compose.ui.geometry.Offset, targetScale: Float): androidx.compose.ui.geometry.Offset {
+                                if (targetScale <= 1f) return androidx.compose.ui.geometry.Offset.Zero
+                                val maxX = (containerSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                val maxY = (containerSize.height * (targetScale - 1f) / 2f).coerceAtLeast(0f)
+                                return androidx.compose.ui.geometry.Offset(
+                                    raw.x.coerceIn(-maxX, maxX),
+                                    raw.y.coerceIn(-maxY, maxY),
+                                )
+                            }
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .onSizeChanged {
+                                        containerSize = it
+                                        offset = clampOffset(offset, scale)
+                                    }
+                                    .pointerInput(pageFile.path) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                if (scale > 1f) {
+                                                    scale = 1f
+                                                    offset = androidx.compose.ui.geometry.Offset.Zero
+                                                } else {
+                                                    scale = 2.5f
+                                                    offset = androidx.compose.ui.geometry.Offset.Zero
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .then(
+                                        if (scale > 1.05f) {
+                                            Modifier.pointerInput(pageFile.path) {
+                                                detectTransformGestures { _, pan, zoom, _ ->
+                                                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                                    scale = nextScale
+                                                    offset = clampOffset(offset + pan, nextScale)
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (pageImage != null) {
+                                    Image(
+                                        pageImage!!,
+                                        pageFile.name,
+                                        Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = offset.x
+                                            translationY = offset.y
+                                        },
+                                        contentScale = ContentScale.Fit,
+                                    )
+                                } else if (pageIdx == pagerState.currentPage && loadError.isNotEmpty() && local == null) {
+                                    Column(Modifier.padding(24.dp)) {
+                                        Text(loadError, color = palette.subtext)
+                                        TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) }
+                                    }
+                                } else {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                        }
+                    } else when {
                         loading -> CircularProgressIndicator()
                         loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
                         image != null -> {
-                            var scale by remember(file.path) { mutableFloatStateOf(1f) }
-                            var offset by remember(file.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-                            var containerSize by remember(file.path) { mutableStateOf(IntSize.Zero) }
+                            var scale by remember(activeFile.path) { mutableFloatStateOf(1f) }
+                            var offset by remember(activeFile.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+                            var containerSize by remember(activeFile.path) { mutableStateOf(IntSize.Zero) }
                             fun clampOffset(raw: androidx.compose.ui.geometry.Offset, targetScale: Float): androidx.compose.ui.geometry.Offset {
                                 if (targetScale <= 1f) return androidx.compose.ui.geometry.Offset.Zero
                                 val maxX = (containerSize.width * (targetScale - 1f) / 2f).coerceAtLeast(0f)
@@ -269,7 +385,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                         containerSize = it
                                         offset = clampOffset(offset, scale)
                                     }
-                                    .pointerInput(file.path) {
+                                    .pointerInput(activeFile.path) {
                                         detectTapGestures(
                                             onDoubleTap = {
                                                 if (scale > 1f) {
@@ -282,7 +398,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                             },
                                         )
                                     }
-                                    .pointerInput(file.path) {
+                                    .pointerInput(activeFile.path) {
                                         detectTransformGestures { _, pan, zoom, _ ->
                                             val nextScale = (scale * zoom).coerceIn(1f, 5f)
                                             scale = nextScale
@@ -290,7 +406,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                         }
                                     },
                             ) {
-                                Image(image!!, file.name, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
+                                Image(image!!, activeFile.name, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }, contentScale = ContentScale.Fit)
                             }
                         }
                         text != null -> {
@@ -325,7 +441,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             )
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                                 ChatGlyph(ChatIcon.File)
-                                Text(file.name, Modifier.padding(16.dp))
+                                Text(activeFile.name, Modifier.padding(16.dp))
                                 Text(previewError.ifBlank { fallbackPreviewMessage }, color = palette.subtext)
                             }
                         }
@@ -413,7 +529,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     Row(
                         Modifier.fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -428,11 +544,11 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             onClick = {
                                 val source = local ?: return@Button
-                                val mime = attachmentMime(file.name)
-                                if (Build.VERSION.SDK_INT >= 29) save(true) { saveOrReuseAttachmentInDownloads(context, source, file.name) }
+                                val mime = attachmentMime(activeFile.name)
+                                if (Build.VERSION.SDK_INT >= 29) save(true) { saveOrReuseAttachmentInDownloads(context, source, activeFile.name) }
                                 else {
-                                    pending = PendingAttachmentExport(host, file, source.absolutePath, mime)
-                                    try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(file.name))) }
+                                    pending = PendingAttachmentExport(host, activeFile, source.absolutePath, mime)
+                                    try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(activeFile.name))) }
                                     catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
                                 }
                             },
@@ -467,7 +583,7 @@ internal fun AttachmentViewer(file: Attachment, load: suspend (Attachment) -> Fi
                                 val source = local ?: return@OutlinedButton
                                 try {
                                     val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
-                                    openUri(uri, attachmentMime(file.name), true)
+                                    openUri(uri, attachmentMime(activeFile.name), true)
                                 } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
                             },
                         ) {

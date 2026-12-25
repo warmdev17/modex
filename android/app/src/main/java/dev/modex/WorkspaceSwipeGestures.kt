@@ -129,7 +129,7 @@ internal fun Modifier.blockSidebarSwipe(): Modifier {
     val guard = LocalSidebarSwipeGuard.current ?: return this
     return pointerInput(guard) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             guard.blocked = true
         }
     }
@@ -140,7 +140,7 @@ internal fun Modifier.yieldSidebarSwipe(scrollState: ScrollState): Modifier {
     val guard = LocalSidebarSwipeGuard.current ?: return this
     return pointerInput(guard, scrollState) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             guard.horizontalScroll = scrollState
         }
     }
