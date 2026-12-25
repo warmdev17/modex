@@ -116,15 +116,16 @@ internal fun resolvePreviousPromptTarget(
     return PreviousPromptTarget.Remote(anchor)
 }
 
-internal fun topVisibleDisplayIndex(
-    visibleIndices: List<Int>,
+internal fun resolveTopVisibleDisplayIndex(
+    visibleKeys: List<Any>,
+    indexByKey: Map<String, Int>,
     displayItemsSize: Int,
-    footerItemCount: Int,
 ): Int {
     if (displayItemsSize <= 0) return 0
-    val upperExclusive = footerItemCount + displayItemsSize
-    val topListIndex = visibleIndices.filter { it in footerItemCount until upperExclusive }.maxOrNull() ?: return 0
-    return (displayItemsSize - 1 - (topListIndex - footerItemCount)).coerceIn(0, displayItemsSize - 1)
+    for (i in visibleKeys.lastIndex downTo 0) {
+        indexByKey[visibleKeys[i]]?.let { return it }
+    }
+    return displayItemsSize.coerceAtLeast(0)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -184,6 +185,9 @@ internal fun ChatPane(
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
     val reversedDisplayItems = remember(displayItems) { displayItems.asReversed() }
+    val displayIndexByKey = remember(displayItems) {
+        displayItems.withIndex().associate { (i, item) -> item.key to i }
+    }
     val footerItemCount = 1 + if (!promptJump.active) {
         selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
     } else 0
@@ -553,14 +557,14 @@ internal fun ChatPane(
                     }
                 }
             }
-            if (selected.isNotBlank() && !historyLoading && !olderHistoryLoading && !openAtLatest && !autoScrolling &&
+            if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
                 scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollBackward) || promptJump.active)) {
-                val previousPrompt by remember(displayItems, scroll, footerItemCount, promptJump.anchor, hasOlderHistory) {
+                val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
                     derivedStateOf {
-                        val topDisplayIdx = topVisibleDisplayIndex(
-                            visibleIndices = scroll.layoutInfo.visibleItemsInfo.map { it.index },
+                        val topDisplayIdx = resolveTopVisibleDisplayIndex(
+                            visibleKeys = scroll.layoutInfo.visibleItemsInfo.map { it.key },
+                            indexByKey = displayIndexByKey,
                             displayItemsSize = displayItems.size,
-                            footerItemCount = footerItemCount,
                         )
                         resolvePreviousPromptTarget(
                             displayItems = displayItems,

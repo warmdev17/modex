@@ -96,10 +96,12 @@ class TranscriptDisplayTest {
         assertEquals(1, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 2))
         assertEquals(0, resolveReversedDisplayIndex(displayItemsSize = 0, footerItemCount = 1, displayItemIndex = 0))
 
-        // topVisibleDisplayIndex ignores footer items (< footerItemCount) and tail loader (>= footer + size).
-        assertEquals(1, topVisibleDisplayIndex(listOf(0, 1, 2, 4), displayItemsSize = 3, footerItemCount = 1))
-        assertEquals(0, topVisibleDisplayIndex(listOf(0, 4), displayItemsSize = 3, footerItemCount = 1))
-        assertEquals(2, topVisibleDisplayIndex(listOf(1), displayItemsSize = 3, footerItemCount = 1))
+        // resolveTopVisibleDisplayIndex scans visual top-down by item key, ignoring footer and history-top keys.
+        val keyMap = mapOf("k0" to 0, "k1" to 1, "k2" to 2)
+        assertEquals(1, resolveTopVisibleDisplayIndex(listOf("history-bottom", "k2", "k1", "history-top"), keyMap, displayItemsSize = 3))
+        assertEquals(0, resolveTopVisibleDisplayIndex(listOf("history-bottom", "k0", "history-top"), keyMap, displayItemsSize = 3))
+        assertEquals(2, resolveTopVisibleDisplayIndex(listOf("k2"), keyMap, displayItemsSize = 3))
+        assertEquals(3, resolveTopVisibleDisplayIndex(listOf("history-bottom", "history-top"), keyMap, displayItemsSize = 3))
     }
 
     @Test fun groupedModeSplitsInterleavedWorkAndEditsChronologicallyAndPropagatesErrors() {

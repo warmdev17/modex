@@ -813,10 +813,11 @@ private fun ModexViewModel.applyResponseSuccess(
                         error = "History cursor did not advance. Reopen this session."
                         return false
                     }
+                    val mergedJumpEntries = mergeHistoryEntries(entries, currentJump.entries)
                     jumpedHistory = currentJump.copy(
-                        entries = mergeHistoryEntries(entries, currentJump.entries),
+                        entries = mergedJumpEntries,
                         cursor = cursor,
-                        promptAnchor = incomingAnchor,
+                        promptAnchor = resolveOlderPromptAnchor(incomingAnchor, currentJump.promptAnchor, cursor, mergedJumpEntries),
                     )
                     error = ""
                     return false
@@ -833,7 +834,12 @@ private fun ModexViewModel.applyResponseSuccess(
                     } else {
                         val previous = visibleHistory ?: return false
                         if (previous.cursor != request.cursor || cursor == request.cursor) { error = "History cursor did not advance. Reopen this session."; return false }
-                        previous.copy(entries = mergeHistoryEntries(entries, messages), cursor = cursor, promptAnchor = incomingAnchor).also { historyCache.remember(selected, it) }
+                        val mergedEntries = mergeHistoryEntries(entries, messages)
+                        previous.copy(
+                            entries = mergedEntries,
+                            cursor = cursor,
+                            promptAnchor = resolveOlderPromptAnchor(incomingAnchor, previous.promptAnchor, cursor, mergedEntries),
+                        ).also { historyCache.remember(selected, it) }
                     }
                     visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
                     if (isHistoryReadErrorBanner(error)) error = ""

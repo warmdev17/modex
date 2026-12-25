@@ -106,7 +106,7 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
 
 internal fun ModexViewModel.jumpToPromptImpl(anchor: PromptAnchor) {
     if (!connected || selected.isBlank() || ownedThread != selected ||
-        historyLoading || olderHistoryLoading || historyJumpLoading ||
+        historyLoading || historyJumpLoading ||
         anchor.cursor.isBlank()) return
     val gen = ++jumpGeneration
     historyJumpLoading = true

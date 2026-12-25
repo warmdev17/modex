@@ -63,36 +63,75 @@ class Phase12PolishTest {
         RelayClient.clearCache()
     }
 
-    @Test fun topVisibleDisplayIndexAndPreviousPromptTargetWorkWithReverseLayout() {
+    @Test fun resolveTopVisibleDisplayIndexAndPreviousPromptTargetHandleGrowthFrameWithoutFlicker() {
+        val u0 = ChatEntry(id = "u0", role = "You", text = "Older prompt")
         val u1 = ChatEntry(id = "u1", role = "You", text = "First prompt")
         val a1 = ChatEntry(id = "a1", role = "Assistant", text = "Reply 1")
         val u2 = ChatEntry(id = "u2", role = "You", text = "Second prompt")
         val a2 = ChatEntry(id = "a2", role = "Assistant", text = "Reply 2")
         val display = buildTranscriptDisplayItems(listOf(u1, a1, u2, a2))
+        val indexByKey = display.withIndex().associate { (i, item) -> item.key to i }
         val remote = PromptAnchor(id = "u0", preview = "Older remote prompt", cursor = "42")
 
-        // Suppose footerItemCount = 2 (history-bottom + 1 decision card):
-        // list 0..1 = footer, 2 = a2 (d3), 3 = u2 (d2), 4 = a1 (d1), 5 = u1 (d0), 6 = history-top loader.
-        val topAtLatest = topVisibleDisplayIndex(listOf(0, 1, 2, 3, 4, 6), displayItemsSize = 4, footerItemCount = 2)
+        // Visible keys in reverseLayout go from visual bottom (footer) to visual top ("history-top").
+        val kU1 = display[0].key
+        val kA1 = display[1].key
+        val kU2 = display[2].key
+        val kA2 = display[3].key
+
+        val topAtLatest = resolveTopVisibleDisplayIndex(listOf("history-bottom", "decision-1", kA2, kU2, kA1, "history-top"), indexByKey, display.size)
         assertEquals(1, topAtLatest)
         assertEquals(
             PreviousPromptTarget.Local(0, u1),
             resolvePreviousPromptTarget(display, firstVisibleItemIndex = topAtLatest, headerOffset = 0, remoteAnchor = remote, hasOlderHistory = true),
         )
 
-        val topAtU1 = topVisibleDisplayIndex(listOf(2, 3, 4, 5, 6), displayItemsSize = 4, footerItemCount = 2)
+        val topAtU1 = resolveTopVisibleDisplayIndex(listOf(kA2, kU2, kA1, kU1, "history-top"), indexByKey, display.size)
         assertEquals(0, topAtU1)
         assertEquals(
             null,
             resolvePreviousPromptTarget(display, firstVisibleItemIndex = topAtU1, headerOffset = 0, remoteAnchor = remote, hasOlderHistory = true),
         )
 
-        val topAtA2 = topVisibleDisplayIndex(listOf(0, 1, 2), displayItemsSize = 4, footerItemCount = 2)
+        val topAtA2 = resolveTopVisibleDisplayIndex(listOf("history-bottom", "decision-1", kA2), indexByKey, display.size)
         assertEquals(3, topAtA2)
         assertEquals(
             PreviousPromptTarget.Local(2, u2),
             resolvePreviousPromptTarget(display, firstVisibleItemIndex = topAtA2, headerOffset = 0, remoteAnchor = remote, hasOlderHistory = true),
         )
+
+        // Growth-frame race: displayItems grew (u0 prepended), but LazyColumn still reports old visibleKeys including stale "history-top".
+        val grown = buildTranscriptDisplayItems(listOf(u0, u1, a1, u2, a2))
+        val grownMap = grown.withIndex().associate { (i, item) -> item.key to i }
+        val topOnGrowthFrame = resolveTopVisibleDisplayIndex(listOf("history-bottom", kA2, kU2, kA1, "history-top"), grownMap, grown.size)
+        assertEquals(2, topOnGrowthFrame)
+        assertEquals(
+            PreviousPromptTarget.Local(1, u1),
+            resolvePreviousPromptTarget(grown, firstVisibleItemIndex = topOnGrowthFrame, headerOffset = 0, remoteAnchor = remote, hasOlderHistory = true),
+        )
+
+        // Footer-only visible keys scan from bottom so a valid local prompt is still found instead of falling to index 0.
+        val footerOnlyTop = resolveTopVisibleDisplayIndex(listOf("history-bottom", "history-top"), grownMap, grown.size)
+        assertEquals(grown.size, footerOnlyTop)
+        assertEquals(
+            PreviousPromptTarget.Local(3, u2),
+            resolvePreviousPromptTarget(grown, firstVisibleItemIndex = footerOnlyTop, headerOffset = 0, remoteAnchor = remote, hasOlderHistory = true),
+        )
+    }
+
+    @Test fun resolveOlderPromptAnchorPreservesUnloadedAnchorUntilLoadedOrExhausted() {
+        val prev = PromptAnchor(id = "u0", preview = "Initial prompt", cursor = "10")
+        val newer = PromptAnchor(id = "u0-alt", preview = "Newer anchor", cursor = "8")
+        val withoutU0 = listOf(ChatEntry(id = "c1", role = "command", command = "ls"))
+        val withU0 = listOf(ChatEntry(id = "u0", role = "You", text = "Initial prompt"))
+
+        // Incoming anchor always wins.
+        assertEquals(newer, resolveOlderPromptAnchor(newer, prev, nextCursor = "8", mergedEntries = withoutU0))
+        // Omitted anchor preserves previous while cursor remains non-blank and anchor id is not yet loaded.
+        assertEquals(prev, resolveOlderPromptAnchor(null, prev, nextCursor = "12", mergedEntries = withoutU0))
+        // Cleared once the anchor id is loaded or cursor is exhausted.
+        assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "12", mergedEntries = withU0))
+        assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "", mergedEntries = withoutU0))
     }
 
     @Test fun clearCompletedSubagentsHidesTerminalAndResurfacesWhenActiveOrNewMilestone() {
