@@ -40,6 +40,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			m.openGen++
+			m.forking = false
 			m.clearThreadLoading()
 			m.setToast("Cancelled opening session")
 		}

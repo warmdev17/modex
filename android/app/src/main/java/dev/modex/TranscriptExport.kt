@@ -227,7 +227,17 @@ private fun writeTranscriptExportFile(context: Context, filename: String, conten
     val dirCanonical = dir.canonicalPath + File.separator
     val target = File(dir, safeName)
     check(target.canonicalPath.startsWith(dirCanonical)) { "Unsafe export destination path." }
-    target.writeText(content, Charsets.UTF_8)
+    val tmp = File.createTempFile(".export-", ".tmp", dir)
+    try {
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
     pruneTranscriptExports(dir, keepFile = target)
     return safeName to target
 }
@@ -256,17 +266,21 @@ internal suspend fun shareTranscriptMarkdown(
     return safeName
 }
 
-/** Saves the Markdown transcript to `Downloads` using the shared `AttachmentExport` ledger pattern. */
+/** Saves the Markdown transcript to `Downloads` using an isolated temp file so active Share URIs are untouched. */
 @RequiresApi(Build.VERSION_CODES.Q)
 internal suspend fun saveTranscriptMarkdownToDownloads(
     context: Context,
     filename: String,
     content: String,
 ): Pair<String, AttachmentDownloadResult> = withContext(Dispatchers.IO) {
-    val (safeName, target) = writeTranscriptExportFile(context, filename, content)
+    val safeName = sanitizeTranscriptFilename(filename)
+    val tmpDir = File(context.cacheDir, "$TRANSCRIPT_EXPORT_DIR-tmp")
+    check(tmpDir.isDirectory || tmpDir.mkdirs()) { "Could not prepare export temp directory." }
+    val tmpFile = File.createTempFile("dl-", ".md", tmpDir)
     try {
-        safeName to saveOrReuseAttachmentInDownloads(context, target, safeName)
+        tmpFile.writeText(content, Charsets.UTF_8)
+        safeName to saveOrReuseAttachmentInDownloads(context, tmpFile, safeName)
     } finally {
-        runCatching { target.delete() }
+        runCatching { tmpFile.delete() }
     }
 }

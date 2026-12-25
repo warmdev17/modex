@@ -404,9 +404,12 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
 
     private fun computePendingUploadCountsLocked(): Map<String, Int> {
         val counts = mutableMapOf<String, Int>()
-        inFlightUpload?.let { counts[it.thread] = (counts[it.thread] ?: 0) + 1 }
+        val inFlight = inFlightUpload
+        inFlight?.let { counts[it.thread] = (counts[it.thread] ?: 0) + 1 }
         for (item in preparedWaveItems) {
-            counts[item.thread] = (counts[item.thread] ?: 0) + 1
+            if (item !== inFlight) {
+                counts[item.thread] = (counts[item.thread] ?: 0) + 1
+            }
         }
         for (item in uploadQueue) {
             counts[item.thread] = (counts[item.thread] ?: 0) + 1
@@ -599,9 +602,16 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         val (freshUris, queuedForThread) = synchronized(uploadQueueLock) {
             val activeUris = mutableSetOf<Uri>()
             var threadQueued = 0
-            inFlightUpload?.takeIf { it.thread == thread }?.let {
+            val inFlight = inFlightUpload
+            inFlight?.takeIf { it.thread == thread }?.let {
                 activeUris += it.uri
                 threadQueued++
+            }
+            for (item in preparedWaveItems) {
+                if (item !== inFlight && item.thread == thread) {
+                    activeUris += item.uri
+                    threadQueued++
+                }
             }
             for (item in uploadQueue) {
                 if (item.thread == thread) {
@@ -823,9 +833,11 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                             val entry = wave[waveIdx]
                                             val entryCurrent = synchronized(uploadQueueLock) {
                                                 if (isThreadUploadCurrentLocked(entry.item.thread, entry.item.clearEpoch)) {
+                                                    preparedWaveItems.remove(entry.item)
                                                     inFlightUpload = entry.item
                                                     true
                                                 } else {
+                                                    preparedWaveItems.remove(entry.item)
                                                     false
                                                 }
                                             }
@@ -870,9 +882,12 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
                                                                     if (now - lastUpdate >= 150) {
                                                                         lastUpdate = now
                                                                         val fraction = uploadProgressFraction(bytes, totalBytes)
-                                                                        val liveTotal = synchronized(uploadQueueLock) { uploadBatchTotal }
+                                                                        val liveTotal = maxOf(
+                                                                            synchronized(uploadQueueLock) { uploadBatchTotal },
+                                                                            entry.displayIdx,
+                                                                        )
                                                                         scope.launch {
-                                                                            if (isValid() && uploading) {
+                                                                            if (isValid() && uploading && isThreadUploadCurrent(entry.item.thread, entry.item.clearEpoch)) {
                                                                                 uploadProgressFraction = fraction
                                                                                 progress = formatUploadBatchProgress(
                                                                                     entry.prepared.name,

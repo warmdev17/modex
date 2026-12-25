@@ -501,3 +501,31 @@ func TestExportAndForkDiscoverability(t *testing.T) {
 		t.Errorf("expected slash autocomplete for /for to match fork, got %+v", m.slashMatches)
 	}
 }
+
+func TestForkClearsLatchOnDisconnectAndOpenGenBump(t *testing.T) {
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", StateDir: t.TempDir()})
+	defer m.closeHub()
+	m.connected = true
+	m.threadID = "thr-1"
+	m.hasOpenedThread = true
+	m.forking = true
+	staleGen := m.openGen
+
+	m.Update(hubDisconnectedMsg{hostGen: m.hostGen})
+	if m.forking {
+		t.Fatal("expected hubDisconnectedMsg to clear m.forking")
+	}
+
+	m.connected = true
+	m.forking = true
+	m.loadingThread = "thr-next"
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.forking {
+		t.Fatal("expected Escape-cancel loading (openGen++) to clear m.forking")
+	}
+	// Late stale fork completion must remain ignored without re-latching m.forking.
+	m.Update(sessionActionMsg{action: "fork", hostGen: m.hostGen, openGen: staleGen, threadID: "thr-stale"})
+	if m.forking || m.threadID != "thr-1" {
+		t.Fatalf("expected stale fork result dropped cleanly, got forking=%v threadID=%q", m.forking, m.threadID)
+	}
+}

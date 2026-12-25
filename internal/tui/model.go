@@ -1376,6 +1376,7 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	}
 	m.clearStreamPacer()
 	m.openGen++
+	m.forking = false
 	m.modeReqGen++
 	m.optionReqGen++
 	m.clearThreadLoading()

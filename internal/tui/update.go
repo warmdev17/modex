@@ -268,6 +268,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stashesLoading = false
 		m.filesLoading = false
 		m.checkpointsLoading = false
+		m.forking = false
 		m.checkpointPreviewLoading = false
 		m.checkpointRestoring = false
 		m.jumpingPrompt = false

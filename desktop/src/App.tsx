@@ -512,6 +512,13 @@ export function App() {
   useEffect(() => {
     return subscribeDeepLinks((uri) => {
       if (isNewChatDeepLink(uri)) {
+        setPaletteOpen(false);
+        setPromptJumpOpen(false);
+        setProjectModalOpen(false);
+        setOrchModalOpen(false);
+        setSettingsOpen(false);
+        setTakeoverConfirmOpen(false);
+        closeTranscriptSearch();
         storeRef.current.resetToHome();
         return;
       }
