@@ -578,6 +578,8 @@ export function App() {
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
       onTogglePinThread={store.togglePinThread}
+      onPrunePinnedThreads={store.prunePinnedThreads}
+      onRemoveExpandedProject={store.removeExpandedProject}
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}

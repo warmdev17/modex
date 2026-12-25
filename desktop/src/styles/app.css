@@ -432,6 +432,31 @@ textarea:focus-visible,
   text-overflow: ellipsis;
 }
 
+.mx-project-delete-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.mx-project-row:hover .mx-project-delete-btn,
+.mx-project-row:focus-within .mx-project-delete-btn,
+.mx-project-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.mx-project-delete-btn:hover {
+  color: var(--mx-danger);
+  border-color: color-mix(in srgb, var(--mx-danger) 45%, transparent);
+}
+
+@media (hover: none) {
+  .mx-project-delete-btn {
+    opacity: 0.85;
+  }
+}
+
 .mx-project-children {
   border-top: 1px solid var(--mx-hairline);
   padding: 4px;

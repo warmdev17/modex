@@ -430,11 +430,12 @@ export const ChatTranscript = memo(function ChatTranscript({
         <div className="mx-transcript-floating-actions">
           <button
             type="button"
-            className="mx-btn mx-btn-sm mx-btn-outlined"
+            className="mx-btn mx-btn-icon mx-jump-latest-btn"
             onClick={jumpToBottom}
+            aria-label={t.jumpToBottom}
+            title={t.jumpToBottom}
           >
-            <ChatGlyph name="down" size={13} />
-            <span>{t.jumpToBottom}</span>
+            <ChatGlyph name="down" size={16} />
           </button>
         </div>
       )}

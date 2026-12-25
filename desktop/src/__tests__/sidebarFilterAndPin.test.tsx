@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../components/Sidebar';
 import { stringsFor } from '../i18n/strings';
+import { dispatchHubEvent, type HubEventDeps } from '../state/hubEventReducer';
 import type { AgentInfo, ProjectItem, SessionItem } from '../lib/types';
+import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
 
@@ -13,7 +15,7 @@ const AGENTS: AgentInfo[] = [
 ];
 
 const PROJECTS: ProjectItem[] = [
-  { id: 'p1', name: 'Modex', root: '/work/modex', roots: ['/work/modex'], source: 'custom' },
+  { id: 'p1', name: 'Modex', root: '/work/modex', roots: ['/work/modex'], source: 'modex' },
 ];
 
 const SESSIONS: SessionItem[] = [
@@ -160,5 +162,151 @@ describe('Sidebar power-filter chips and pin favorite chats', () => {
     );
     expect(screen.queryByText(t.pinnedSection)).toBeNull();
     expect(screen.queryByRole('button', { name: t.filterAll })).toBeNull();
+  });
+
+  it('allows deleting non-custom projects via row button and context menu with cascade confirmation and cleanup', async () => {
+    const projects: ProjectItem[] = [
+      { id: 'p-modex', name: 'Modex Core', root: '/work/modex', roots: ['/work/modex'], source: 'modex' },
+      { id: 'p-agy', name: 'AGY App', root: '/work/agy', roots: ['/work/agy'], source: 'antigravity' },
+      { id: 'p-codex', name: 'Codex Lab', root: '/work/codex', roots: ['/work/codex'], source: 'codex' },
+    ];
+    const sessions: SessionItem[] = [
+      { id: 's1', agent: 'codex', title: 'Modex thread', workspace: '/work/modex', projectId: 'p-modex', updatedAt: Date.now() },
+      { id: 's2', agent: 'antigravity', title: 'AGY thread', workspace: '/work/agy', projectId: 'p-agy', updatedAt: Date.now() },
+    ];
+    const call = vi.fn().mockResolvedValue({ deleted: true, project_id: 'p-modex', deleted_threads: ['s1', 's-archived'] });
+    const client = { call } as unknown as ModexWSClient;
+    const onPrunePinnedThreads = vi.fn();
+    const onRemoveExpandedProject = vi.fn();
+    const onRefresh = vi.fn();
+
+    render(
+      <Sidebar
+        t={t}
+        client={client}
+        agents={AGENTS}
+        projects={projects}
+        sessions={sessions}
+        pinnedThreadIds={['s1', 's2']}
+        activeThreadId=""
+        showArchived={false}
+        expandedProjects={['p-modex', 'p-agy']}
+        hostname="devbox"
+        versionStr="0.1.0-dev.120"
+        onSetShowArchived={vi.fn()}
+        onToggleProject={vi.fn()}
+        onPrunePinnedThreads={onPrunePinnedThreads}
+        onRemoveExpandedProject={onRemoveExpandedProject}
+        onNewChat={vi.fn()}
+        onNewProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onRefresh={onRefresh}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // Every project source exposes a Delete project button.
+    expect(screen.getByRole('button', { name: `${t.deleteProjectAction} Modex Core` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.deleteProjectAction} AGY App` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `${t.deleteProjectAction} Codex Lab` })).toBeTruthy();
+
+    // Delete via row button -> bilingual cascade warning + files kept.
+    fireEvent.click(screen.getByRole('button', { name: `${t.deleteProjectAction} Modex Core` }));
+    expect(screen.getByText(t.deleteProjectTitle)).toBeTruthy();
+    expect(screen.getByText(t.deleteProjectConfirm('Modex Core', '/work/modex'))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: t.deleteProjectAction }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('projects/delete', { project_id: 'p-modex', confirm: true });
+    });
+    expect(onPrunePinnedThreads).toHaveBeenCalledWith(expect.arrayContaining(['s1', 's-archived']));
+    expect(onRemoveExpandedProject).toHaveBeenCalledWith('p-modex');
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // Delete an antigravity project via right-click context menu.
+    call.mockResolvedValueOnce({ deleted: true, project_id: 'p-agy', deleted_threads: [] });
+    const agyRow = screen.getByText('AGY App').closest('.mx-project-row') as HTMLElement;
+    fireEvent.contextMenu(agyRow, { clientX: 120, clientY: 160 });
+    const menuBtn = screen.getByRole('button', { name: t.deleteProjectAction });
+    fireEvent.click(menuBtn);
+    expect(screen.getByText(t.deleteProjectConfirm('AGY App', '/work/agy'))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.deleteProjectAction }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith('projects/delete', { project_id: 'p-agy', confirm: true });
+    });
+    expect(onPrunePinnedThreads).toHaveBeenCalledWith(['s2']);
+    expect(onRemoveExpandedProject).toHaveBeenCalledWith('p-agy');
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('prunes pinned threads and expanded project state on threads/updated delete events', () => {
+    const onPrunePinnedThreads = vi.fn();
+    const onRemoveExpandedProject = vi.fn();
+    const deps: HubEventDeps = {
+      activeThreadRef: { current: '' },
+      loadingThreadRef: { current: '' },
+      activeOrchRunRef: { current: '' },
+      activeHostRef: { current: 'local' },
+      activeTurnIdRef: { current: '' },
+      activeWorkspaceRef: { current: '/work/modex' },
+      showArchivedRef: { current: false },
+      pendingInterruptRef: { current: false },
+      messagesRef: { current: [] },
+      openGenRef: { current: 1 },
+      knownDecisionThreadsRef: { current: new Map() },
+      notifDedupRef: { current: { markResolved: vi.fn() } as unknown as HubEventDeps['notifDedupRef']['current'] },
+      pushToastRef: { current: vi.fn() },
+      setSessions: vi.fn(),
+      setRunningThreadIds: vi.fn(),
+      setDecisions: vi.fn(),
+      setInAppNotifications: vi.fn(),
+      setPendingPlan: vi.fn(),
+      setUsage: vi.fn(),
+      setOrchestratorRuns: vi.fn(),
+      setActiveWorkspace: vi.fn(),
+      setActiveModel: vi.fn(),
+      setActiveEffort: vi.fn(),
+      setActiveMode: vi.fn(),
+      setPermissionState: vi.fn(),
+      setGoal: vi.fn(),
+      setActiveTurnId: vi.fn(),
+      setPendingTurn: vi.fn(),
+      setStoppingTurn: vi.fn(),
+      setTurnStartedAt: vi.fn(),
+      setMessages: vi.fn(),
+      setPreviewCodeUpdatedNonce: vi.fn(),
+      setPreviewTurnCompletedNonce: vi.fn(),
+      resetToHome: vi.fn(),
+      scheduleSessionsRefresh: vi.fn(),
+      refreshCatalogueAndSessions: vi.fn().mockResolvedValue(undefined),
+      dismissNotificationsForTarget: vi.fn(),
+      evaluateAndEmitHubNotification: vi.fn(),
+      onPrunePinnedThreads,
+      onRemoveExpandedProject,
+      applyParsedOptions: vi.fn(),
+      remoteArchivedToast: 'archived',
+      remoteDeletedToast: 'deleted',
+      remoteProjectDeletedToast: 'project deleted',
+    };
+    const wsClient = { call: vi.fn().mockResolvedValue({}) } as unknown as ModexWSClient;
+
+    dispatchHubEvent(
+      { seq: 1, event: 'threads/updated', params: { action: 'deleted', thread_id: 's1' } },
+      wsClient,
+      deps,
+    );
+    expect(onPrunePinnedThreads).toHaveBeenCalledWith(['s1']);
+
+    dispatchHubEvent(
+      {
+        seq: 2,
+        event: 'threads/updated',
+        params: { action: 'project_deleted', project_id: 'p-agy', deleted_threads: ['s2', 's3'] },
+      },
+      wsClient,
+      deps,
+    );
+    expect(onPrunePinnedThreads).toHaveBeenCalledWith(['s2', 's3']);
+    expect(onRemoveExpandedProject).toHaveBeenCalledWith('p-agy');
   });
 });

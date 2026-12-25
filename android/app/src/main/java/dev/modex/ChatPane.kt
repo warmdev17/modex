@@ -197,7 +197,7 @@ internal fun ChatPane(
     val displayIndexByKey = remember(displayItems) {
         displayItems.withIndex().associate { (i, item) -> item.key to i }
     }
-    val footerItemCount = 1 + if (!promptJump.active) {
+    val footerItemCount = if (!promptJump.active) {
         selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
     } else 0
     val displayTurnTargets = remember(displayItems, turnActivities) {
@@ -458,11 +458,10 @@ internal fun ChatPane(
                     start = 18.dp,
                     end = 18.dp,
                     top = 16.dp,
-                    bottom = if (showFloatingAgents) 50.dp else 2.dp,
+                    bottom = if (showFloatingAgents) 50.dp else 4.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
-                item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(0.dp)) }
                 if (!promptJump.active) {
                     if (activePlan != null) {
                         item(key = "plan-review-${planKey(activePlan)}", contentType = "plan") {

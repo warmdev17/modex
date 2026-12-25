@@ -201,6 +201,37 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     [setPrefsTracked],
   );
 
+  const prunePinnedThreads = useCallback(
+    (threadIds: readonly string[]) => {
+      const cleaned = threadIds.map((id) => id.trim()).filter(Boolean);
+      if (cleaned.length === 0) return;
+      const drop = new Set(cleaned);
+      setPrefsTracked((prev) => {
+        if (!prev.pinnedThreads.some((id) => drop.has(id))) return prev;
+        return {
+          ...prev,
+          pinnedThreads: prev.pinnedThreads.filter((id) => !drop.has(id)),
+        };
+      });
+    },
+    [setPrefsTracked],
+  );
+
+  const removeExpandedProject = useCallback(
+    (projectId: string) => {
+      const clean = projectId.trim();
+      if (!clean) return;
+      setPrefsTracked((prev) => {
+        if (!prev.expandedProjects.includes(clean)) return prev;
+        return {
+          ...prev,
+          expandedProjects: prev.expandedProjects.filter((id) => id !== clean),
+        };
+      });
+    },
+    [setPrefsTracked],
+  );
+
   const adjustZoom = useCallback(
     (delta: number) => {
       setPrefsTracked((prev) => ({
@@ -255,6 +286,8 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     hydrateConfig,
     toggleProjectExpanded,
     togglePinThread,
+    prunePinnedThreads,
+    removeExpandedProject,
     adjustZoom,
     resetZoom,
     resetDesktopConfig,

@@ -39,6 +39,8 @@ interface SidebarProps {
   onSetShowArchived: (val: boolean) => void;
   onToggleProject: (projectId: string) => void;
   onTogglePinThread?: (threadId: string) => void;
+  onPrunePinnedThreads?: (threadIds: string[]) => void;
+  onRemoveExpandedProject?: (projectId: string) => void;
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
@@ -91,6 +93,8 @@ export function Sidebar({
   onSetShowArchived,
   onToggleProject,
   onTogglePinThread,
+  onPrunePinnedThreads,
+  onRemoveExpandedProject,
   onNewChat,
   onNewProject,
   onSelectSession,
@@ -110,6 +114,11 @@ export function Sidebar({
     x: number;
     y: number;
   } | null>(null);
+  const [projMenuState, setProjMenuState] = useState<{
+    project: ProjectItem;
+    x: number;
+    y: number;
+  } | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
   const [takeoverTarget, setTakeoverTarget] = useState<SessionItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
@@ -118,8 +127,11 @@ export function Sidebar({
   const [busyAction, setBusyAction] = useState(false);
 
   useEffect(() => {
-    if (!menuState) return;
-    const close = () => setMenuState(null);
+    if (!menuState && !projMenuState) return;
+    const close = () => {
+      setMenuState(null);
+      setProjMenuState(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -133,7 +145,7 @@ export function Sidebar({
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [menuState]);
+  }, [menuState, projMenuState]);
 
   const query = filter.trim().toLowerCase();
   const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
@@ -292,6 +304,7 @@ export function Sidebar({
         workspace: deleteTarget.workspace,
         confirm: true,
       });
+      onPrunePinnedThreads?.([deleteTarget.id]);
       setDeleteTarget(null);
       onRefresh();
     } catch (err) {
@@ -327,10 +340,23 @@ export function Sidebar({
     if (!client || !deleteProjTarget) return;
     setBusyAction(true);
     try {
-      await client.call('projects/delete', {
+      const res = await client.call<{ deleted_threads?: unknown }>('projects/delete', {
         project_id: deleteProjTarget.id,
         confirm: true,
       });
+      const deletedSet = new Set<string>();
+      if (Array.isArray(res?.deleted_threads)) {
+        for (const id of res.deleted_threads) {
+          if (typeof id === 'string' && id.trim()) deletedSet.add(id.trim());
+        }
+      }
+      for (const s of sessions) {
+        if (s.projectId === deleteProjTarget.id) deletedSet.add(s.id);
+      }
+      if (deletedSet.size > 0) {
+        onPrunePinnedThreads?.(Array.from(deletedSet));
+      }
+      onRemoveExpandedProject?.(deleteProjTarget.id);
       setDeleteProjTarget(null);
       onRefresh();
     } catch (err) {
@@ -399,6 +425,7 @@ export function Sidebar({
           onClick={(e) => {
             e.stopPropagation();
             const rect = e.currentTarget.getBoundingClientRect();
+            setProjMenuState(null);
             setMenuState({
               session: s,
               x: Math.min(rect.left, window.innerWidth - 210),
@@ -659,6 +686,16 @@ export function Sidebar({
                         role="button"
                         tabIndex={0}
                         onClick={() => onToggleProject(p.id)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setMenuState(null);
+                          setProjMenuState({
+                            project: p,
+                            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
+                            y: Math.max(8, Math.min(e.clientY, window.innerHeight - 80)),
+                          });
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
@@ -682,21 +719,18 @@ export function Sidebar({
                         <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
                           {children.length}
                         </span>
-                        {p.source === 'custom' && (
-                          <button
-                            type="button"
-                            className="mx-btn mx-btn-icon"
-                            style={{ width: 22, height: 22 }}
-                            title={t.deleteAction}
-                            aria-label={`${t.deleteAction} ${p.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeleteProjTarget(p);
-                            }}
-                          >
-                            <ChatGlyph name="delete" size={12} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="mx-btn mx-btn-icon mx-project-delete-btn"
+                          title={t.deleteProjectAction}
+                          aria-label={`${t.deleteProjectAction} ${p.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteProjTarget(p);
+                          }}
+                        >
+                          <ChatGlyph name="delete" size={12} />
+                        </button>
                       </div>
                       {expanded && (
                         <div className="mx-project-children">
@@ -830,6 +864,27 @@ export function Sidebar({
         </div>
       )}
 
+      {projMenuState && (
+        <div
+          className="mx-menu-popover"
+          style={{ left: projMenuState.x, top: projMenuState.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="mx-menu-item danger"
+            onClick={() => {
+              const target = projMenuState.project;
+              setProjMenuState(null);
+              setDeleteProjTarget(target);
+            }}
+          >
+            <ChatGlyph name="delete" size={14} />
+            <span>{t.deleteProjectAction}</span>
+          </button>
+        </div>
+      )}
+
       <ConfirmDialog
         open={Boolean(renameTarget)}
         title={t.rename}
@@ -856,7 +911,7 @@ export function Sidebar({
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={t.deleteAction}
-        message={`Delete "${deleteTarget?.title ?? ''}"?`}
+        message={t.deleteSessionConfirm(deleteTarget?.title ?? '')}
         confirmLabel={t.deleteAction}
         cancelLabel={t.cancel}
         danger
@@ -879,9 +934,9 @@ export function Sidebar({
 
       <ConfirmDialog
         open={Boolean(deleteProjTarget)}
-        title={t.deleteAction}
-        message={`Delete project "${deleteProjTarget?.name ?? ''}" and unlink/delete its conversations?`}
-        confirmLabel={t.deleteAction}
+        title={t.deleteProjectTitle}
+        message={t.deleteProjectConfirm(deleteProjTarget?.name ?? '', deleteProjTarget?.root)}
+        confirmLabel={t.deleteProjectAction}
         cancelLabel={t.cancel}
         danger
         busy={busyAction}

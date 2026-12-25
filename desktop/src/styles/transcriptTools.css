@@ -151,7 +151,7 @@
 .mx-transcript-floating-actions {
   position: absolute;
   bottom: 12px;
-  right: 24px;
+  right: 20px;
   z-index: 15;
   display: flex;
   align-items: center;
@@ -160,11 +160,25 @@
 
 .mx-transcript-floating-actions > .mx-btn {
   pointer-events: auto;
-  background: var(--mx-surface);
 }
 
-.mx-transcript-floating-actions > .mx-btn:hover:not(:disabled) {
+.mx-jump-latest-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--mx-r-pill);
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-hairline);
+  color: var(--mx-text);
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.mx-jump-latest-btn:hover:not(:disabled) {
   background: var(--mx-surface-variant);
+  border-color: color-mix(in srgb, var(--mx-accent) 45%, var(--mx-hairline));
+}
+
+.mx-jump-latest-btn:active:not(:disabled) {
+  background: var(--mx-press);
 }
 
 .mx-prompt-jump-row {

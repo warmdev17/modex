@@ -46,6 +46,13 @@ const en = {
   archive: 'Archive',
   unarchive: 'Unarchive',
   deleteAction: 'Delete',
+  deleteProjectTitle: 'Delete project?',
+  deleteProjectAction: 'Delete project',
+  deleteProjectConfirm: (name: string, root?: string) => {
+    const detail = root ? ` (${root})` : '';
+    return `Remove project "${name}"${detail} and permanently delete all conversations in this project? This cannot be undone. Files on disk are kept.`;
+  },
+  deleteSessionConfirm: (title: string) => `Delete "${title}"?`,
   cancel: 'Cancel',
   confirm: 'Confirm',
   create: 'Create',
@@ -575,6 +582,13 @@ const vi: typeof en = {
   archive: 'Lưu trữ',
   unarchive: 'Bỏ lưu trữ',
   deleteAction: 'Xoá',
+  deleteProjectTitle: 'Xóa dự án?',
+  deleteProjectAction: 'Xóa dự án',
+  deleteProjectConfirm: (name: string, root?: string) => {
+    const detail = root ? ` (${root})` : '';
+    return `Gỡ dự án "${name}"${detail} và xóa vĩnh viễn mọi cuộc trò chuyện trong dự án này? Không thể hoàn tác. Các tệp trên máy vẫn được giữ nguyên.`;
+  },
+  deleteSessionConfirm: (title: string) => `Xóa "${title}"?`,
   cancel: 'Huỷ',
   confirm: 'Xác nhận',
   create: 'Tạo',
