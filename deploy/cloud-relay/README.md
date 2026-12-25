@@ -20,6 +20,7 @@ docker compose ps
 ```
 
 - `modex-cloud` shares Caddy's network namespace (`network_mode: "service:caddy"`) so Caddy proxies `127.0.0.1:8443` with `flush_interval -1` for SSE/WebSocket traffic.
+  > **Important:** Because `modex-cloud` joins Caddy's network namespace, recreating `caddy` alone strands `modex-cloud` on the old netns and breaks proxying. Always recreate both services together via `docker compose up -d --force-recreate`.
 - Health check polls the built-in unauthenticated `GET /v1/ping` endpoint on `127.0.0.1:8443`.
 - The container runs as UID/GID `10001:10001` (`modex-cloud`). If you replace the named `modex_cloud_data` volume with a host bind mount, run `chown 10001:10001` and `chmod 0700` on that directory.
 - Bootstrap a single-user host/client token (optional):
@@ -101,6 +102,7 @@ docker compose ps
 ```
 
 - `modex-cloud` dùng chung network namespace với Caddy (`network_mode: "service:caddy"`) để Caddy proxy `127.0.0.1:8443` với `flush_interval -1` cho SSE/WebSocket.
+  > **Quan trọng:** Vì `modex-cloud` dùng chung network namespace với Caddy, nếu chỉ tạo lại riêng `caddy` thì `modex-cloud` sẽ bị kẹt ở netns cũ và mất kết nối proxy. Luôn tạo lại cả hai service cùng lúc bằng `docker compose up -d --force-recreate`.
 - Health check gọi endpoint có sẵn `GET /v1/ping` trên `127.0.0.1:8443`.
 - Container chạy với UID/GID `10001:10001` (`modex-cloud`). Nếu đổi named volume `modex_cloud_data` sang bind mount trên host, cần `chown 10001:10001` và `chmod 0700` thư mục đó.
 - Khởi tạo token thủ công (tùy chọn):

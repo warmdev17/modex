@@ -187,6 +187,7 @@ class CloudRelayDeployTemplatesTests(unittest.TestCase):
             "RestrictAddressFamilies=AF_INET AF_INET6",
             "ReadWritePaths=/var/lib/modex-cloud",
             "EnvironmentFile=/etc/modex-cloud/env",
+            "ExecStartPre=/bin/sh -c 'test -n \"$$MODEX_CLOUD_DOMAIN\"'",
             "Restart=on-failure",
         )
         for line in required_lines:
@@ -199,6 +200,16 @@ class CloudRelayDeployTemplatesTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             for pattern in SECRET_PATTERNS:
                 self.assertIsNone(pattern.search(text), f"potential secret matched {pattern.pattern} in {path}")
+
+    def test_readme_warns_about_shared_netns_force_recreate(self) -> None:
+        readme = (DEPLOY_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            readme.count("docker compose up -d --force-recreate"),
+            2,
+            "README.md must document `docker compose up -d --force-recreate` in both EN and VI sections",
+        )
+        self.assertIn("strands `modex-cloud` on the old netns", readme)
+        self.assertIn("kẹt ở netns cũ", readme)
 
     def test_docs_cross_link_deploy_templates(self) -> None:
         en_doc = REPO_ROOT / "docs" / "modex-cloud-relay.md"
