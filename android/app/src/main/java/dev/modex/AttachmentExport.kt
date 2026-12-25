@@ -43,8 +43,43 @@ internal data class SavedDownloadRecord(
     val mime: String,
 )
 
-internal fun attachmentMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-    "apk" -> "application/vnd.android.package-archive"
+internal const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+internal fun isApkAttachmentName(name: String): Boolean {
+    val trimmed = name.trim()
+    val dot = trimmed.lastIndexOf('.')
+    return dot >= 0 && trimmed.substring(dot + 1).equals("apk", ignoreCase = true)
+}
+
+internal enum class AttachmentOpenStrategy {
+    INSTALL_APK,
+    OPEN_DIRECT,
+    OPEN_CHOOSER,
+}
+
+internal fun resolveAttachmentOpenStrategy(fileName: String, chooser: Boolean): AttachmentOpenStrategy = when {
+    isApkAttachmentName(fileName) -> AttachmentOpenStrategy.INSTALL_APK
+    chooser -> AttachmentOpenStrategy.OPEN_CHOOSER
+    else -> AttachmentOpenStrategy.OPEN_DIRECT
+}
+
+internal enum class ApkInstallLaunchAction {
+    OPEN_PERMISSION_SETTINGS,
+    LAUNCH_INSTALLER,
+}
+
+internal fun resolveApkInstallLaunchAction(
+    sdkInt: Int,
+    canRequestPackageInstalls: Boolean,
+): ApkInstallLaunchAction =
+    if (sdkInt >= Build.VERSION_CODES.O && !canRequestPackageInstalls) {
+        ApkInstallLaunchAction.OPEN_PERMISSION_SETTINGS
+    } else {
+        ApkInstallLaunchAction.LAUNCH_INSTALLER
+    }
+
+internal fun attachmentMime(name: String): String = when {
+    isApkAttachmentName(name) -> APK_MIME_TYPE
     else -> URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
 }
 

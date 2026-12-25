@@ -110,6 +110,31 @@ class AttachmentTest {
             assertEquals("application/octet-stream", attachmentMime("archive.unknown"))
         } finally { source.delete() }
     }
+    @Test fun apkAttachmentHelpersClassifyNamesAndLaunchStrategy() {
+        assertTrue(isApkAttachmentName("modex-0.1.0-dev.118-preview.2.apk"))
+        assertTrue(isApkAttachmentName("  app.APK  "))
+        assertFalse(isApkAttachmentName("apk"))
+        assertFalse(isApkAttachmentName("file.apks"))
+        assertFalse(isApkAttachmentName("notes.txt"))
+
+        assertEquals(AttachmentOpenStrategy.INSTALL_APK, resolveAttachmentOpenStrategy("app.apk", chooser = true))
+        assertEquals(AttachmentOpenStrategy.INSTALL_APK, resolveAttachmentOpenStrategy("app.APK", chooser = false))
+        assertEquals(AttachmentOpenStrategy.OPEN_CHOOSER, resolveAttachmentOpenStrategy("doc.pdf", chooser = true))
+        assertEquals(AttachmentOpenStrategy.OPEN_DIRECT, resolveAttachmentOpenStrategy("doc.pdf", chooser = false))
+
+        assertEquals(
+            ApkInstallLaunchAction.OPEN_PERMISSION_SETTINGS,
+            resolveApkInstallLaunchAction(sdkInt = 26, canRequestPackageInstalls = false),
+        )
+        assertEquals(
+            ApkInstallLaunchAction.LAUNCH_INSTALLER,
+            resolveApkInstallLaunchAction(sdkInt = 26, canRequestPackageInstalls = true),
+        )
+        assertEquals(
+            ApkInstallLaunchAction.LAUNCH_INSTALLER,
+            resolveApkInstallLaunchAction(sdkInt = 25, canRequestPackageInstalls = false),
+        )
+    }
     @Test fun eachExportCreatesANewDestinationInsteadOfOverwriting() = runBlocking {
         val source = java.io.File.createTempFile("modex-export", ".txt").apply { writeText("same bytes") }
         var next = 0
