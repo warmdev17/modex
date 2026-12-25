@@ -1,5 +1,6 @@
 package dev.modex
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -24,5 +25,15 @@ class LandscapeAndComposerLayoutTest {
         assertFalse(shouldShowCollapsedComposerStatusBar(runningAgents = 0, modeNeedsSurface = false))
         assertFalse(shouldShowCollapsedComposerStatusBar(runningAgents = 2, modeNeedsSurface = false))
         assertTrue(shouldShowCollapsedComposerStatusBar(runningAgents = 0, modeNeedsSurface = true))
+    }
+
+    @Test
+    fun symmetricHorizontalInsetsBalanceCutoutsInLandscapeOnly() {
+        // Landscape punch-hole on left (96px) vs none on right (0px) balances both sides + extraPx.
+        assertEquals(112 to 112, computeSymmetricHorizontalInsetPx(left = 96, right = 0, isLandscape = true, extraPx = 16))
+        assertEquals(80 to 80, computeSymmetricHorizontalInsetPx(left = 12, right = 80, isLandscape = true, extraPx = 0))
+        // Portrait preserves asymmetric left/right insets while adding extraPx to each side.
+        assertEquals(48 to 16, computeSymmetricHorizontalInsetPx(left = 32, right = 0, isLandscape = false, extraPx = 16))
+        assertEquals(10 to 24, computeSymmetricHorizontalInsetPx(left = 10, right = 24, isLandscape = false, extraPx = 0))
     }
 }

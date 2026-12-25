@@ -42,7 +42,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "liveThinkingDots")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 4f,
         animationSpec = infiniteRepeatable(
@@ -52,6 +52,7 @@ internal fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
         label = "liveThinkingDotsPhase",
     )
     Canvas(modifier.size(12.dp)) {
+        val phase = phaseState.value
         val radius = 1.35.dp.toPx()
         val positions = listOf(
             Offset(3.2.dp.toPx(), 3.2.dp.toPx()),
@@ -107,12 +108,12 @@ internal fun LiveTurnActivityRow(
                 .semantics(mergeDescendants = true) {
                     contentDescription = turnActivityDesc
                 },
-            contentAlignment = Alignment.BottomStart,
+            contentAlignment = Alignment.TopStart,
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 0.dp),
+                    .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -145,12 +146,12 @@ internal fun LiveTurnActivityRow(
                 .semantics(mergeDescendants = true) {
                     contentDescription = turnActivityDesc
                 },
-            contentAlignment = Alignment.BottomStart,
+            contentAlignment = Alignment.TopStart,
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 0.dp),
+                    .padding(start = 2.dp, end = 2.dp, top = 8.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

@@ -275,6 +275,8 @@ describe('ChatTranscript search highlight, prompt jump, and Previous prompt pill
     expect(jumpLatestBtn).toBeTruthy();
     expect(jumpLatestBtn.textContent?.trim()).toBe('');
     expect(jumpLatestBtn.getAttribute('title')).toBe(t.jumpToBottom);
+    expect(jumpLatestBtn.classList.contains('mx-btn-outlined')).toBe(true);
+    expect(jumpLatestBtn.classList.contains('mx-jump-latest-btn')).toBe(true);
     expect(container.querySelector('.mx-transcript-top-stack')?.contains(prevPromptBtn)).toBe(true);
     expect(container.querySelector('.mx-transcript-floating-actions')?.contains(prevPromptBtn)).toBe(false);
     expect(container.querySelector('.mx-transcript-floating-actions')?.contains(jumpLatestBtn)).toBe(true);

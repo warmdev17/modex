@@ -1,81 +1,127 @@
 package dev.modex
 
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
-/**
- * Returns symmetric horizontal safe-drawing padding in landscape so punch-hole cameras
- * never push the entire UI lopsidedly right or crush the trailing edge into rounded corners.
- */
-@Composable
-internal fun symmetricCutoutHorizontalPadding(extra: Dp = 0.dp): PaddingValues {
-    val layoutDir = LocalLayoutDirection.current
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
-    val safe = WindowInsets.safeDrawing.asPaddingValues()
-    val start = safe.calculateStartPadding(layoutDir)
-    val end = safe.calculateEndPadding(layoutDir)
-    return if (isLandscape) {
-        val balanced = maxOf(start, end) + extra
-        PaddingValues(start = balanced, end = balanced)
-    } else {
-        PaddingValues(start = start + extra, end = end + extra)
+internal fun computeSymmetricHorizontalInsetPx(
+    left: Int,
+    right: Int,
+    isLandscape: Boolean,
+    extraPx: Int,
+): Pair<Int, Int> = if (isLandscape) {
+    val balanced = maxOf(left, right) + extraPx
+    balanced to balanced
+} else {
+    (left + extraPx) to (right + extraPx)
+}
+
+private class SymmetricHorizontalWindowInsets(
+    private val base: WindowInsets,
+    private val isLandscape: Boolean,
+    private val extra: Dp,
+) : WindowInsets {
+    override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int {
+        val extraPx = with(density) { extra.roundToPx() }
+        return computeSymmetricHorizontalInsetPx(
+            base.getLeft(density, layoutDirection),
+            base.getRight(density, layoutDirection),
+            isLandscape,
+            extraPx,
+        ).first
+    }
+
+    override fun getTop(density: Density): Int = 0
+
+    override fun getRight(density: Density, layoutDirection: LayoutDirection): Int {
+        val extraPx = with(density) { extra.roundToPx() }
+        return computeSymmetricHorizontalInsetPx(
+            base.getLeft(density, layoutDirection),
+            base.getRight(density, layoutDirection),
+            isLandscape,
+            extraPx,
+        ).second
+    }
+
+    override fun getBottom(density: Density): Int = 0
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SymmetricHorizontalWindowInsets) return false
+        return base == other.base && isLandscape == other.isLandscape && extra == other.extra
+    }
+
+    override fun hashCode(): Int {
+        var result = base.hashCode()
+        result = 31 * result + isLandscape.hashCode()
+        result = 31 * result + extra.hashCode()
+        return result
     }
 }
 
+/**
+ * Applies balanced landscape horizontal cutout margins in the Layout phase via
+ * [windowInsetsPadding] so IME/system-bar animations never recompose full screens.
+ */
 @Composable
-internal fun Modifier.modexSymmetricCutoutHorizontalPadding(extra: Dp = 0.dp): Modifier =
-    padding(symmetricCutoutHorizontalPadding(extra))
+internal fun Modifier.modexSymmetricCutoutHorizontalPadding(extra: Dp = 0.dp): Modifier {
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val safe = WindowInsets.safeDrawing
+    val insets = remember(safe, isLandscape, extra) {
+        SymmetricHorizontalWindowInsets(safe, isLandscape, extra)
+    }
+    return windowInsetsPadding(insets)
+}
 
 /**
- * Replaces redundant `.safeDrawingPadding().imePadding()` chains with balanced landscape
- * horizontal cutout margins plus vertical status/nav/IME insets.
+ * Replaces redundant `.safeDrawingPadding().imePadding()` chains with Layout-phase
+ * balanced landscape horizontal cutout margins plus vertical status/nav/IME insets.
  */
 @Composable
 internal fun Modifier.modexScreenContentInsets(
     extraHorizontal: Dp = 0.dp,
     includeIme: Boolean = true,
 ): Modifier {
-    val layoutDir = LocalLayoutDirection.current
-    val verticalInsets = if (includeIme) {
-        WindowInsets.safeDrawing.union(WindowInsets.ime)
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val safe = WindowInsets.safeDrawing
+    val verticalBase = if (includeIme) {
+        safe.union(WindowInsets.ime)
     } else {
         WindowInsets.systemBars.union(WindowInsets.displayCutout)
     }
-    val vertPad = verticalInsets.asPaddingValues()
-    val horizPad = symmetricCutoutHorizontalPadding(extraHorizontal)
-    return padding(
-        start = horizPad.calculateStartPadding(layoutDir),
-        end = horizPad.calculateEndPadding(layoutDir),
-        top = vertPad.calculateTopPadding(),
-        bottom = vertPad.calculateBottomPadding(),
-    )
+    val combined = remember(safe, verticalBase, isLandscape, extraHorizontal) {
+        verticalBase.only(WindowInsetsSides.Vertical)
+            .union(SymmetricHorizontalWindowInsets(safe, isLandscape, extraHorizontal))
+    }
+    return windowInsetsPadding(combined)
 }
 
 @Composable
 internal fun Modifier.modexTopBarInsets(extraHorizontal: Dp = 0.dp): Modifier {
-    val layoutDir = LocalLayoutDirection.current
-    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val horizPad = symmetricCutoutHorizontalPadding(extraHorizontal)
-    return padding(
-        start = horizPad.calculateStartPadding(layoutDir),
-        end = horizPad.calculateEndPadding(layoutDir),
-        top = top,
-    )
+    val config = LocalConfiguration.current
+    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val safe = WindowInsets.safeDrawing
+    val status = WindowInsets.statusBars
+    val combined = remember(safe, status, isLandscape, extraHorizontal) {
+        status.only(WindowInsetsSides.Top)
+            .union(SymmetricHorizontalWindowInsets(safe, isLandscape, extraHorizontal))
+    }
+    return windowInsetsPadding(combined)
 }

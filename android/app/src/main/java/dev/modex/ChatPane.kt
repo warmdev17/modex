@@ -450,6 +450,7 @@ internal fun ChatPane(
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
             val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
+            val bottomIsLiveTurn = footerItemCount == 0 && reversedDisplayItems.firstOrNull() is TranscriptDisplayItem.LiveTurn
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
@@ -458,7 +459,11 @@ internal fun ChatPane(
                     start = 18.dp,
                     end = 18.dp,
                     top = 16.dp,
-                    bottom = if (showFloatingAgents) 50.dp else 4.dp,
+                    bottom = when {
+                        showFloatingAgents -> 50.dp
+                        bottomIsLiveTurn -> 0.dp
+                        else -> 12.dp
+                    },
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {

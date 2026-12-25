@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.animation.expandVertically
@@ -421,8 +420,10 @@ internal fun PromptComposer(
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
     val sendEnabled = enabled && hasContent
     val density = LocalDensity.current
-    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    val imeTargetVisible = WindowInsets.imeAnimationTarget.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
+    val keyboardVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+    val imeTargetVisible by remember(imeTargetInsets, density) { derivedStateOf { imeTargetInsets.getBottom(density) > 0 } }
     var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
     LaunchedEffect(imeTargetVisible) {
         if (imeTargetVisible) {
@@ -699,10 +700,10 @@ internal fun PromptComposer(
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
-        val composerCorner by animateDpAsState(if (expanded) 18.dp else 26.dp, tween(220, easing = FastOutSlowInEasing), label = "composerCorner")
+        val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
-            shape = RoundedCornerShape(composerCorner),
+            shape = composerShape,
             color = palette.mantle,
             border = BorderStroke(if (fieldFocused) 1.dp else 0.5.dp, if (fieldFocused) palette.accent.copy(alpha = 0.55f) else softHairline(palette)),
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
