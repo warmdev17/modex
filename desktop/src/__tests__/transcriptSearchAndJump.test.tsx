@@ -213,6 +213,87 @@ describe('PromptJumpModal', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('highlights matching keywords in PromptJumpModal and centers snippets past 160 chars', () => {
+    const longPrompt = `${'intro '.repeat(35)}DeepKeyword target inside a long prompt ${'tail '.repeat(12)}`;
+    const { container } = render(
+      <PromptJumpModal
+        t={t}
+        open
+        messages={[
+          makeMsg({ id: 'u1', role: 'user', text: 'First short prompt' }),
+          makeMsg({ id: 'u2', role: 'user', text: longPrompt }),
+        ]}
+        onSelectPrompt={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: t.promptJumpPlaceholder });
+    fireEvent.change(input, { target: { value: 'deepkeyword' } });
+
+    const marks = container.querySelectorAll('mark.mx-search-hl');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].textContent).toBe('DeepKeyword');
+    expect(marks[0].classList.contains('active')).toBe(true);
+    const textSpan = container.querySelector('.mx-prompt-jump-text');
+    expect(textSpan?.textContent?.startsWith('…')).toBe(true);
+    expect(textSpan?.textContent).toContain('DeepKeyword');
+  });
+
+  it('highlights keywords inline in matching ChatTranscript messages and omits marks when empty', () => {
+    const msgs: ChatMessage[] = [
+      makeMsg({ id: 'u1', role: 'user', text: 'Check Relay token refresh' }),
+      makeMsg({
+        id: 'a1',
+        role: 'assistant',
+        text: 'Found **relay** handling and `relayToken` in:\n\n```ts\nconst relayUrl = "wss://example";\n```',
+      }),
+      makeMsg({ id: 'a2', role: 'assistant', text: 'No hit here.' }),
+    ];
+
+    const { container, rerender } = render(
+      <ChatTranscript
+        t={t}
+        threadId="thr-hl"
+        messages={msgs}
+        loadingThread={false}
+        historyCursor={null}
+        matchingMessageIds={new Set(['u1', 'a1'])}
+        activeSearchMessageId="a1"
+        searchQuery="relay"
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const userMarks = container.querySelectorAll('[data-message-id="u1"] mark.mx-search-hl');
+    expect(userMarks).toHaveLength(1);
+    expect(userMarks[0].classList.contains('active')).toBe(false);
+    expect(userMarks[0].textContent).toBe('Relay');
+
+    const assistantMarks = container.querySelectorAll('[data-message-id="a1"] mark.mx-search-hl.active');
+    expect(assistantMarks.length).toBeGreaterThanOrEqual(3);
+    expect(container.querySelectorAll('[data-message-id="a2"] mark.mx-search-hl')).toHaveLength(0);
+
+    rerender(
+      <ChatTranscript
+        t={t}
+        threadId="thr-hl"
+        messages={msgs}
+        loadingThread={false}
+        historyCursor={null}
+        matchingMessageIds={new Set()}
+        activeSearchMessageId=""
+        searchQuery=""
+        client={null}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+    expect(container.querySelectorAll('mark.mx-search-hl')).toHaveLength(0);
+  });
 });
 
 describe('ChatTranscript search highlight, prompt jump, and Previous prompt pill', () => {

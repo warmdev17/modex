@@ -701,11 +701,32 @@ internal fun PromptComposer(
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
         val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
+        val isPlanMode = mode.equals("plan", ignoreCase = true)
+        val composerBg = if (isPlanMode) {
+            androidx.compose.ui.graphics.lerp(
+                palette.mantle,
+                palette.planAccent,
+                if (!expanded) {
+                    if (palette.isDark) 0.14f else 0.12f
+                } else {
+                    if (palette.isDark) 0.08f else 0.07f
+                },
+            )
+        } else {
+            palette.mantle
+        }
+        val composerBorderColor = when {
+            isPlanMode && fieldFocused -> palette.planAccent.copy(alpha = 0.78f)
+            isPlanMode -> palette.planAccent.copy(alpha = 0.62f)
+            fieldFocused -> palette.accent.copy(alpha = 0.55f)
+            else -> softHairline(palette)
+        }
+        val composerBorderWidth = if (fieldFocused || isPlanMode) 1.dp else 0.5.dp
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
             shape = composerShape,
-            color = palette.mantle,
-            border = BorderStroke(if (fieldFocused) 1.dp else 0.5.dp, if (fieldFocused) palette.accent.copy(alpha = 0.55f) else softHairline(palette)),
+            color = composerBg,
+            border = BorderStroke(composerBorderWidth, composerBorderColor),
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
@@ -826,7 +847,7 @@ internal fun PromptComposer(
                         state = textState,
                         onTextLayout = { getResult -> textLayout = getResult() },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
-                        cursorBrush = SolidColor(palette.accent),
+                        cursorBrush = SolidColor(if (isPlanMode) palette.planAccent else palette.accent),
                         outputTransformation = markdownOutput,
                         lineLimits = TextFieldLineLimits.MultiLine(
                             maxHeightInLines = if (compactLandscape) {
@@ -915,7 +936,21 @@ internal fun PromptComposer(
                                     },
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                if (currentText.isEmpty()) Text(tr("Ask anything", "Hỏi bất cứ điều gì…"), color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
+                                if (currentText.isEmpty()) {
+                                    if (isPlanMode && !expanded) {
+                                        Text(
+                                            tr("Plan · Ask anything", "Plan · Hỏi bất cứ điều gì…"),
+                                            color = palette.planAccent.copy(alpha = 0.88f),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    } else {
+                                        Text(
+                                            tr("Ask anything", "Hỏi bất cứ điều gì…"),
+                                            color = palette.subtext,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    }
+                                }
                                 inner()
                             }
                         },
@@ -926,7 +961,7 @@ internal fun PromptComposer(
                             enabled = attachEnabled || commandsEnabled || referenceEnabled,
                             modifier = Modifier.align(Alignment.CenterStart).size(44.dp),
                         ) {
-                            ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = palette.text)
+                            ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = if (isPlanMode) palette.planAccent else palette.text)
                         }
                         Box(Modifier.align(Alignment.CenterEnd)) {
                             ComposerPrimaryCircleButton(

@@ -7,6 +7,7 @@ import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import type { ParsedFileLink } from '../lib/fileLinks';
 import { detectLanguageFromPath, isVideoExtension } from '../lib/syntax';
+import { renderHighlightedText } from '../lib/highlightMatches';
 import type { AttachmentItem, ChatMessage, DetailLevel } from '../lib/types';
 import { splitStreamingMarkdown, useSmoothStreamingText } from '../lib/streamingPacer';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -21,6 +22,7 @@ interface MessageBubbleProps {
   loadingThread?: boolean;
   searchMatch?: boolean;
   searchActive?: boolean;
+  searchQuery?: string;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
@@ -112,6 +114,7 @@ export const MessageBubble = memo(function MessageBubble({
   loadingThread = false,
   searchMatch = false,
   searchActive = false,
+  searchQuery = '',
   client,
   onPreviewImage,
   onOpenAttachment,
@@ -181,7 +184,8 @@ export const MessageBubble = memo(function MessageBubble({
     () => (isAssistant && msg.streaming && displayedText ? splitStreamingMarkdown(displayedText) : null),
     [isAssistant, msg.streaming, displayedText],
   );
-  const markdownComponents = useModexMarkdownComponents(t, onOpenPreviewLink, onOpenFileLink);
+  const activeQuery = (searchMatch || searchActive) ? searchQuery.trim() : '';
+  const markdownComponents = useModexMarkdownComponents(t, onOpenPreviewLink, onOpenFileLink, activeQuery, searchActive);
 
   if (msg.role === 'system' || msg.role === 'error') {
     return (
@@ -194,7 +198,7 @@ export const MessageBubble = memo(function MessageBubble({
             : undefined
         }
       >
-        {msg.text}
+        {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
       </div>
     );
   }
@@ -253,7 +257,11 @@ export const MessageBubble = memo(function MessageBubble({
             })}
           </div>
         )}
-        {msg.text && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.text}</div>}
+        {msg.text && (
+          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
+          </div>
+        )}
         {msg.text && (
           <div className="mx-msg-actions">
             {onEditAndResend && (

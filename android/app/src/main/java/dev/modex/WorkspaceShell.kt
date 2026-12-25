@@ -1029,6 +1029,9 @@ private fun WorkspaceMainScaffold(
         val searchMatches = remember(chatDisplayItems, searchQuery, searchOpen) {
             if (searchOpen) findTranscriptSearchMatches(chatDisplayItems, searchQuery) else emptyList()
         }
+        val searchMatchKeys = remember(searchMatches) {
+            searchMatches.mapTo(HashSet(searchMatches.size)) { it.key }
+        }
         val safeSearchMatchIndex = if (searchMatches.isEmpty()) 0 else activeSearchMatchIndex.coerceIn(0, searchMatches.lastIndex)
         val activeSearchMatch = searchMatches.getOrNull(safeSearchMatchIndex)
         LaunchedEffect(searchOpen, searchQuery) {
@@ -1204,6 +1207,8 @@ private fun WorkspaceMainScaffold(
             liveWork = work,
             liveWorkAction = workAction,
             activeSearchMatch = activeSearchMatch,
+            searchQuery = if (searchOpen) searchQuery else "",
+            searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
             runningAgents = if (headerCompactLandscape) 0 else (headerAgentCount ?: 0),
             onOpenAgentActivity = onOpenAgents,
@@ -1311,20 +1316,11 @@ private fun WorkspaceMainScaffold(
                 sessionCapabilities.planMode && modeActionEnabled
             },
             modeNeedsCollapsedSurface = if (isEmptyChat) {
-                emptyChatCapabilities.planMode && ui.emptyChatPlanMode
+                false
             } else when {
-                showAgyModeControl -> {
-                    val cur = agyMode?.current.orEmpty()
-                    (cur.isNotBlank() && cur != "default") || runtime.agyModeChanging || agyModeNeedsAttention
-                }
-                usesNamedModes && selected.isNotBlank() -> {
-                    val cur = runtime.sessionStatus?.mode.orEmpty()
-                    (cur.isNotBlank() && cur != "default") || runtime.modeChanging || runtime.modeUncertain
-                }
-                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> {
-                    val cur = runtime.sessionStatus?.mode.orEmpty()
-                    cur == "plan" || runtime.modeChanging || runtime.modeUncertain
-                }
+                showAgyModeControl -> agyModeNeedsAttention
+                usesNamedModes && selected.isNotBlank() -> runtime.modeUncertain
+                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> runtime.modeUncertain
                 else -> false
             },
             agyModeControl = when {

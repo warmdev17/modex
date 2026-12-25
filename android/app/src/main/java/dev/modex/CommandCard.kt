@@ -239,8 +239,13 @@ internal fun TurnSummaryRow(
                 leadEntry?.activity?.isNotBlank() == true -> ChatGlyph(ChatIcon.Folder, color = palette.subtext, glyphSize = 16.dp)
                 else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 16.dp)
             }
+            val searchHighlight = LocalTranscriptSearchHighlight.current
+            val displayHeadline = remember(headline, searchHighlight, palette) {
+                if (searchHighlight.query.isEmpty()) AnnotatedString(headline)
+                else highlightPlainText(headline, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+            }
             Text(
-                headline,
+                displayHeadline,
                 style = MaterialTheme.typography.bodyMedium,
                 color = textColor,
                 maxLines = 1,

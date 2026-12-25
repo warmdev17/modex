@@ -27,6 +27,7 @@ interface ChatTranscriptProps {
   activeTurnLiveTitle?: string;
   matchingMessageIds?: Set<string>;
   activeSearchMessageId?: string;
+  searchQuery?: string;
   searchJumpNonce?: number;
   jumpTargetMessageId?: string;
   jumpTargetNonce?: number;
@@ -68,6 +69,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   activeTurnLiveTitle = '',
   matchingMessageIds,
   activeSearchMessageId = '',
+  searchQuery = '',
   searchJumpNonce = 0,
   jumpTargetMessageId = '',
   jumpTargetNonce = 0,
@@ -400,6 +402,11 @@ export const ChatTranscript = memo(function ChatTranscript({
                   loadingThread={loadingThread}
                   searchMatch={matchingMessageIds?.has(m.id) ?? false}
                   searchActive={activeSearchMessageId === m.id}
+                  searchQuery={
+                    (matchingMessageIds?.has(m.id) ?? false) || activeSearchMessageId === m.id
+                      ? searchQuery
+                      : ''
+                  }
                   client={client}
                   onPreviewImage={onPreviewImage}
                   onOpenAttachment={onOpenAttachment}

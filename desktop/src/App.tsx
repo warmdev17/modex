@@ -846,6 +846,7 @@ export function App() {
                     activeTurnLiveTitle={activeTurnState.liveTitle}
                     matchingMessageIds={matchingMessageIds}
                     activeSearchMessageId={activeSearchMessageId}
+                    searchQuery={transcriptSearchOpen ? transcriptSearchQuery : ''}
                     searchJumpNonce={transcriptSearchJumpNonce}
                     jumpTargetMessageId={promptJumpTarget?.messageId ?? ''}
                     jumpTargetNonce={promptJumpTarget?.nonce ?? 0}

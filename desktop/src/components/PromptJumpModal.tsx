@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
+import { buildHighlightedSnippet, renderHighlightedText } from '../lib/highlightMatches';
 import type { ChatMessage } from '../lib/types';
 
 interface PromptEntry {
   messageId: string;
   index: number;
+  fullText: string;
   preview: string;
 }
 
@@ -17,11 +19,9 @@ interface PromptJumpModalProps {
   onClose: () => void;
 }
 
-function buildPromptPreview(msg: ChatMessage): string {
+function collapsePromptText(msg: ChatMessage): string {
   const collapsed = msg.text.replace(/\s+/g, ' ').trim();
-  if (collapsed) {
-    return collapsed.length > 160 ? `${collapsed.slice(0, 160)}…` : collapsed;
-  }
+  if (collapsed) return collapsed;
   if (msg.attachments.length > 0) {
     return msg.attachments.map((a) => a.name || a.path).filter(Boolean).join(', ');
   }
@@ -51,12 +51,13 @@ export function PromptJumpModal({
     const entries: PromptEntry[] = [];
     for (const msg of messages) {
       if (msg.role !== 'user') continue;
-      const preview = buildPromptPreview(msg);
-      if (!preview) continue;
+      const fullText = collapsePromptText(msg);
+      if (!fullText) continue;
       entries.push({
         messageId: msg.id,
         index: entries.length + 1,
-        preview,
+        fullText,
+        preview: buildHighlightedSnippet(fullText, '', 160),
       });
     }
     return entries;
@@ -67,7 +68,7 @@ export function PromptJumpModal({
     if (!q) return prompts;
     return prompts.filter(
       (entry) =>
-        entry.preview.toLowerCase().includes(q) ||
+        entry.fullText.toLowerCase().includes(q) ||
         `#${entry.index}`.includes(q) ||
         String(entry.index) === q,
     );
@@ -154,8 +155,16 @@ export function PromptJumpModal({
                 onClose();
               }}
             >
-              <span className="mx-prompt-jump-idx">#{entry.index}</span>
-              <span className="mx-prompt-jump-text">{entry.preview}</span>
+              <span className="mx-prompt-jump-idx">
+                {renderHighlightedText(`#${entry.index}`, query, idx === selected)}
+              </span>
+              <span className="mx-prompt-jump-text">
+                {renderHighlightedText(
+                  query.trim() ? buildHighlightedSnippet(entry.fullText, query, 160) : entry.preview,
+                  query,
+                  idx === selected,
+                )}
+              </span>
             </button>
           ))}
           {filtered.length === 0 && (

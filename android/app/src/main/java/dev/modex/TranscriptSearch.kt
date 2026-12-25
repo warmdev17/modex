@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -26,8 +27,57 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+internal data class TranscriptSearchHighlight(
+    val query: String = "",
+    val isActiveMatch: Boolean = false,
+)
+
+internal val LocalTranscriptSearchHighlight = compositionLocalOf { TranscriptSearchHighlight() }
+
+internal fun searchHighlightSpanStyle(palette: ModexPalette, isActiveMatch: Boolean): SpanStyle =
+    SpanStyle(
+        background = palette.warning.copy(
+            alpha = if (isActiveMatch) {
+                if (palette.isDark) 0.42f else 0.55f
+            } else {
+                if (palette.isDark) 0.24f else 0.35f
+            },
+        ),
+        color = palette.text,
+        fontWeight = if (isActiveMatch) FontWeight.SemiBold else null,
+    )
+
+internal fun applySearchHighlight(
+    source: AnnotatedString,
+    query: String,
+    highlightStyle: SpanStyle,
+): AnnotatedString {
+    val needle = query.trim()
+    if (needle.isEmpty() || source.isEmpty()) return source
+    val text = source.text
+    var idx = text.indexOf(needle, 0, ignoreCase = true)
+    if (idx < 0) return source
+    return buildAnnotatedString {
+        append(source)
+        while (idx >= 0) {
+            addStyle(highlightStyle, idx, idx + needle.length)
+            idx = text.indexOf(needle, idx + needle.length, ignoreCase = true)
+        }
+    }
+}
+
+internal fun highlightPlainText(
+    text: String,
+    query: String,
+    highlightStyle: SpanStyle,
+): AnnotatedString = applySearchHighlight(AnnotatedString(text), query, highlightStyle)
 
 internal data class TranscriptSearchMatch(
     val displayIndex: Int,

@@ -181,6 +181,8 @@ internal fun ChatPane(
     liveWork: ChatEntry? = null,
     liveWorkAction: String? = null,
     activeSearchMatch: TranscriptSearchMatch? = null,
+    searchQuery: String = "",
+    searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
     runningAgents: Int = 0,
     onOpenAgentActivity: (() -> Unit)? = null,
@@ -500,8 +502,9 @@ internal fun ChatPane(
                         }
                     },
                 ) { item ->
-                    val isSearchHighlighted = activeSearchMatch != null && activeSearchMatch.key == item.key
-                    val rowModifier = if (isSearchHighlighted) {
+                    val isActiveSearch = activeSearchMatch != null && activeSearchMatch.key == item.key
+                    val isAnySearchMatch = isActiveSearch || (searchQuery.isNotBlank() && item.key in searchMatchKeys)
+                    val rowModifier = if (isActiveSearch) {
                         val shape = RoundedCornerShape(14.dp)
                         Modifier
                             .fillMaxWidth()
@@ -509,9 +512,21 @@ internal fun ChatPane(
                             .background(palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.10f))
                             .border(0.5.dp, palette.accent.copy(alpha = 0.45f), shape)
                             .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else if (isAnySearchMatch) {
+                        val shape = RoundedCornerShape(14.dp)
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.06f else 0.05f))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     } else {
                         Modifier.fillMaxWidth()
                     }
+                    val itemHighlight = remember(isAnySearchMatch, isActiveSearch, searchQuery) {
+                        if (isAnySearchMatch) TranscriptSearchHighlight(searchQuery.trim(), isActiveSearch)
+                        else TranscriptSearchHighlight()
+                    }
+                    CompositionLocalProvider(LocalTranscriptSearchHighlight provides itemHighlight) {
                     Box(rowModifier) {
                     when (item) {
                         is TranscriptDisplayItem.Entry -> {
@@ -599,6 +614,7 @@ internal fun ChatPane(
                                 },
                             )
                         }
+                    }
                     }
                     }
                 }

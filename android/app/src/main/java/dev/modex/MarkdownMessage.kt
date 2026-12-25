@@ -323,7 +323,14 @@ private fun MarkdownBlocks(
         }
         is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
         is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard)
-        is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyMedium)
+        is HtmlBlock -> {
+            val searchHighlight = LocalTranscriptSearchHighlight.current
+            val htmlText = remember(node.literal, searchHighlight, palette) {
+                if (searchHighlight.query.isEmpty()) AnnotatedString(node.literal)
+                else highlightPlainText(node.literal, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+            }
+            Text(htmlText, style = MaterialTheme.typography.bodyMedium)
+        }
         else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
     }
 }
@@ -548,7 +555,12 @@ private fun InlineText(
             onMantleCard = onMantleCard,
         )
     }
-    Text(content, style = style, modifier = Modifier.fillMaxWidth())
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val displayContent = remember(content, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) content
+        else applySearchHighlight(content, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
+    Text(displayContent, style = style, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -577,6 +589,11 @@ private fun CodeBlock(
         }
     }
     val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val displayCode = remember(highlighted, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) highlighted
+        else applySearchHighlight(highlighted, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
     val borderColor = softHairline(palette)
     Surface(
         color = if (onMantleCard) palette.crust else palette.mantle,
@@ -598,7 +615,7 @@ private fun CodeBlock(
             HorizontalDivider(color = borderColor)
             val codeScroll = rememberScrollState()
             Text(
-                highlighted,
+                displayCode,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.yieldSidebarSwipe(codeScroll).horizontalScroll(codeScroll).padding(14.dp),
