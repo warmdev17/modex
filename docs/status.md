@@ -2,7 +2,7 @@
 
 [English](status.md) · [Tiếng Việt](vi/status.md)
 
-Modex `v0.1.0-dev.118` is a development preview, not production-ready software. The release bundles the signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), the pure-Go Horizon Surface TUI (`modex`), and host/relay binaries (`modex-host`, `modex-cloud`).
+Modex `v0.1.0-dev.119` is a development preview, not production-ready software. The release bundles the signed Android APK (`dev.modex`, Android 8.0 / API 26+), cross-OS `modex-desktop` installers (Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), the pure-Go Horizon Surface TUI (`modex`), and host/relay binaries (`modex-host`, `modex-cloud`).
 
 | Area | Current state |
 | --- | --- |
