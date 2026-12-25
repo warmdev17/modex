@@ -1,5 +1,14 @@
 package dev.modex
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -24,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -105,11 +115,21 @@ internal fun TurnActivitySheet(
             }
         }
 
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val listHeight = maxHeight * 0.78f
+        val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+        val maxListHeight = (screenHeightDp - 148.dp).coerceAtLeast(220.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                ),
+        ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxWidth().heightIn(max = listHeight),
+                modifier = Modifier.fillMaxWidth().heightIn(max = maxListHeight),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
             ) {
                 itemsIndexed(bundle.steps, key = { _, step -> step.key }) { idx, step ->
@@ -266,11 +286,29 @@ private fun TurnActivityTimelineRow(
                 )
             }
 
-            if (expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(110)),
+            ) {
                 when (step.kind) {
                     TurnStepKind.THOUGHT -> {
                         val thoughtLabel = tr("Thought", "Suy nghĩ")
-                        val thoughtScroll = rememberScrollState()
+                        val inlineLimit = 4000
+                        val truncated = step.body.length > inlineLimit
+                        val displayThought = if (truncated) step.body.take(inlineLimit).trimEnd() + "…" else step.body
+                        val openFullThought = {
+                            onExpandFullscreen(
+                                TurnFullscreenContent(
+                                    title = step.title.ifBlank { thoughtLabel },
+                                    langLabel = thoughtLabel,
+                                    copyText = step.body,
+                                    isCode = false,
+                                    highlightKind = TurnCodeHighlight.NONE,
+                                    bodyText = step.body,
+                                ),
+                            )
+                        }
                         Surface(
                             color = palette.mantle,
                             shape = RoundedCornerShape(14.dp),
@@ -290,20 +328,7 @@ private fun TurnActivityTimelineRow(
                                         modifier = Modifier.weight(1f),
                                     )
                                     CopyChipButton(text = step.body, label = thoughtLabel)
-                                    IconButton(
-                                        onClick = {
-                                            onExpandFullscreen(
-                                                TurnFullscreenContent(
-                                                    title = step.title.ifBlank { thoughtLabel },
-                                                    langLabel = thoughtLabel,
-                                                    copyText = step.body,
-                                                    isCode = false,
-                                                    highlightKind = TurnCodeHighlight.NONE,
-                                                    bodyText = step.body,
-                                                ),
-                                            )
-                                        },
-                                    ) {
+                                    IconButton(onClick = openFullThought) {
                                         ChatGlyph(
                                             ChatIcon.Expand,
                                             description = tr("Expand fullscreen", "Mở toàn màn hình"),
@@ -315,15 +340,24 @@ private fun TurnActivityTimelineRow(
                                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                                 SelectionContainer {
                                     Text(
-                                        step.body,
+                                        displayThought,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = palette.text,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 320.dp)
-                                            .verticalScroll(thoughtScroll)
                                             .padding(14.dp),
                                     )
+                                }
+                                if (truncated) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                                    Box(
+                                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        TextButton(onClick = openFullThought) {
+                                            Text(tr("Open full text", "Mở toàn bộ"), color = palette.accent)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -535,7 +569,7 @@ internal fun TurnCodeBox(
             SelectionContainer {
                 Column(
                     Modifier.fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = 420.dp)
                         .verticalScroll(vScroll)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -31,6 +31,34 @@ class RelayClientTest {
     }
 
     @Test
+    fun wsFrameWriteCoalescesHeaderAndPayloadIntoSingleWriteCall() {
+        val sizes = listOf(10, 31 * 1024, 64 * 1024)
+        for (masked in listOf(true, false)) {
+            for (size in sizes) {
+                val payload = ByteArray(size) { ((it * 73 + 11) and 0xFF).toByte() }
+                var writeCalls = 0
+                val backing = ByteArrayOutputStream()
+                val countingOut = object : java.io.OutputStream() {
+                    override fun write(b: Int) {
+                        writeCalls++
+                        backing.write(b)
+                    }
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        writeCalls++
+                        backing.write(b, off, len)
+                    }
+                }
+                WsFrame.write(countingOut, WsFrame.OP_BINARY, payload, masked = masked)
+                assertEquals("Expected single coalesced write (masked=$masked, size=$size)", 1, writeCalls)
+                val decoded = WsFrame.readMessage(ByteArrayInputStream(backing.toByteArray()))
+                assertNotNull(decoded)
+                assertEquals(WsFrame.OP_BINARY, decoded!!.first)
+                assertArrayEquals(payload, decoded.second)
+            }
+        }
+    }
+
+    @Test
     fun selectBestPopMinimizesCombinedRttAndHonorsHomeBonus() {
         val pops = listOf(
             RelayPop("sgp-1", "sgp", "wss://sgp.modex.example", "https://sgp.modex.example/v1/ping", "", true),

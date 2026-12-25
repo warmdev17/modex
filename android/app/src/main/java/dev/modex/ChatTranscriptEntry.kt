@@ -38,6 +38,7 @@ internal fun ChatTranscriptEntry(
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
     turnTarget: TurnActivityTarget? = null,
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
+    suppressWorkTimer: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     MessageActions(entry.text, onEdit, onForkFromHere) {
@@ -87,7 +88,7 @@ internal fun ChatTranscriptEntry(
                         }
                     }
                 }
-                if (showWork && entry.status != "inProgress" && entry.status.isNotBlank()) {
+                if (showWork && !suppressWorkTimer && entry.status != "inProgress" && entry.status.isNotBlank()) {
                     val canOpenActivity = turnTarget != null && onOpenTurnActivity != null
                     if (canOpenActivity) {
                         val target = turnTarget!!

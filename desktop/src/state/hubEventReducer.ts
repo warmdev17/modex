@@ -639,15 +639,32 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
       setMessages((prev) =>
         prev.map((m) => {
           if (m.role !== 'assistant' || !m.streaming) return m;
+          const nowMs = Date.now();
+          const evDuration =
+            typeof turnObj.durationMs === 'number'
+              ? turnObj.durationMs
+              : typeof p.duration_ms === 'number'
+                ? p.duration_ms
+                : undefined;
+          const earliestToolStart = m.tools.reduce<number>(
+            (acc, tl) => (tl.startedAt && (!acc || tl.startedAt < acc) ? tl.startedAt : acc),
+            0,
+          );
+          const derivedStart = earliestToolStart || m.createdAt;
+          const durationMs =
+            evDuration !== undefined && evDuration >= 0
+              ? evDuration
+              : m.durationMs ?? (derivedStart > 0 ? Math.max(0, nowMs - derivedStart) : undefined);
           return {
             ...m,
             streaming: false,
+            durationMs,
             tools: m.tools.map((tl) =>
               tl.status === 'running'
                 ? {
                     ...tl,
                     status: turnStatus === 'failed' ? 'failed' : 'completed',
-                    durationMs: tl.startedAt ? Date.now() - tl.startedAt : tl.durationMs,
+                    durationMs: tl.startedAt ? nowMs - tl.startedAt : tl.durationMs,
                   }
                 : tl,
             ),

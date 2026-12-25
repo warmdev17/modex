@@ -822,6 +822,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
   if (!Array.isArray(items)) return [];
   const out: ChatMessage[] = [];
   const now = Date.now();
+  let lastUserDurationMs: number | undefined;
 
   const appendTool = (te: ToolEvent) => {
     const last = out[out.length - 1];
@@ -835,6 +836,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
             detail: te.detail || last.tools[idx].detail,
             status: te.status || last.tools[idx].status,
             exitCode: te.exitCode ?? last.tools[idx].exitCode,
+            durationMs: te.durationMs ?? last.tools[idx].durationMs,
           };
           return;
         }
@@ -848,8 +850,10 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       text: '',
       attachments: [],
       tools: [te],
+      durationMs: lastUserDurationMs,
       createdAt: now,
     });
+    lastUserDurationMs = undefined;
   };
 
   for (let i = 0; i < items.length; i++) {
@@ -863,31 +867,37 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       const cmdActions = Array.isArray(act.commandActions) ? act.commandActions : [];
       const { kind, title } = classifyCommandTool(asStr(m.command), cmdActions);
       const ec = asNum(m.exit_code) ?? null;
+      const dur = asNum(m.duration_ms);
       appendTool({
         id,
         kind,
         title,
         status: normalizeToolStatus(m.status, ec),
         exitCode: ec,
+        durationMs: dur !== undefined && dur >= 0 ? dur : undefined,
       });
     } else if (role === 'file_change' || role === 'fileChange') {
       const ch = Array.isArray(m.changes) ? m.changes : Array.isArray(act.changes) ? act.changes : [];
       const paths = ch.map((c) => asStr(asObj(c).path)).filter(Boolean);
       const ec = asNum(m.exit_code) ?? null;
+      const dur = asNum(m.duration_ms);
       appendTool({
         id,
         kind: 'file',
         title: sanitizeSingleLine(paths.join(', ')) || 'file change',
         status: normalizeToolStatus(m.status, ec),
         exitCode: ec,
+        durationMs: dur !== undefined && dur >= 0 ? dur : undefined,
       });
     } else if (role === 'web' || role === 'web_search') {
       const q = asStr(act.query) || asStr(m.query) || asStr(m.command) || 'web search';
+      const dur = asNum(m.duration_ms);
       appendTool({
         id,
         kind: 'search',
         title: sanitizeSingleLine(q),
         status: normalizeToolStatus(m.status, asNum(m.exit_code) ?? null),
+        durationMs: dur !== undefined && dur >= 0 ? dur : undefined,
       });
     } else if (role === 'agent_activity') {
       if (isSummaryAgentActivityId(id)) continue;
@@ -903,12 +913,14 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
     } else if (role === 'reasoning') {
       const clean = sanitizeUiText(bodyText).trim();
       if (!clean) continue;
+      const dur = asNum(m.duration_ms);
       appendTool({
         id,
         kind: 'thought',
         title: sanitizeSingleLine(clean).slice(0, 96),
         detail: clean.slice(0, 4000),
         status: asStr(m.status) ? normalizeToolStatus(m.status, null) : 'completed',
+        durationMs: dur !== undefined && dur >= 0 ? dur : undefined,
       });
     } else if (role === 'assistant' || role === 'plan') {
       const cleanBody = sanitizeUiText(bodyText);
@@ -919,6 +931,10 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         last.id = id;
         last.text = cleanBody;
         last.attachments = atts;
+        if (last.durationMs === undefined && lastUserDurationMs !== undefined) {
+          last.durationMs = lastUserDurationMs;
+        }
+        lastUserDurationMs = undefined;
         continue;
       }
       out.push({
@@ -927,8 +943,10 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
         text: cleanBody,
         attachments: atts,
         tools: [],
+        durationMs: lastUserDurationMs,
         createdAt: now,
       });
+      lastUserDurationMs = undefined;
     } else if (role === 'error' || role === 'system') {
       const cleanBody = sanitizeUiText(bodyText);
       const atts = parseAttachments(m.attachments);
@@ -945,6 +963,8 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       const cleanBody = sanitizeUiText(bodyText);
       const atts = parseAttachments(m.attachments);
       if (!cleanBody.trim() && atts.length === 0) continue;
+      const dur = asNum(m.duration_ms);
+      lastUserDurationMs = dur !== undefined && dur >= 0 ? dur : undefined;
       out.push({
         id,
         role: 'user',
@@ -963,6 +983,10 @@ export function settleHistoricalRunningTools(msgs: ChatMessage[], hasActiveTurn:
   const lastIdx = msgs.length - 1;
   const next = msgs.map((m, idx) => {
     if (hasActiveTurn && idx === lastIdx && m.role === 'assistant') {
+      if (!m.streaming) {
+        changed = true;
+        return { ...m, streaming: true };
+      }
       return m;
     }
     if (!m.tools.some((tl) => tl.status === 'running')) {

@@ -38,6 +38,7 @@ internal fun turnActivityEntryBaseKey(entry: ChatEntry): String = if (entry.id.i
 internal data class TurnActivityTarget(
     val turnKey: String,
     val focusStepKey: String? = null,
+    val turnId: String = "",
 )
 
 internal data class TurnActivityIndex(
@@ -334,7 +335,7 @@ internal fun resolveDisplayTurnTargets(
                         val ek = nextEntryKey(entry)
                         val bundle = turnActivities.byEntryKey[ek] ?: turnActivities.forPrompt(entry)
                         if (bundle != null && bundle.steps.isNotEmpty()) {
-                            result[item.key] = TurnActivityTarget(bundle.turnKey, null)
+                            result[item.key] = TurnActivityTarget(bundle.turnKey, null, entry.turnId)
                         }
                     }
                     "command", "web", "file_change" -> {
@@ -343,11 +344,19 @@ internal fun resolveDisplayTurnTargets(
                             ?: entry.turnId.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
                         val stepKey = turnActivities.stepKeyByEntryKey[ek]
                         if (bundle != null && bundle.steps.isNotEmpty()) {
-                            result[item.key] = TurnActivityTarget(bundle.turnKey, stepKey)
+                            result[item.key] = TurnActivityTarget(bundle.turnKey, stepKey, entry.turnId)
                         }
                     }
                     "reasoning" -> if (entry.text.isNotBlank()) nextEntryKey(entry)
                     else -> Unit
+                }
+            }
+            is TranscriptDisplayItem.TurnSummary -> {
+                result[item.key] = TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId)
+            }
+            is TranscriptDisplayItem.LiveTurn -> {
+                if (item.hasSteps && item.turnKey.isNotBlank()) {
+                    result[item.key] = TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId)
                 }
             }
             is TranscriptDisplayItem.ActivityGroup -> {
@@ -437,4 +446,90 @@ internal fun formatTurnActivitySummaryCounts(
         val count = bundle.steps.size
         if (count == 1) trNow("1 step", "1 bước", lang) else trNow("$count steps", "$count bước", lang)
     }
+}
+
+internal fun formatTurnActivityRowHeadline(
+    bundle: TurnActivityBundle,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): Pair<TurnStepKind, String> {
+    val workSteps = bundle.steps.filter { it.kind != TurnStepKind.THOUGHT }
+    if (workSteps.isEmpty()) {
+        val title = if (bundle.thoughtCount <= 1) {
+            bundle.steps.firstOrNull()?.title?.ifBlank { trNow("Thought", "Suy nghĩ", lang) }
+                ?: trNow("Thought", "Suy nghĩ", lang)
+        } else {
+            bundle.steps.lastOrNull()?.title?.ifBlank {
+                trNow("${bundle.thoughtCount} thoughts", "${bundle.thoughtCount} suy nghĩ", lang)
+            } ?: trNow("${bundle.thoughtCount} thoughts", "${bundle.thoughtCount} suy nghĩ", lang)
+        }
+        return TurnStepKind.THOUGHT to title
+    }
+    if (workSteps.size == 1) {
+        val only = workSteps.single()
+        return only.kind to only.title
+    }
+    val lead = workSteps.firstOrNull { it.failed }
+        ?: workSteps.firstOrNull { it.running }
+        ?: workSteps.first()
+    return lead.kind to "${lead.title} · +${workSteps.size - 1}"
+}
+
+internal fun resolveLiveWorkAction(
+    liveBundle: TurnActivityBundle?,
+    reasoningTimeline: List<ChatEntry>,
+    latestPromptIndex: Int,
+    activeWork: ChatEntry?,
+    activeTurnId: String,
+    stopping: Boolean,
+    executionPhase: ExecutionPhase,
+    effectiveSubagents: Int,
+    lang: ResolvedLanguage = ModexI18n.current(),
+): String {
+    if (stopping) return trNow("Stopping", "Đang dừng", lang)
+    if (executionPhase == ExecutionPhase.WAITING_SUBAGENTS) {
+        return if (effectiveSubagents <= 1) {
+            trNow("Waiting for subagent", "Đang chờ tác nhân phụ", lang)
+        } else {
+            trNow("Waiting for $effectiveSubagents subagents", "Đang chờ $effectiveSubagents tác nhân phụ", lang)
+        }
+    }
+    if (executionPhase == ExecutionPhase.WAITING_DECISION) {
+        return trNow("Waiting for approval", "Đang chờ duyệt", lang)
+    }
+    val stepTitle: (TurnActivityStep) -> String = { step ->
+        if (step.kind == TurnStepKind.THOUGHT) {
+            reasoningLabel(step.entry.summaryParts.lastOrNull { it.isNotBlank() }.orEmpty().ifBlank { step.entry.text })
+                .ifBlank { step.title }
+        } else {
+            step.title
+        }
+    }
+    liveBundle?.steps?.lastOrNull { it.running }?.let { runningStep ->
+        val title = stepTitle(runningStep)
+        if (title.isNotBlank()) return title
+    }
+    liveBundle?.steps?.lastOrNull()?.let { latestStep ->
+        val title = stepTitle(latestStep)
+        if (title.isNotBlank()) return title
+    }
+    val reasoning = if (activeWork != null && latestPromptIndex >= 0) {
+        reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
+    } else {
+        activeTurnId.takeIf(String::isNotBlank)?.let { turnId ->
+            reasoningTimeline.lastOrNull { it.role == "reasoning" && it.turnId == turnId }
+        } ?: reasoningTimeline.lastOrNull {
+            it.role == "reasoning" && it.status == "inProgress" && (activeTurnId.isBlank() || it.turnId.isBlank() || it.turnId == activeTurnId)
+        }
+    }
+    val fromReasoning = reasoning?.let {
+        reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text })
+    }.orEmpty()
+    return fromReasoning.ifBlank { trNow("Working", "Đang làm việc", lang) }
+}
+
+internal fun resolveBundleDiffTotals(bundle: TurnActivityBundle): Pair<Int, Int> {
+    val fileEntries = bundle.steps.filter { it.kind == TurnStepKind.FILE_CHANGE }.map { it.entry }
+    if (fileEntries.isEmpty()) return 0 to 0
+    val summary = summarizeTurnFileChanges(fileEntries) ?: return 0 to 0
+    return summary.totalAdded to summary.totalRemoved
 }

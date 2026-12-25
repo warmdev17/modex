@@ -227,8 +227,8 @@ describe('Phase 3 Full-Pill tokens, single activity UX, and default showTopbarUs
     expect(screen.queryByText('/tech')).toBeNull();
     // Loading skeletons shown for model pill and circular permission button
     expect(container.querySelectorAll('.mx-composer-left .mx-skeleton').length).toBeGreaterThanOrEqual(2);
-    // Completed tool-only assistant message stays visible in 3 chronological waves
-    expect(container.querySelectorAll('.mx-msg-assistant .mx-steps-wave').length).toBe(3);
+    // Completed tool-only assistant message collapses into 1 unified Turn Activity summary row
+    expect(container.querySelectorAll('.mx-msg-assistant .mx-steps-summary').length).toBe(1);
   });
 
   it('shows TopBar Agents button only when a subagent is actively running', () => {

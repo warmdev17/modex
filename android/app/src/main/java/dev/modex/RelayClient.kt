@@ -93,8 +93,6 @@ internal object WsFrame {
     const val OP_PING = 0x9
     const val OP_PONG = 0xA
 
-    private val random = SecureRandom()
-
     fun write(
         out: OutputStream,
         opcode: Int,
@@ -103,40 +101,49 @@ internal object WsFrame {
         length: Int = payload.size - offset,
         masked: Boolean = true,
     ) {
-        val header = ByteArrayOutputStream(14)
-        header.write(0x80 or (opcode and 0x0F))
+        val lenHeaderSize = when {
+            length < 126 -> 2
+            length <= 0xFFFF -> 4
+            else -> 10
+        }
+        val headerSize = lenHeaderSize + if (masked) 4 else 0
+        val frame = ByteArray(headerSize + length)
+        var pos = 0
+        frame[pos++] = (0x80 or (opcode and 0x0F)).toByte()
         val maskBit = if (masked) 0x80 else 0
         when {
-            length < 126 -> header.write(maskBit or length)
+            length < 126 -> frame[pos++] = (maskBit or length).toByte()
             length <= 0xFFFF -> {
-                header.write(maskBit or 126)
-                header.write((length ushr 8) and 0xFF)
-                header.write(length and 0xFF)
+                frame[pos++] = (maskBit or 126).toByte()
+                frame[pos++] = ((length ushr 8) and 0xFF).toByte()
+                frame[pos++] = (length and 0xFF).toByte()
             }
             else -> {
-                header.write(maskBit or 127)
+                frame[pos++] = (maskBit or 127).toByte()
                 val len64 = length.toLong()
                 for (shift in 56 downTo 0 step 8) {
-                    header.write(((len64 ushr shift) and 0xFFL).toInt())
+                    frame[pos++] = ((len64 ushr shift) and 0xFFL).toByte()
                 }
             }
         }
         if (masked) {
-            val mask = ByteArray(4)
-            random.nextBytes(mask)
-            header.write(mask)
-            out.write(header.toByteArray())
-            if (length > 0) {
-                val maskedPayload = ByteArray(length)
-                for (i in 0 until length) {
-                    maskedPayload[i] = (payload[offset + i].toInt() xor mask[i and 3].toInt()).toByte()
-                }
-                out.write(maskedPayload)
+            val maskInt = java.util.concurrent.ThreadLocalRandom.current().nextInt()
+            val m0 = (maskInt ushr 24) and 0xFF
+            val m1 = (maskInt ushr 16) and 0xFF
+            val m2 = (maskInt ushr 8) and 0xFF
+            val m3 = maskInt and 0xFF
+            frame[pos++] = m0.toByte()
+            frame[pos++] = m1.toByte()
+            frame[pos++] = m2.toByte()
+            frame[pos++] = m3.toByte()
+            val maskBytes = intArrayOf(m0, m1, m2, m3)
+            for (i in 0 until length) {
+                frame[pos + i] = (payload[offset + i].toInt() xor maskBytes[i and 3]).toByte()
             }
-        } else {
-            out.write(header.toByteArray())
-            if (length > 0) out.write(payload, offset, length)
+        } else if (length > 0) {
+            System.arraycopy(payload, offset, frame, pos, length)
         }
+        out.write(frame)
         out.flush()
     }
 

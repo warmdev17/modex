@@ -23,6 +23,23 @@ internal sealed class TranscriptDisplayItem {
     ) : TranscriptDisplayItem() {
         val errorCount: Int get() = entries.count(::isWorkEntryFailed)
     }
+    data class TurnSummary(
+        override val key: String,
+        val turnKey: String,
+        val turnId: String,
+        val bundle: TurnActivityBundle,
+        val focusStepKey: String?,
+        val showPromptWorkTimer: Boolean = false,
+        val diffAdded: Int = 0,
+        val diffRemoved: Int = 0,
+    ) : TranscriptDisplayItem()
+    data class LiveTurn(
+        override val key: String,
+        val turnKey: String,
+        val turnId: String,
+        val focusStepKey: String?,
+        val hasSteps: Boolean = false,
+    ) : TranscriptDisplayItem()
 }
 
 internal fun isWorkEntryFailed(entry: ChatEntry): Boolean {
@@ -148,6 +165,155 @@ internal fun buildTranscriptDisplayItems(
         }
     }
     flushSpan()
+    return result
+}
+
+private data class ConsolidatedTurnBucket(
+    val prompt: ChatEntry?,
+    val promptEntryKey: String?,
+    val entries: MutableList<ChatEntry> = mutableListOf(),
+    val workEntryKeys: MutableList<String> = mutableListOf(),
+)
+
+internal fun buildConsolidatedTranscriptItems(
+    entries: List<ChatEntry>,
+    turnActivities: TurnActivityIndex,
+    activeTurnId: String,
+    busy: Boolean,
+): List<TranscriptDisplayItem> {
+    val result = mutableListOf<TranscriptDisplayItem>()
+    val keyCounts = mutableMapOf<String, Int>()
+    val entryKeyOccurrences = mutableMapOf<String, Int>()
+    val buckets = mutableListOf<ConsolidatedTurnBucket>()
+
+    fun uniqueKey(base: String): String {
+        val occurrence = keyCounts.getOrDefault(base, 0)
+        keyCounts[base] = occurrence + 1
+        return if (occurrence == 0) base else "$base:duplicate:$occurrence"
+    }
+
+    fun entryKey(entry: ChatEntry): String {
+        val identity = if (entry.id.isBlank()) entry.toJson().toString().hashCode().toString() else entry.id
+        val ns = if (entry.id.isBlank()) "legacy" else "message"
+        return uniqueKey(transcriptKey(ns, entry.turnId, identity))
+    }
+
+    fun nextActivityEntryKey(entry: ChatEntry): String {
+        val base = turnActivityEntryBaseKey(entry)
+        val seen = entryKeyOccurrences.getOrDefault(base, 0)
+        entryKeyOccurrences[base] = seen + 1
+        return if (seen == 0) base else "$base:occ:$seen"
+    }
+
+    for (entry in entries) {
+        if (entry.role == "agent_activity") continue
+        when (entry.role) {
+            "You" -> {
+                buckets += ConsolidatedTurnBucket(
+                    prompt = entry,
+                    promptEntryKey = nextActivityEntryKey(entry),
+                )
+            }
+            "reasoning", "command", "web", "file_change" -> {
+                if (entry.role == "reasoning" && entry.text.isBlank()) continue
+                if (buckets.isEmpty()) {
+                    buckets += ConsolidatedTurnBucket(prompt = null, promptEntryKey = null)
+                }
+                val bucket = buckets.last()
+                bucket.entries += entry
+                bucket.workEntryKeys += nextActivityEntryKey(entry)
+            }
+            else -> {
+                if (buckets.isEmpty()) {
+                    buckets += ConsolidatedTurnBucket(prompt = null, promptEntryKey = null)
+                }
+                buckets.last().entries += entry
+            }
+        }
+    }
+
+    val lastBucketIdx = buckets.lastIndex
+    var emittedLiveTurn = false
+    buckets.forEachIndexed { idx, bucket ->
+        val isLastBucket = idx == lastBucketIdx
+        val prompt = bucket.prompt
+        val hasInProgressWork = bucket.entries.any {
+            it.status == "inProgress" && it.role in listOf("reasoning", "command", "web", "file_change")
+        }
+        val hasCompletedResponse = bucket.entries.any {
+            it.role in listOf("Codex", "Assistant", "plan") && it.status == "completed"
+        }
+        val isActiveBucket = if (!busy || !isLastBucket) {
+            false
+        } else if (prompt != null) {
+            prompt.status == "inProgress" ||
+                (activeTurnId.isNotBlank() && prompt.turnId == activeTurnId) ||
+                hasInProgressWork ||
+                (prompt.status.isBlank() && !hasCompletedResponse)
+        } else {
+            hasInProgressWork ||
+                (activeTurnId.isNotBlank() && bucket.entries.any { it.turnId == activeTurnId })
+        }
+
+        if (prompt != null) {
+            result += TranscriptDisplayItem.Entry(entryKey(prompt), prompt)
+        }
+
+        val bundle = bucket.promptEntryKey?.let { turnActivities.byEntryKey[it] }
+            ?: bucket.workEntryKeys.firstNotNullOfOrNull { turnActivities.byEntryKey[it] }
+            ?: prompt?.let { turnActivities.forPrompt(it) }
+            ?: bucket.entries.firstOrNull { it.turnId.isNotBlank() }?.turnId?.let { turnActivities.byTurnId[it] }
+
+        if (isActiveBucket) {
+            val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
+                ?: activeTurnId.takeIf(String::isNotBlank)
+                ?: bundle?.steps?.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+            val resolvedTurnKey = bundle?.turnKey.orEmpty()
+            val liveKeyId = resolvedTurnKey.ifBlank { resolvedTurnId.ifBlank { "active" } }
+            result += TranscriptDisplayItem.LiveTurn(
+                key = uniqueKey("live-turn:$liveKeyId"),
+                turnKey = resolvedTurnKey,
+                turnId = resolvedTurnId,
+                focusStepKey = bundle?.steps?.lastOrNull { it.running }?.key ?: bundle?.steps?.lastOrNull()?.key,
+                hasSteps = bundle?.steps?.isNotEmpty() == true,
+            )
+            emittedLiveTurn = true
+        } else if (bundle != null && bundle.steps.isNotEmpty()) {
+            val (diffAdded, diffRemoved) = resolveBundleDiffTotals(bundle)
+            val resolvedTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
+                ?: bundle.steps.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+            result += TranscriptDisplayItem.TurnSummary(
+                key = uniqueKey("turn-act:${bundle.turnKey}"),
+                turnKey = bundle.turnKey,
+                turnId = resolvedTurnId,
+                bundle = bundle,
+                focusStepKey = bundle.steps.firstOrNull { it.failed }?.key,
+                showPromptWorkTimer = prompt != null && prompt.status != "inProgress" && prompt.status.isNotBlank(),
+                diffAdded = diffAdded,
+                diffRemoved = diffRemoved,
+            )
+        }
+
+        bucket.entries.forEach { entry ->
+            if (entry.role !in listOf("reasoning", "command", "web", "file_change")) {
+                result += TranscriptDisplayItem.Entry(entryKey(entry), entry)
+            }
+        }
+    }
+
+    if (busy && !emittedLiveTurn) {
+        val fallbackBundle = activeTurnId.takeIf(String::isNotBlank)?.let { turnActivities.byTurnId[it] }
+        val fallbackTurnKey = fallbackBundle?.turnKey.orEmpty()
+        val liveKeyId = fallbackTurnKey.ifBlank { activeTurnId.ifBlank { "active" } }
+        result += TranscriptDisplayItem.LiveTurn(
+            key = uniqueKey("live-turn:$liveKeyId"),
+            turnKey = fallbackTurnKey,
+            turnId = activeTurnId,
+            focusStepKey = fallbackBundle?.steps?.lastOrNull { it.running }?.key ?: fallbackBundle?.steps?.lastOrNull()?.key,
+            hasSteps = fallbackBundle?.steps?.isNotEmpty() == true,
+        )
+    }
+
     return result
 }
 

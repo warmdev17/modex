@@ -157,4 +157,38 @@ class MarkdownTest {
         assertNull(resolveExternalWebUrl("modex.io.vn"))
         assertEquals("https://www.facebook.com", resolveExternalWebUrl("WWW.facebook.com"))
     }
+
+    @Test fun apkMarkdownLinkAndInlineCodeResolveWithPressedFeedback() {
+        val openedFiles = mutableListOf<String>()
+        val doc = markdownDocument(
+            "Install [modex-0.1.0-dev.118-preview.1.apk](file:///home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-dev.118-preview.1.apk) " +
+                "or `.modex/previews/modex-0.1.0-dev.118-preview.1.apk`.",
+        )
+        val styled = buildInlineMarkdown(
+            node = doc.firstChild,
+            palette = CatppuccinMochaPalette,
+            workspace = "/home/warmdev/Workspace/modex",
+            onOpenFile = { openedFiles += it },
+            inSurfaceBubble = true,
+        )
+
+        val annotations = styled.getLinkAnnotations(0, styled.length)
+        assertEquals(2, annotations.size)
+        annotations.forEach { range ->
+            val ann = range.item
+            ann.linkInteractionListener?.onClick(ann)
+            assertNotNull(ann.styles?.style)
+            val pressedBg = ann.styles?.pressedStyle?.background
+            assertNotNull(pressedBg)
+            assertNotEquals(androidx.compose.ui.graphics.Color.Unspecified, pressedBg)
+        }
+        assertEquals(CatppuccinMochaPalette.mantle, annotations[1].item.styles?.style?.background)
+        assertEquals(
+            listOf(
+                "/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-dev.118-preview.1.apk",
+                "/home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-dev.118-preview.1.apk",
+            ),
+            openedFiles,
+        )
+    }
 }

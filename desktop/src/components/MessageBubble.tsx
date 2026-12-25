@@ -15,6 +15,7 @@ interface MessageBubbleProps {
   t: Dict;
   msg: ChatMessage;
   detail?: DetailLevel;
+  hideActivity?: boolean;
   client: ModexWSClient | null;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
@@ -97,6 +98,7 @@ export const MessageBubble = memo(function MessageBubble({
   t,
   msg,
   detail,
+  hideActivity = false,
   client,
   onPreviewImage,
   onOpenAttachment,
@@ -193,10 +195,21 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   const markdownText = msg.streaming ? displayedText : msg.text;
+  if (hideActivity && !markdownText.trim()) {
+    return null;
+  }
 
   return (
     <div className="mx-msg-assistant">
-      <ActivitySteps t={t} tools={msg.tools} detail={detail} streaming={msg.streaming} />
+      {!hideActivity && (
+        <ActivitySteps
+          t={t}
+          tools={msg.tools}
+          durationMs={msg.durationMs}
+          detail={detail}
+          streaming={msg.streaming}
+        />
+      )}
       {markdownText && (
         <div className="mx-markdown">
           {markdownSplit ? (

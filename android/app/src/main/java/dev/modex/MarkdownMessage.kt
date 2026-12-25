@@ -109,7 +109,7 @@ internal fun resolveExternalWebUrl(raw: String): String? {
 }
 
 private val filePathExtensionPattern = Regex(
-    """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|mdx|rst|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock|png|jpe?g|webp|gif|svg|ico|mp4|webm|mov|mp3|wav|ogg|pdf|vue|svelte|astro|cs|dart|tf|hcl|nix|zig|lua|ex|exs|erl|r|scala|groovy|cmake|mk|diff|patch|csv|tsv|graphql|gql|prisma)$""",
+    """^(?:\./)?(?:[\w.\-]+/)*[\w.\-]+\.(?:kt|kts|java|go|rs|py|js|jsx|ts|tsx|mjs|cjs|sh|bash|zsh|json|ya?ml|toml|xml|md|mdx|rst|txt|sql|css|scss|html|c|cc|cpp|h|hpp|swift|rb|php|proto|gradle|properties|cfg|conf|ini|env|lock|png|jpe?g|webp|gif|svg|ico|mp4|webm|mov|mp3|wav|ogg|pdf|apk|vue|svelte|astro|cs|dart|tf|hcl|nix|zig|lua|ex|exs|erl|r|scala|groovy|cmake|mk|diff|patch|csv|tsv|graphql|gql|prisma)$""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -370,6 +370,28 @@ internal fun buildInlineMarkdown(
         onMantleCard -> palette.surface
         else -> palette.surface
     }
+    val linkStyles = TextLinkStyles(
+        style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline),
+        pressedStyle = SpanStyle(
+            color = accent,
+            background = accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f),
+            textDecoration = TextDecoration.Underline,
+        ),
+    )
+    val inlineCodeLinkStyles = TextLinkStyles(
+        style = SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            background = codeBackground,
+            color = accent,
+            textDecoration = TextDecoration.Underline,
+        ),
+        pressedStyle = SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            background = accent.copy(alpha = if (palette.isDark) 0.24f else 0.18f),
+            color = accent,
+            textDecoration = TextDecoration.Underline,
+        ),
+    )
     return buildAnnotatedString {
         fun appendNode(n: Node, inLink: Boolean = false) {
             when (n) {
@@ -389,7 +411,7 @@ internal fun buildInlineMarkdown(
                                 withLink(
                                     LinkAnnotation.Clickable(
                                         tag = "preview:${local.port}${local.path}",
-                                        styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                        styles = linkStyles,
                                         linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(local) },
                                     ),
                                 ) { append(cleaned) }
@@ -399,7 +421,7 @@ internal fun buildInlineMarkdown(
                                 withLink(
                                     LinkAnnotation.Url(
                                         external,
-                                        TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                        linkStyles,
                                         LinkInteractionListener { onOpenUrl(external) },
                                     ),
                                 ) { append(cleaned) }
@@ -419,14 +441,7 @@ internal fun buildInlineMarkdown(
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = "preview:${localLink.port}${localLink.path}",
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        background = codeBackground,
-                                        color = accent,
-                                        textDecoration = TextDecoration.Underline,
-                                    ),
-                                ),
+                                styles = inlineCodeLinkStyles,
                                 linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
                             ),
                         ) { append(n.literal) }
@@ -434,14 +449,7 @@ internal fun buildInlineMarkdown(
                         withLink(
                             LinkAnnotation.Url(
                                 externalUrl,
-                                TextLinkStyles(
-                                    style = SpanStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        background = codeBackground,
-                                        color = accent,
-                                        textDecoration = TextDecoration.Underline,
-                                    ),
-                                ),
+                                inlineCodeLinkStyles,
                                 LinkInteractionListener { onOpenUrl(externalUrl) },
                             ),
                         ) { append(n.literal) }
@@ -449,14 +457,7 @@ internal fun buildInlineMarkdown(
                         withLink(
                             LinkAnnotation.Clickable(
                                 tag = "file:$fileTarget",
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        background = codeBackground,
-                                        color = accent,
-                                        textDecoration = TextDecoration.Underline,
-                                    ),
-                                ),
+                                styles = inlineCodeLinkStyles,
                                 linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
                             ),
                         ) { append(n.literal) }
@@ -482,28 +483,28 @@ internal fun buildInlineMarkdown(
                         !inLink && localLink != null && onOpenLocalPreviewUrl != null -> withLink(
                             LinkAnnotation.Clickable(
                                 tag = "preview:${localLink.port}${localLink.path}",
-                                styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                styles = linkStyles,
                                 linkInteractionListener = LinkInteractionListener { onOpenLocalPreviewUrl(localLink) },
                             ),
                         ) { n.children().forEach { appendNode(it, inLink = true) } }
                         !inLink && externalUrl != null -> withLink(
                             LinkAnnotation.Url(
                                 externalUrl,
-                                TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                linkStyles,
                                 LinkInteractionListener { onOpenUrl(externalUrl) },
                             ),
                         ) { n.children().forEach { appendNode(it, inLink = true) } }
                         !inLink && isSafeMarkdownLink(n.destination) -> withLink(
                             LinkAnnotation.Url(
                                 n.destination,
-                                TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                linkStyles,
                                 LinkInteractionListener { onOpenUrl(n.destination) },
                             ),
                         ) { n.children().forEach { appendNode(it, inLink = true) } }
                         !inLink && fileTarget != null && onOpenFile != null -> withLink(
                             LinkAnnotation.Clickable(
                                 tag = "file:$fileTarget",
-                                styles = TextLinkStyles(style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                                styles = linkStyles,
                                 linkInteractionListener = LinkInteractionListener { onOpenFile(fileTarget) },
                             ),
                         ) { n.children().forEach { appendNode(it, inLink = true) } }

@@ -1,5 +1,11 @@
 package dev.modex
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,7 +36,236 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "liveThinkingDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "liveThinkingDotsPhase",
+    )
+    Canvas(modifier.size(12.dp)) {
+        val radius = 1.35.dp.toPx()
+        val positions = listOf(
+            Offset(3.2.dp.toPx(), 3.2.dp.toPx()),
+            Offset(8.8.dp.toPx(), 3.2.dp.toPx()),
+            Offset(8.8.dp.toPx(), 8.8.dp.toPx()),
+            Offset(3.2.dp.toPx(), 8.8.dp.toPx()),
+        )
+        positions.forEachIndexed { idx, center ->
+            val dist = kotlin.math.abs(((phase - idx + 4f) % 4f))
+            val wave = if (dist < 1f) 1f - dist else if (dist > 3f) dist - 3f else 0f
+            val alpha = 0.28f + 0.72f * wave
+            drawCircle(color = color.copy(alpha = alpha), radius = radius, center = center)
+        }
+    }
+}
+
+@Composable
+internal fun LiveTurnActivityRow(
+    action: String,
+    work: ChatEntry,
+    onOpenTurnActivity: (() -> Unit)?,
+) {
+    val palette = LocalModexPalette.current
+    val actionRaw = action.trim().ifBlank { tr("Working", "Đang làm việc") }
+    val displayAction = if (actionRaw.endsWith("…") || actionRaw.endsWith(".")) actionRaw else "$actionRaw…"
+    var now by remember(work.id, work.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(work.id, work.status, work.startedAtMs) {
+        while (work.status == "inProgress" && work.startedAtMs != null) {
+            now = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val duration = work.startedAtMs?.let { (now - it).coerceAtLeast(0) }
+    val durationText = duration?.let(::formatWorkDuration)
+    val durationSuffix = durationText?.let { " ($it)" } ?: ""
+    val turnActivityDesc = tr("Turn activity: $actionRaw$durationSuffix", "Hoạt động lượt chạy: $actionRaw$durationSuffix")
+
+    if (onOpenTurnActivity != null) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectModexPressedAsState()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onOpenTurnActivity,
+                )
+                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = turnActivityDesc
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LiveThinkingDots(color = palette.subtext)
+            Text(
+                displayAction,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.subtext,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (durationText != null) {
+                Text(
+                    durationText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.subtext.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
+        }
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = turnActivityDesc
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LiveThinkingDots(color = palette.subtext)
+            Text(
+                displayAction,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.subtext,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (durationText != null) {
+                Text(
+                    durationText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.subtext.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TurnSummaryRow(
+    summary: TranscriptDisplayItem.TurnSummary,
+    onOpenTurnActivity: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
+    val lang = LocalAppLanguage.current
+    val bundle = summary.bundle
+    val (headlineKind, headline) = remember(bundle, lang) {
+        formatTurnActivityRowHeadline(bundle, lang)
+    }
+    val failedCount = remember(bundle) { bundle.steps.count { it.failed } }
+    val leadEntry = remember(bundle) {
+        bundle.steps.firstOrNull { it.failed }?.entry
+            ?: bundle.steps.firstOrNull { it.kind != TurnStepKind.THOUGHT }?.entry
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val openDesc = tr("Open turn activity: $headline", "Mở hoạt động: $headline")
+    val stateDesc = buildString {
+        append(if (bundle.running) tr("running", "đang chạy") else tr("completed", "hoàn tất"))
+        if (failedCount > 0) append(", ").append(tr("$failedCount failed", "$failedCount lỗi"))
+    }
+    val textColor = if (bundle.hasError) palette.danger else palette.subtext
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (summary.showPromptWorkTimer && bundle.promptEntry != null) {
+            WorkTimer(bundle.promptEntry, modifier = Modifier.padding(start = 2.dp))
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onOpenTurnActivity,
+                )
+                .semantics {
+                    contentDescription = openDesc
+                    stateDescription = stateDesc
+                }
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                bundle.hasError -> Box(
+                    Modifier.size(7.dp).clip(CircleShape).background(palette.danger),
+                )
+                headlineKind == TurnStepKind.THOUGHT -> Box(
+                    Modifier.size(6.dp).clip(CircleShape).background(palette.overlay),
+                )
+                headlineKind == TurnStepKind.FILE_CHANGE -> ChatGlyph(ChatIcon.Edit, color = palette.subtext, glyphSize = 16.dp)
+                headlineKind == TurnStepKind.WEB -> ChatGlyph(ChatIcon.Computer, color = palette.subtext, glyphSize = 16.dp)
+                leadEntry?.activity?.isNotBlank() == true -> ChatGlyph(ChatIcon.Folder, color = palette.subtext, glyphSize = 16.dp)
+                else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 16.dp)
+            }
+            Text(
+                headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!bundle.hasError && (summary.diffAdded > 0 || summary.diffRemoved > 0)) {
+                Text(
+                    "+${summary.diffAdded}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffAdd,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    "-${summary.diffRemoved}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffDel,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (failedCount > 0) {
+                Text(
+                    tr("· $failedCount failed", "· $failedCount lỗi"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.danger,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
+        }
+    }
+}
 
 @Composable
 internal fun ActivityGroupCard(

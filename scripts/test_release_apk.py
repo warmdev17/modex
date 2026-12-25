@@ -32,3 +32,26 @@ class ReleaseAPKTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 validate(data, signatures, '0.1.0-alpha.1', 200, cert, resources=bad_res, require_fcm=True)
+
+    def test_build_tools_37_scheme_signer_format(self):
+        data = "package: name='dev.modex' versionCode='1033' versionName='0.1.0-dev.118-preview.3'"
+        cert = 'ab'*32
+        other = 'cd'*32
+        single_v2 = (
+            'Number of signers: 1\n'
+            f'V2 Signer: certificate SHA-256 digest: {cert}\n'
+        )
+        validate(data, single_v2, '0.1.0-dev.118-preview.3', 1033, cert)
+        multi_scheme_same_cert = (
+            'Number of signers: 1\n'
+            f'V1 Signer: certificate SHA-256 digest: {cert}\n'
+            f'V2 Signer: certificate SHA-256 digest: {cert}\n'
+        )
+        validate(data, multi_scheme_same_cert, '0.1.0-dev.118-preview.3', 1033, cert)
+        for bad_sig in (
+            f'Number of signers: 2\nV2 Signer: certificate SHA-256 digest: {cert}\n',
+            f'Number of signers: 1\nV2 Signer: certificate SHA-256 digest: {other}\n',
+            f'Number of signers: 1\nV1 Signer: certificate SHA-256 digest: {cert}\nV2 Signer: certificate SHA-256 digest: {other}\n',
+        ):
+            with self.assertRaises(ValueError):
+                validate(data, bad_sig, '0.1.0-dev.118-preview.3', 1033, cert)

@@ -230,7 +230,7 @@ private fun compressImageUriToJpeg(resolver: ContentResolver, uri: Uri, dest: Fi
     var working: Bitmap = flattenAlphaForJpeg(decoded)
     if (working !== decoded) decoded.recycle()
     try {
-        writeJpegWithBudget(working, dest, quality = 85)
+        writeJpegWithBudget(working, dest, quality = 80)
         if (dest.length() > IMAGE_MAX_TARGET_BYTES) {
             writeJpegWithBudget(working, dest, quality = 72)
         }

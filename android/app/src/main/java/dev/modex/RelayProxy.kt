@@ -117,7 +117,7 @@ internal class RelayProxy(
                 var pos = off
                 var remaining = len
                 while (remaining > 0) {
-                    val chunk = minOf(remaining, 32 * 1024)
+                    val chunk = minOf(remaining, 64 * 1024)
                     socket.sendBinary(b, pos, chunk)
                     lastTrafficAtMs.set(System.currentTimeMillis())
                     pos += chunk

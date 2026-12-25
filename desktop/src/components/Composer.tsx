@@ -34,7 +34,6 @@ import type {
   SlashCommand,
   WorkspaceFile,
 } from '../lib/types';
-import { formatWorkDuration } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface ComposerProps {
@@ -58,7 +57,7 @@ interface ComposerProps {
   executorOption: SessionOption | null;
   permissionState: SessionPermissionState | null;
   activeTurnId: string;
-  turnStartedAt: number;
+  turnStartedAt?: number;
   pendingTurn: boolean;
   stoppingTurn: boolean;
   draftText: string;
@@ -198,7 +197,6 @@ export function Composer({
   executorOption,
   permissionState,
   activeTurnId,
-  turnStartedAt,
   pendingTurn,
   stoppingTurn,
   draftText,
@@ -237,7 +235,6 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
   const [dismissedPopupKey, setDismissedPopupKey] = useState<string | null>(null);
@@ -587,18 +584,6 @@ export function Composer({
       document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [permOpen]);
-
-  useEffect(() => {
-    if (!isBusy) {
-      setElapsedMs(0);
-      return;
-    }
-    const base = turnStartedAt || Date.now();
-    const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [isBusy, turnStartedAt]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1287,14 +1272,8 @@ export function Composer({
                     onChange={onChangeMode}
                   />
                 )}
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)' }}>
-                  <Loader2 size={12} className="mx-spin" />
-                  <span className="tabular">
-                    {stoppingTurn ? 'Stopping turn…' : `${t.working} · ${formatWorkDuration(elapsedMs)}`}
-                  </span>
-                </span>
               </span>
-              <span>{t.interruptHint}</span>
+              <span>{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
             </>
           ) : (
             <>

@@ -13,14 +13,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -128,39 +124,9 @@ internal fun isCompactLandscapeHeight(screenHeightDp: Int, screenWidthDp: Int): 
     screenHeightDp in 1..499 && screenWidthDp > screenHeightDp
 
 internal fun shouldShowCollapsedComposerStatusBar(
-    workActive: Boolean,
     runningAgents: Int,
     modeNeedsSurface: Boolean,
-): Boolean = workActive || runningAgents > 0 || modeNeedsSurface
-
-@Composable
-private fun LiveThinkingDots(color: Color, modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "liveThinkingDots")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 4f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "liveThinkingDotsPhase",
-    )
-    Canvas(modifier.size(12.dp)) {
-        val radius = 1.35.dp.toPx()
-        val positions = listOf(
-            Offset(3.2.dp.toPx(), 3.2.dp.toPx()),
-            Offset(8.8.dp.toPx(), 3.2.dp.toPx()),
-            Offset(8.8.dp.toPx(), 8.8.dp.toPx()),
-            Offset(3.2.dp.toPx(), 8.8.dp.toPx()),
-        )
-        positions.forEachIndexed { idx, center ->
-            val dist = kotlin.math.abs(((phase - idx + 4f) % 4f))
-            val wave = if (dist < 1f) 1f - dist else if (dist > 3f) dist - 3f else 0f
-            val alpha = 0.28f + 0.72f * wave
-            drawCircle(color = color.copy(alpha = alpha), radius = radius, center = center)
-        }
-    }
-}
+): Boolean = runningAgents > 0 || modeNeedsSurface
 
 @Composable
 private fun ComposerModePill(
@@ -257,9 +223,8 @@ internal fun PromptComposer(
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     modeNeedsCollapsedSurface: Boolean = false,
     agyModeControl: (@Composable (Boolean) -> Unit)?,
-    onMode: (String) -> Unit, onModeRefresh: () -> Unit, work: ChatEntry?, workAction: String?,
+    onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
-    onOpenTurnActivity: (() -> Unit)? = null,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -634,7 +599,6 @@ internal fun PromptComposer(
     }
     val activeRunningAgents = agentCount ?: 0
     val showStatusStrip = shouldShowCollapsedComposerStatusBar(
-        workActive = work != null,
         runningAgents = if (compactLandscape) 0 else activeRunningAgents,
         modeNeedsSurface = !expanded && modeNeedsCollapsedSurface && (showMode || agyModeControl != null),
     )
@@ -645,65 +609,11 @@ internal fun PromptComposer(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(
-                        start = if (work != null) 6.dp else 0.dp,
-                        end = if (work != null) 6.dp else 0.dp,
-                        bottom = if (compactLandscape) 4.dp else 6.dp,
-                    ),
+                    .padding(bottom = if (compactLandscape) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (work != null) {
-                    val actionRaw = workAction.orEmpty().trim().ifBlank { tr("Working", "Đang làm việc") }
-                    val displayAction = if (actionRaw.endsWith("…") || actionRaw.endsWith(".")) actionRaw else "$actionRaw…"
-                    var now by remember(work.id, work.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
-                    LaunchedEffect(work.id, work.status, work.startedAtMs) {
-                        while (work.status == "inProgress" && work.startedAtMs != null) {
-                            now = System.currentTimeMillis()
-                            delay(1000)
-                        }
-                    }
-                    val duration = work.startedAtMs?.let { (now - it).coerceAtLeast(0) }
-                    val durationSuffix = duration?.let { " (${formatWorkDuration(it)})" } ?: ""
-                    val turnActivityDesc = tr("Turn activity: $actionRaw$durationSuffix", "Hoạt động lượt chạy: $actionRaw$durationSuffix")
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = turnActivityDesc
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        LiveThinkingDots(color = palette.subtext)
-                        Text(
-                            displayAction,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                } else {
-                    if (!expanded && modeNeedsCollapsedSurface) {
-                        if (agyModeControl != null) {
-                            agyModeControl(!expanded)
-                        } else if (showMode) {
-                            ComposerModePill(
-                                label = modeLabel,
-                                isPlan = mode == "plan",
-                                isError = control.refresh,
-                                changing = modeChanging,
-                                enabled = modeAvailable,
-                                stateDesc = modeStateDesc,
-                                onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                }
-                if (work != null && !expanded && modeNeedsCollapsedSurface) {
+                if (!expanded && modeNeedsCollapsedSurface) {
                     if (agyModeControl != null) {
                         agyModeControl(!expanded)
                     } else if (showMode) {
@@ -718,6 +628,7 @@ internal fun PromptComposer(
                         )
                     }
                 }
+                Spacer(Modifier.weight(1f))
                 if (activeRunningAgents > 0) {
                     AgentActivityButton(activeRunningAgents, onAgentActivity)
                 }

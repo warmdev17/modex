@@ -86,16 +86,24 @@ internal fun uploadAttachmentsRoot(state: String, home: String): String {
     return "$normalized/attachments"
 }
 
+internal const val SFTP_WRITE_CHUNK_BYTES = 31 * 1024
+
+private class StaleAttachmentsRootException(val sftpCause: SftpException) : RuntimeException(sftpCause)
+
 private fun prepareAttachmentsRoot(sftp: ChannelSftp, state: String, windowsHost: Boolean): String {
     val root = uploadAttachmentsRoot(state, sftp.home)
-    try { sftp.lstat(literalSftpPath(root)) } catch (e: SftpException) {
+    val attrs = try {
+        sftp.lstat(literalSftpPath(root))
+    } catch (e: SftpException) {
         if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e
         sftp.mkdir(root)
+        sftp.lstat(literalSftpPath(root))
     }
-    val attrs = sftp.lstat(literalSftpPath(root))
     require(attrs.isDir && !attrs.isLink)
-    tryChmodPrivate(sftp, root, 448, windowsHost) // 0700; uploads are private to the SSH account.
-    return root
+    if ((attrs.permissions and 0x1FF) != 0x1C0) {
+        tryChmodPrivate(sftp, root, 448, windowsHost) // 0700; uploads are private to the SSH account.
+    }
+    return runCatching { sftp.realpath(root) }.getOrDefault(root).trimEnd('/')
 }
 
 internal fun uploadAttachmentOnChannel(
@@ -105,21 +113,32 @@ internal fun uploadAttachmentOnChannel(
     input: InputStream,
     progress: (Long) -> Unit,
     windowsHost: Boolean = false,
+    signalStaleRoot: Boolean = false,
 ): Attachment {
     val safeName = attachmentName(name)
     val kind = attachmentKind(safeName)
     val limit = maxAttachmentBytesFor(kind)
     val wireRoot = toSftpPath(root).trimEnd('/')
     val directory = wireRoot + "/" + UUID.randomUUID().toString()
-    sftp.mkdir(directory)
+    try {
+        sftp.mkdir(directory)
+    } catch (e: SftpException) {
+        if (signalStaleRoot && e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+            throw StaleAttachmentsRootException(e)
+        }
+        throw e
+    }
     tryChmodPrivate(sftp, directory, 448, windowsHost)
     val partial = "$directory/.upload"
     val target = "$directory/$safeName"
+    val isCanonicalRoot = wireRoot.startsWith('/') && !wireRoot.contains("/../") && !wireRoot.endsWith("/..")
     try {
-        val size = sftp.put(literalSftpPath(partial)).use { copyAttachment(input, it, limit = limit, progress = progress) }
+        val size = sftp.put(literalSftpPath(partial)).use {
+            copyAttachment(input, it, limit = limit, bufferSize = SFTP_WRITE_CHUNK_BYTES, progress = progress)
+        }
         tryChmodPrivate(sftp, partial, 384, windowsHost) // 0600 before publication.
         sftp.rename(literalSftpPath(partial), literalSftpPath(target))
-        val remoteReal = sftp.realpath(target)
+        val remoteReal = if (isCanonicalRoot) target else sftp.realpath(target)
         return Attachment(if (windowsHost || isSftpWindowsPath(remoteReal)) fromSftpPath(remoteReal) else remoteReal, safeName, kind, size)
     } catch (failure: Exception) {
         runCatching { sftp.rm(literalSftpPath(partial)) }
@@ -131,12 +150,33 @@ internal fun uploadAttachmentOnChannel(
 
 internal fun <T> SshTransport.withAttachmentUploadChannel(state: String, action: (ChannelSftp, String, Boolean) -> T): T =
     withFiles { sftp ->
-        val winHost = useWindowsSftp || isWindowsDrivePath(state) || isSftpWindowsPath(sftp.home)
-        action(sftp, prepareAttachmentsRoot(sftp, state, winHost), winHost)
+        val stateKey = state.trim()
+        val cachedRoot = preparedAttachmentsRootCache?.takeIf { it.first == stateKey }?.second
+        val winHost = useWindowsSftp || isWindowsDrivePath(state) || isSftpWindowsPath(cachedRoot ?: sftp.home)
+        val root = cachedRoot ?: prepareAttachmentsRoot(sftp, state, winHost).also { canonical ->
+            preparedAttachmentsRootCache = stateKey to canonical
+        }
+        try {
+            action(sftp, root, winHost)
+        } catch (stale: StaleAttachmentsRootException) {
+            if (cachedRoot == null) throw stale.sftpCause
+            preparedAttachmentsRootCache = null
+            val freshWinHost = useWindowsSftp || isWindowsDrivePath(state) || isSftpWindowsPath(sftp.home)
+            val freshRoot = prepareAttachmentsRoot(sftp, state, freshWinHost).also { canonical ->
+                preparedAttachmentsRootCache = stateKey to canonical
+            }
+            try {
+                action(sftp, freshRoot, freshWinHost)
+            } catch (retryStale: StaleAttachmentsRootException) {
+                throw retryStale.sftpCause
+            }
+        }
     }
 
 internal fun SshTransport.uploadAttachment(state: String, name: String, input: InputStream, progress: (Long) -> Unit): Attachment =
-    withAttachmentUploadChannel(state) { sftp, root, winHost -> uploadAttachmentOnChannel(sftp, root, name, input, progress, winHost) }
+    withAttachmentUploadChannel(state) { sftp, root, winHost ->
+        uploadAttachmentOnChannel(sftp, root, name, input, progress, winHost, signalStaleRoot = true)
+    }
 
 internal const val ATTACHMENT_PREVIEW_CACHE_MAX_BYTES = 150L * 1024L * 1024L
 
