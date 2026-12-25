@@ -128,8 +128,14 @@ internal fun isSafeClipboardImageUri(
     return attachmentKind(uriLastPathSegment.orEmpty()) == "image"
 }
 
-internal fun copyAttachment(input: InputStream, output: OutputStream, limit: Long = MAX_FILE_ATTACHMENT_BYTES, progress: (Long) -> Unit = {}): Long {
-    val buffer = ByteArray(32768)
+internal fun copyAttachment(
+    input: InputStream,
+    output: OutputStream,
+    limit: Long = MAX_FILE_ATTACHMENT_BYTES,
+    bufferSize: Int = 32768,
+    progress: (Long) -> Unit = {},
+): Long {
+    val buffer = ByteArray(bufferSize.coerceIn(1024, 256 * 1024))
     var size = 0L
     while (true) {
         if (Thread.currentThread().isInterrupted) throw InterruptedIOException()

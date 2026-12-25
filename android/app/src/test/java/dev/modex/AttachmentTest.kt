@@ -97,6 +97,24 @@ class AttachmentTest {
         assertArrayEquals(byteArrayOf(1,2,3,4),out.toByteArray())
         try { copyAttachment(ByteArrayInputStream(ByteArray(5)), ByteArrayOutputStream(),4); fail("oversized stream accepted") } catch (_: IllegalArgumentException) { }
     }
+    @Test fun copyAttachmentHonorsCustomAndSftpWriteChunkBufferSizes() {
+        val data = ByteArray(100 * 1024) { ((it * 37 + 5) and 0xFF).toByte() }
+        assertEquals(31 * 1024, SFTP_WRITE_CHUNK_BYTES)
+        for (bufSize in listOf(SFTP_WRITE_CHUNK_BYTES, 4096)) {
+            val chunkSizes = mutableListOf<Int>()
+            val out = object : ByteArrayOutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    chunkSizes += len
+                    super.write(b, off, len)
+                }
+            }
+            val written = copyAttachment(ByteArrayInputStream(data), out, limit = 1024 * 1024, bufferSize = bufSize)
+            assertEquals(data.size.toLong(), written)
+            assertArrayEquals(data, out.toByteArray())
+            assertTrue("All chunks must be <= $bufSize, saw $chunkSizes", chunkSizes.all { it in 1..bufSize })
+            assertEquals(bufSize, chunkSizes.first())
+        }
+    }
     @Test fun exportKeepsOriginalBinaryBytesAndPublishesOnlyAfterClose() = runBlocking {
         val source = java.io.File.createTempFile("modex-export", ".apk")
         val bytes = byteArrayOf(0, 1, 2, 3, 127, -1)

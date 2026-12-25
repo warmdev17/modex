@@ -251,6 +251,7 @@ class SshTransport {
     private val tunnelLock = Any()
     private val controlLock = Any()
     @Volatile private var fileChannel: ChannelSftp? = null
+    @Volatile internal var preparedAttachmentsRootCache: Pair<String, String>? = null
     @Volatile private var controlChannel: ChannelExec? = null
     @Volatile internal var useWindowsSftp = false
     @Volatile private var previewLocalPort: Int? = null
@@ -627,6 +628,7 @@ class SshTransport {
         fileChannel = files
         try {
             files.connect(15000)
+            runCatching { files.setBulkRequests(64) }
             check(!closed)
             action(files)
         } finally { files.disconnect(); fileChannel = null }
@@ -759,6 +761,7 @@ class SshTransport {
 
     fun close() {
         closed = true
+        preparedAttachmentsRootCache = null
         val opening = openThread
         if (opening != null && opening !== Thread.currentThread()) {
             opening.interrupt()
