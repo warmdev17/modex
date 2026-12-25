@@ -41,7 +41,7 @@ To inspect first or pin a specific version/destination:
 ```sh
 curl -fsSL https://modex.io.vn/install.sh -o install.sh
 less install.sh
-sh install.sh --version v0.1.0-dev.117
+sh install.sh --version v0.1.0-dev.118
 # Optional: --prefix /absolute/path/to/bin
 
 modex doctor
@@ -147,7 +147,7 @@ modex service start
 modex service status
 ```
 
-Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.117`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
+Optional installer parameters (download `install.ps1` first to inspect or customize): `-Version v0.1.0-dev.118`, `-Prefix C:\custom\dir` (installs executables into `C:\custom\dir\bin`), `-SkipPath`. You can also download the `windows_amd64` / `windows_arm64` ZIP manually from GitHub Releases or build from source in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1

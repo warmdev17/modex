@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.118] - 2026-12-25
+
+### Added
+- **Direct 1-tap `.apk` install in Android `AttachmentViewer` (#243):** Added APK classification and launch-strategy helpers (`AttachmentExport.kt`), primary **Install APK** / **Cài đặt APK** button alongside secondary **Save to Downloads** / **Save as…**, `canRequestPackageInstalls()` check with `ON_RESUME` auto-resume into the installer, direct `FileProvider` `ACTION_VIEW` with `FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK` (also used by the Downloads toast **Open** action), and `.apk` inline-code link detection in chat Markdown.
+- **Build-tools `37+` `apksigner` support in `verify_release_apk.py` (#243):** Recognizes both legacy `Signer #N` (build-tools `<= 36`) and `V<scheme> Signer:` output formats while strictly enforcing single-signer certificate identity matching.
+
+### Changed
+- **Unified in-transcript live Turn Activity & single completed summary across Android & Desktop (#243):** Consolidated raw running/completed tool and reasoning rows into a single live Turn Activity indicator anchored inside the scrollable transcript right beneath the active prompt (matching Antigravity Remote so scrolling up scrolls it cleanly out of view instead of covering older messages) and a single borderless completed summary row (`TurnSummaryRow` on Android with deduped work timer; `ActivitySteps` on Desktop with `duration_ms` decoding), dynamic `TurnActivitySheet` height and natural-height thought cards on Android, and smooth `grid-template-rows` expansion on Desktop.
+- **Release Android `versionCode` offset bump (#243):** Raised `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset from `+ 1003` to `+ 1006` so `v0.1.0-dev.118` ships `versionCode 1034` above local preview `1033`.
+
+### Fixed
+- **Markdown link press highlight feedback on Android (#243):** Added `pressedStyle` highlight backgrounds for regular, autolink, and inline-code links in `MarkdownMessage.kt`.
+
+### Performance
+- **Android upload/download & Cloud Relay transport optimizations (#243):** Coalesced WebSocket frame header and payload writes into a single contiguous buffer (`ThreadLocalRandom` mask) in `RelayClient.kt`, raised `RelayProxy` outbound chunks `32 KiB -> 64 KiB`, aligned SFTP upload writes to `31 KiB` (eliminating JSch full+runt packet splits per 32 KiB chunk), raised SFTP `bulk_requests` to `64`, cached canonical attachments root per SSH session with safe zero-byte-consumed retry on `sftp.mkdir`, skipped redundant `chmod`/`realpath` round-trips, and lowered initial JPEG compression quality `85 -> 80`.
+
 ## [v0.1.0-dev.117] - 2026-12-25
 
 ### Added
