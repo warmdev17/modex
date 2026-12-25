@@ -16,6 +16,7 @@ const MAX_DEEP_LINK_QUEUE: usize = 16;
 const MAX_DEEP_LINK_LEN: usize = 4096;
 const DEEP_LINK_EVENT: &str = "modex://deep-link";
 const TRAY_ID: &str = "modex-tray";
+const TRAY_NEW_CHAT_URI: &str = "modex://new-chat";
 const MAX_TRAY_RECENT_CHATS: usize = 3;
 const MAX_TRAY_TITLE_CHARS: usize = 42;
 const MAX_TRAY_HOST_CHARS: usize = 16;
@@ -930,18 +931,20 @@ fn build_tray_menu(
     } else {
         Some(PredefinedMenuItem::separator(app)?)
     };
+    let new_chat_item = MenuItem::with_id(app, "new_chat", "New Chat", true, None::<&str>)?;
     let show_item = MenuItem::with_id(app, "show", "Show Modex", true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, "hide", "Hide Modex", true, None::<&str>)?;
     let sep_actions = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
-    let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::with_capacity(recent_items.len() + 5);
+    let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::with_capacity(recent_items.len() + 6);
     for item in &recent_items {
         refs.push(item);
     }
     if let Some(sep) = &sep_recent {
         refs.push(sep);
     }
+    refs.push(&new_chat_item);
     refs.push(&show_item);
     refs.push(&hide_item);
     refs.push(&sep_actions);
@@ -979,6 +982,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 return;
             }
             match id {
+                "new_chat" => {
+                    show_and_focus_main(app_handle);
+                    push_and_emit_deep_link(app_handle, TRAY_NEW_CHAT_URI.to_string());
+                }
                 "show" => show_and_focus_main(app_handle),
                 "hide" => hide_main_window(app_handle),
                 "quit" => {
@@ -1366,6 +1373,17 @@ mod tests {
         );
         let too_long = format!("modex://pair/v1?h={}", "a".repeat(MAX_DEEP_LINK_LEN));
         assert!(!is_valid_modex_deep_link(&too_long));
+    }
+
+    #[test]
+    fn accepts_tray_new_chat_deep_link() {
+        assert_eq!(TRAY_NEW_CHAT_URI, "modex://new-chat");
+        assert!(is_valid_modex_deep_link(TRAY_NEW_CHAT_URI));
+        assert!(is_valid_modex_deep_link("MODEX://new-chat"));
+        assert_eq!(
+            extract_modex_deep_links(&["--flag", TRAY_NEW_CHAT_URI, "https://example.com"]),
+            vec!["modex://new-chat".to_string()]
+        );
     }
 
     #[test]

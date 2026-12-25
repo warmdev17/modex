@@ -167,3 +167,32 @@ export function parseNotificationOpenUri(rawUri: string): NotificationClickPaylo
   }
   return { host_id, thread_id, orch_run_id, decision_id };
 }
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function isNewChatDeepLink(uri: string): boolean {
+  const trimmed = uri.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (hasControlChar(trimmed)) return false;
+  if (!/^modex:\/\//i.test(trimmed)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === 'modex:' &&
+    parsed.hostname.toLowerCase() === 'new-chat' &&
+    !parsed.port &&
+    !parsed.username &&
+    !parsed.password &&
+    (parsed.pathname === '' || parsed.pathname === '/')
+  );
+}
