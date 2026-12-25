@@ -25,7 +25,7 @@ import {
   formatTranscriptMarkdown,
 } from './lib/transcriptExport';
 import { extractActiveTurnState } from './lib/turnActivity';
-import { parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
+import { isNewChatDeepLink, parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
 import { resolveMonoFontStack } from './theme/applyTheme';
 
@@ -511,6 +511,10 @@ export function App() {
 
   useEffect(() => {
     return subscribeDeepLinks((uri) => {
+      if (isNewChatDeepLink(uri)) {
+        storeRef.current.resetToHome();
+        return;
+      }
       if (/^modex:\/\/pair\b/i.test(uri)) {
         setIncomingPairUri(uri);
         setSettingsTab('hosts');
