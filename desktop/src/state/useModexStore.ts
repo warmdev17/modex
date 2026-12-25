@@ -1515,6 +1515,10 @@ export function useModexStore() {
     applyParsedOptions,
     scheduleSessionsRefresh,
     pushToast,
+    connected: hubStatus.connected,
+    loadingThread,
+    refreshCatalogueAndSessions,
+    openThread,
   });
 
   const setHomeProjectAndWorkspace = useCallback(
@@ -1721,5 +1725,6 @@ export function useModexStore() {
     retryHostConnection: hostsCtrl.retryHostConnection,
     refreshAll: () => clientRef.current && refreshCatalogueAndSessions(clientRef.current, showArchivedRef.current, true),
     loadOlderHistory: threadActions.loadOlderHistory,
+    forkFromMessage: threadActions.forkFromMessage,
   };
 }

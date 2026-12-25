@@ -5,6 +5,8 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
+import { PromptJumpModal } from './components/PromptJumpModal';
+import { TranscriptSearchBar, findTranscriptMatches } from './components/TranscriptSearchBar';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -19,6 +21,11 @@ import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
+import {
+  buildTranscriptFilename,
+  downloadTranscriptMarkdown,
+  formatTranscriptMarkdown,
+} from './lib/transcriptExport';
 import { extractActiveTurnState } from './lib/turnActivity';
 import { parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
@@ -83,6 +90,13 @@ export function App() {
   }, []);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [transcriptSearchOpen, setTranscriptSearchOpen] = useState(false);
+  const [transcriptSearchQuery, setTranscriptSearchQuery] = useState('');
+  const [transcriptSearchIdx, setTranscriptSearchIdx] = useState(0);
+  const [transcriptSearchFocusNonce, setTranscriptSearchFocusNonce] = useState(0);
+  const [transcriptSearchJumpNonce, setTranscriptSearchJumpNonce] = useState(0);
+  const [promptJumpOpen, setPromptJumpOpen] = useState(false);
+  const [promptJumpTarget, setPromptJumpTarget] = useState<{ messageId: string; nonce: number } | null>(null);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [orchModalOpen, setOrchModalOpen] = useState(false);
   const [orchInspectorSubTab, setOrchInspectorSubTab] = useState<'runs' | 'roles'>('runs');
@@ -288,6 +302,101 @@ export function App() {
     [store.messages, isTurnBusy],
   );
 
+  useEffect(() => {
+    setTranscriptSearchOpen(false);
+    setTranscriptSearchQuery('');
+    setTranscriptSearchIdx(0);
+    setPromptJumpOpen(false);
+    setPromptJumpTarget(null);
+  }, [store.activeThreadId, store.activeOrchRunId]);
+
+  const searchMatches = useMemo(
+    () => (transcriptSearchOpen ? findTranscriptMatches(store.messages, transcriptSearchQuery) : []),
+    [store.messages, transcriptSearchOpen, transcriptSearchQuery],
+  );
+  const matchingMessageIds = useMemo(
+    () => new Set(searchMatches.map((m) => m.messageId)),
+    [searchMatches],
+  );
+  const safeSearchIdx = searchMatches.length > 0 ? Math.min(transcriptSearchIdx, searchMatches.length - 1) : 0;
+  const activeSearchMessageId =
+    transcriptSearchOpen && searchMatches.length > 0 ? (searchMatches[safeSearchIdx]?.messageId ?? '') : '';
+
+  const openTranscriptSearch = useCallback(() => {
+    if (!storeRef.current.activeThreadId || storeRef.current.activeOrchRunId) return;
+    setTranscriptSearchOpen(true);
+    setTranscriptSearchFocusNonce((n) => n + 1);
+  }, []);
+
+  const closeTranscriptSearch = useCallback(() => {
+    setTranscriptSearchOpen(false);
+    setTranscriptSearchQuery('');
+    setTranscriptSearchIdx(0);
+  }, []);
+
+  const handleSearchQueryChange = useCallback((query: string) => {
+    setTranscriptSearchQuery(query);
+    setTranscriptSearchIdx(0);
+    if (query.trim()) {
+      setTranscriptSearchJumpNonce((n) => n + 1);
+    }
+  }, []);
+
+  const stepTranscriptSearch = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      setTranscriptSearchIdx((cur) => (cur + delta + searchMatches.length) % searchMatches.length);
+      setTranscriptSearchJumpNonce((n) => n + 1);
+    },
+    [searchMatches.length],
+  );
+
+  const openPromptJump = useCallback(() => {
+    if (!storeRef.current.activeThreadId || storeRef.current.activeOrchRunId) return;
+    setPromptJumpOpen(true);
+  }, []);
+
+  const handlePromptJumpSelect = useCallback((messageId: string) => {
+    setPromptJumpTarget((prev) => ({ messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
+  const handleExportTranscript = useCallback(() => {
+    const cur = storeRef.current;
+    if (!cur.activeThreadId || cur.messages.length === 0) return;
+    try {
+      const sess = cur.allSessions.find((s) => s.id === cur.activeThreadId);
+      const now = new Date();
+      const title = sess?.title || cur.activeThreadId;
+      const content = formatTranscriptMarkdown({
+        title,
+        agent: cur.activeAgent,
+        workspace: effectiveWorkspace,
+        exportedAt: now,
+        messages: cur.messages,
+      });
+      const filename = buildTranscriptFilename(title, now);
+      downloadTranscriptMarkdown(filename, content);
+      cur.pushToast(cur.t.exportMarkdownDone);
+    } catch (err) {
+      cur.pushToast(err instanceof Error ? err.message : cur.t.exportMarkdownFailed, true);
+    }
+  }, [effectiveWorkspace]);
+
+  const handleEditAndResend = useCallback((text: string) => {
+    storeRef.current.setDraftText(text);
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLTextAreaElement>('.mx-composer-textarea');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, []);
+
+  const handleForkFromMessage = useCallback((nativeMessageId: string) => {
+    void storeRef.current.forkFromMessage(nativeMessageId);
+  }, []);
+
   const cycleModeList = useMemo(() => {
     if (store.activeThreadId && store.modeOptions.length > 0) {
       return store.modeOptions.map((m) => m.id);
@@ -333,6 +442,9 @@ export function App() {
     settingsOpen,
     takeoverConfirmOpen,
     lightboxOpen: false,
+    activeThreadId: store.activeThreadId,
+    transcriptSearchOpen,
+    promptJumpOpen,
     activeOrchRunId: store.activeOrchRunId,
     activeTurnId: store.activeTurnId,
     pendingTurn: store.pendingTurn,
@@ -340,6 +452,8 @@ export function App() {
     cycleMode,
     setPaletteOpen,
     setPreviewOpen: previewCtrl.setPreviewOpen,
+    onOpenTranscriptSearch: openTranscriptSearch,
+    onOpenPromptJump: openPromptJump,
     onToggleTerminal: toggleTerminal,
     onToggleSidebar: toggleSidebar,
     onToggleInspector: toggleInspector,
@@ -353,6 +467,7 @@ export function App() {
     window.dispatchEvent(new Event('modex:close-popovers'));
   }, [
     paletteOpen,
+    promptJumpOpen,
     projectModalOpen,
     orchModalOpen,
     settingsOpen,
@@ -484,6 +599,12 @@ export function App() {
         onRefreshUsage={() => void store.refreshUsage()}
         subagents={store.subagents}
         onOpenSubagents={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'session' }))}
+        hasMessages={store.messages.length > 0}
+        transcriptSearchOpen={transcriptSearchOpen}
+        promptJumpOpen={promptJumpOpen}
+        onOpenTranscriptSearch={openTranscriptSearch}
+        onOpenPromptJump={openPromptJump}
+        onExportTranscript={handleExportTranscript}
         hubStatus={store.hubStatus}
         hosts={store.hosts}
         activeHostId={store.activeHostId}
@@ -691,6 +812,7 @@ export function App() {
                     loadingOlder={store.loadingOlder}
                     historyCursor={store.historyCursor}
                     detail={store.prefs.detail}
+                    connected={store.hubStatus.connected}
                     activeTurnMessageIds={activeTurnState.activeMessageIds}
                     isTurnBusy={Boolean(store.activeTurnId) || store.pendingTurn}
                     activeTurnId={store.activeTurnId}
@@ -698,12 +820,34 @@ export function App() {
                     stoppingTurn={store.stoppingTurn}
                     activeTurnTools={activeTurnState.activeTools}
                     activeTurnLiveTitle={activeTurnState.liveTitle}
+                    matchingMessageIds={matchingMessageIds}
+                    activeSearchMessageId={activeSearchMessageId}
+                    searchJumpNonce={transcriptSearchJumpNonce}
+                    jumpTargetMessageId={promptJumpTarget?.messageId ?? ''}
+                    jumpTargetNonce={promptJumpTarget?.nonce ?? 0}
+                    topOverlay={
+                      <TranscriptSearchBar
+                        t={store.t}
+                        open={transcriptSearchOpen}
+                        query={transcriptSearchQuery}
+                        matchCount={searchMatches.length}
+                        activeMatchIndex={safeSearchIdx}
+                        focusNonce={transcriptSearchFocusNonce}
+                        onChangeQuery={handleSearchQueryChange}
+                        onNext={() => stepTranscriptSearch(1)}
+                        onPrev={() => stepTranscriptSearch(-1)}
+                        onClose={closeTranscriptSearch}
+                      />
+                    }
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
                     onPreviewImage={handlePreviewImage}
                     onOpenAttachment={handleOpenAttachment}
                     onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
                     onOpenFileLink={handleOpenFileLink}
+                    onEditAndResend={handleEditAndResend}
+                    onForkFromMessage={handleForkFromMessage}
+                    onToast={store.pushToast}
                   />
                 ) : (
                   <HomeLaunchView
@@ -1067,6 +1211,14 @@ export function App() {
           />
         </Suspense>
       )}
+
+      <PromptJumpModal
+        t={store.t}
+        open={promptJumpOpen}
+        messages={store.messages}
+        onSelectPrompt={handlePromptJumpSelect}
+        onClose={() => setPromptJumpOpen(false)}
+      />
 
       {projectModalOpen && (
         <Suspense fallback={null}>

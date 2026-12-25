@@ -156,6 +156,7 @@ export interface ChatMessage {
   tools: ToolEvent[];
   streaming?: boolean;
   durationMs?: number;
+  nativeMessageId?: string;
   createdAt: number;
 }
 

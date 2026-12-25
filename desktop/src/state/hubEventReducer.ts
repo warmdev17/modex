@@ -55,6 +55,11 @@ const LIVE_TURN_ACTIVITY_EVENTS = new Set([
   'item/plan/delta',
 ]);
 
+function extractNativeMessageId(obj: Record<string, unknown>): string {
+  const raw = obj.nativeMessageId ?? obj.native_message_id;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export interface HubEventDeps {
   activeThreadRef: React.MutableRefObject<string>;
   loadingThreadRef: React.MutableRefObject<string>;
@@ -424,15 +429,32 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     case 'item/agentMessage/delta': {
       const delta = sanitizeUiText(String(p.delta ?? ''));
       const itemId = String(p.itemId ?? 'stream');
+      const nativeMessageId = extractNativeMessageId(p);
       if (!delta) break;
       setMessages((prev) => {
         const last = prev[prev.length - 1];
         if (last && last.role === 'assistant' && last.streaming) {
-          return [...prev.slice(0, -1), { ...last, text: last.text + delta }];
+          return [
+            ...prev.slice(0, -1),
+            {
+              ...last,
+              text: last.text + delta,
+              ...(nativeMessageId ? { nativeMessageId } : {}),
+            },
+          ];
         }
         return [
           ...prev,
-          { id: itemId, role: 'assistant', text: delta, attachments: [], tools: [], streaming: true, createdAt: Date.now() },
+          {
+            id: itemId,
+            role: 'assistant',
+            text: delta,
+            attachments: [],
+            tools: [],
+            streaming: true,
+            ...(nativeMessageId ? { nativeMessageId } : {}),
+            createdAt: Date.now(),
+          },
         ];
       });
       break;
@@ -576,13 +598,33 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
       }
       if (itemType === 'agentMessage') {
         const fullText = sanitizeUiText(String(item.text ?? ''));
+        const nativeMessageId = extractNativeMessageId(item) || extractNativeMessageId(p);
         if (fullText) {
           setMessages((prev) => {
             const last = prev[prev.length - 1];
             if (last && last.role === 'assistant' && last.streaming) {
-              return [...prev.slice(0, -1), { ...last, id: rawId || last.id, text: fullText.length >= last.text.length ? fullText : last.text }];
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  id: rawId || last.id,
+                  text: fullText.length >= last.text.length ? fullText : last.text,
+                  ...(nativeMessageId ? { nativeMessageId } : {}),
+                },
+              ];
             }
-            return [...prev, { id: rawId || `msg-${Date.now()}`, role: 'assistant', text: fullText, attachments: [], tools: [], createdAt: Date.now() }];
+            return [
+              ...prev,
+              {
+                id: rawId || `msg-${Date.now()}`,
+                role: 'assistant',
+                text: fullText,
+                attachments: [],
+                tools: [],
+                ...(nativeMessageId ? { nativeMessageId } : {}),
+                createdAt: Date.now(),
+              },
+            ];
           });
         }
         break;

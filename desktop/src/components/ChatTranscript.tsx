@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CornerUpLeft } from 'lucide-react';
 import { LiveTurnActivity } from './ActivitySteps';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
@@ -16,6 +17,7 @@ interface ChatTranscriptProps {
   loadingOlder?: boolean;
   historyCursor: string | null;
   detail?: DetailLevel;
+  connected?: boolean;
   activeTurnMessageIds?: Set<string>;
   isTurnBusy?: boolean;
   activeTurnId?: string;
@@ -23,12 +25,29 @@ interface ChatTranscriptProps {
   stoppingTurn?: boolean;
   activeTurnTools?: ToolEvent[];
   activeTurnLiveTitle?: string;
+  matchingMessageIds?: Set<string>;
+  activeSearchMessageId?: string;
+  searchJumpNonce?: number;
+  jumpTargetMessageId?: string;
+  jumpTargetNonce?: number;
+  topOverlay?: ReactNode;
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
   onOpenAttachment?: (att: AttachmentItem) => void;
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void;
   onOpenFileLink?: (link: ParsedFileLink) => void;
+  onEditAndResend?: (text: string) => void;
+  onForkFromMessage?: (nativeMessageId: string) => void;
+  onToast?: (text: string, isError?: boolean) => void;
+}
+
+function findMessageElement(scroller: HTMLElement, messageId: string): HTMLElement | null {
+  const escaped =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(messageId)
+      : messageId.replace(/["\\]/g, '\\$&');
+  return scroller.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
 }
 
 export const ChatTranscript = memo(function ChatTranscript({
@@ -39,6 +58,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   loadingOlder = false,
   historyCursor,
   detail,
+  connected = false,
   activeTurnMessageIds,
   isTurnBusy = false,
   activeTurnId = '',
@@ -46,12 +66,21 @@ export const ChatTranscript = memo(function ChatTranscript({
   stoppingTurn = false,
   activeTurnTools = [],
   activeTurnLiveTitle = '',
+  matchingMessageIds,
+  activeSearchMessageId = '',
+  searchJumpNonce = 0,
+  jumpTargetMessageId = '',
+  jumpTargetNonce = 0,
+  topOverlay,
   client,
   onLoadOlder,
   onPreviewImage,
   onOpenAttachment,
   onOpenPreviewLink,
   onOpenFileLink,
+  onEditAndResend,
+  onForkFromMessage,
+  onToast,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -62,6 +91,35 @@ export const ChatTranscript = memo(function ChatTranscript({
   const anchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number; prevFirstId: string } | null>(null);
   const lastPrefetchCursorRef = useRef<string | null>(null);
   const [showJump, setShowJump] = useState(false);
+  const [prevPromptId, setPrevPromptId] = useState<string | null>(null);
+
+  const userMessageIds = useMemo(
+    () => messages.filter((m) => m.role === 'user').map((m) => m.id),
+    [messages],
+  );
+
+  const computePrevPromptId = useCallback(
+    (el: HTMLDivElement): string | null => {
+      if (userMessageIds.length === 0) return null;
+      const sRect = el.getBoundingClientRect();
+      const useRects = sRect.height > 0;
+      let target: string | null = null;
+      for (const uid of userMessageIds) {
+        const msgEl = findMessageElement(el, uid);
+        if (!msgEl) continue;
+        const topOffset = useRects
+          ? msgEl.getBoundingClientRect().top - sRect.top
+          : msgEl.offsetTop - el.scrollTop;
+        if (topOffset < -24) {
+          target = uid;
+        } else {
+          break;
+        }
+      }
+      return target;
+    },
+    [userMessageIds],
+  );
 
   const cancelJump = useCallback(() => {
     jumpingRef.current = false;
@@ -119,6 +177,7 @@ export const ChatTranscript = memo(function ChatTranscript({
     }
     pinnedRef.current = isNearBottom;
     setShowJump(!isNearBottom && el.scrollHeight > el.clientHeight + 120);
+    setPrevPromptId(computePrevPromptId(el));
   };
 
   useEffect(() => {
@@ -129,6 +188,7 @@ export const ChatTranscript = memo(function ChatTranscript({
       cancelJump();
       pinnedRef.current = true;
       setShowJump(false);
+      setPrevPromptId(null);
     }
   }, [cancelJump, threadId]);
 
@@ -165,6 +225,31 @@ export const ChatTranscript = memo(function ChatTranscript({
     return () => observer.disconnect();
   }, [threadId]);
 
+  const scrollToMessageId = useCallback(
+    (targetId: string, block: ScrollLogicalPosition = 'center') => {
+      const el = scrollRef.current;
+      if (!el || !targetId) return;
+      const msgEl = findMessageElement(el, targetId);
+      if (!msgEl) return;
+      cancelJump();
+      pinnedRef.current = false;
+      if (typeof msgEl.scrollIntoView === 'function') {
+        msgEl.scrollIntoView({ behavior: 'smooth', block });
+      }
+    },
+    [cancelJump],
+  );
+
+  useEffect(() => {
+    if (!activeSearchMessageId) return;
+    scrollToMessageId(activeSearchMessageId, 'center');
+  }, [activeSearchMessageId, searchJumpNonce, scrollToMessageId]);
+
+  useEffect(() => {
+    if (!jumpTargetMessageId || jumpTargetNonce === 0) return;
+    scrollToMessageId(jumpTargetMessageId, 'center');
+  }, [jumpTargetMessageId, jumpTargetNonce, scrollToMessageId]);
+
   const jumpToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -190,6 +275,7 @@ export const ChatTranscript = memo(function ChatTranscript({
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
+      {topOverlay}
       <div
         className="mx-transcript-scroll"
         style={{ overflowAnchor: 'none' }}
@@ -275,12 +361,20 @@ export const ChatTranscript = memo(function ChatTranscript({
                   msg={m}
                   detail={detail}
                   hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
+                  connected={connected}
+                  isBusy={isTurnBusy}
+                  loadingThread={loadingThread}
+                  searchMatch={matchingMessageIds?.has(m.id) ?? false}
+                  searchActive={activeSearchMessageId === m.id}
                   client={client}
                   onPreviewImage={onPreviewImage}
                   onOpenAttachment={onOpenAttachment}
                   onOpenPreviewLink={onOpenPreviewLink}
                   onOpenFileLink={onOpenFileLink}
                   onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
+                  onEditAndResend={onEditAndResend}
+                  onForkFromMessage={onForkFromMessage}
+                  onToast={onToast}
                 />
               ))}
               {showLiveActivity && (
@@ -298,22 +392,29 @@ export const ChatTranscript = memo(function ChatTranscript({
         </div>
       </div>
 
-      {showJump && (
-        <button
-          type="button"
-          className="mx-btn mx-btn-sm mx-btn-outlined"
-          onClick={jumpToBottom}
-          style={{
-            position: 'absolute',
-            bottom: 12,
-            right: 24,
-            zIndex: 15,
-            background: 'var(--mx-surface)',
-          }}
-        >
-          <ChatGlyph name="down" size={13} />
-          <span>{t.jumpToBottom}</span>
-        </button>
+      {(prevPromptId || showJump) && (
+        <div className="mx-transcript-floating-actions">
+          {prevPromptId && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
+              onClick={() => scrollToMessageId(prevPromptId, 'start')}
+            >
+              <CornerUpLeft size={13} />
+              <span>{t.previousPrompt}</span>
+            </button>
+          )}
+          {showJump && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
+              onClick={jumpToBottom}
+            >
+              <ChatGlyph name="down" size={13} />
+              <span>{t.jumpToBottom}</span>
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
