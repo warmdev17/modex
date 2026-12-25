@@ -13,6 +13,7 @@ import (
 
 	"github.com/warmdev/modex/internal/acp"
 	"github.com/warmdev/modex/internal/bridge"
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func discoveryFixture(t *testing.T) (string, string, string, func(map[string]acp.Page), func() string) {
@@ -666,7 +667,15 @@ func TestDiscoverProjectsFiltersActiveExistingWorkspacesByRecency(t *testing.T) 
 	if len(got) != 2 {
 		t.Fatalf("expected 2 active existing workspaces, got %+v", got)
 	}
-	if got[0].Path != newerWS || got[1].Path != olderWS {
-		t.Fatalf("unexpected order or paths: %+v (want %q then %q)", got, newerWS, olderWS)
+	wantNewer, err := hoststate.CanonicalPath(newerWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOlder, err := hoststate.CanonicalPath(olderWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Path != wantNewer || got[1].Path != wantOlder {
+		t.Fatalf("unexpected order or paths: %+v (want %q then %q)", got, wantNewer, wantOlder)
 	}
 }

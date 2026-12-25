@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 func TestDiscoverProjectsMergesActiveChatsAndFiltersDeletedOrMissing(t *testing.T) {
@@ -50,7 +52,15 @@ func TestDiscoverProjectsMergesActiveChatsAndFiltersDeletedOrMissing(t *testing.
 	if len(got) != 2 {
 		t.Fatalf("expected 2 discovered claude projects, got %+v", got)
 	}
-	if got[0].Path != chatOnly || got[1].Path != metaActive {
-		t.Fatalf("unexpected paths or order: %+v (want %q then %q)", got, chatOnly, metaActive)
+	wantChat, err := hoststate.CanonicalPath(chatOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMeta, err := hoststate.CanonicalPath(metaActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Path != wantChat || got[1].Path != wantMeta {
+		t.Fatalf("unexpected paths or order: %+v (want %q then %q)", got, wantChat, wantMeta)
 	}
 }

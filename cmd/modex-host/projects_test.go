@@ -1333,7 +1333,11 @@ func TestCodexCLIWorkspaceDiscoveryDeleteSkipStripAndAnnotationCleanup(t *testin
 	}
 
 	// 4. threads/start strips derived codex-ws: project_id upstream before calling Codex.
-	convs, err := conversation.Open(t.TempDir())
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
