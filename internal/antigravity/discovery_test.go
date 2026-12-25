@@ -623,3 +623,50 @@ func TestNativeDiscoveryWarmDiscoveryAndCloseRaceClean(t *testing.T) {
 		t.Fatal("Close() blocked on stalled WarmDiscovery")
 	}
 }
+
+func TestDiscoverProjectsFiltersActiveExistingWorkspacesByRecency(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	olderWS := filepath.Join(home, "Workspace", "older")
+	newerWS := filepath.Join(home, "Workspace", "newer")
+	deletedWS := filepath.Join(home, "Workspace", "deleted")
+	archivedWS := filepath.Join(home, "Workspace", "archived")
+	missingWS := filepath.Join(home, "Workspace", "missing")
+	standaloneWS := filepath.Join(home, "Documents", "Modex")
+	for _, d := range []string{olderWS, newerWS, deletedWS, archivedWS, standaloneWS} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := New(context.Background(), "/nonexistent/agy", newerWS, t.TempDir())
+	defer r.Close()
+	r.SetDiscoveryCacheTTL(time.Minute)
+	r.mu.Lock()
+	r.chats = map[string]*chat{
+		"agy:1": {record: record{ID: "agy:1", Workspace: olderWS, UpdatedAt: 100}},
+		"agy:2": {record: record{ID: "agy:2", Workspace: newerWS, UpdatedAt: 300}},
+		"agy:3": {record: record{ID: "agy:3", Workspace: deletedWS, Deleted: true, UpdatedAt: 500}},
+		"agy:4": {record: record{ID: "agy:4", Workspace: archivedWS, Archived: true, UpdatedAt: 400}},
+		"agy:5": {record: record{ID: "agy:5", Workspace: missingWS, UpdatedAt: 600}},
+		"agy:6": {record: record{ID: "agy:6", Workspace: standaloneWS, UpdatedAt: 700}},
+		"agy:7": {record: record{ID: "agy:7", Workspace: newerWS, UpdatedAt: 200}},
+	}
+	r.discoveryAt = map[discoveryCacheKey]discoveryCacheEntry{
+		{workspace: newerWS, all: true}: {at: time.Now(), envKey: strings.Join(r.childEnvironment(), "\x00"), epoch: r.binaryEpoch},
+	}
+	r.mu.Unlock()
+
+	got, err := r.DiscoverProjects(context.Background())
+	if err != nil {
+		t.Fatalf("DiscoverProjects: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 active existing workspaces, got %+v", got)
+	}
+	if got[0].Path != newerWS || got[1].Path != olderWS {
+		t.Fatalf("unexpected order or paths: %+v (want %q then %q)", got, newerWS, olderWS)
+	}
+}

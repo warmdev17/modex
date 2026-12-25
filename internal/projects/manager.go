@@ -126,8 +126,12 @@ func sourcePriority(source string) int {
 		return 1
 	case "opencode":
 		return 2
-	default:
+	case "claude":
 		return 3
+	case "antigravity":
+		return 4
+	default:
+		return 5
 	}
 }
 
@@ -202,8 +206,8 @@ func (m *Manager) refresh(ctx context.Context) []mergedEntry {
 	}
 
 	// Priority 2+: External runtime providers sorted by deterministic priority.
-	// Collect external batches grouped by priority rank (Codex=1, OpenCode=2, others=3).
-	for rank := 1; rank <= 3; rank++ {
+	// Collect external batches grouped by priority rank (Codex=1, OpenCode=2, Claude=3, Antigravity=4, others=5).
+	for rank := 1; rank <= 5; rank++ {
 		for _, res := range results {
 			if res.provider == nil || sourcePriority(res.provider.Source()) != rank {
 				continue
@@ -546,11 +550,57 @@ func (m *Manager) KnowsProject(id string) bool {
 	return ok
 }
 
+func isHomeDirectory(canon string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false
+	}
+	canonHome, err := hoststate.CanonicalPath(home)
+	if err != nil {
+		return false
+	}
+	return canon == canonHome
+}
+
 func matchesRootPath(dir, root string) bool {
 	if root == "" {
 		return false
 	}
+	if isHomeDirectory(root) {
+		return dir == root
+	}
 	return dir == root || strings.HasPrefix(dir, root+string(os.PathSeparator))
+}
+
+// ProjectMatchesWorkspace reports whether workspace matches any active root of
+// project id under matchesRootPath rules (exact-match only for $HOME).
+func (m *Manager) ProjectMatchesWorkspace(id, workspace string) bool {
+	if m == nil || id == "" || strings.TrimSpace(workspace) == "" {
+		return false
+	}
+	canon, err := hoststate.CanonicalPath(workspace)
+	if err != nil {
+		return false
+	}
+	if m.store != nil {
+		if p, ok := m.store.Get(id); ok {
+			if p.Root != "" && matchesRootPath(canon, p.Root) && !m.store.IsHidden(p.Root) {
+				return true
+			}
+		}
+	}
+	m.mu.RLock()
+	entry, ok := m.byID[id]
+	m.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	for _, r := range entry.canonRoots {
+		if r != "" && matchesRootPath(canon, r) && (m.store == nil || !m.store.IsHidden(r)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) longestActiveMatch(canon string) (string, int) {
@@ -597,9 +647,12 @@ func (m *Manager) longestHiddenMatchLen(canon string) int {
 }
 
 // MatchWorkspace returns the longest-prefix project ID matching workspace
-// across Modex-owned projects (and cached external overlay), excluding
-// standalone scratch directories and hidden roots/descendants.
-func (m *Manager) MatchWorkspace(_ context.Context, workspace string) (string, bool) {
+// across Modex-owned projects (and external overlay), excluding standalone
+// scratch directories and hidden roots/descendants.
+func (m *Manager) MatchWorkspace(ctx context.Context, workspace string) (string, bool) {
+	if ctx != nil {
+		m.ensureFresh(ctx)
+	}
 	canon, err := hoststate.CanonicalPath(workspace)
 	if err != nil || hoststate.IsStandaloneWorkspace(canon) {
 		return "", false

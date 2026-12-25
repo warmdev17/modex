@@ -171,7 +171,13 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 		return codexPending != nil && codexPending(threadID)
 	}
 
-	pm := projects.NewManager(projStore, newCodexProjectProvider(cwd, codex), newOpenCodeRouterProjectProvider(oc), newClaudeProjectProvider(cc))
+	pm := projects.NewManager(
+		projStore,
+		newCodexProjectProvider(cwd, codex),
+		newOpenCodeRouterProjectProvider(oc),
+		newClaudeProjectProvider(cc),
+		newAntigravityProjectProvider(router),
+	)
 	previewReg := preview.NewMemoryRegistry()
 	previewExcludeBase := supervisorExcludedPorts()
 	dynExcludedPorts := oc.ActivePorts
@@ -886,9 +892,11 @@ func handleRegistryThreadStart(ctx context.Context, cwd string, reg *runtime.Reg
 					p["workspace"] = mustJSON(canonRoot)
 					paramsChanged = true
 				}
-				// Codex app-server only accepts Codex-native project IDs; strip Modex/OpenCode IDs
-				// upstream (preserving canonical cwd) and re-bind via conversations.json + response annotation.
-				if adapter.Descriptor().ID == "codex" && source != "codex" {
+				// Codex app-server and OpenCode only accept their native project IDs; strip Modex or
+				// derived workspace IDs upstream (preserving canonical cwd) and re-bind via conversations.json.
+				adapterID := adapter.Descriptor().ID
+				if (adapterID == "codex" && (source != "codex" || strings.HasPrefix(projectID, "codex-ws:"))) ||
+					(adapterID == "opencode" && (source != "opencode" || strings.HasPrefix(projectID, "opencode-ws:"))) {
 					delete(p, "project_id")
 					paramsChanged = true
 				}

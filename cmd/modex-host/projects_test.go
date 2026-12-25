@@ -1192,3 +1192,163 @@ func TestDeleteProjectCascadesOfflineExternalOpenCodeSession(t *testing.T) {
 		t.Fatalf("expected offline external OpenCode chat & conv cleaned up: oc=%+v convs=%+v", oc.Threads(), convs.ByProjectID(created.Project.ID))
 	}
 }
+
+type staticProvider struct {
+	source string
+	items  []projects.ExternalProject
+}
+
+func (s *staticProvider) Source() string { return s.source }
+func (s *staticProvider) ListProjects(context.Context) ([]projects.ExternalProject, error) {
+	return s.items, nil
+}
+func (s *staticProvider) DeleteProject(context.Context, string) error { return nil }
+
+func TestCodexCLIWorkspaceDiscoveryDeleteSkipStripAndAnnotationCleanup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	nativeDir := filepath.Join(home, "Workspace", "cx-native")
+	cliDir := filepath.Join(home, "Workspace", "cx-cli")
+	agyDir := filepath.Join(home, "Workspace", "practice")
+	missingDir := filepath.Join(home, "Workspace", "gone")
+	for _, d := range []string{nativeDir, cliDir, agyDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cliCanon, err := hoststate.CanonicalPath(cliDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyCanon, err := hoststate.CanonicalPath(agyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeCanon, err := hoststate.CanonicalPath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deletedIDs []string
+	var startPayload map[string]any
+	codexStub := func(_ context.Context, method string, params any, _ func(string, json.RawMessage)) (json.RawMessage, error) {
+		switch method {
+		case "project/list":
+			return mustJSON(map[string]any{
+				"data":       []map[string]any{{"id": "cx-1", "name": "Native", "roots": []map[string]string{{"path": nativeDir}}}},
+				"nextCursor": nil,
+			}), nil
+		case "thread/list":
+			return mustJSON(map[string]any{
+				"data": []map[string]any{
+					{"id": "t1", "cwd": cliDir},
+					{"id": "t2", "cwd": nativeDir},
+					{"id": "t3", "cwd": missingDir},
+				},
+				"nextCursor": nil,
+			}), nil
+		case "project/delete":
+			if m, ok := params.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					deletedIDs = append(deletedIDs, id)
+				}
+			}
+			return json.RawMessage(`{}`), nil
+		case "thread/start":
+			raw, _ := json.Marshal(params)
+			_ = json.Unmarshal(raw, &startPayload)
+			return mustJSON(map[string]any{"thread": map[string]any{"id": "cx-new", "cwd": cliCanon}}), nil
+		default:
+			return json.RawMessage(`{}`), nil
+		}
+	}
+
+	prov := newCodexProjectProvider(home, codexStub)
+	discovered, err := prov.ListProjects(context.Background())
+	if err != nil {
+		t.Fatalf("codex ListProjects: %v", err)
+	}
+	if len(discovered) != 2 {
+		t.Fatalf("expected 2 codex projects (native + cli), got %+v", discovered)
+	}
+	if discovered[0].ID != "cx-1" {
+		t.Fatalf("expected native cx-1 first, got %+v", discovered[0])
+	}
+	cliProj := discovered[1]
+	if !strings.HasPrefix(cliProj.ID, "codex-ws:") || cliProj.Name != "cx-cli" || cliProj.Roots[0] != cliCanon {
+		t.Fatalf("unexpected derived codex CLI project: %+v", cliProj)
+	}
+
+	// DeleteProject must NOT forward derived codex-ws: IDs to Codex app-server.
+	if err := prov.DeleteProject(context.Background(), cliProj.ID); err != nil {
+		t.Fatalf("DeleteProject codex-ws failed: %v", err)
+	}
+	if len(deletedIDs) != 0 {
+		t.Fatalf("derived codex-ws ID leaked to Codex project/delete: %+v", deletedIDs)
+	}
+
+	// Manager integration with codex + $HOME opencode + antigravity child project.
+	store, err := projects.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeProj := &staticProvider{
+		source: "opencode",
+		items:  []projects.ExternalProject{{ID: "oc-home", Name: "warmdev", Source: "opencode", Roots: []string{homeCanon}}},
+	}
+	agyProj := &staticProvider{
+		source: "antigravity",
+		items:  []projects.ExternalProject{{ID: "agy:practice1234", Name: "practice", Source: "antigravity", Roots: []string{agyCanon}}},
+	}
+	pm := projects.NewManager(store, prov, homeProj, agyProj)
+	if _, err := pm.List(context.Background(), 100, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Stale "global" projectId is cleared and replaced by matching child project.
+	threadGlobal := map[string]any{"id": "oc-1", "cwd": agyCanon, "projectId": "global"}
+	applyProjectAnnotation(context.Background(), pm, "", threadGlobal)
+	if threadGlobal["projectId"] != "agy:practice1234" {
+		t.Fatalf("expected global projectId replaced with agy:practice1234, got %+v", threadGlobal)
+	}
+
+	// 2. Stale $HOME projectId on child directory is replaced by matching child project.
+	threadHomeSwallow := map[string]any{"id": "agy-1", "cwd": agyCanon, "projectId": "oc-home"}
+	applyProjectAnnotation(context.Background(), pm, "", threadHomeSwallow)
+	if threadHomeSwallow["projectId"] != "agy:practice1234" {
+		t.Fatalf("expected $HOME projectId replaced with agy:practice1234, got %+v", threadHomeSwallow)
+	}
+
+	// 3. Stale $HOME projectId on unmatched child directory is stripped cleanly.
+	unmatchedDir := filepath.Join(home, "Workspace", "untracked")
+	if err := os.MkdirAll(unmatchedDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	threadUnmatched := map[string]any{"id": "agy-2", "cwd": unmatchedDir, "projectId": "oc-home"}
+	applyProjectAnnotation(context.Background(), pm, "", threadUnmatched)
+	if _, leaked := threadUnmatched["projectId"]; leaked {
+		t.Fatalf("expected stale $HOME projectId cleared on unmatched child dir, got %+v", threadUnmatched)
+	}
+
+	// 4. threads/start strips derived codex-ws: project_id upstream before calling Codex.
+	convs, err := conversation.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := runtime.NewRegistry()
+	reg.Register(newCodexAdapterWithHooks(home, codexStub, nil))
+	handler := runtimeRegistryHandlerWithAccountsOrchestrator(home, reg, codexStub, convs, nil, nil, nil, pm, nil, nil, nil)
+	startParams, _ := json.Marshal(map[string]any{"workspace": cliCanon, "project_id": cliProj.ID})
+	rawRes, err := handler(context.Background(), bridge.Command{ID: 1, Method: "threads/start", Params: startParams}, nil)
+	if err != nil {
+		t.Fatalf("threads/start codex-ws failed: %v", err)
+	}
+	if _, leaked := startPayload["projectId"]; leaked {
+		t.Fatalf("derived codex-ws ID leaked into Codex thread/start: %+v", startPayload)
+	}
+	if !strings.Contains(string(mustJSON(rawRes)), `"`+cliProj.ID+`"`) {
+		t.Fatalf("expected derived codex-ws projectId re-stamped on response, got %s", mustJSON(rawRes))
+	}
+}

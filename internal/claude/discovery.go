@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/warmdev/modex/internal/hoststate"
 )
 
 type readinessCacheEntry struct {
@@ -298,8 +300,8 @@ func (r *Router) DiscoverThreads(ctx context.Context, workspace string, all bool
 	return nil
 }
 
-// DiscoverProjects returns unique workspaces seen in ~/.claude/projects for Modex's
-// read-only external project overlay.
+// DiscoverProjects returns unique existing workspaces seen in ~/.claude/projects
+// and active cached Claude Code chats for Modex's read-only external project overlay.
 func (r *Router) DiscoverProjects(ctx context.Context) ([]DiscoveredProject, error) {
 	_ = r.DiscoverThreads(ctx, r.workspace, true)
 	r.mu.Lock()
@@ -307,16 +309,58 @@ func (r *Router) DiscoverProjects(ctx context.Context) ([]DiscoveredProject, err
 	for k, v := range r.metas {
 		metas[k] = v
 	}
-	r.mu.Unlock()
-
-	sorted := sortedProjectPaths(metas)
-	out := make([]DiscoveredProject, 0, len(sorted))
-	for _, p := range sorted {
-		if st, err := os.Stat(p.Path); err != nil || !st.IsDir() {
+	latest := make(map[string]int64)
+	hasActive := make(map[string]bool)
+	hasChat := make(map[string]bool)
+	for _, c := range r.chats {
+		if c.Workspace == "" {
 			continue
 		}
-		out = append(out, DiscoveredProject{Path: p.Path, UpdatedAt: p.UpdatedAt})
+		canon, err := hoststate.CanonicalPath(c.Workspace)
+		if err != nil {
+			continue
+		}
+		hasChat[canon] = true
+		if c.Deleted || c.Archived {
+			continue
+		}
+		hasActive[canon] = true
+		if cur, ok := latest[canon]; !ok || c.UpdatedAt > cur {
+			latest[canon] = c.UpdatedAt
+		}
 	}
+	r.mu.Unlock()
+
+	for _, p := range sortedProjectPaths(metas) {
+		canon, err := hoststate.CanonicalPath(p.Path)
+		if err != nil {
+			continue
+		}
+		// Skip workspaces where every known chat has been explicitly deleted/archived.
+		if hasChat[canon] && !hasActive[canon] {
+			continue
+		}
+		if cur, ok := latest[canon]; !ok || p.UpdatedAt > cur {
+			latest[canon] = p.UpdatedAt
+		}
+	}
+
+	out := make([]DiscoveredProject, 0, len(latest))
+	for p, updatedAt := range latest {
+		if filepath.Dir(p) == p || hoststate.IsStandaloneWorkspace(p) {
+			continue
+		}
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			continue
+		}
+		out = append(out, DiscoveredProject{Path: p, UpdatedAt: updatedAt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].Path < out[j].Path
+	})
 	return out, nil
 }
 

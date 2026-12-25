@@ -528,7 +528,9 @@ func (h *workerHost) handleSpawn(ctx context.Context, raw json.RawMessage, emit 
 	if permMode != "" {
 		startParams["permission_mode"] = permMode
 	}
-	if projectID != "" && h.pm != nil && (agentID != "codex" || projectSource == "codex") {
+	if projectID != "" && h.pm != nil &&
+		(agentID != "codex" || (projectSource == "codex" && !strings.HasPrefix(projectID, "codex-ws:"))) &&
+		(agentID != "opencode" || (projectSource == "opencode" && !strings.HasPrefix(projectID, "opencode-ws:"))) {
 		startParams["project_id"] = projectID
 	}
 

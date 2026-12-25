@@ -358,3 +358,61 @@ func TestManagerLookupModexAndExternal(t *testing.T) {
 		t.Fatalf("expected Lookup false for unknown project")
 	}
 }
+
+func TestHomeProjectMatchesExactOnlyAndDoesNotSwallowChildren(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	child := filepath.Join(home, "Workspace", "practice")
+	childSub := filepath.Join(child, "cmd")
+	mono := filepath.Join(home, "Workspace", "modex")
+	monoSub := filepath.Join(mono, "internal", "projects")
+	for _, d := range []string{childSub, monoSub} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extProv := &fakeProvider{
+		source: "opencode",
+		items: []ExternalProject{
+			{ID: "oc-home", Name: "home", Source: "opencode", Roots: []string{home}},
+			{ID: "oc-mono", Name: "modex", Source: "opencode", Roots: []string{mono}},
+		},
+	}
+	mgr := NewManager(store, extProv)
+
+	// Cold-start MatchWorkspace refreshes external overlay automatically.
+	if id, ok := mgr.MatchWorkspace(context.Background(), home); !ok || id != "oc-home" {
+		t.Fatalf("expected exact $HOME match oc-home, got ok=%v id=%q", ok, id)
+	}
+	if id, ok := mgr.MatchWorkspace(context.Background(), child); ok {
+		t.Fatalf("expected $HOME NOT to swallow child dir %s, got %q", child, id)
+	}
+	if mgr.ProjectMatchesWorkspace("oc-home", child) {
+		t.Fatalf("ProjectMatchesWorkspace must return false for $HOME on child dir")
+	}
+	if !mgr.ProjectMatchesWorkspace("oc-home", home) {
+		t.Fatalf("ProjectMatchesWorkspace must return true for exact $HOME")
+	}
+	// Non-home monorepo project still matches nested subdirs.
+	if id, ok := mgr.MatchWorkspace(context.Background(), monoSub); !ok || id != "oc-mono" {
+		t.Fatalf("expected monorepo subdir match oc-mono, got ok=%v id=%q", ok, id)
+	}
+
+	// Hiding $HOME must NOT hide child projects.
+	if err := mgr.Delete(context.Background(), "oc-home"); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.IsHiddenWorkspace(child) {
+		t.Fatalf("hiding $HOME must not hide child dir %s", child)
+	}
+	if id, ok := mgr.MatchWorkspace(context.Background(), monoSub); !ok || id != "oc-mono" {
+		t.Fatalf("hiding $HOME must not break monorepo child match, got ok=%v id=%q", ok, id)
+	}
+}

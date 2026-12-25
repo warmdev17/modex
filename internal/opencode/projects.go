@@ -2,6 +2,8 @@ package opencode
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -64,8 +66,9 @@ func filterNativeProjects(items []nativeProject) []DiscoveredProject {
 	return out
 }
 
-// ListProjects queries GET /api/project on this OpenCode client and filters out
-// global, standalone, and nonexistent directories.
+// ListProjects queries GET /api/project on this OpenCode client and supplements
+// it with non-git directories seen in top-level "global" sessions, filtering out
+// filesystem roots, standalone scratch directories, and nonexistent paths.
 func (c *Client) ListProjects(ctx context.Context) ([]DiscoveredProject, error) {
 	if c == nil {
 		return nil, nil
@@ -80,7 +83,43 @@ func (c *Client) ListProjects(ctx context.Context) ([]DiscoveredProject, error) 
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, err
 	}
-	return filterNativeProjects(items), nil
+	out := filterNativeProjects(items)
+	seen := make(map[string]struct{}, len(out))
+	for _, p := range out {
+		for _, r := range p.Roots {
+			seen[r] = struct{}{}
+		}
+	}
+	if globalSessions, sErr := c.ListSessions(reqCtx, 100, "global"); sErr == nil {
+		for _, s := range globalSessions {
+			if s.ParentID != "" || strings.TrimSpace(s.Location.Directory) == "" {
+				continue
+			}
+			canon, cErr := hoststate.CanonicalPath(s.Location.Directory)
+			if cErr != nil || filepath.Dir(canon) == canon || hoststate.IsStandaloneWorkspace(canon) {
+				continue
+			}
+			if _, dup := seen[canon]; dup {
+				continue
+			}
+			info, statErr := os.Stat(canon)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			seen[canon] = struct{}{}
+			sum := sha256.Sum256([]byte(canon))
+			name := filepath.Base(canon)
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = canon
+			}
+			out = append(out, DiscoveredProject{
+				ID:    "opencode-ws:" + hex.EncodeToString(sum[:12]),
+				Name:  name,
+				Roots: []string{canon},
+			})
+		}
+	}
+	return out, nil
 }
 
 // ListProjects performs a best-effort, non-spawning project lookup against the
