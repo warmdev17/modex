@@ -21,6 +21,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +48,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -666,24 +668,61 @@ internal fun PromptComposer(
                     val duration = work.startedAtMs?.let { (now - it).coerceAtLeast(0) }
                     val durationSuffix = duration?.let { " (${formatWorkDuration(it)})" } ?: ""
                     val turnActivityDesc = tr("Turn activity: $actionRaw$durationSuffix", "Hoạt động lượt chạy: $actionRaw$durationSuffix")
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = turnActivityDesc
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        LiveThinkingDots(color = palette.subtext)
-                        Text(
-                            displayAction,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                    if (onOpenTurnActivity != null) {
+                        val liveInteraction = remember { MutableInteractionSource() }
+                        val livePressed by liveInteraction.collectModexPressedAsState()
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = if (compactLandscape) 40.dp else 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (livePressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                                .clickable(
+                                    interactionSource = liveInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onOpenTurnActivity,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = turnActivityDesc
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiveThinkingDots(color = palette.subtext)
+                            Text(
+                                displayAction,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
+                        }
+                    } else {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = if (compactLandscape) 36.dp else 40.dp)
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = turnActivityDesc
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiveThinkingDots(color = palette.subtext)
+                            Text(
+                                displayAction,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                 } else {
                     if (!expanded && modeNeedsCollapsedSurface) {

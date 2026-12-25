@@ -173,4 +173,106 @@ class TurnActivityTest {
         // Group 2 maps to c3!
         assertEquals(index.byPromptKey["prompt:u1"]!!.steps[4].key, group2Target?.focusStepKey)
     }
+
+    @Test fun consolidatedTranscriptItemsDeduplicateActiveTurnAndEmitSingleCompletedSummary() {
+        val u1 = ChatEntry(id = "u1", role = "You", text = "Fix bug", status = "completed", turnId = "t1", durationMs = 15_000L)
+        val r1 = ChatEntry(id = "r1", role = "reasoning", text = "Analyzing failure", status = "completed", turnId = "t1")
+        val c1 = ChatEntry(id = "c1", role = "command", command = "ls", status = "completed", turnId = "t1")
+        val f1 = ChatEntry(id = "f1", role = "file_change", command = "a.kt", text = "+line1\n+line2\n-old", status = "completed", turnId = "t1")
+        val a1 = ChatEntry(id = "a1", role = "Codex", text = "Fixed.", status = "completed", turnId = "t1")
+
+        val u2 = ChatEntry(id = "u2", role = "You", text = "Run checks", status = "inProgress", turnId = "t2")
+        val r2 = ChatEntry(id = "r2", role = "reasoning", text = "Running unit tests", status = "inProgress", turnId = "t2")
+        val c2 = ChatEntry(id = "c2", role = "command", command = "gradlew test", activity = "Unit tests", status = "inProgress", turnId = "t2")
+        val a2 = ChatEntry(id = "a2", role = "Codex", text = "Checking…", status = "inProgress", turnId = "t2")
+
+        val entries = listOf(u1, r1, c1, f1, a1, u2, r2, c2, a2)
+        val index = extractTurnActivities(entries, ResolvedLanguage.EN)
+        val consolidated = buildConsolidatedTranscriptItems(entries, index, activeTurnId = "t2", busy = true)
+
+        // Completed turn t1 -> You, ONE TurnSummary, Assistant. Active turn t2 -> You, Assistant (zero inline tool rows!).
+        assertEquals(5, consolidated.size)
+        assertEquals("u1", (consolidated[0] as TranscriptDisplayItem.Entry).entry.id)
+        val summary = consolidated[1] as TranscriptDisplayItem.TurnSummary
+        assertTrue(summary.showPromptWorkTimer)
+        assertEquals(2, summary.diffAdded)
+        assertEquals(1, summary.diffRemoved)
+        assertEquals(3, summary.bundle.steps.size)
+        assertEquals("a1", (consolidated[2] as TranscriptDisplayItem.Entry).entry.id)
+        assertEquals("u2", (consolidated[3] as TranscriptDisplayItem.Entry).entry.id)
+        assertEquals("a2", (consolidated[4] as TranscriptDisplayItem.Entry).entry.id)
+
+        // Thoughts-only completed turn emits ONE TurnSummary with THOUGHT headline.
+        val thoughtEntries = listOf(
+            ChatEntry(id = "ut", role = "You", text = "Explain", status = "completed", turnId = "tt"),
+            ChatEntry(id = "rt", role = "reasoning", text = "Weighing options carefully", status = "completed", turnId = "tt"),
+            ChatEntry(id = "at", role = "Codex", text = "Here you go.", status = "completed", turnId = "tt"),
+        )
+        val tIndex = extractTurnActivities(thoughtEntries, ResolvedLanguage.EN)
+        val tItems = buildConsolidatedTranscriptItems(thoughtEntries, tIndex, "", false)
+        assertEquals(3, tItems.size)
+        val tSummary = tItems[1] as TranscriptDisplayItem.TurnSummary
+        val (kind, title) = formatTurnActivityRowHeadline(tSummary.bundle, ResolvedLanguage.EN)
+        assertEquals(TurnStepKind.THOUGHT, kind)
+        assertEquals("Weighing options carefully", title)
+
+        // Zero-step turn emits NO TurnSummary.
+        val plain = listOf(
+            ChatEntry(id = "up", role = "You", text = "Hi", status = "completed", turnId = "tp"),
+            ChatEntry(id = "ap", role = "Codex", text = "Hello", status = "completed", turnId = "tp"),
+        )
+        val pIndex = extractTurnActivities(plain, ResolvedLanguage.EN)
+        val pItems = buildConsolidatedTranscriptItems(plain, pIndex, "", false)
+        assertEquals(2, pItems.size)
+
+        // Prepending an older turn keeps TurnSummary key for u1 stable.
+        val older = listOf(
+            ChatEntry(id = "u0", role = "You", text = "Old", status = "completed", turnId = "t0"),
+            ChatEntry(id = "c0", role = "command", command = "pwd", status = "completed", turnId = "t0"),
+        ) + entries
+        val olderIdx = extractTurnActivities(older, ResolvedLanguage.EN)
+        val olderItems = buildConsolidatedTranscriptItems(older, olderIdx, activeTurnId = "t2", busy = true)
+        val t1SummaryAfter = olderItems.filterIsInstance<TranscriptDisplayItem.TurnSummary>().first { it.turnId == "t1" }
+        assertEquals(summary.key, t1SummaryAfter.key)
+    }
+
+    @Test fun formatHeadlineAndResolveLiveWorkActionPrioritizeFailuresAndRunningSteps() {
+        val entries = listOf(
+            ChatEntry(id = "u1", role = "You", text = "Check", status = "completed", turnId = "t1"),
+            ChatEntry(id = "c1", role = "command", command = "ls", activity = "List files", status = "completed", turnId = "t1"),
+            ChatEntry(id = "c2", role = "command", command = "go test", activity = "Run tests", status = "failed", exitCode = 1, turnId = "t1"),
+            ChatEntry(id = "f1", role = "file_change", command = "main.go", text = "+ok", status = "completed", turnId = "t1"),
+        )
+        val bundle = extractTurnActivities(entries, ResolvedLanguage.EN).forPrompt(entries[0])!!
+        val (leadKind, headline) = formatTurnActivityRowHeadline(bundle, ResolvedLanguage.EN)
+        assertEquals(TurnStepKind.COMMAND, leadKind)
+        assertEquals("Run tests · +2", headline)
+
+        val liveEntries = listOf(
+            ChatEntry(id = "ul", role = "You", text = "Build", status = "inProgress", turnId = "tl"),
+            ChatEntry(id = "rl", role = "reasoning", text = "Checking gradle", status = "completed", turnId = "tl"),
+            ChatEntry(id = "cl", role = "command", command = "./gradlew build", activity = "Build APK", status = "inProgress", turnId = "tl"),
+        )
+        val liveBundle = extractTurnActivities(liveEntries, ResolvedLanguage.EN).forPrompt(liveEntries[0])!!
+        assertEquals(
+            "Build APK",
+            resolveLiveWorkAction(liveBundle, liveEntries, 0, liveEntries[0], "tl", false, ExecutionPhase.WORKING, 0, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Đang dừng",
+            resolveLiveWorkAction(liveBundle, liveEntries, 0, liveEntries[0], "tl", true, ExecutionPhase.WORKING, 0, ResolvedLanguage.VI),
+        )
+        assertEquals(
+            "Waiting for 2 subagents",
+            resolveLiveWorkAction(liveBundle, liveEntries, 0, liveEntries[0], "tl", false, ExecutionPhase.WAITING_SUBAGENTS, 2, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Waiting for approval",
+            resolveLiveWorkAction(liveBundle, liveEntries, 0, liveEntries[0], "tl", false, ExecutionPhase.WAITING_DECISION, 0, ResolvedLanguage.EN),
+        )
+        assertEquals(
+            "Working",
+            resolveLiveWorkAction(null, emptyList(), -1, null, "", false, ExecutionPhase.IDLE, 0, ResolvedLanguage.EN),
+        )
+    }
 }

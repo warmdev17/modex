@@ -965,18 +965,19 @@ private fun WorkspaceMainScaffold(
         )
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
-        val timeline = remember(reasoningTimeline) { reasoningTimeline.filterNot { it.role == "reasoning" || it.role == "agent_activity" } }
-        val displayItems = remember(timeline) { buildTranscriptDisplayItems(timeline) }
+        val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
+        val displayItems = remember(reasoningTimeline, turnActivities, chat.activeTurnId, chat.busy) {
+            buildConsolidatedTranscriptItems(reasoningTimeline, turnActivities, chat.activeTurnId, chat.busy)
+        }
         val jumpedMessages = chat.promptJump.jumpedMessages
-        val jumpedDisplayItems = remember(jumpedMessages) {
+        val jumpedTurnActivities = remember(jumpedMessages, appLang) { jumpedMessages?.let { extractTurnActivities(it, appLang) } }
+        val jumpedDisplayItems = remember(jumpedMessages, jumpedTurnActivities) {
             jumpedMessages?.let { entries ->
-                val jumpedTimeline = thinkingTimeline(entries).filterNot { it.role == "reasoning" || it.role == "agent_activity" }
-                buildTranscriptDisplayItems(jumpedTimeline)
+                val jumpedTimeline = thinkingTimeline(entries)
+                buildConsolidatedTranscriptItems(jumpedTimeline, jumpedTurnActivities ?: TurnActivityIndex.EMPTY, "", false)
             }
         }
         val chatDisplayItems = jumpedDisplayItems ?: displayItems
-        val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
-        val jumpedTurnActivities = remember(jumpedMessages, appLang) { jumpedMessages?.let { extractTurnActivities(it, appLang) } }
         val activeTurnActivities = jumpedTurnActivities ?: turnActivities
         val chatHasOlderHistory = if (chat.promptJump.active) chat.promptJump.jumpedHasOlderHistory else chat.hasOlderHistory
         val latestPromptIndex = remember(reasoningTimeline) { reasoningTimeline.indexOfLast { it.role == "You" } }
@@ -1093,28 +1094,6 @@ private fun WorkspaceMainScaffold(
 
         val running = chat.busy && showWorkStatus
         val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (chat.activeTurnId.isNotBlank() && it.turnId == chat.activeTurnId)) }
-        val workAction = when {
-            running && chat.stopping -> tr("Stopping", "Đang dừng")
-            running && chat.executionPhase == ExecutionPhase.WAITING_SUBAGENTS ->
-                if (effectiveSubagents <= 1) tr("Waiting for subagent", "Đang chờ tác nhân phụ")
-                else tr("Waiting for $effectiveSubagents subagents", "Đang chờ $effectiveSubagents tác nhân phụ")
-            running && chat.executionPhase == ExecutionPhase.WAITING_DECISION -> tr("Waiting for approval", "Đang chờ duyệt")
-            running -> {
-                val reasoning = if (activeWork != null) {
-                    reasoningTimeline.drop(latestPromptIndex + 1).lastOrNull { it.role == "reasoning" }
-                } else {
-                    chat.activeTurnId.takeIf(String::isNotBlank)?.let { turnId ->
-                        reasoningTimeline.lastOrNull { it.role == "reasoning" && it.turnId == turnId }
-                    } ?: reasoningTimeline.lastOrNull {
-                        it.role == "reasoning" && it.status == "inProgress" && (chat.activeTurnId.isBlank() || it.turnId.isBlank() || it.turnId == chat.activeTurnId)
-                    }
-                }
-                val workingFallback = tr("Working", "Đang làm việc")
-                reasoning?.let { reasoningLabel(it.summaryParts.lastOrNull { part -> part.isNotBlank() }.orEmpty().ifBlank { it.text }) }
-                    .orEmpty().ifBlank { workingFallback }
-            }
-            else -> null
-        }
         val work = if (running) {
             val promptWork = activeWork?.let { promptEntry ->
                 reasoningTimeline.firstOrNull { it.role == "You" && it.turnId == promptEntry.turnId && it.startedAtMs != null } ?: promptEntry
@@ -1128,6 +1107,22 @@ private fun WorkspaceMainScaffold(
         val liveTurnBundle = if (work != null) {
             activeWork?.let { activeTurnActivities.forPrompt(it) }
                 ?: chat.activeTurnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
+                ?: latestPrompt?.let { activeTurnActivities.forPrompt(it) }
+        } else {
+            null
+        }
+        val workAction = if (running) {
+            resolveLiveWorkAction(
+                liveBundle = liveTurnBundle,
+                reasoningTimeline = reasoningTimeline,
+                latestPromptIndex = latestPromptIndex,
+                activeWork = activeWork,
+                activeTurnId = chat.activeTurnId,
+                stopping = chat.stopping,
+                executionPhase = chat.executionPhase,
+                effectiveSubagents = effectiveSubagents,
+                lang = appLang,
+            )
         } else {
             null
         }
@@ -1340,7 +1335,16 @@ private fun WorkspaceMainScaffold(
             agentCount = headerAgentCount,
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
-            onOpenTurnActivity = null,
+            onOpenTurnActivity = liveTurnBundle?.takeIf { it.steps.isNotEmpty() }?.let { bundle ->
+                {
+                    onDismissFocus()
+                    ui.openTurnActivityTarget = TurnActivityTarget(
+                        turnKey = bundle.turnKey,
+                        focusStepKey = bundle.steps.lastOrNull { it.running }?.key ?: bundle.steps.lastOrNull()?.key,
+                        turnId = chat.activeTurnId,
+                    )
+                }
+            },
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(
@@ -1363,6 +1367,7 @@ private fun WorkspaceMainScaffold(
         }
         ui.openTurnActivityTarget?.let { target ->
             val bundle = activeTurnActivities.byKey[target.turnKey]
+                ?: target.turnId.takeIf(String::isNotBlank)?.let { activeTurnActivities.byTurnId[it] }
             if (bundle != null && bundle.steps.isNotEmpty()) {
                 TurnActivitySheet(
                     bundle = bundle,

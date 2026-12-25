@@ -33,6 +33,108 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
+internal fun TurnSummaryRow(
+    summary: TranscriptDisplayItem.TurnSummary,
+    onOpenTurnActivity: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val syntax = LocalSyntaxPalette.current
+    val lang = LocalAppLanguage.current
+    val bundle = summary.bundle
+    val (headlineKind, headline) = remember(bundle, lang) {
+        formatTurnActivityRowHeadline(bundle, lang)
+    }
+    val failedCount = remember(bundle) { bundle.steps.count { it.failed } }
+    val leadEntry = remember(bundle) {
+        bundle.steps.firstOrNull { it.failed }?.entry
+            ?: bundle.steps.firstOrNull { it.kind != TurnStepKind.THOUGHT }?.entry
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val openDesc = tr("Open turn activity: $headline", "Mở hoạt động: $headline")
+    val stateDesc = buildString {
+        append(if (bundle.running) tr("running", "đang chạy") else tr("completed", "hoàn tất"))
+        if (failedCount > 0) append(", ").append(tr("$failedCount failed", "$failedCount lỗi"))
+    }
+    val textColor = if (bundle.hasError) palette.danger else palette.subtext
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (summary.showPromptWorkTimer && bundle.promptEntry != null) {
+            WorkTimer(bundle.promptEntry, modifier = Modifier.padding(start = 2.dp))
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onOpenTurnActivity,
+                )
+                .semantics {
+                    contentDescription = openDesc
+                    stateDescription = stateDesc
+                }
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                bundle.hasError -> Box(
+                    Modifier.size(7.dp).clip(CircleShape).background(palette.danger),
+                )
+                headlineKind == TurnStepKind.THOUGHT -> Box(
+                    Modifier.size(6.dp).clip(CircleShape).background(palette.overlay),
+                )
+                headlineKind == TurnStepKind.FILE_CHANGE -> ChatGlyph(ChatIcon.Edit, color = palette.subtext, glyphSize = 16.dp)
+                headlineKind == TurnStepKind.WEB -> ChatGlyph(ChatIcon.Computer, color = palette.subtext, glyphSize = 16.dp)
+                leadEntry?.activity?.isNotBlank() == true -> ChatGlyph(ChatIcon.Folder, color = palette.subtext, glyphSize = 16.dp)
+                else -> ChatGlyph(ChatIcon.Terminal, color = palette.subtext, glyphSize = 16.dp)
+            }
+            Text(
+                headline,
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!bundle.hasError && (summary.diffAdded > 0 || summary.diffRemoved > 0)) {
+                Text(
+                    "+${summary.diffAdded}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffAdd,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    "-${summary.diffRemoved}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = syntax.diffDel,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (failedCount > 0) {
+                Text(
+                    tr("· $failedCount failed", "· $failedCount lỗi"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.danger,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
+        }
+    }
+}
+
+@Composable
 internal fun ActivityGroupCard(
     group: TranscriptDisplayItem.ActivityGroup,
     onExpandGroup: () -> Unit = {},

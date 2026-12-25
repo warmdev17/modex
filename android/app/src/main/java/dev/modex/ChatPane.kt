@@ -194,6 +194,19 @@ internal fun ChatPane(
     val displayTurnTargets = remember(displayItems, turnActivities) {
         resolveDisplayTurnTargets(displayItems, turnActivities)
     }
+    val promptKeysWithSummary = remember(displayItems) {
+        buildSet {
+            for (i in 0 until displayItems.lastIndex) {
+                val cur = displayItems[i]
+                val next = displayItems[i + 1]
+                if (cur is TranscriptDisplayItem.Entry && cur.entry.role == "You" &&
+                    next is TranscriptDisplayItem.TurnSummary && next.showPromptWorkTimer
+                ) {
+                    add(cur.key)
+                }
+            }
+        }
+    }
 
     fun loadEarlier() {
         if (!connected || !hasOlderHistory || historyLoading || olderHistoryLoading || requestingOlder || promptJump.loading) return
@@ -451,6 +464,7 @@ internal fun ChatPane(
                             is TranscriptDisplayItem.Entry -> "entry:${item.entry.role}"
                             is TranscriptDisplayItem.ActivityGroup -> "activity-group"
                             is TranscriptDisplayItem.DiffSummary -> "diff-summary"
+                            is TranscriptDisplayItem.TurnSummary -> "turn-summary"
                         }
                     },
                 ) { item ->
@@ -478,6 +492,17 @@ internal fun ChatPane(
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
                                 turnTarget = if (entry.role in listOf("You", "command", "web", "file_change")) displayTurnTargets[item.key] else null,
                                 onOpenTurnActivity = onOpenTurnActivity,
+                                suppressWorkTimer = item.key in promptKeysWithSummary,
+                            )
+                        }
+                        is TranscriptDisplayItem.TurnSummary -> {
+                            TurnSummaryRow(
+                                summary = item,
+                                onOpenTurnActivity = {
+                                    onOpenTurnActivity?.invoke(
+                                        TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
+                                    )
+                                },
                             )
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
