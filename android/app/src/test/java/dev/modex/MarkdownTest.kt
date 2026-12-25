@@ -292,4 +292,35 @@ class MarkdownTest {
 
         assertEquals(listOf("clickable", "listener", "uri:https://example.com"), events)
     }
+
+    @Test fun lineRangeColumnSuffixesTrailingColonsAndInlineSpecsDecodeCleanly() {
+        assertEquals(175..195, parseMarkdownFileLineRange("hub.go#L175-L195"))
+        assertEquals(175..195, parseMarkdownFileLineRange("hub.go#L175C1-L195C20"))
+        assertEquals(175..195, parseMarkdownFileLineRange("internal/hub.go:175-195"))
+        assertEquals(175..175, parseMarkdownFileLineRange("internal/hub.go:175:12"))
+        assertEquals(175..175, parseMarkdownFileLineRange("file:///repo/internal/hub.go:175"))
+        assertNull(parseMarkdownFileLineRange("C:/repo/main.go"))
+
+        assertEquals("/repo/internal/hub.go#L175-L195", resolveMarkdownFileOpenSpec("internal/hub.go:175-195", "/repo"))
+        assertEquals("/repo/internal/hub.go#L175-L195", resolveInlineFileCode("internal/hub.go:175-195", "/repo"))
+        assertEquals("/repo/internal/hub.go#L175", resolveInlineFileCode("internal/hub.go:175:12", "/repo"))
+        assertEquals(Triple("/repo/internal/hub.go", 175, 195), decodeFileOpenSpec("/repo/internal/hub.go#L175-L195"))
+        assertEquals(Triple("/repo/internal/hub.go", 175, 175), decodeFileOpenSpec("/repo/internal/hub.go#L175"))
+
+        val styled = androidx.compose.ui.text.buildAnnotatedString {
+            append("line1\n")
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = CatppuccinMochaPalette.accent))
+            append("line2")
+            pop()
+            append("\n")
+        }
+        val split = splitAnnotatedStringLines(styled)
+        assertEquals(listOf("line1", "line2", ""), split.map { it.text })
+        assertEquals(CatppuccinMochaPalette.accent, split[1].spanStyles.single().item.color)
+
+        assertEquals("", formatViewerFileSize(0L))
+        assertEquals("512 B", formatViewerFileSize(512L))
+        assertEquals("13 kB", formatViewerFileSize(13 * 1024L))
+        assertEquals("1.5 MB", formatViewerFileSize((1.5 * 1024 * 1024).toLong()))
+    }
 }

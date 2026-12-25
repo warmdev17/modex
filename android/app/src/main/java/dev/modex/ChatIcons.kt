@@ -23,7 +23,7 @@ internal enum class ChatIcon {
     New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
-    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand,
+    Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
 }
 
 @Composable
@@ -212,6 +212,22 @@ internal fun ChatGlyph(
                 line(4f, 14f, 4f, 20f)
                 line(4f, 20f, 10f, 20f)
                 line(4f, 20f, 10.5f, 13.5f)
+            }
+            ChatIcon.Share -> {
+                drawCircle(color, 2.5f * u, Offset(18f * u, 5.5f * u), style = Stroke(1.8f * u))
+                drawCircle(color, 2.5f * u, Offset(6f * u, 12f * u), style = Stroke(1.8f * u))
+                drawCircle(color, 2.5f * u, Offset(18f * u, 18.5f * u), style = Stroke(1.8f * u))
+                line(8.2f, 10.8f, 15.8f, 6.7f)
+                line(8.2f, 13.2f, 15.8f, 17.3f)
+            }
+            ChatIcon.Wrap -> {
+                line(4f, 6f, 20f, 6f)
+                line(4f, 12f, 17f, 12f)
+                drawArc(color, startAngle = -90f, sweepAngle = 180f, useCenter = false, topLeft = Offset(14f * u, 12f * u), size = Size(6f * u, 6f * u), style = Stroke(1.8f * u, cap = StrokeCap.Round))
+                line(17f, 18f, 12f, 18f)
+                line(14f, 16f, 12f, 18f)
+                line(14f, 20f, 12f, 18f)
+                line(4f, 18f, 9f, 18f)
             }
         }
     }

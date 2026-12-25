@@ -23,13 +23,25 @@ const REJECTED_SCHEMES = /^(https?|mailto|tel|javascript|data|blob|conversation)
 
 function parseLineFragment(fragment: string): { lineStart?: number; lineEnd?: number } {
   if (!fragment) return {};
-  const m = /^L?(\d+)(?:-L?(\d+))?$/i.exec(fragment.trim());
+  const m = /^L?(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(fragment.trim());
   if (!m) return {};
   const start = Number.parseInt(m[1], 10);
   if (!Number.isFinite(start) || start <= 0) return {};
   const endRaw = m[2] ? Number.parseInt(m[2], 10) : undefined;
   const lineEnd = endRaw && Number.isFinite(endRaw) && endRaw >= start ? endRaw : undefined;
   return { lineStart: start, lineEnd };
+}
+
+function splitTrailingColonLines(raw: string): { base: string; lineStart?: number; lineEnd?: number } {
+  const m = /^(.+?):(\d+)(?:-(\d+)|:(\d+))?$/.exec(raw);
+  if (!m) return { base: raw };
+  const base = m[1];
+  if (!base || base.endsWith(':') || /^[A-Za-z]$/.test(base)) return { base: raw };
+  const start = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(start) || start <= 0) return { base: raw };
+  const endRaw = m[3] ? Number.parseInt(m[3], 10) : undefined;
+  const lineEnd = endRaw && Number.isFinite(endRaw) && endRaw >= start ? endRaw : undefined;
+  return { base, lineStart: start, lineEnd };
 }
 
 function fileDisplayName(p: string): string {
@@ -65,11 +77,15 @@ export function parseFileLinkHref(rawHref: string): ParsedFileLink | null {
     if (/^\/[A-Za-z]:\//.test(decoded)) {
       decoded = decoded.slice(1);
     }
-    const { lineStart, lineEnd } = parseLineFragment(fragment);
-    const displayName = fileDisplayName(decoded);
+    const fragLines = parseLineFragment(fragment);
+    const colonParts = fragLines.lineStart ? { base: decoded } : splitTrailingColonLines(decoded);
+    const finalPath = colonParts.base;
+    const lineStart = fragLines.lineStart ?? colonParts.lineStart;
+    const lineEnd = fragLines.lineStart ? fragLines.lineEnd : colonParts.lineEnd;
+    const displayName = fileDisplayName(finalPath);
     if (!displayName) return null;
     return {
-      path: decoded,
+      path: finalPath,
       isAbsolute: true,
       lineStart,
       lineEnd,
@@ -91,11 +107,17 @@ export function parseFileLinkHref(rawHref: string): ParsedFileLink | null {
   }
   if (!decoded || /[\r\n\0]/.test(decoded)) return null;
 
-  const isWinAbs = /^[A-Za-z]:[\\/]/.test(decoded);
-  const isPosixAbs = decoded.startsWith('/');
+  const fragLines = parseLineFragment(fragment);
+  const colonParts = fragLines.lineStart ? { base: decoded } : splitTrailingColonLines(decoded);
+  const lineStart = fragLines.lineStart ?? colonParts.lineStart;
+  const lineEnd = fragLines.lineStart ? fragLines.lineEnd : colonParts.lineEnd;
+  const pathCandidate = colonParts.base;
+
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(pathCandidate);
+  const isPosixAbs = pathCandidate.startsWith('/');
   const isAbsolute = isPosixAbs || isWinAbs;
 
-  const cleaned = isAbsolute ? decoded : decoded.replace(/^\.\//, '');
+  const cleaned = isAbsolute ? pathCandidate : pathCandidate.replace(/^\.\//, '');
   if (!cleaned || cleaned === '.' || cleaned === '..') return null;
 
   const displayName = fileDisplayName(cleaned);
@@ -108,7 +130,6 @@ export function parseFileLinkHref(rawHref: string): ParsedFileLink | null {
     if (!hasSlash && !hasExt && !isKnown) return null;
   }
 
-  const { lineStart, lineEnd } = parseLineFragment(fragment);
   return {
     path: cleaned,
     isAbsolute,

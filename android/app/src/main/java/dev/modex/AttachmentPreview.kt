@@ -18,10 +18,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +38,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,7 +49,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -69,9 +76,50 @@ private suspend fun imagePreview(file: File, maxEdge: Int = 2048) = withContext(
 }
 
 internal val AttachmentPreviewStateSaver = listSaver<MutableState<Attachment?>, Any>(
-    save = { state -> state.value?.let { listOf(it.path, it.name, it.kind, it.size) }.orEmpty() },
-    restore = { saved -> mutableStateOf(saved.takeIf { it.isNotEmpty() }?.let { Attachment(it[0] as String, it[1] as String, it[2] as String, it[3] as Long) }) },
+    save = { state ->
+        state.value?.let {
+            listOf(it.path, it.name, it.kind, it.size, it.lineStart ?: 0, it.lineEnd ?: 0)
+        }.orEmpty()
+    },
+    restore = { saved ->
+        mutableStateOf(
+            saved.takeIf { it.isNotEmpty() }?.let {
+                Attachment(
+                    path = it[0] as String,
+                    name = it[1] as String,
+                    kind = it[2] as String,
+                    size = it[3] as Long,
+                    lineStart = (it.getOrNull(4) as? Int)?.takeIf { n -> n > 0 },
+                    lineEnd = (it.getOrNull(5) as? Int)?.takeIf { n -> n > 0 },
+                )
+            },
+        )
+    },
 )
+
+internal fun splitAnnotatedStringLines(source: AnnotatedString): List<AnnotatedString> {
+    if (source.isEmpty()) return listOf(AnnotatedString(""))
+    val out = mutableListOf<AnnotatedString>()
+    val raw = source.text
+    var start = 0
+    while (start <= raw.length) {
+        val nl = raw.indexOf('\n', start)
+        if (nl < 0) {
+            out += source.subSequence(start, raw.length)
+            break
+        }
+        out += source.subSequence(start, nl)
+        start = nl + 1
+    }
+    return out
+}
+
+internal fun formatViewerFileSize(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "${(bytes / 1024.0).toInt().coerceAtLeast(1)} kB"
+    else -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
 
 internal data class PendingAttachmentExport(
     val host: String,
@@ -152,6 +200,8 @@ internal fun AttachmentViewer(
     var rawText by remember(activeFile.path) { mutableStateOf<String?>(null) }
     var text by remember(activeFile.path) { mutableStateOf<AnnotatedString?>(null) }
     var copied by remember(activeFile.path) { mutableStateOf(false) }
+    var wrapLines by rememberSaveable { mutableStateOf(true) }
+    val codeListState = rememberLazyListState()
     var loadError by remember(activeFile.path) { mutableStateOf("") }
     var previewError by remember(activeFile.path) { mutableStateOf("") }
     var actionError by rememberSaveable(host, activeFile.path, activeFile.name, activeFile.size) { mutableStateOf("") }
@@ -307,15 +357,26 @@ internal fun AttachmentViewer(
         Surface(Modifier.fillMaxSize(), color = palette.base) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close preview", "Đóng xem trước")) }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Back,
+                        description = tr("Close preview", "Đóng xem trước"),
+                        onClick = onDismiss,
+                    )
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                         Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        val parent = activeFile.path.substringBeforeLast('/', "")
-                        if (parent.isNotBlank()) {
-                            Text(parent, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+                        val resolvedSize = if (activeFile.size > 0L) activeFile.size else local?.takeIf(File::isFile)?.length() ?: 0L
+                        val sizeLabel = formatViewerFileSize(resolvedSize)
+                        val lineBadge = activeFile.lineStart?.takeIf { it > 0 }?.let { ls ->
+                            val le = activeFile.lineEnd?.takeIf { it >= ls } ?: ls
+                            if (le > ls) "L$ls–$le" else "L$ls"
+                        }.orEmpty()
+                        val subtitle = listOf(sizeLabel, lineBadge).filter { it.isNotBlank() }.joinToString(" · ")
+                            .ifBlank { activeFile.path.substringBeforeLast('/', "") }
+                        if (subtitle.isNotBlank()) {
+                            Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
                         }
                     }
                     if (isGallery) {
@@ -341,6 +402,33 @@ internal fun AttachmentViewer(
                                 if (copied) tr("Copied file", "Đã sao chép tệp") else tr("Copy file", "Sao chép tệp"),
                                 color = if (copied) palette.accent else palette.text,
                             )
+                        }
+                        IconButton(onClick = { wrapLines = !wrapLines }) {
+                            ChatGlyph(
+                                ChatIcon.Wrap,
+                                if (wrapLines) tr("Disable line wrap", "Tắt xuống dòng") else tr("Enable line wrap", "Bật xuống dòng"),
+                                color = if (wrapLines) palette.accent else palette.subtext,
+                            )
+                        }
+                    }
+                    local?.takeIf(File::isFile)?.let { source ->
+                        IconButton(onClick = {
+                            try {
+                                val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
+                                val sendIntent = Intent(Intent.ACTION_SEND)
+                                    .setType(attachmentMime(activeFile.name))
+                                    .putExtra(Intent.EXTRA_STREAM, uri)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    .apply {
+                                        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        clipData = ClipData.newRawUri(activeFile.name, uri)
+                                    }
+                                context.startActivity(Intent.createChooser(sendIntent, trNow("Share file", "Chia sẻ tệp")))
+                            } catch (_: Exception) {
+                                actionError = trNow("Could not share this file.", "Không thể chia sẻ tệp này.")
+                            }
+                        }) {
+                            ChatGlyph(ChatIcon.Share, tr("Share file", "Chia sẻ tệp"), color = palette.text)
                         }
                     }
                 }
@@ -477,27 +565,75 @@ internal fun AttachmentViewer(
                             }
                         }
                         text != null -> {
-                            val lineCount = remember(rawText) { rawText?.count { it == '\n' }?.plus(1) ?: 1 }
-                            val gutterText = remember(lineCount) { (1..lineCount).joinToString("\n") }
-                            Row(
-                                Modifier.fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(vertical = 14.dp, horizontal = 10.dp),
-                            ) {
-                                Text(
-                                    gutterText,
-                                    color = palette.subtext.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(end = 12.dp),
-                                )
-                                SelectionContainer(Modifier.weight(1f)) {
-                                    Text(
-                                        text!!,
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
+                            val styledSource = text!!
+                            val codeLines = remember(styledSource) { splitAnnotatedStringLines(styledSource) }
+                            val gutterDigits = remember(codeLines.size) { maxOf(3, codeLines.size.toString().length) }
+                            val gutterWidth = remember(gutterDigits) { (gutterDigits * 9 + 14).dp }
+                            val hlStart = activeFile.lineStart?.takeIf { it > 0 } ?: 0
+                            val hlEnd = if (hlStart > 0) (activeFile.lineEnd?.takeIf { it >= hlStart } ?: hlStart) else 0
+                            val hlBg = palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.14f)
+                            val hlStripe = palette.accent
+                            LaunchedEffect(activeFile.path, hlStart, codeLines.size) {
+                                if (hlStart in 1..codeLines.size) {
+                                    codeListState.scrollToItem((hlStart - 1 - 3).coerceAtLeast(0))
+                                }
+                            }
+                            val hScrollState = rememberScrollState()
+                            val listContent: @Composable () -> Unit = {
+                                SelectionContainer(Modifier.fillMaxSize()) {
+                                    LazyColumn(
+                                        state = codeListState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(vertical = 12.dp),
+                                    ) {
+                                        itemsIndexed(codeLines, key = { idx, _ -> idx }) { idx, lineText ->
+                                            val lineNo = idx + 1
+                                            val isHighlighted = hlStart > 0 && lineNo in hlStart..hlEnd
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .drawBehind {
+                                                        if (isHighlighted) {
+                                                            drawRect(color = hlBg)
+                                                            drawRect(
+                                                                color = hlStripe,
+                                                                topLeft = Offset.Zero,
+                                                                size = Size(3.dp.toPx(), size.height),
+                                                            )
+                                                        }
+                                                    }
+                                                    .padding(start = 8.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
+                                                verticalAlignment = Alignment.Top,
+                                            ) {
+                                                Text(
+                                                    text = lineNo.toString(),
+                                                    color = if (isHighlighted) palette.accent else palette.subtext.copy(alpha = 0.6f),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    textAlign = TextAlign.End,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.width(gutterWidth).padding(end = 10.dp),
+                                                )
+                                                Text(
+                                                    text = lineText,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    softWrap = wrapLines,
+                                                    modifier = if (wrapLines) Modifier.weight(1f) else Modifier,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (wrapLines) {
+                                listContent()
+                            } else {
+                                Box(Modifier.fillMaxSize().horizontalScroll(hScrollState)) {
+                                    Box(Modifier.widthIn(min = 1200.dp).fillMaxHeight()) {
+                                        listContent()
+                                    }
                                 }
                             }
                         }

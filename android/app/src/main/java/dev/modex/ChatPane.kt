@@ -604,7 +604,7 @@ internal fun ChatPane(
                                 summary = item.summary,
                                 workspace = activeWorkspace,
                                 defaultExpanded = false,
-                                onOpenFile = { path -> onOpenFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
+                                onOpenFile = { path -> onOpenFile(resolveMarkdownFileOpenSpec(path, activeWorkspace) ?: path) },
                                 onExpandDiff = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false

@@ -500,9 +500,6 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.ovSelected = max(0, len(nextItems)-1)
 			}
 			return m, nil
-		case tea.KeyCtrlX:
-			m.clearCompletedSubagents()
-			return m, nil
 		}
 	}
 	if m.overlay == OverlayFilePicker && (msg.Type == tea.KeyCtrlE || msg.Type == tea.KeyTab || msg.Type == tea.KeyCtrlA) {

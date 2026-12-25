@@ -113,7 +113,6 @@ type Model struct {
 
 	messages            []ChatMessage
 	subagents           []SubagentItem
-	clearedSubagentIDs  map[string]bool
 	subagentFilter      SubagentFilter
 	subagentShowAll     bool
 	streamed            map[string]*strings.Builder
@@ -471,7 +470,6 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
-		clearedSubagentIDs:   make(map[string]bool),
 	}
 	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
 		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
@@ -1350,7 +1348,6 @@ func (m *Model) resetTransientChatState() {
 	m.jumpedAnchor = nil
 	m.jumpedNextCursor = ""
 	m.subagents = nil
-	clear(m.clearedSubagentIDs)
 	m.subagentFilter = SubagentFilterAll
 	m.subagentShowAll = false
 	m.stashesLoading = false

@@ -93,16 +93,27 @@ describe('Orchestrator run transition notifications', () => {
     expect(failed?.urgency).toBe('critical');
     expect(failed?.body).toContain('ssh timeout');
 
-    // 5. Focused active orchestrator run suppresses alerts cleanly.
+    // 5. Focused active orchestrator run suppresses visual banners; returns null when sound=false, chime-only when sound=true.
     statuses.set('run-3', 'running');
     expect(
       evaluateHubNotificationEvent(
         'orchestrator/run/updated',
         { id: 'run-3', status: 'awaiting_deploy_approval', title: 'Prod Deploy' },
         makeLookup(statuses, { activeOrchRunId: 'run-3', focused: true }),
-        DEFAULT_NOTIFICATION_PREFS,
+        { ...DEFAULT_NOTIFICATION_PREFS, sound: false },
         dedup,
       ),
     ).toBeNull();
+    const activeRunChime = evaluateHubNotificationEvent(
+      'orchestrator/run/updated',
+      { id: 'run-3', status: 'awaiting_deploy_approval', title: 'Prod Deploy' },
+      makeLookup(statuses, { activeOrchRunId: 'run-3', focused: true }),
+      DEFAULT_NOTIFICATION_PREFS,
+      dedup,
+    );
+    expect(activeRunChime).not.toBeNull();
+    expect(activeRunChime?.showInApp).toBe(false);
+    expect(activeRunChime?.sendOS).toBe(false);
+    expect(activeRunChime?.playInChatSound).toBe(true);
   });
 });

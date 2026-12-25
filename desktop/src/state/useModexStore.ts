@@ -6,7 +6,6 @@ import {
   extractSubagentsFromHistory,
   extractPendingPlanFromHistory,
   filterSidebarSessions,
-  isClearableTerminalSubagentStatus,
   parseAgentsList,
   parseGoal,
   parseModelsList,
@@ -92,63 +91,8 @@ export {
 
 export const DRAFTS_STORAGE_KEY = 'modex.desktop.drafts.v1';
 export const ATTACHMENTS_STORAGE_KEY = 'modex.desktop.attachments.v1';
-export const DISMISSED_SUBAGENTS_STORAGE_KEY = 'modex.desktop.dismissedSubagents.v1';
 const MAX_STORED_COMPOSER_KEYS = 64;
 const MAX_STORED_DRAFT_CHARS = 32768;
-const MAX_DISMISSED_SUBAGENT_KEYS = 64;
-const MAX_DISMISSED_SUBAGENTS_PER_KEY = 256;
-
-export function dismissedSubagentKey(hostId: string, threadId: string): string {
-  return `${(hostId || 'local').trim()}:${threadId.trim()}`;
-}
-
-export function loadDismissedSubagents(): Record<string, string[]> {
-  try {
-    const raw = localStorage.getItem(DISMISSED_SUBAGENTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string[]> = {};
-    for (const [k, val] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_DISMISSED_SUBAGENT_KEYS)) {
-      if (!k || !Array.isArray(val)) continue;
-      const ids = Array.from(
-        new Set(val.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
-      ).slice(-MAX_DISMISSED_SUBAGENTS_PER_KEY);
-      if (ids.length > 0) out[k] = ids;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function saveDismissedSubagents(map: Record<string, string[]>): void {
-  try {
-    const entries = Object.entries(map).filter(([k, v]) => Boolean(k) && Array.isArray(v) && v.length > 0);
-    const bounded = Object.fromEntries(
-      entries.slice(-MAX_DISMISSED_SUBAGENT_KEYS).map(([k, v]) => [k, v.slice(-MAX_DISMISSED_SUBAGENTS_PER_KEY)]),
-    );
-    localStorage.setItem(DISMISSED_SUBAGENTS_STORAGE_KEY, JSON.stringify(bounded));
-  } catch {
-    // Ignore storage quota/unavailable errors.
-  }
-}
-
-export function partitionClearableSubagents(items: SubagentItem[]): {
-  kept: SubagentItem[];
-  clearedIds: string[];
-} {
-  const kept: SubagentItem[] = [];
-  const clearedIds: string[] = [];
-  for (const item of items) {
-    if (isClearableTerminalSubagentStatus(item.status)) {
-      clearedIds.push(item.id);
-    } else {
-      kept.push(item);
-    }
-  }
-  return { kept, clearedIds };
-}
 
 export function loadStoredDrafts(): Record<string, string> {
   try {
@@ -280,7 +224,6 @@ export function useModexStore() {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [runningThreadIds, setRunningThreadIds] = useState<Set<string>>(() => new Set());
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
-  const dismissedSubagentsRef = useRef<Record<string, string[]>>(loadDismissedSubagents());
   const threadTurnEpochRef = useRef<Map<string, number>>(new Map());
   const [showArchived, setShowArchived] = useState<boolean>(false);
 
@@ -605,32 +548,6 @@ export function useModexStore() {
     };
   }, [clearUnreadForThread]);
 
-  const getDismissedSubagentIds = useCallback((threadId: string): Set<string> => {
-    const key = dismissedSubagentKey(hostsCtrl.activeHostRef.current, threadId);
-    return new Set(dismissedSubagentsRef.current[key] ?? []);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const clearCompletedSubagents = useCallback(() => {
-    const tid = activeThreadRef.current;
-    if (!tid) return;
-    const key = dismissedSubagentKey(hostsCtrl.activeHostRef.current, tid);
-    setSubagents((prev) => {
-      const { kept, clearedIds } = partitionClearableSubagents(prev);
-      if (clearedIds.length === 0) return prev;
-      const merged = Array.from(new Set([...(dismissedSubagentsRef.current[key] ?? []), ...clearedIds])).slice(
-        -MAX_DISMISSED_SUBAGENTS_PER_KEY,
-      );
-      dismissedSubagentsRef.current = {
-        ...dismissedSubagentsRef.current,
-        [key]: merged,
-      };
-      saveDismissedSubagents(dismissedSubagentsRef.current);
-      return kept;
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const resetToHome = useCallback(() => {
     openGenRef.current++;
     orchCtrl.orchOpenGenRef.current++;
@@ -737,13 +654,7 @@ export function useModexStore() {
         const epochChanged = (threadTurnEpochRef.current.get(threadId) ?? 0) !== startTurnEpoch;
         const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
         setMessages(decoded);
-        const dismissedIds = getDismissedSubagentIds(threadId);
-        const extractedSubagents = extractSubagentsFromHistory(readRes.messages, turnId, true);
-        setSubagents(
-          dismissedIds.size > 0
-            ? extractedSubagents.filter((s) => !dismissedIds.has(s.id))
-            : extractedSubagents,
-        );
+        setSubagents(extractSubagentsFromHistory(readRes.messages, turnId, true));
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
         setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
         if (!epochChanged) {
@@ -1514,7 +1425,6 @@ export function useModexStore() {
     setHistoryCursor,
     loadingOlderRef,
     setLoadingOlder,
-    getDismissedSubagentIds,
     setUsage,
     setLoadingUsage,
     setTakeoverPrompt,
@@ -1665,7 +1575,6 @@ export function useModexStore() {
     slashCommands,
     messages,
     subagents,
-    clearCompletedSubagents,
     loadingCatalogue,
     loadingThread,
     loadingOlder,

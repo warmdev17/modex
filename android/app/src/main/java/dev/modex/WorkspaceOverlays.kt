@@ -367,10 +367,6 @@ internal fun WorkspaceAgentActivityOverlay(
             onLoadOlder = chat.onOlderHistory,
             onOpenAgent = chat.onOpenAgent.takeIf { chat.agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(runtime.sessionAgent, it) },
-            onClearCompleted = {
-                val agentThreadId = sessions.selected.ifBlank { sessions.offlineViewingThread }.ifBlank { sessions.draftThread }
-                chat.onClearCompletedSubagents(agentThreadId, agents)
-            },
         ) { ui.showAgentActivity = false }
     }
 }
@@ -1132,25 +1128,6 @@ private fun WorkspaceSessionSettingsDialogs(
         pendingModel = runtime.agyPendingModel,
         canChangeOrchestratorRoles = agyOptionsCanChange && !runtime.agyModeRestoreRequired,
     )
-    if (ui.showAgyMode && agyModesSupported) AntigravityModeDialog(
-        agyMode, runtime.agyOptionsLoading, runtime.agyOptionsError, runtime.agyOptionsUncertain, runtime.agyModeRestoreRequired,
-        canChange = agyOptionsCanChange, canRefresh = connection.connected,
-        onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
-        onRefresh = runtime.onRefreshAgyOptions, onClose = { ui.showAgyMode = false },
-    )
-    if (ui.showOpenCodeMode && usesNamedModes) {
-        NamedModesSheet(
-            sessionStatus = runtime.sessionStatus,
-            sessionStatusLoading = runtime.sessionStatusLoading,
-            sessionStatusError = runtime.sessionStatusError,
-            modeActionEnabled = modeActionEnabled,
-            modeUncertain = runtime.modeUncertain,
-            connected = connection.connected,
-            onSelectMode = runtime.onSessionMode,
-            onRefreshStatus = runtime.onRefreshSessionStatus,
-            onDismiss = { ui.showOpenCodeMode = false },
-        )
-    }
     if (ui.showModel && (selected.isBlank() || !usesOptionsModel)) {
         val isEmpty = selected.isBlank()
         val targetAgent = if (isEmpty) emptyChatAgent else runtime.sessionAgent

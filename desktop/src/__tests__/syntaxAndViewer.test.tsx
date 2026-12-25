@@ -340,6 +340,27 @@ describe('Clickable response file links and docked pane viewer', () => {
       lineEnd: undefined,
       displayName: 'app.ts',
     });
+    expect(parseFileLinkHref('internal/hub.go#L175C1-L195C20')).toEqual({
+      path: 'internal/hub.go',
+      isAbsolute: false,
+      lineStart: 175,
+      lineEnd: 195,
+      displayName: 'hub.go',
+    });
+    expect(parseFileLinkHref('internal/hub.go:175-195')).toEqual({
+      path: 'internal/hub.go',
+      isAbsolute: false,
+      lineStart: 175,
+      lineEnd: 195,
+      displayName: 'hub.go',
+    });
+    expect(parseFileLinkHref('internal/hub.go:175:12')).toEqual({
+      path: 'internal/hub.go',
+      isAbsolute: false,
+      lineStart: 175,
+      lineEnd: undefined,
+      displayName: 'hub.go',
+    });
     expect(parseFileLinkHref('https://example.com/a.ts')).toBeNull();
     expect(parseFileLinkHref('javascript:alert(1)')).toBeNull();
     expect(parseFileLinkHref('#section-2')).toBeNull();
@@ -351,7 +372,7 @@ describe('Clickable response file links and docked pane viewer', () => {
     });
   });
 
-  it('calls onOpenFileLink when clicking a file link inside MessageBubble', () => {
+  it('calls onOpenFileLink when clicking a file link or inline code file ref inside MessageBubble', () => {
     const onOpenFileLink = vi.fn();
     render(
       <MessageBubble
@@ -359,7 +380,7 @@ describe('Clickable response file links and docked pane viewer', () => {
         msg={{
           id: 'm-link',
           role: 'assistant',
-          text: 'Check [GitPanel.tsx](file:///repo/src/GitPanel.tsx#L10-L15) and [docs](https://example.com).',
+          text: 'Check [GitPanel.tsx](file:///repo/src/GitPanel.tsx#L10-L15), `internal/hub.go:175-195`, [`src/inside.ts`](file:///repo/src/inside.ts#L2), and [docs](https://example.com).',
           attachments: [],
           tools: [],
           createdAt: Date.now(),
@@ -379,6 +400,27 @@ describe('Clickable response file links and docked pane viewer', () => {
       lineStart: 10,
       lineEnd: 15,
       displayName: 'GitPanel.tsx',
+    });
+
+    const inlineRef = screen.getByRole('button', { name: 'internal/hub.go:175-195' });
+    fireEvent.click(inlineRef);
+    expect(onOpenFileLink).toHaveBeenCalledWith({
+      path: 'internal/hub.go',
+      isAbsolute: false,
+      lineStart: 175,
+      lineEnd: 195,
+      displayName: 'hub.go',
+    });
+
+    // Inline code nested inside an explicit markdown link must not spawn a nested button.
+    expect(screen.queryByRole('button', { name: 'src/inside.ts' })).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'src/inside.ts' }));
+    expect(onOpenFileLink).toHaveBeenCalledWith({
+      path: '/repo/src/inside.ts',
+      isAbsolute: true,
+      lineStart: 2,
+      lineEnd: undefined,
+      displayName: 'inside.ts',
     });
   });
 

@@ -70,6 +70,7 @@ export interface NotificationEvaluation {
   dedupKey: string;
   showInApp: boolean;
   sendOS: boolean;
+  playInChatSound: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationClientConfig = {
@@ -78,7 +79,7 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationClientConfig = {
   on_turn_completed: true,
   on_turn_failed: true,
   on_decision_required: true,
-  sound: false,
+  sound: true,
   when_unfocused_only: true,
 };
 
@@ -290,9 +291,10 @@ export function evaluateHubNotificationEvent(
     }
 
     const viewingTarget = Boolean(lookup.activeOrchRunId && lookup.activeOrchRunId === runId);
-    const showInApp = prefs.in_app && !(viewingTarget && lookup.focused);
+    const showInApp = prefs.in_app && !viewingTarget;
     const sendOS = prefs.os && !(viewingTarget && lookup.focused) && (!prefs.when_unfocused_only || !lookup.focused);
-    if (!showInApp && !sendOS) return null;
+    const playInChatSound = prefs.sound && viewingTarget && lookup.focused;
+    if (!showInApp && !sendOS && !playInChatSound) return null;
 
     const gateObj =
       runObj.pending_gate && typeof runObj.pending_gate === 'object'
@@ -344,6 +346,7 @@ export function evaluateHubNotificationEvent(
       dedupKey,
       showInApp,
       sendOS,
+      playInChatSound,
     };
   }
 
@@ -412,9 +415,10 @@ export function evaluateHubNotificationEvent(
     viewingTarget = Boolean(lookup.activeThreadId && lookup.activeThreadId === tid && !lookup.activeOrchRunId);
   }
 
-  const showInApp = prefs.in_app && !(viewingTarget && lookup.focused);
+  const showInApp = prefs.in_app && !viewingTarget;
   const sendOS = prefs.os && !(viewingTarget && lookup.focused) && (!prefs.when_unfocused_only || !lookup.focused);
-  if (!showInApp && !sendOS) return null;
+  const playInChatSound = prefs.sound && viewingTarget && lookup.focused;
+  if (!showInApp && !sendOS && !playInChatSound) return null;
 
   const hostId = lookup.hostId.trim() || 'local';
   const dedupKey = canonicalDedupKey(hostId, kind, tid, decId, turnId, nowMs);
@@ -484,5 +488,6 @@ export function evaluateHubNotificationEvent(
     dedupKey,
     showInApp,
     sendOS,
+    playInChatSound,
   };
 }

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { createContext, memo, useContext, useMemo, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileCode2 } from 'lucide-react';
@@ -78,6 +78,53 @@ export function CodeBlock({
   );
 }
 
+const InsideMarkdownLinkContext = createContext(false);
+
+function InlineCodeElement({
+  children,
+  rawText,
+  onOpenFileLink,
+  hl,
+}: {
+  children: React.ReactNode;
+  rawText: string;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
+  hl: (c: React.ReactNode) => React.ReactNode;
+}) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
+  const trimmed = rawText.trim();
+  const inlineFile =
+    !insideLink && onOpenFileLink && trimmed && !/\s/.test(trimmed)
+      ? parseFileLinkHref(trimmed)
+      : null;
+  if (inlineFile && onOpenFileLink) {
+    const lineHint = inlineFile.lineStart
+      ? `:${inlineFile.lineStart}${inlineFile.lineEnd && inlineFile.lineEnd !== inlineFile.lineStart ? `-${inlineFile.lineEnd}` : ''}`
+      : '';
+    return (
+      <code
+        role="button"
+        tabIndex={0}
+        className="mx-inline-code mx-file-link"
+        title={`${inlineFile.path}${lineHint}`}
+        onClick={(e) => {
+          e.preventDefault();
+          onOpenFileLink(inlineFile);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenFileLink(inlineFile);
+          }
+        }}
+      >
+        {hl(children)}
+      </code>
+    );
+  }
+  return <code className="mx-inline-code">{hl(children)}</code>;
+}
+
 export function useModexMarkdownComponents(
   t: Dict,
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void,
@@ -95,7 +142,11 @@ export function useModexMarkdownComponents(
         const text = String(children ?? '');
         const isBlock = Boolean(match) || text.includes('\n');
         if (!isBlock) {
-          return <code className="mx-inline-code">{hl(children)}</code>;
+          return (
+            <InlineCodeElement rawText={text} onOpenFileLink={onOpenFileLink} hl={hl}>
+              {children}
+            </InlineCodeElement>
+          );
         }
         return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} searchQuery={q} searchActive={searchActive} />;
       },
@@ -135,7 +186,9 @@ export function useModexMarkdownComponents(
               }}
             >
               <FileCode2 size={12} aria-hidden="true" />
-              <span>{hl(children)}</span>
+              <InsideMarkdownLinkContext.Provider value={true}>
+                <span>{hl(children)}</span>
+              </InsideMarkdownLinkContext.Provider>
             </a>
           );
         }

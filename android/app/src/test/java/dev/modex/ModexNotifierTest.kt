@@ -261,8 +261,13 @@ class ModexNotifierTest {
             NotificationDelivery.SYSTEM_HEADS_UP,
             resolveNotificationDelivery(false, "prof-1", "thr-1", "prof-1", "thr-2", inAppBannersEnabled = true),
         )
-        assertEquals("modex_turn_updates_v2", TURN_UPDATES_CHANNEL_ID)
+        assertEquals("modex_turn_updates_v3", TURN_UPDATES_CHANNEL_ID)
+        assertEquals("modex_turn_updates_v2", LEGACY_TURN_UPDATES_V2_CHANNEL_ID)
         assertNotEquals(LEGACY_TURN_UPDATES_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID)
+        assertNotEquals(LEGACY_TURN_UPDATES_V2_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID)
+        assertEquals("modex_action_required_v2", ACTION_REQUIRED_CHANNEL_ID)
+        assertEquals("modex_action_required", LEGACY_ACTION_REQUIRED_CHANNEL_ID)
+        assertTrue(NotificationPrefs().sound)
     }
 
     @Test

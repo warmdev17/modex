@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,11 +24,13 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
+internal const val LEGACY_ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
+internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required_v2"
 internal const val MAX_TRACKED_ACTIVE_ALERTS = 256
 internal const val TURN_DEDUP_WINDOW_MS = 15_000L
 internal const val LEGACY_TURN_UPDATES_CHANNEL_ID = "modex_turn_updates"
-internal const val TURN_UPDATES_CHANNEL_ID = "modex_turn_updates_v2"
+internal const val LEGACY_TURN_UPDATES_V2_CHANNEL_ID = "modex_turn_updates_v2"
+internal const val TURN_UPDATES_CHANNEL_ID = "modex_turn_updates_v3"
 internal const val CONNECTION_NOTIFICATION_GROUP = "modex_connection_service"
 
 internal fun alertNotificationGroupKey(tag: String): String {
@@ -54,6 +58,7 @@ internal data class NotificationPrefs(
     val turnUpdates: Boolean = true,
     val hideTitlesOnLockScreen: Boolean = false,
     val inAppBanners: Boolean = true,
+    val sound: Boolean = true,
 )
 
 internal enum class NotificationDelivery {
@@ -554,6 +559,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
     private val actionReqSeq = AtomicInteger(10_000)
     private val bannerQueue = InAppBannerQueue()
     private val actionStore = PendingNotificationActionStore()
+    private val soundPlayer by lazy { ModexSoundPlayer(app) }
 
     private data class ActiveDecisionAlert(
         val tag: String,
@@ -621,6 +627,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         turnUpdates = store.getBoolean("turn_updates", true),
         hideTitlesOnLockScreen = store.getBoolean("hide_titles_lock", false),
         inAppBanners = store.getBoolean("in_app_banners", true),
+        sound = store.getBoolean("sound", true),
     )
 
     fun updatePrefs(next: NotificationPrefs) {
@@ -630,6 +637,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .putBoolean("turn_updates", next.turnUpdates)
             .putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
             .putBoolean("in_app_banners", next.inAppBanners)
+            .putBoolean("sound", next.sound)
             .apply()
     }
 
@@ -660,6 +668,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         synchronized(activeLock) { bannerQueue.enqueue(item) }
         publishCurrentBanner()
+        if (prefs.sound) soundPlayer.playNotify()
     }
 
     fun sendTestSystemNotification(): Boolean {
@@ -691,7 +700,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
             .setContentIntent(pendingOpen)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setGroup(alertNotificationGroupKey(tag))
@@ -871,8 +880,15 @@ internal class ModexNotifier(private val app: ModexApplication) {
     fun ensureChannels() {
         val sys = app.getSystemService(NotificationManager::class.java) ?: return
         val lang = ModexI18n.current()
-        // Remove legacy IMPORTANCE_DEFAULT channel so existing installs cleanly migrate to IMPORTANCE_HIGH heads-up alerts.
+        // Remove legacy channels so existing installs migrate cleanly to the custom Modex sound channels.
+        runCatching { sys.deleteNotificationChannel(LEGACY_ACTION_REQUIRED_CHANNEL_ID) }
         runCatching { sys.deleteNotificationChannel(LEGACY_TURN_UPDATES_CHANNEL_ID) }
+        runCatching { sys.deleteNotificationChannel(LEGACY_TURN_UPDATES_V2_CHANNEL_ID) }
+        val soundUri = Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+        val soundAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         sys.createNotificationChannel(
             NotificationChannel(
                 ACTION_REQUIRED_CHANNEL_ID,
@@ -884,6 +900,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                     "Yêu cầu duyệt lệnh và câu hỏi đang chờ bạn trả lời",
                     lang,
                 )
+                setSound(soundUri, soundAttrs)
                 enableVibration(true)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
@@ -899,6 +916,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                     "Thông báo nổi trên màn hình khi agent chạy xong hoặc gặp lỗi",
                     lang,
                 )
+                setSound(soundUri, soundAttrs)
                 enableVibration(true)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
@@ -1175,7 +1193,12 @@ internal class ModexNotifier(private val app: ModexApplication) {
             inAppBannersEnabled = currentPrefs.inAppBanners,
             suppressIfForeground = suppressIfForeground,
         )
-        if (delivery == NotificationDelivery.SUPPRESS) return
+        if (delivery == NotificationDelivery.SUPPRESS) {
+            if (!suppressIfForeground && app.foregroundActivityResumed && currentPrefs.sound) {
+                soundPlayer.playInChatChime()
+            }
+            return
+        }
 
         val lang = ModexI18n.current()
         val (heading, body) = formatNotificationContent(ev, hostLabel, hideTitle = false, lang = lang, notifCtx = notifCtx, decParams = decParams)
@@ -1213,6 +1236,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 manager.cancel(staleTurnTagPair.first, staleTurnTagPair.second)
             }
             publishCurrentBanner()
+            if (currentPrefs.sound) soundPlayer.playNotify()
             return
         }
 
@@ -1250,7 +1274,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .setAutoCancel(true)
             .setContentIntent(pendingOpen)
             .setWhen(if (ev.timestampMs > 0) ev.timestampMs else System.currentTimeMillis())
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setGroup(alertNotificationGroupKey(tag))
@@ -1339,15 +1363,11 @@ internal class ModexNotifier(private val app: ModexApplication) {
         viewingRun: Boolean,
         alertSeq: Long = 0L,
     ) {
-        if (viewingRun && app.foregroundActivityResumed && app.currentForegroundHostId == profileId) return
         val currentPrefs = prefs
         val isAction = status == "awaiting_plan_approval" || status == "awaiting_deploy_approval" || status == "awaiting_budget_approval"
         val isFailed = status == "failed"
         if (isAction && !currentPrefs.actionRequired) return
         if (!isAction && !currentPrefs.turnUpdates) return
-        val key = orchestratorRunAlertKey(hostKey = hostKey, runId = runId, status = status, alertSeq = alertSeq)
-        if (!dedup.shouldAlert(key)) return
-
         val lang = ModexI18n.current()
         val hostLabel = hostName.ifBlank { trNow("Host", "Máy chủ", lang = lang) }
         val cleanTitle = title.ifBlank { trNow("Orchestrator workflow", "Luồng điều phối", lang = lang) }
@@ -1358,6 +1378,13 @@ internal class ModexNotifier(private val app: ModexApplication) {
             "completed" -> trNow("Orchestrator finished · $hostLabel", "Orchestrator hoàn tất · $hostLabel", lang = lang)
             "failed" -> trNow("Orchestrator failed · $hostLabel", "Orchestrator lỗi · $hostLabel", lang = lang)
             else -> return
+        }
+        val key = orchestratorRunAlertKey(hostKey = hostKey, runId = runId, status = status, alertSeq = alertSeq)
+        if (!dedup.shouldAlert(key)) return
+
+        if (viewingRun && app.foregroundActivityResumed && app.currentForegroundHostId == profileId) {
+            if (currentPrefs.sound) soundPlayer.playInChatChime()
+            return
         }
 
         if (app.foregroundActivityResumed && currentPrefs.inAppBanners) {
@@ -1382,6 +1409,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             )
             synchronized(activeLock) { bannerQueue.enqueue(banner) }
             publishCurrentBanner()
+            if (currentPrefs.sound) soundPlayer.playNotify()
             return
         }
 
@@ -1412,7 +1440,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(cleanTitle))
                 .setAutoCancel(true)
                 .setContentIntent(pendingOpen)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setGroup(alertNotificationGroupKey(tag))

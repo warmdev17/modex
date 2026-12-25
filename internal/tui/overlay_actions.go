@@ -962,8 +962,6 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 			m.subagentShowAll = false
 			m.ovFilter = ""
 			m.ovSelected = 0
-		case chosen.ID == "__subagent_clear_done__":
-			m.clearCompletedSubagents()
 		case strings.HasPrefix(chosen.ID, "sub:"):
 			id := strings.TrimPrefix(chosen.ID, "sub:")
 			for _, it := range m.subagents {

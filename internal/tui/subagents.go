@@ -178,52 +178,6 @@ func partitionSubagents(items []SubagentItem, filter SubagentFilter, showAll boo
 	return p
 }
 
-func filterClearedSubagents(items []SubagentItem, cleared map[string]bool) []SubagentItem {
-	if len(items) == 0 || len(cleared) == 0 {
-		return items
-	}
-	out := make([]SubagentItem, 0, len(items))
-	for _, it := range items {
-		if cleared[it.ID] {
-			continue
-		}
-		out = append(out, it)
-	}
-	return out
-}
-
-func (m *Model) clearCompletedSubagents() int {
-	kept := make([]SubagentItem, 0, len(m.subagents))
-	removed := 0
-	for _, it := range m.subagents {
-		if isActiveSubagentStatus(it.Status) {
-			kept = append(kept, it)
-			continue
-		}
-		if m.clearedSubagentIDs == nil {
-			m.clearedSubagentIDs = make(map[string]bool)
-		}
-		m.clearedSubagentIDs[it.ID] = true
-		removed++
-	}
-	if removed == 0 {
-		m.setToast("No completed agents to clear")
-		return 0
-	}
-	m.subagents = kept
-	m.subagentShowAll = false
-	nextItems := m.subagentOverlayOptions()
-	if m.ovSelected >= len(nextItems) {
-		m.ovSelected = max(0, len(nextItems)-1)
-	}
-	if removed == 1 {
-		m.setToast("Cleared 1 completed agent")
-	} else {
-		m.setToast(fmt.Sprintf("Cleared %d completed agents", removed))
-	}
-	return removed
-}
-
 func (m *Model) upsertSubagentActivity(itemID string, actionRaw json.RawMessage, targets []historyActivityTarget, itemStatus string, liveEvent bool, replay bool) {
 	var actionName string
 	if len(actionRaw) > 0 {
@@ -262,12 +216,7 @@ func (m *Model) upsertSubagentActivity(itemID string, actionRaw json.RawMessage,
 		}
 		incomingActive := isActiveSubagentStatus(resolvedStatus) ||
 			(resolvedStatus == "" && (actionName == "started" || (liveEvent && actionName != "completed")))
-		if m.clearedSubagentIDs[id] {
-			if replay || !incomingActive {
-				continue
-			}
-			delete(m.clearedSubagentIDs, id)
-		}
+		_ = incomingActive
 
 		if idx, exists := idxByID[id]; exists {
 			cur := m.subagents[idx]
@@ -434,18 +383,6 @@ func (m *Model) subagentOverlayOptions() []PickerOption {
 			Title:    "Hide older completed agents",
 			Subtitle: fmt.Sprintf("Keep running + latest %d completed visible (Ctrl+A)", defaultVisibleFinishedSubagents),
 			Badge:    "collapse",
-		})
-	}
-	if m.subagentFilter != SubagentFilterRunning && p.doneCount > 0 {
-		title := fmt.Sprintf("Clear %d completed agents", p.doneCount)
-		if p.doneCount == 1 {
-			title = "Clear 1 completed agent"
-		}
-		opts = append(opts, PickerOption{
-			ID:       "__subagent_clear_done__",
-			Title:    title,
-			Subtitle: "Hide finished agents for this session (Ctrl+X) · re-runs reappear",
-			Badge:    "clear",
 		})
 	}
 	return opts

@@ -82,7 +82,6 @@ export interface UseThreadSessionActionsDeps {
   setHistoryCursor: React.Dispatch<React.SetStateAction<string | null>>;
   loadingOlderRef?: React.MutableRefObject<boolean>;
   setLoadingOlder?: React.Dispatch<React.SetStateAction<boolean>>;
-  getDismissedSubagentIds?: (threadId: string) => Set<string>;
   setUsage: React.Dispatch<React.SetStateAction<SessionUsage | null>>;
   setLoadingUsage: React.Dispatch<React.SetStateAction<boolean>>;
   setTakeoverPrompt: React.Dispatch<React.SetStateAction<TakeoverPrompt | null>>;
@@ -150,7 +149,6 @@ export function useThreadSessionActions({
   setHistoryCursor,
   loadingOlderRef,
   setLoadingOlder,
-  getDismissedSubagentIds,
   setUsage,
   setLoadingUsage,
   setTakeoverPrompt,
@@ -1052,12 +1050,7 @@ export function useThreadSessionActions({
         if (older.length > 0) {
           setMessages((prev) => mergeOlderHistoryMessages(older, prev));
         }
-        const rawOlderSubagents = extractSubagentsFromHistory(res.messages, '', true);
-        const dismissed = getDismissedSubagentIds?.(reqThread);
-        const olderSubagents =
-          dismissed && dismissed.size > 0
-            ? rawOlderSubagents.filter((s) => !dismissed.has(s.id))
-            : rawOlderSubagents;
+        const olderSubagents = extractSubagentsFromHistory(res.messages, '', true);
         if (olderSubagents.length > 0) {
           setSubagents?.((prev) => mergeOlderSubagents(olderSubagents, prev));
         }
@@ -1081,7 +1074,6 @@ export function useThreadSessionActions({
     activeThreadRef,
     activeWorkspace,
     clientRef,
-    getDismissedSubagentIds,
     historyCursor,
     loadingOlderRef,
     openGenRef,

@@ -86,7 +86,6 @@ internal data class WorkspaceChatFeedBindings(
     val steerSending: Boolean = false,
     val executionPhase: ExecutionPhase = if (busy) ExecutionPhase.WORKING else ExecutionPhase.IDLE,
     val activeSubagentsCount: Int = 0,
-    val dismissedSubagents: Map<String, Map<String, Int>> = emptyMap(),
     val agentConversation: AgentConversation? = null,
     val promptJump: PromptJumpState = PromptJumpState(),
     val onOlderHistory: () -> Unit = {},
@@ -96,7 +95,6 @@ internal data class WorkspaceChatFeedBindings(
     val onForkFromMessage: (String, String) -> Unit = { _, _ -> },
     val onOpenAgent: (AgentTimeline) -> Unit = {},
     val onAgentHistory: (Boolean) -> Unit = {},
-    val onClearCompletedSubagents: (String, List<AgentTimeline>) -> Unit = { _, _ -> },
 )
 
 @Stable

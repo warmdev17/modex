@@ -1263,7 +1263,6 @@ export function App() {
               permissionState={store.permissionState}
               agents={store.agents}
               subagents={store.subagents}
-              onClearCompletedSubagents={store.clearCompletedSubagents}
               usage={store.usage}
               loadingUsage={store.loadingUsage}
               goal={store.goal}

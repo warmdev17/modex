@@ -291,17 +291,8 @@ internal fun ChatWorkspace(
     )
 
     val appLang = LocalAppLanguage.current
-    val rawAgents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
+    val agents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
         agentTimeline(chat.messages, chat.activeTurnId, connected && !chat.historyLoading, appLang)
-    }
-    val agentThreadId = selected.ifBlank { sessions.offlineViewingThread }.ifBlank { activeDraftThread }
-    val agents = remember(rawAgents, chat.dismissedSubagents, agentThreadId) {
-        val dismissed = chat.dismissedSubagents[agentThreadId].orEmpty()
-        if (dismissed.isEmpty()) rawAgents
-        else rawAgents.filter { agent ->
-            val count = dismissed[agent.id] ?: return@filter true
-            agent.isActiveAgent() || agent.milestones.size > count
-        }
     }
     WorkspaceAgentActivityOverlay(
         ui = ui,
@@ -550,6 +541,7 @@ internal fun ChatWorkspace(
                 agyModelLabel = agyModelLabel,
                 agyModesSupported = agyModesSupported,
                 agyMode = agyMode,
+                agyOptionsCanChange = agyOptionsCanChange,
                 agents = agents,
                 effectiveSubagents = effectiveSubagents,
                 selectedDecisions = selectedDecisions,
@@ -855,6 +847,7 @@ private fun WorkspaceMainScaffold(
     agyModelLabel: String,
     agyModesSupported: Boolean,
     agyMode: AntigravityOption?,
+    agyOptionsCanChange: Boolean,
     agents: List<AgentTimeline>,
     effectiveSubagents: Int,
     selectedDecisions: List<JSONObject>,
@@ -889,11 +882,13 @@ private fun WorkspaceMainScaffold(
             ui.showCheckpoints = false
         }
     }
-    fun openRemoteFile(path: String) {
-        if (path.isBlank()) return
+    fun openRemoteFile(spec: String) {
+        if (spec.isBlank()) return
+        val (cleanPath, lineStart, lineEnd) = decodeFileOpenSpec(spec)
+        if (cleanPath.isBlank()) return
         onDismissFocus()
         ui.previewGallery = emptyList()
-        ui.preview = Attachment(path, attachmentName(path), attachmentKind(path), 0L)
+        ui.preview = Attachment(cleanPath, attachmentName(cleanPath), attachmentKind(cleanPath), 0L, lineStart = lineStart, lineEnd = lineEnd)
     }
     val connected = connection.connected
     val selected = sessions.selected
@@ -1334,8 +1329,23 @@ private fun WorkspaceMainScaffold(
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
-                    AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
-                        onPrepareComposerPicker(); ui.showAgyMode = true
+                    Box {
+                        AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
+                            onPrepareComposerPicker(); ui.showAgyMode = true
+                        }
+                        AntigravityModePopover(
+                            expanded = ui.showAgyMode && agyModesSupported,
+                            mode = agyMode,
+                            loading = runtime.agyOptionsLoading,
+                            error = runtime.agyOptionsError,
+                            uncertain = runtime.agyOptionsUncertain,
+                            recovery = runtime.agyModeRestoreRequired,
+                            canChange = agyOptionsCanChange,
+                            canRefresh = connected,
+                            onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
+                            onRefresh = runtime.onRefreshAgyOptions,
+                            onClose = { ui.showAgyMode = false },
+                        )
                     }
                 })
                 usesNamedModes && selected.isNotBlank() -> ({ isActive ->
@@ -1366,48 +1376,106 @@ private fun WorkspaceMainScaffold(
                         isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
                         else -> softHairline(palette)
                     }
-                    Box(
-                        Modifier
-                            .widthIn(min = 48.dp, max = 96.dp)
-                            .heightIn(min = 48.dp)
-                            .clickable(
-                                interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
-                                onClick = {
-                                    if (runtime.modeUncertain) runtime.onSessionStatus()
-                                    else {
-                                        onPrepareComposerPicker()
-                                        if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
-                                        ui.showOpenCodeMode = true
-                                    }
-                                },
-                            )
-                            .semantics { stateDescription = modeStateDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
-                            border = BorderStroke(0.5.dp, chipBorder),
-                            modifier = Modifier.heightIn(min = 40.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = when {
-                                        !available -> palette.subtext.copy(alpha = 0.65f)
-                                        runtime.modeUncertain -> palette.danger
-                                        isPlanNamed -> palette.planAccent
-                                        else -> palette.text
+                    Box {
+                        Box(
+                            Modifier
+                                .width(84.dp)
+                                .heightIn(min = 48.dp)
+                                .clickable(
+                                    interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
+                                    onClick = {
+                                        if (runtime.modeUncertain) runtime.onSessionStatus()
+                                        else {
+                                            onPrepareComposerPicker()
+                                            if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
+                                            ui.showOpenCodeMode = true
+                                        }
                                     },
+                                )
+                                .semantics { stateDescription = modeStateDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
+                                border = BorderStroke(0.5.dp, chipBorder),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = when {
+                                            !available -> palette.subtext.copy(alpha = 0.65f)
+                                            runtime.modeUncertain -> palette.danger
+                                            isPlanNamed -> palette.planAccent
+                                            else -> palette.text
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        ModexFloatingMenu(
+                            expanded = ui.showOpenCodeMode && usesNamedModes,
+                            onDismissRequest = { ui.showOpenCodeMode = false },
+                            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+                            modifier = Modifier.widthIn(min = 240.dp, max = 300.dp),
+                        ) {
+                            val namedModes = runtime.sessionStatus?.availableModes.orEmpty()
+                            ModexPopoverHeader(
+                                title = tr("Primary agent", "Tác nhân chính"),
+                                loading = runtime.sessionStatusLoading,
+                            )
+                            if (runtime.sessionStatusError.isNotBlank()) {
+                                Text(
+                                    runtime.sessionStatusError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.danger,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (namedModes.isEmpty() && !runtime.sessionStatusLoading) {
+                                Text(
+                                    tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            }
+                            if (namedModes.isNotEmpty()) {
+                                ModexPopoverDivider()
+                                namedModes.forEach { option ->
+                                    val isSelected = activeModeId == option.id
+                                    val accent = if (option.id == "plan") palette.planAccent else palette.accent
+                                    ModexPopoverActionRow(
+                                        title = option.label,
+                                        subtitle = option.subtitleText(),
+                                        enabled = modeActionEnabled && !isSelected,
+                                        selected = isSelected,
+                                        accentColor = accent,
+                                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
+                                        onClick = {
+                                            runtime.onSessionMode(option.id)
+                                            ui.showOpenCodeMode = false
+                                        },
+                                    )
+                                }
+                            }
+                            if (namedModes.isEmpty() || runtime.sessionStatusError.isNotBlank() || runtime.modeUncertain) {
+                                ModexPopoverDivider()
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Refresh,
+                                    title = tr("Refresh agents", "Làm mới tác nhân"),
+                                    enabled = connected && !runtime.sessionStatusLoading,
+                                    onClick = runtime.onRefreshSessionStatus,
                                 )
                             }
                         }
@@ -1453,7 +1521,7 @@ private fun WorkspaceMainScaffold(
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
                     onOpenFile = { path ->
                         ui.openTurnActivityTarget = null
-                        openRemoteFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path)
+                        openRemoteFile(resolveMarkdownFileOpenSpec(path, activeWorkspace) ?: path)
                     },
                     onDismiss = { ui.openTurnActivityTarget = null },
                 )

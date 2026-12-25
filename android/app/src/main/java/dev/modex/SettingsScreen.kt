@@ -517,6 +517,17 @@ internal fun SettingsContent(
                     },
                 )
                 SettingsToggleRow(
+                    title = tr("Notification & chat sound", "Âm thanh thông báo & chat"),
+                    subtitle = tr(
+                        "Play the Modex alert pop or soft in-chat completion chime",
+                        "Phát tiếng Modex đặc trưng khi có thông báo hoặc khi lượt chat đang mở hoàn tất",
+                    ),
+                    checked = notifPrefs.sound,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(sound = checked))
+                    },
+                )
+                SettingsToggleRow(
                     title = tr("Action required", "Cần phản hồi"),
                     subtitle = tr(
                         "Approvals and questions waiting on you",

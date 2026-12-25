@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +36,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -85,23 +89,59 @@ internal fun ModexFloatingMenu(
 }
 
 @Composable
+internal fun ModexPopoverHeader(
+    title: String,
+    loading: Boolean = false,
+    loadingDesc: String = "",
+) {
+    val palette = LocalModexPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            color = palette.subtext,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp).semantics {
+                    if (loadingDesc.isNotBlank()) contentDescription = loadingDesc
+                },
+                strokeWidth = 2.dp,
+                color = palette.accent,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun ModexPopoverActionRow(
     title: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     icon: ChatIcon? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     destructive: Boolean = false,
     selected: Boolean = false,
+    accentColor: Color? = null,
     enabled: Boolean = true,
 ) {
     val palette = LocalModexPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
+    val activeAccent = accentColor ?: palette.accent
     val contentColor = when {
         destructive -> palette.danger
-        selected -> palette.accent
+        selected -> activeAccent
         else -> palette.text
     }
     val rowBg = when {
@@ -121,7 +161,7 @@ internal fun ModexPopoverActionRow(
                 onClick = onClick,
             )
             .alpha(if (enabled) 1f else 0.45f)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = if (subtitle.isNullOrBlank()) 10.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -129,15 +169,25 @@ internal fun ModexPopoverActionRow(
             leading != null -> Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { leading() }
             icon != null -> ChatGlyph(icon, color = contentColor, glyphSize = 18.dp)
         }
-        Text(
-            text = title,
-            color = contentColor,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (selected || destructive) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = contentColor,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected || destructive) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = palette.subtext,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         trailing?.invoke()
     }
 }

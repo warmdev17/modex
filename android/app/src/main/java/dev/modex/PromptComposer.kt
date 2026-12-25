@@ -153,7 +153,7 @@ private fun ComposerModePill(
     val activeBg = if (pressed && enabled) pressedContainerColor(bg, palette) else bg
     Box(
         Modifier
-            .widthIn(min = 48.dp, max = 96.dp)
+            .width(84.dp)
             .heightIn(min = 48.dp)
             .clickable(
                 interactionSource = interaction,
@@ -169,12 +169,12 @@ private fun ComposerModePill(
             shape = CircleShape,
             color = activeBg,
             border = BorderStroke(0.5.dp, border),
-            modifier = Modifier.heightIn(min = 40.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
         ) {
             Row(
                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             ) {
                 if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
                 Text(
@@ -956,12 +956,44 @@ internal fun PromptComposer(
                         },
                     )
                     if (!expanded) {
-                        IconButton(
-                            onClick = { addSheetOpen = true },
-                            enabled = attachEnabled || commandsEnabled || referenceEnabled,
-                            modifier = Modifier.align(Alignment.CenterStart).size(44.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = if (isPlanMode) palette.planAccent else palette.text)
+                        Box(Modifier.align(Alignment.CenterStart)) {
+                            IconButton(
+                                onClick = { addSheetOpen = true },
+                                enabled = attachEnabled || commandsEnabled || referenceEnabled,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = if (isPlanMode) palette.planAccent else palette.text)
+                            }
+                            if (addSheetOpen) {
+                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
+                                AddToMessagePopover(
+                                    expanded = true,
+                                    attachEnabled = attachEnabled,
+                                    workspaceFilesEnabled = workspaceFilesAvailable,
+                                    commandsAvailable = commandsAvailable,
+                                    commandsEnabled = commandsEnabled,
+                                    referencesAvailable = referencesAvailable,
+                                    referenceEnabled = referenceEnabled,
+                                    clipboardHasImage = hasClipImage,
+                                    sendOriginalMedia = sendOriginalMedia,
+                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+                                    onPasteClipboard = ::pasteImagesFromClipboard,
+                                    onPhotos = onPhotos,
+                                    onPhoneFiles = onPhoneFiles,
+                                    onRemoteFiles = onRemoteFiles,
+                                    onWorkspaceFile = ::launchAtMention,
+                                    onSkills = {
+                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
+                                        else if (referencesAvailable) {
+                                            manualReferences = true
+                                            onRefreshReferences()
+                                            runCatching { focus.requestFocus() }
+                                        }
+                                    },
+                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onDismiss = { addSheetOpen = false },
+                                )
+                            }
                         }
                         Box(Modifier.align(Alignment.CenterEnd)) {
                             ComposerPrimaryCircleButton(
@@ -1016,6 +1048,36 @@ internal fun PromptComposer(
                                 Box(contentAlignment = Alignment.Center) {
                                     ChatGlyph(ChatIcon.Attach, color = palette.text)
                                 }
+                            }
+                            if (addSheetOpen) {
+                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
+                                AddToMessagePopover(
+                                    expanded = true,
+                                    attachEnabled = attachEnabled,
+                                    workspaceFilesEnabled = workspaceFilesAvailable,
+                                    commandsAvailable = commandsAvailable,
+                                    commandsEnabled = commandsEnabled,
+                                    referencesAvailable = referencesAvailable,
+                                    referenceEnabled = referenceEnabled,
+                                    clipboardHasImage = hasClipImage,
+                                    sendOriginalMedia = sendOriginalMedia,
+                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+                                    onPasteClipboard = ::pasteImagesFromClipboard,
+                                    onPhotos = onPhotos,
+                                    onPhoneFiles = onPhoneFiles,
+                                    onRemoteFiles = onRemoteFiles,
+                                    onWorkspaceFile = ::launchAtMention,
+                                    onSkills = {
+                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
+                                        else if (referencesAvailable) {
+                                            manualReferences = true
+                                            onRefreshReferences()
+                                            runCatching { focus.requestFocus() }
+                                        }
+                                    },
+                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onDismiss = { addSheetOpen = false },
+                                )
                             }
                         }
                         Spacer(Modifier.width(4.dp))
@@ -1131,38 +1193,98 @@ internal fun PromptComposer(
             }
         }
     }
+}
 
-    if (addSheetOpen) {
-        val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
-        AddToMessageSheet(
-            attachEnabled = attachEnabled,
-            workspaceFilesEnabled = workspaceFilesAvailable,
-            commandsAvailable = commandsAvailable,
-            commandsEnabled = commandsEnabled,
-            referencesAvailable = referencesAvailable,
-            referenceEnabled = referenceEnabled,
-            clipboardHasImage = hasClipImage,
-            sendOriginalMedia = sendOriginalMedia,
-            onToggleSendOriginalMedia = onToggleSendOriginalMedia,
-            voiceLanguage = voiceLanguage,
-            onVoice = triggerVoice,
-            onCycleVoiceLanguage = { onChangeVoiceLanguage(voiceLanguage.next()) },
-            onPasteClipboard = ::pasteImagesFromClipboard,
-            onPhotos = onPhotos,
-            onPhoneFiles = onPhoneFiles,
-            onRemoteFiles = onRemoteFiles,
-            onWorkspaceFile = ::launchAtMention,
-            onSkills = {
-                if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
-                else if (referencesAvailable) {
-                    manualReferences = true
-                    onRefreshReferences()
-                    runCatching { focus.requestFocus() }
-                }
-            },
-            onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-            onDismiss = { addSheetOpen = false },
+@Composable
+private fun AddToMessagePopover(
+    expanded: Boolean,
+    attachEnabled: Boolean,
+    workspaceFilesEnabled: Boolean,
+    commandsAvailable: Boolean,
+    commandsEnabled: Boolean,
+    referencesAvailable: Boolean,
+    referenceEnabled: Boolean,
+    clipboardHasImage: Boolean,
+    sendOriginalMedia: Boolean,
+    onToggleSendOriginalMedia: (Boolean) -> Unit,
+    onPasteClipboard: () -> Unit,
+    onPhotos: () -> Unit,
+    onPhoneFiles: () -> Unit,
+    onRemoteFiles: () -> Unit,
+    onWorkspaceFile: () -> Unit,
+    onSkills: () -> Unit,
+    onCommands: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    ModexFloatingMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+        modifier = Modifier.widthIn(min = 240.dp, max = 290.dp),
+    ) {
+        if (clipboardHasImage) {
+            ModexPopoverActionRow(
+                icon = ChatIcon.Image,
+                title = tr("Paste image", "Dán ảnh"),
+                enabled = attachEnabled,
+                onClick = { onDismiss(); onPasteClipboard() },
+            )
+        }
+        ModexPopoverActionRow(
+            icon = ChatIcon.Image,
+            title = tr("Photos & videos", "Ảnh & video"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onPhotos() },
         )
+        ModexPopoverActionRow(
+            icon = ChatIcon.Phone,
+            title = tr("From this phone", "Từ điện thoại này"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onPhoneFiles() },
+        )
+        ModexPopoverActionRow(
+            icon = ChatIcon.Computer,
+            title = tr("From connected computer", "Từ máy tính đang kết nối"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onRemoteFiles() },
+        )
+        ModexPopoverDivider()
+        ModexPopoverActionRow(
+            icon = ChatIcon.Image,
+            title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+            selected = sendOriginalMedia,
+            enabled = attachEnabled,
+            trailing = if (sendOriginalMedia) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+            onClick = { onToggleSendOriginalMedia(!sendOriginalMedia) },
+        )
+        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
+            ModexPopoverDivider()
+            if (workspaceFilesEnabled) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.At,
+                    title = tr("Workspace file", "Tệp workspace"),
+                    enabled = attachEnabled,
+                    onClick = { onDismiss(); onWorkspaceFile() },
+                )
+            }
+            if (commandsAvailable || referencesAvailable) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Skill,
+                    title = tr("Skills", "Kỹ năng"),
+                    enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
+                    onClick = { onDismiss(); onSkills() },
+                )
+            }
+            if (commandsAvailable) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Terminal,
+                    title = tr("Commands", "Lệnh"),
+                    enabled = commandsEnabled,
+                    onClick = { onDismiss(); onCommands() },
+                )
+            }
+        }
     }
 }
 

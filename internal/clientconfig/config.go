@@ -135,7 +135,7 @@ func DefaultNotificationConfig() NotificationConfig {
 		OnTurnCompleted:    true,
 		OnTurnFailed:       true,
 		OnDecisionRequired: true,
-		Sound:              false,
+		Sound:              true,
 		WhenUnfocusedOnly:  true,
 	}
 }

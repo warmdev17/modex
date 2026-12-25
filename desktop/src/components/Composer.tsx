@@ -1378,6 +1378,7 @@ export function Composer({
                     quiet
                     disabled
                     placement="up"
+                    className="mx-mode-select"
                     value={activeMode || defaultBuildMode}
                     options={selectModeOptions}
                     planAccent={isPlan}
@@ -1396,6 +1397,7 @@ export function Composer({
                   <ModexSelect
                     quiet
                     placement="up"
+                    className="mx-mode-select"
                     value={activeMode || defaultBuildMode}
                     options={selectModeOptions}
                     planAccent={isPlan}

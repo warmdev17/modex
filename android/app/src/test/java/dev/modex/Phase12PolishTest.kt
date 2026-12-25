@@ -1,7 +1,6 @@
 package dev.modex
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -133,65 +132,5 @@ class Phase12PolishTest {
         // Cleared once the anchor id is loaded or cursor is exhausted.
         assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "12", mergedEntries = withU0))
         assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "", mergedEntries = withoutU0))
-    }
-
-    @Test fun clearCompletedSubagentsHidesTerminalAndResurfacesWhenActiveOrNewMilestone() {
-        val done = AgentTimeline(id = "ag-done", label = "Research", status = "completed", milestones = listOf("m1"))
-        val failed = AgentTimeline(id = "ag-fail", label = "Build", status = "errored", milestones = listOf("m1", "m2"))
-        val running = AgentTimeline(id = "ag-run", label = "Review", status = "running", milestones = listOf("m1"))
-
-        val dismissed = markCompletedSubagentsDismissed(emptyMap(), "t-1", listOf(done, failed, running))
-        val visibleAfterClear = filterVisibleSubagents(dismissed, "t-1", listOf(done, failed, running))
-        assertEquals(listOf("ag-run"), visibleAfterClear.map { it.id })
-
-        // Resurface if a previously completed agent becomes active again.
-        val reactivated = done.copy(status = "running")
-        assertEquals(
-            listOf("ag-done", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-1", listOf(reactivated, failed, running)).map { it.id },
-        )
-
-        // Resurface if a previously completed agent gains a new milestone.
-        val extended = failed.copy(milestones = listOf("m1", "m2", "m3"))
-        assertEquals(
-            listOf("ag-fail", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-1", listOf(done, extended, running)).map { it.id },
-        )
-
-        // Other threads remain unaffected.
-        assertEquals(
-            listOf("ag-done", "ag-fail", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-2", listOf(done, failed, running)).map { it.id },
-        )
-    }
-
-    @Test fun dismissedSubagentsRoundTripsJsonFiltersMalformedAndCapsAt32Threads() {
-        val raw = LinkedHashMap<String, Map<String, Int>>()
-        for (i in 1..35) {
-            raw["t-$i"] = mapOf("ag-$i" to i)
-        }
-        val json = dismissedSubagentsToJson(raw)
-        assertEquals(32, json.length())
-        // Inject malformed entries to verify reader ignores them safely
-        json.put("", org.json.JSONObject().put("ag-x", 1))
-        json.put("t-bad-obj", "not-an-object")
-        json.put(
-            "t-mixed",
-            org.json.JSONObject()
-                .put("ok", 2)
-                .put("neg", -1)
-                .put("str", "bad")
-                .put("", 5),
-        )
-        val restored = readDismissedSubagents(json)
-        assertFalse(restored.containsKey("t-1"))
-        assertFalse(restored.containsKey("t-2"))
-        assertFalse(restored.containsKey("t-3"))
-        assertFalse(restored.containsKey(""))
-        assertFalse(restored.containsKey("t-bad-obj"))
-        assertEquals(mapOf("ag-35" to 35), restored["t-35"])
-        assertEquals(mapOf("ok" to 2), restored["t-mixed"])
-        assertEquals(32, restored.size)
-        assertTrue(readDismissedSubagents(null).isEmpty())
     }
 }

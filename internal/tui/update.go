@@ -778,7 +778,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
-		m.subagents = mergeOlderSubagents(filterClearedSubagents(msg.subagents, m.clearedSubagentIDs), m.subagents)
+		m.subagents = mergeOlderSubagents(msg.subagents, m.subagents)
 		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
 			m.promptAnchor = msg.promptAnchor
 		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {

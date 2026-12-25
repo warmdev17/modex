@@ -399,7 +399,6 @@ internal fun HostWorkspace(
                 steerSending = vm.steerSending,
                 executionPhase = vm.executionPhase,
                 activeSubagentsCount = vm.activeSubagentsCount,
-                dismissedSubagents = vm.dismissedSubagents,
                 agentConversation = vm.agentConversation,
                 promptJump = vm.promptJumpState,
                 onOlderHistory = vm::loadOlderHistory,
@@ -409,7 +408,6 @@ internal fun HostWorkspace(
                 onForkFromMessage = vm::forkFromMessage,
                 onOpenAgent = vm::openAgent,
                 onAgentHistory = vm::loadAgentHistory,
-                onClearCompletedSubagents = vm::clearCompletedSubagents,
             ),
             composer = WorkspaceComposerBindings(
                 promptDrafts = vm.promptDrafts,

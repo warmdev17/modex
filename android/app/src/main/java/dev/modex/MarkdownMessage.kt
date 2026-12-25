@@ -143,36 +143,80 @@ private fun decodePercentEscapes(raw: String): String? = runCatching {
     java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
 }.getOrNull()
 
+private val fragmentLineRangeRegex = Regex("""^[Ll]?(\d+)(?:[Cc]\d+)?(?:-[Ll]?(\d+)(?:[Cc]\d+)?)?$""")
+private val trailingColonLineRangeRegex = Regex("""^(.+?):(\d+)(?:-(\d+)|:(\d+))?$""")
+
+private fun stripTrailingColonLineRange(raw: String): Pair<String, IntRange?> {
+    if (raw.startsWith("file://", ignoreCase = true) || raw.contains("://")) return raw to null
+    val match = trailingColonLineRangeRegex.matchEntire(raw) ?: return raw to null
+    val base = match.groupValues[1]
+    if (base.isBlank() || base.endsWith(":")) return raw to null
+    // Guard against matching Windows drive letter paths like C: or schemes like mailto:
+    if (base.length == 1 && base[0].isLetter()) return raw to null
+    val start = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return raw to null
+    val endGroup = match.groupValues[3]
+    val end = if (endGroup.isNotEmpty()) {
+        endGroup.toIntOrNull()?.takeIf { it >= start } ?: start
+    } else {
+        start
+    }
+    return base to (start..end)
+}
+
 internal fun parseMarkdownFileLineRange(destination: String): IntRange? {
-    val fragment = destination.trim().substringAfter('#', "").substringBefore('?').trim()
-    if (fragment.isEmpty()) return null
-    val match = Regex("""^[Ll]?(\d+)(?:-[Ll]?(\d+))?$""").matchEntire(fragment) ?: return null
-    val start = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
-    val end = match.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+    val trimmed = destination.trim()
+    val fragment = trimmed.substringAfter('#', "").substringBefore('?').trim()
+    if (fragment.isNotEmpty()) {
+        val match = fragmentLineRangeRegex.matchEntire(fragment)
+        if (match != null) {
+            val start = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val end = match.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+            return start..end
+        }
+    }
+    val beforeQuery = trimmed.substringBefore('#').substringBefore('?')
+    val restForColon = if (beforeQuery.startsWith("file://", ignoreCase = true)) {
+        beforeQuery.substring(7).removePrefix("localhost")
+    } else {
+        beforeQuery
+    }
+    if (!beforeQuery.startsWith("file://", ignoreCase = true) && beforeQuery.contains("://")) return null
+    val match = trailingColonLineRangeRegex.matchEntire(restForColon) ?: return null
+    val base = match.groupValues[1]
+    if (base.length == 1 && base[0].isLetter()) return null
+    val start = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val endGroup = match.groupValues[3]
+    val end = if (endGroup.isNotEmpty()) {
+        endGroup.toIntOrNull()?.takeIf { it >= start } ?: start
+    } else {
+        start
+    }
     return start..end
 }
 
 internal fun resolveMarkdownFileTarget(destination: String, workspace: String): String? {
-    val raw = destination.trim().substringBefore('#').substringBefore('?')
-    if (raw.isBlank() || raw.any { it.isISOControl() }) return null
-    if (raw.startsWith("file://", ignoreCase = true)) {
-        var rest = raw.substring(7)
+    val rawBeforeFragment = destination.trim().substringBefore('#').substringBefore('?')
+    if (rawBeforeFragment.isBlank() || rawBeforeFragment.any { it.isISOControl() }) return null
+    if (rawBeforeFragment.startsWith("file://", ignoreCase = true)) {
+        var rest = rawBeforeFragment.substring(7)
         if (rest.startsWith("localhost/", ignoreCase = true)) {
             rest = rest.substring("localhost".length)
         }
         val decoded = decodePercentEscapes(rest) ?: return null
         if (decoded.any { it.isISOControl() }) return null
-        val normalizedWin = if (decoded.length >= 4 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':' && decoded[3] == '/') {
-            decoded.substring(1)
+        val (colonStripped, _) = stripTrailingColonLineRange(decoded)
+        val normalizedWin = if (colonStripped.length >= 4 && colonStripped[0] == '/' && colonStripped[1].isLetter() && colonStripped[2] == ':' && colonStripped[3] == '/') {
+            colonStripped.substring(1)
         } else {
-            decoded
+            colonStripped
         }
         val isWinAbs = normalizedWin.length >= 3 && normalizedWin[0].isLetter() && normalizedWin[1] == ':' && normalizedWin[2] == '/'
         if (!normalizedWin.startsWith("/") && !isWinAbs) return null
         if (normalizedWin.contains("/../") || normalizedWin.endsWith("/..") || normalizedWin.contains("\\..\\")) return null
         return normalizedWin
     }
-    if (raw.contains("://") || raw.startsWith("mailto:", true)) return null
+    if (rawBeforeFragment.contains("://") || rawBeforeFragment.startsWith("mailto:", true)) return null
+    val (raw, _) = stripTrailingColonLineRange(rawBeforeFragment)
     if (raw.startsWith("/")) {
         return raw.takeIf { !it.contains("/../") && !it.endsWith("/..") && it.length > 1 }
     }
@@ -184,11 +228,27 @@ internal fun resolveMarkdownFileTarget(destination: String, workspace: String): 
     return "$cleanRoot/$normalized"
 }
 
+internal fun resolveMarkdownFileOpenSpec(destination: String, workspace: String): String? {
+    val path = resolveMarkdownFileTarget(destination, workspace) ?: return null
+    val range = parseMarkdownFileLineRange(destination) ?: return path
+    return if (range.last > range.first) "$path#L${range.first}-L${range.last}" else "$path#L${range.first}"
+}
+
+internal fun decodeFileOpenSpec(spec: String): Triple<String, Int?, Int?> {
+    val trimmed = spec.trim()
+    val range = parseMarkdownFileLineRange(trimmed)
+    val base = trimmed.substringBefore('#').substringBefore('?')
+    val (cleanPath, _) = stripTrailingColonLineRange(base)
+    return Triple(cleanPath, range?.first, range?.last)
+}
+
 internal fun resolveInlineFileCode(code: String, workspace: String): String? {
     val trimmed = code.trim()
     if (trimmed.isBlank() || trimmed.length > 240 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
-    if (!filePathExtensionPattern.matches(trimmed) && !isKnownExtensionlessFile(trimmed)) return null
-    return resolveMarkdownFileTarget(trimmed, workspace)
+    val withoutFragment = trimmed.substringBefore('#').substringBefore('?')
+    val (bare, _) = stripTrailingColonLineRange(withoutFragment)
+    if (!filePathExtensionPattern.matches(bare) && !isKnownExtensionlessFile(bare)) return null
+    return resolveMarkdownFileOpenSpec(trimmed, workspace)
 }
 
 private fun Node.children(): List<Node> = buildList { var child = firstChild; while (child != null) { add(child); child = child.next } }
@@ -501,7 +561,7 @@ internal fun buildInlineMarkdown(
                 is Link -> {
                     val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.destination) else null
                     val externalUrl = if (!inLink && localLink == null) resolveExternalWebUrl(n.destination) else null
-                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveMarkdownFileOpenSpec(n.destination, workspace) else null
                     when {
                         !inLink && localLink != null && onOpenLocalPreviewUrl != null -> withLink(
                             LinkAnnotation.Clickable(

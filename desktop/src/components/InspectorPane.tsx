@@ -27,7 +27,6 @@ interface InspectorPaneProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
-  onClearCompletedSubagents?: () => void;
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -60,7 +59,6 @@ export function InspectorPane({
   permissionState,
   agents,
   subagents = [],
-  onClearCompletedSubagents,
   usage,
   loadingUsage = false,
   goal,
@@ -128,7 +126,6 @@ export function InspectorPane({
             permissionState={permissionState}
             agents={agents}
             subagents={subagents}
-            onClearCompletedSubagents={onClearCompletedSubagents}
             usage={usage}
             loadingUsage={loadingUsage}
             goal={goal}

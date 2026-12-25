@@ -23,7 +23,14 @@ internal fun antigravityAttachmentError(files: List<Attachment>, supported: Bool
     else -> ""
 }
 
-internal data class Attachment(val path: String, val name: String, val kind: String, val size: Long = 0) {
+internal data class Attachment(
+    val path: String,
+    val name: String,
+    val kind: String,
+    val size: Long = 0,
+    val lineStart: Int? = null,
+    val lineEnd: Int? = null,
+) {
     fun toJson() = JSONObject().put("path", path).put("kind", kind)
 }
 internal data class RemoteFile(

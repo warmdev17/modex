@@ -479,21 +479,6 @@ export function isActiveSubagentStatus(status: string): boolean {
   return s === 'running' || s === 'pendinginit' || s === 'inprogress' || s === 'in_progress' || s === 'started';
 }
 
-export function isClearableTerminalSubagentStatus(status: string): boolean {
-  const s = status.trim().toLowerCase();
-  return (
-    s === 'completed' ||
-    s === 'invocationcompleted' ||
-    s === 'failed' ||
-    s === 'error' ||
-    s === 'errored' ||
-    s === 'interrupted' ||
-    s === 'cancelled' ||
-    s === 'shutdown' ||
-    s === 'notfound'
-  );
-}
-
 export function resolveAgentActivityStatus(
   itemStatus: unknown,
   action: unknown,

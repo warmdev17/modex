@@ -8,6 +8,7 @@ import {
   type InAppNotificationItem,
   type NotificationClickPayload,
 } from '../lib/notifications';
+import { playModexSound } from '../lib/notificationSound';
 import type { OrchestratorRun, SessionItem } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 import type { PersistedPrefs } from './prefs';
@@ -243,6 +244,15 @@ export function useNotificationsController({
       if (!decision) return;
 
       const hostId = activeHostRef.current;
+      const soundEnabled = prefsRef.current.notifications.sound;
+      let playedCustom = false;
+      if (decision.showInApp || decision.sendOS) {
+        if (soundEnabled) {
+          playedCustom = playModexSound('notify');
+        }
+      } else if (decision.playInChatSound) {
+        playModexSound('chime');
+      }
       if (decision.showInApp) {
         enqueueInAppBanner({
           id: notifSeqRef.current++,
@@ -267,7 +277,7 @@ export function useNotificationsController({
           decision.body,
           decision.tag,
           decision.urgency,
-          prefsRef.current.notifications.sound,
+          soundEnabled && !playedCustom,
           {
             thread_id: decision.navThreadId,
             orch_run_id: decision.navOrchRunId,
@@ -344,12 +354,13 @@ export function useNotificationsController({
       isTest: true,
       createdAtMs: Date.now(),
     });
+    const playedCustom = prefsRef.current.notifications.sound ? playModexSound('notify') : false;
     dispatchOSAlert(
       testHeading,
       testBody,
       'modex:test',
       'normal',
-      prefsRef.current.notifications.sound,
+      prefsRef.current.notifications.sound && !playedCustom,
       { host_id: activeHostRef.current },
     );
   };
