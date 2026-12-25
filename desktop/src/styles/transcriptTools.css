@@ -92,7 +92,7 @@ mark.mx-search-hl.active {
   align-items: center;
   gap: 6px;
   height: 40px;
-  width: min(440px, 100%);
+  width: min(480px, 100%);
   padding: 0 6px 0 12px;
   border-radius: var(--mx-r-pill);
   background: var(--mx-mantle);
@@ -116,6 +116,36 @@ mark.mx-search-hl.active {
 
 .mx-transcript-search-input::placeholder {
   color: var(--mx-subtext);
+}
+
+.mx-transcript-search-bar .mx-transcript-search-input:focus-visible,
+.mx-prompt-jump-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.mx-transcript-search-older-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--mx-r-pill);
+  border: 1px solid var(--mx-hairline);
+  background: var(--mx-surface);
+  color: var(--mx-accent);
+  font-size: var(--mx-ui-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.mx-transcript-search-older-btn:hover:not(:disabled) {
+  background: var(--mx-surface-variant);
+  border-color: color-mix(in srgb, var(--mx-accent) 45%, var(--mx-hairline));
+}
+
+.mx-transcript-search-older-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .mx-transcript-search-count {

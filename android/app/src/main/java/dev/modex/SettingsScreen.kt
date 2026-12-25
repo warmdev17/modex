@@ -443,6 +443,16 @@ internal fun SettingsContent(
                     checked = appPrefs.showHeaderUsage,
                     onCheckedChange = appPrefs::updateShowHeaderUsage,
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                SettingsToggleRow(
+                    title = tr("Auto-expand turn activity", "Tự mở chi tiết hoạt động lượt chạy"),
+                    subtitle = tr(
+                        "Automatically open the focused, single, or running step when viewing Turn activity.",
+                        "Tự động mở bước đang chọn, bước duy nhất hoặc bước đang chạy khi xem chi tiết lượt chạy.",
+                    ),
+                    checked = appPrefs.autoExpandTurnActivity,
+                    onCheckedChange = appPrefs::updateAutoExpandTurnActivity,
+                )
             }
         }
 

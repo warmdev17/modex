@@ -723,7 +723,7 @@ export function useModexStore() {
           thread_id: threadId,
           workspace: ws,
           include_turns: true,
-          limit: 25,
+          limit: 50,
         });
         const optsP = supportsOptions
           ? c.call<Record<string, unknown>>('threads/options', { thread_id: threadId, workspace: ws }).catch(() => null)

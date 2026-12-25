@@ -309,7 +309,12 @@ export function App() {
     [store.messages, isTurnBusy],
   );
 
+  const searchOlderGenRef = useRef(0);
+  const lastAutoSearchKeyRef = useRef('');
+
   useEffect(() => {
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
@@ -329,6 +334,60 @@ export function App() {
   const activeSearchMessageId =
     transcriptSearchOpen && searchMatches.length > 0 ? (searchMatches[safeSearchIdx]?.messageId ?? '') : '';
 
+  const runSearchOlderBatch = useCallback(async (rawQuery: string, maxPages: number) => {
+    const query = rawQuery.trim();
+    const startThreadId = storeRef.current.activeThreadId;
+    if (!query || !startThreadId || storeRef.current.activeOrchRunId) return;
+    lastAutoSearchKeyRef.current = `${startThreadId}\u0000${query}`;
+    const gen = ++searchOlderGenRef.current;
+    let cursor = storeRef.current.historyCursor;
+    for (let page = 0; page < maxPages; page += 1) {
+      if (!cursor) break;
+      if (gen !== searchOlderGenRef.current || storeRef.current.activeThreadId !== startThreadId) break;
+      const result = await loadOlderRef.current(cursor);
+      if (!result) break;
+      if (gen !== searchOlderGenRef.current || storeRef.current.activeThreadId !== startThreadId) break;
+      if (findTranscriptMatches(result.messages, query).length > 0) {
+        setTranscriptSearchJumpNonce((n) => n + 1);
+        break;
+      }
+      cursor = result.nextCursor;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      !transcriptSearchOpen ||
+      !store.activeThreadId ||
+      store.activeOrchRunId ||
+      store.loadingThread ||
+      store.loadingOlder ||
+      !store.historyCursor
+    ) {
+      return;
+    }
+    const trimmed = transcriptSearchQuery.trim();
+    if (trimmed.length < 2 || searchMatches.length > 0) return;
+    const key = `${store.activeThreadId}\u0000${trimmed}`;
+    if (lastAutoSearchKeyRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      if (lastAutoSearchKeyRef.current === key) return;
+      lastAutoSearchKeyRef.current = key;
+      void runSearchOlderBatch(trimmed, 4);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    runSearchOlderBatch,
+    searchMatches.length,
+    store.activeOrchRunId,
+    store.activeThreadId,
+    store.historyCursor,
+    store.loadingOlder,
+    store.loadingThread,
+    transcriptSearchOpen,
+    transcriptSearchQuery,
+  ]);
+
   const openTranscriptSearch = useCallback(() => {
     if (!storeRef.current.activeThreadId || storeRef.current.activeOrchRunId) return;
     setTranscriptSearchOpen(true);
@@ -336,12 +395,16 @@ export function App() {
   }, []);
 
   const closeTranscriptSearch = useCallback(() => {
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
   }, []);
 
   const handleSearchQueryChange = useCallback((query: string) => {
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
     setTranscriptSearchQuery(query);
     setTranscriptSearchIdx(0);
     if (query.trim()) {
@@ -860,6 +923,9 @@ export function App() {
                             matchCount={searchMatches.length}
                             activeMatchIndex={safeSearchIdx}
                             focusNonce={transcriptSearchFocusNonce}
+                            hasOlderHistory={Boolean(store.historyCursor)}
+                            loadingOlder={store.loadingOlder}
+                            onSearchOlder={() => void runSearchOlderBatch(transcriptSearchQuery, 4)}
                             onChangeQuery={handleSearchQueryChange}
                             onNext={() => stepTranscriptSearch(1)}
                             onPrev={() => stepTranscriptSearch(-1)}
@@ -1249,6 +1315,9 @@ export function App() {
             t={store.t}
             open={promptJumpOpen}
             messages={store.messages}
+            hasOlderHistory={Boolean(store.historyCursor)}
+            loadingOlder={store.loadingOlder}
+            onLoadOlder={handleLoadOlder}
             onSelectPrompt={handlePromptJumpSelect}
             onClose={() => setPromptJumpOpen(false)}
           />

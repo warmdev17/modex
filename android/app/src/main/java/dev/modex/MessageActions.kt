@@ -18,7 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -37,19 +41,24 @@ internal fun MessageActions(
 ) {
     var menu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<String?>(null) }
+    var anchorOffset by remember { mutableStateOf<Offset?>(null) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val messageActionsLabel = tr("Message actions", "Tác vụ tin nhắn")
-    val latestOpenMenu by rememberUpdatedState {
+    val latestOpenMenu by rememberUpdatedState { pos: Offset? ->
+        anchorOffset = pos
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         menu = true
     }
     Box(
         Modifier
             .fillMaxWidth()
+            .onSizeChanged { boxSize = it }
             .semantics {
                 onLongClick(label = messageActionsLabel) {
-                    latestOpenMenu()
+                    latestOpenMenu(null)
                     true
                 }
             }
@@ -70,7 +79,7 @@ internal fun MessageActions(
                         false
                     }
                     if (aborted == null) {
-                        latestOpenMenu()
+                        latestOpenMenu(downPos)
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
                             event.changes.forEach { it.consume() }
@@ -81,22 +90,38 @@ internal fun MessageActions(
             },
     ) {
         content()
-    }
-    if (menu) {
-        ModexBottomSheet(title = tr("Message", "Tin nhắn"), onDismiss = { menu = false }) {
-            SheetGroupCard {
-                if (onEdit != null) {
-                    SheetActionRow(icon = ChatIcon.Edit, title = tr("Edit", "Chỉnh sửa"), onClick = { menu = false; onEdit() })
-                    HorizontalDivider(color = LocalModexPalette.current.hairline)
-                }
-                if (onForkFromHere != null) {
-                    SheetActionRow(icon = ChatIcon.Fork, title = tr("Fork from here", "Tạo nhánh từ đây"), onClick = { menu = false; onForkFromHere() })
-                    HorizontalDivider(color = LocalModexPalette.current.hairline)
-                }
-                SheetActionRow(icon = ChatIcon.Copy, title = tr("Copy", "Sao chép"), onClick = { copyMessage(context, text); menu = false })
-                HorizontalDivider(color = LocalModexPalette.current.hairline)
-                SheetActionRow(icon = ChatIcon.SelectText, title = tr("Select text", "Chọn văn bản"), onClick = { selection = text; menu = false })
+        ModexFloatingMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            offset = resolvePopoverOffset(anchorOffset, boxSize, density),
+        ) {
+            if (onEdit != null) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Edit,
+                    title = tr("Edit", "Chỉnh sửa"),
+                    onClick = { menu = false; onEdit() },
+                )
             }
+            if (onForkFromHere != null) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Fork,
+                    title = tr("Fork from here", "Tạo nhánh từ đây"),
+                    onClick = { menu = false; onForkFromHere() },
+                )
+            }
+            if (onEdit != null || onForkFromHere != null) {
+                ModexPopoverDivider()
+            }
+            ModexPopoverActionRow(
+                icon = ChatIcon.Copy,
+                title = tr("Copy", "Sao chép"),
+                onClick = { copyMessage(context, text); menu = false },
+            )
+            ModexPopoverActionRow(
+                icon = ChatIcon.SelectText,
+                title = tr("Select text", "Chọn văn bản"),
+                onClick = { selection = text; menu = false },
+            )
         }
     }
     selection?.let { snapshot ->

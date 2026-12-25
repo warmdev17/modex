@@ -24,9 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -98,12 +102,12 @@ internal fun SessionsScreen(
     onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     val canCreateProject = backendCapabilities.projects && backendCapabilities.projectCreation
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
-    var projectMenu by remember(host, archived) { mutableStateOf<RemoteProject?>(null) }
     var confirmDisconnect by remember(host) { mutableStateOf(false) }
     var deletingOrchRun by remember(host) { mutableStateOf<OrchestratorRun?>(null) }
     val searchFocus = remember { FocusRequester() }
@@ -211,60 +215,99 @@ internal fun SessionsScreen(
                     items(visibleRuns, key = { "orch-run-${it.id}" }) { run ->
                         val isCurrent = viewingOrchestratorPane && run.id == activeOrchestratorRunId
                         val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
-                        Surface(
-                            onClick = { onOpenOrchestratorRun(run.id) },
-                            color = baseColor,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 2.dp),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                val stepAgent = run.steps.lastOrNull()?.agent.orEmpty()
-                                if (stepAgent.isNotBlank()) AgentLogo(stepAgent, size = 18.dp)
-                                else ChatGlyph(ChatIcon.Plugin, color = palette.accent, glyphSize = 18.dp)
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        run.title.ifBlank { run.goal }.ifBlank { run.id },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        orchestratorRunStatusLabel(run.status),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = when (run.status) {
-                                            OrchestratorRunStatus.FAILED -> palette.danger
-                                            OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> palette.planAccent
-                                            OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL -> palette.warning
-                                            OrchestratorRunStatus.COMPLETED, OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> palette.accent
-                                            else -> palette.subtext
+                        var runMenu by remember(run.id) { mutableStateOf(false) }
+                        var runTouchOffset by remember(run.id) { mutableStateOf<Offset?>(null) }
+                        var runSize by remember(run.id) { mutableStateOf(IntSize.Zero) }
+                        val runInteraction = remember { MutableInteractionSource() }
+                        val runPressed by runInteraction.collectModexPressedAsState()
+                        val runActionsLabel = tr("Actions for run ${run.title.ifBlank { run.goal }.ifBlank { run.id }}", "Tác vụ cho phiên ${run.title.ifBlank { run.goal }.ifBlank { run.id }}")
+                        Box(Modifier.fillMaxWidth().padding(bottom = 2.dp).onSizeChanged { runSize = it }) {
+                            Surface(
+                                color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .trackPopoverAnchor { runTouchOffset = it }
+                                    .combinedClickable(
+                                        interactionSource = runInteraction,
+                                        indication = null,
+                                        onClick = { onOpenOrchestratorRun(run.id) },
+                                        onLongClickLabel = runActionsLabel,
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            runMenu = true
                                         },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (run.isActive) {
-                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                                } else if (run.isTerminal) {
-                                    val deleteRunDesc = tr("Delete run", "Xóa phiên")
-                                    IconButton(
-                                        onClick = { deletingOrchRun = run },
-                                        enabled = connected,
-                                        modifier = Modifier.size(48.dp).semantics { contentDescription = deleteRunDesc },
-                                    ) {
-                                        ChatGlyph(
-                                            ChatIcon.Delete,
-                                            color = palette.subtext,
-                                            glyphSize = 18.dp,
+                                    ),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    val stepAgent = run.steps.lastOrNull()?.agent.orEmpty()
+                                    if (stepAgent.isNotBlank()) AgentLogo(stepAgent, size = 18.dp)
+                                    else ChatGlyph(ChatIcon.Plugin, color = palette.accent, glyphSize = 18.dp)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            run.title.ifBlank { run.goal }.ifBlank { run.id },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            orchestratorRunStatusLabel(run.status),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = when (run.status) {
+                                                OrchestratorRunStatus.FAILED -> palette.danger
+                                                OrchestratorRunStatus.AWAITING_PLAN_APPROVAL -> palette.planAccent
+                                                OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL -> palette.warning
+                                                OrchestratorRunStatus.COMPLETED, OrchestratorRunStatus.AWAITING_DEPLOY_APPROVAL -> palette.accent
+                                                else -> palette.subtext
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    if (run.isActive) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+                                    } else if (run.isTerminal) {
+                                        val deleteRunDesc = tr("Delete run", "Xóa phiên")
+                                        IconButton(
+                                            onClick = { deletingOrchRun = run },
+                                            enabled = connected,
+                                            modifier = Modifier.size(48.dp).semantics { contentDescription = deleteRunDesc },
+                                        ) {
+                                            ChatGlyph(
+                                                ChatIcon.Delete,
+                                                color = palette.subtext,
+                                                glyphSize = 18.dp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            ModexFloatingMenu(
+                                expanded = runMenu,
+                                onDismissRequest = { runMenu = false },
+                                offset = resolvePopoverOffset(runTouchOffset, runSize, density),
+                            ) {
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Plugin,
+                                    title = tr("Open", "Mở"),
+                                    onClick = { runMenu = false; onOpenOrchestratorRun(run.id) },
+                                )
+                                if (run.isTerminal) {
+                                    ModexPopoverDivider()
+                                    ModexPopoverActionRow(
+                                        icon = ChatIcon.Delete,
+                                        title = tr("Delete run", "Xóa phiên"),
+                                        destructive = true,
+                                        enabled = connected,
+                                        onClick = { runMenu = false; deletingOrchRun = run },
+                                    )
                                 }
                             }
                         }
@@ -357,69 +400,96 @@ internal fun SessionsScreen(
                             val toggleState = if (expanded) tr("expanded", "đang mở rộng") else tr("collapsed", "đang thu gọn")
                             val projectActionsLabel = tr("Actions for project ${project.name}", "Tác vụ cho dự án ${project.name}")
                             val projectBusyDesc = tr("Project action pending", "Đang xử lý tác vụ dự án")
-                            Surface(
-                                color = palette.mantle,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(0.5.dp, palette.hairline),
-                                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                        .semantics {
-                                            contentDescription = toggleLabel
-                                            stateDescription = toggleState
-                                        }
-                                        .let { base ->
-                                            if (canProjectMenu) {
-                                                base.combinedClickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = LocalIndication.current,
-                                                    onClick = { onToggleProject(path) },
-                                                    onLongClickLabel = projectActionsLabel,
-                                                    onLongClick = {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        projectMenu = project
-                                                    },
-                                                )
-                                            } else {
-                                                base.clickable { onToggleProject(path) }
-                                            }
-                                        }
-                                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                            var rowProjectMenu by remember(project.id) { mutableStateOf(false) }
+                            var projectTouchOffset by remember(project.id) { mutableStateOf<Offset?>(null) }
+                            var projectSize by remember(project.id) { mutableStateOf(IntSize.Zero) }
+                            Box(Modifier.fillMaxWidth().onSizeChanged { projectSize = it }) {
+                                Surface(
+                                    color = palette.mantle,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.5.dp, palette.hairline),
+                                    modifier = Modifier.clip(RoundedCornerShape(12.dp)),
                                 ) {
-                                    ChatGlyph(ChatIcon.Folder, color = palette.accent)
-                                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                                        Text(
-                                            project.name.ifBlank { projectName(project.roots.firstOrNull().orEmpty()) },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (project.roots.isNotEmpty()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            .semantics {
+                                                contentDescription = toggleLabel
+                                                stateDescription = toggleState
+                                            }
+                                            .let { base ->
+                                                if (canProjectMenu) {
+                                                    base
+                                                        .trackPopoverAnchor { projectTouchOffset = it }
+                                                        .combinedClickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = LocalIndication.current,
+                                                            onClick = { onToggleProject(path) },
+                                                            onLongClickLabel = projectActionsLabel,
+                                                            onLongClick = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                rowProjectMenu = true
+                                                            },
+                                                        )
+                                                } else {
+                                                    base.clickable { onToggleProject(path) }
+                                                }
+                                            }
+                                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        ChatGlyph(ChatIcon.Folder, color = palette.accent)
+                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
                                             Text(
-                                                project.roots.joinToString(" · "),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.subtext,
+                                                project.name.ifBlank { projectName(project.roots.firstOrNull().orEmpty()) },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (project.roots.isNotEmpty()) {
+                                                Text(
+                                                    project.roots.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.subtext,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
+                                            enabled = canSwitch && project.roots.isNotEmpty() && !projectBusy,
+                                        ) { ChatGlyph(ChatIcon.New, tr("New chat in ${project.name}", "Cuộc trò chuyện mới trong ${project.name}"), color = palette.subtext) }
+                                        if (projectBusy) {
+                                            CircularProgressIndicator(
+                                                Modifier.padding(end = 6.dp).size(14.dp).semantics { contentDescription = projectBusyDesc },
+                                                strokeWidth = 2.dp,
+                                                color = palette.accent,
+                                            )
+                                        } else {
+                                            ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
+                                }
+                                ModexFloatingMenu(
+                                    expanded = rowProjectMenu && canProjectMenu,
+                                    onDismissRequest = { rowProjectMenu = false },
+                                    offset = resolvePopoverOffset(projectTouchOffset, projectSize, density),
+                                ) {
+                                    ModexPopoverActionRow(
+                                        icon = ChatIcon.New,
+                                        title = tr("New chat", "Cuộc trò chuyện mới"),
                                         enabled = canSwitch && project.roots.isNotEmpty() && !projectBusy,
-                                    ) { ChatGlyph(ChatIcon.New, tr("New chat in ${project.name}", "Cuộc trò chuyện mới trong ${project.name}"), color = palette.subtext) }
-                                    if (projectBusy) {
-                                        CircularProgressIndicator(
-                                            Modifier.padding(end = 6.dp).size(14.dp).semantics { contentDescription = projectBusyDesc },
-                                            strokeWidth = 2.dp,
-                                            color = palette.accent,
-                                        )
-                                    } else {
-                                        ChatGlyph(if (expanded) ChatIcon.ChevronDown else ChatIcon.ChevronRight, color = palette.subtext)
-                                    }
+                                        onClick = { rowProjectMenu = false; onNewChat(project.roots.firstOrNull().orEmpty(), project.id) },
+                                    )
+                                    ModexPopoverDivider()
+                                    ModexPopoverActionRow(
+                                        icon = ChatIcon.Delete,
+                                        title = tr("Delete project", "Xóa dự án"),
+                                        destructive = true,
+                                        enabled = connected && !projectBusy,
+                                        onClick = { rowProjectMenu = false; onDeleteProject(project) },
+                                    )
                                 }
                             }
                         }
@@ -517,55 +587,6 @@ internal fun SessionsScreen(
                                 else tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ"),
                                 color = palette.subtext,
                             )
-                        }
-                    }
-                }
-            }
-
-            // Collapsible filter drawer right above bottom thumb bar
-            if (filterOpen) {
-                Surface(color = palette.mantle, tonalElevation = 0.dp) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (backendCapabilities.runtimeRouting) {
-                            val allAgentsLabel = tr("All", "Tất cả")
-                            val filterAgents = buildList {
-                                add(ALL_AGENTS to allAgentsLabel)
-                                val known = chatAgents.map { it.id to it.label }.ifEmpty {
-                                    backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
-                                }
-                                addAll(known)
-                            }.distinctBy { it.first }
-                            val filterScroll = rememberScrollState()
-                            Row(
-                                Modifier.fillMaxWidth().yieldSidebarSwipe(filterScroll).horizontalScroll(filterScroll),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                filterAgents.forEach { (id, label) ->
-                                    FilterChip(
-                                        selected = agentFilter == id,
-                                        onClick = { onAgentFilter(id) },
-                                        leadingIcon = if (id != ALL_AGENTS) ({ AgentLogo(id, size = 14.dp) }) else null,
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (backendCapabilities.sessionLifecycle) {
-                                FilterChip(
-                                    selected = archived,
-                                    onClick = { onSearch(""); onArchived(!archived) },
-                                    enabled = connected,
-                                    label = {
-                                        Text(
-                                            if (archived) tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ")
-                                            else tr("Show archived", "Hiện đã lưu trữ"),
-                                        )
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { onClose(); onConnection() }) { Text(tr("Host settings", "Cài đặt máy chủ")) }
                         }
                     }
                 }
@@ -706,24 +727,86 @@ internal fun SessionsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived
-                    Surface(
-                        onClick = { filterOpen = !filterOpen },
-                        color = if (filterActive) palette.accent.copy(alpha = 0.16f) else palette.surface,
-                        shape = CircleShape,
-                        border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
-                    ) {
-                        Row(
-                            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Box {
+                        Surface(
+                            onClick = { filterOpen = !filterOpen },
+                            color = if (filterActive) palette.accent.copy(alpha = 0.16f) else palette.surface,
+                            shape = CircleShape,
+                            border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
                         ) {
-                            ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
-                            Text(
-                                if (archived) tr("Archived", "Đã lưu trữ") else if (agentFilter != ALL_AGENTS) {
-                                    chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
-                                } else tr("Filter", "Lọc"),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (filterActive) palette.accent else palette.text,
+                            Row(
+                                Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
+                                Text(
+                                    if (archived) tr("Archived", "Đã lưu trữ") else if (agentFilter != ALL_AGENTS) {
+                                        chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
+                                    } else tr("Filter", "Lọc"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (filterActive) palette.accent else palette.text,
+                                )
+                            }
+                        }
+                        ModexFloatingMenu(
+                            expanded = filterOpen,
+                            onDismissRequest = { filterOpen = false },
+                            offset = DpOffset(0.dp, (-8).dp),
+                        ) {
+                            if (backendCapabilities.runtimeRouting) {
+                                val allAgentsLabel = tr("All", "Tất cả")
+                                val filterAgents = buildList {
+                                    add(ALL_AGENTS to allAgentsLabel)
+                                    val known = chatAgents.map { it.id to it.label }.ifEmpty {
+                                        backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
+                                    }
+                                    addAll(known)
+                                }.distinctBy { it.first }
+                                val filterScroll = rememberScrollState()
+                                Text(
+                                    tr("Agent", "Tác nhân"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.subtext,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(filterScroll).padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    filterAgents.forEach { (id, label) ->
+                                        FilterChip(
+                                            selected = agentFilter == id,
+                                            onClick = { onAgentFilter(id) },
+                                            leadingIcon = if (id != ALL_AGENTS) ({ AgentLogo(id, size = 14.dp) }) else null,
+                                            label = { Text(label, maxLines = 1, softWrap = false) },
+                                        )
+                                    }
+                                }
+                                ModexPopoverDivider()
+                            }
+                            if (backendCapabilities.sessionLifecycle) {
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Archive,
+                                    title = tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ"),
+                                    selected = archived,
+                                    enabled = connected,
+                                    trailing = if (archived) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                    onClick = {
+                                        filterOpen = false
+                                        onSearch("")
+                                        onArchived(!archived)
+                                    },
+                                )
+                            }
+                            ModexPopoverActionRow(
+                                icon = ChatIcon.Settings,
+                                title = tr("Host settings", "Cài đặt máy chủ"),
+                                onClick = {
+                                    filterOpen = false
+                                    onClose()
+                                    onConnection()
+                                },
                             )
                         }
                     }
@@ -771,14 +854,14 @@ internal fun SessionsScreen(
                             ChatGlyph(ChatIcon.Attach, if (canCreateProject) tr("Create", "Tạo mới") else tr("New chat", "Cuộc trò chuyện mới"))
                         }
                         if (canCreateProject) {
-                            ModexDropdownMenu(
+                            ModexFloatingMenu(
                                 expanded = createMenuOpen && canSwitch,
                                 onDismissRequest = { createMenuOpen = false },
                                 offset = DpOffset(0.dp, (-8).dp),
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text(tr("New chat", "Cuộc trò chuyện mới")) },
-                                    leadingIcon = { ChatGlyph(ChatIcon.New, color = palette.accent) },
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.New,
+                                    title = tr("New chat", "Cuộc trò chuyện mới"),
                                     enabled = canSwitch,
                                     onClick = {
                                         createMenuOpen = false
@@ -786,14 +869,9 @@ internal fun SessionsScreen(
                                     },
                                 )
                                 val projectEnabled = canSwitch && !attachmentWorking
-                                DropdownMenuItem(
-                                    text = { Text(tr("New project", "Dự án mới")) },
-                                    leadingIcon = {
-                                        ChatGlyph(
-                                            ChatIcon.FolderPlus,
-                                            color = if (projectEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
-                                        )
-                                    },
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.FolderPlus,
+                                    title = tr("New project", "Dự án mới"),
                                     enabled = projectEnabled,
                                     onClick = {
                                         createMenuOpen = false
@@ -872,27 +950,6 @@ internal fun SessionsScreen(
             },
         )
     }
-    projectMenu?.let { target ->
-        val label = target.name.ifBlank { projectName(target.roots.firstOrNull().orEmpty()) }
-        ModexBottomSheet(title = label, onDismiss = { projectMenu = null }) {
-            SheetGroupCard {
-                SheetActionRow(
-                    icon = ChatIcon.New,
-                    title = tr("New chat", "Cuộc trò chuyện mới"),
-                    enabled = canSwitch && target.roots.isNotEmpty() && target.id !in actionProjects,
-                    onClick = { projectMenu = null; onNewChat(target.roots.firstOrNull().orEmpty(), target.id) },
-                )
-                HorizontalDivider(color = palette.hairline)
-                SheetActionRow(
-                    icon = ChatIcon.Delete,
-                    title = tr("Delete project", "Xóa dự án"),
-                    destructive = true,
-                    enabled = connected && target.id !in actionProjects,
-                    onClick = { projectMenu = null; onDeleteProject(target) },
-                )
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -915,111 +972,116 @@ private fun FullSessionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val density = LocalDensity.current
     var menu by remember(id, archived) { mutableStateOf(false) }
+    var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
+    var rowSize by remember(id, archived) { mutableStateOf(IntSize.Zero) }
     val haptic = LocalHapticFeedback.current
     val hasMenu = actionsEnabled || renameEnabled
-    val openActions = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
+    val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
     val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
-        Modifier.pointerInput(enabled, working, id) { if (enabled && !working) detectTapGestures(onLongPress = { openActions() }) }
-            .then(if (enabled && !working) Modifier.semantics { onLongClick(actionLabel) { openActions(); true } } else Modifier)
-    } else Modifier.combinedClickable(
-        interactionSource = remember { MutableInteractionSource() },
-        indication = LocalIndication.current,
-        enabled = enabled && !working,
-        onClick = onClick,
-        onLongClickLabel = actionLabel,
-        onLongClick = openActions,
-    )
-    Surface(
-        color = if (selected) palette.surface else palette.base,
-        contentColor = palette.text,
-        shape = RoundedCornerShape(10.dp),
-        border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)) else null,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 50.dp).then(interaction)
-                .semantics(mergeDescendants = true) { this.selected = selected }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(contentAlignment = Alignment.BottomEnd) {
-                AgentLogo(agentId, size = 20.dp)
-                if (running) {
-                    Box(
-                        Modifier.size(7.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                    )
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    title ?: tr("Untitled session · ${id.take(8)}", "Phiên chưa đặt tên · ${id.take(8)}"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                )
-                Text(
-                    agentLabel,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) palette.accent else palette.subtext,
-                )
-            }
-            if (running || working) {
-                val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
-                CircularProgressIndicator(
-                    Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
-                    strokeWidth = 2.dp,
-                    color = palette.accent,
-                )
-            }
+        Modifier.pointerInput(enabled, working, id) {
+            if (enabled && !working) detectTapGestures(onLongPress = { pos -> touchOffset = pos; openActions() })
         }
-    }
-    if (menu) {
-        ModexBottomSheet(title = title ?: tr("Session", "Phiên trò chuyện"), onDismiss = { menu = false }) {
-            SheetGroupCard {
-                var needsDivider = false
-                if (renameEnabled) {
-                    SheetActionRow(
-                        icon = ChatIcon.Edit,
-                        title = tr("Rename", "Đổi tên"),
-                        enabled = enabled && !working,
-                        onClick = { menu = false; onAction("rename", id) },
-                    )
-                    needsDivider = true
-                }
-                if (actionsEnabled) {
-                    if (needsDivider) HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
-                        title = if (archived) tr("Restore", "Khôi phục") else tr("Archive", "Lưu trữ"),
-                        enabled = enabled && !working,
-                        onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
-                    )
-                    if (!archived) {
-                        HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Fork,
-                            title = tr("Fork", "Tạo nhánh"),
-                            enabled = enabled && !working && !running && canFork,
-                            onClick = { menu = false; onAction("fork", id) },
+            .then(if (enabled && !working) Modifier.semantics { onLongClick(actionLabel) { touchOffset = null; openActions(); true } } else Modifier)
+    } else Modifier
+        .trackPopoverAnchor { touchOffset = it }
+        .combinedClickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = LocalIndication.current,
+            enabled = enabled && !working,
+            onClick = onClick,
+            onLongClickLabel = actionLabel,
+            onLongClick = openActions,
+        )
+    Box(modifier.fillMaxWidth().onSizeChanged { rowSize = it }) {
+        Surface(
+            color = if (selected) palette.surface else palette.base,
+            contentColor = palette.text,
+            shape = RoundedCornerShape(10.dp),
+            border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)) else null,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 50.dp).then(interaction)
+                    .semantics(mergeDescendants = true) { this.selected = selected }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    AgentLogo(agentId, size = 20.dp)
+                    if (running) {
+                        Box(
+                            Modifier.size(7.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
                         )
                     }
-                    HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Delete,
-                        title = tr("Delete", "Xóa"),
-                        destructive = true,
-                        enabled = enabled && !working,
-                        onClick = { menu = false; onAction("delete", id) },
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        title ?: tr("Untitled session · ${id.take(8)}", "Phiên chưa đặt tên · ${id.take(8)}"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                    Text(
+                        agentLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) palette.accent else palette.subtext,
                     )
                 }
+                if (running || working) {
+                    val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
+                    CircularProgressIndicator(
+                        Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                }
+            }
+        }
+        ModexFloatingMenu(
+            expanded = menu && hasMenu,
+            onDismissRequest = { menu = false },
+            offset = resolvePopoverOffset(touchOffset, rowSize, density),
+        ) {
+            if (renameEnabled) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Edit,
+                    title = tr("Rename", "Đổi tên"),
+                    enabled = enabled && !working,
+                    onClick = { menu = false; onAction("rename", id) },
+                )
+            }
+            if (actionsEnabled) {
+                ModexPopoverActionRow(
+                    icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
+                    title = if (archived) tr("Restore", "Khôi phục") else tr("Archive", "Lưu trữ"),
+                    enabled = enabled && !working,
+                    onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
+                )
+                if (!archived) {
+                    ModexPopoverActionRow(
+                        icon = ChatIcon.Fork,
+                        title = tr("Fork", "Tạo nhánh"),
+                        enabled = enabled && !working && !running && canFork,
+                        onClick = { menu = false; onAction("fork", id) },
+                    )
+                }
+                ModexPopoverDivider()
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Delete,
+                    title = tr("Delete", "Xóa"),
+                    destructive = true,
+                    enabled = enabled && !working,
+                    onClick = { menu = false; onAction("delete", id) },
+                )
             }
         }
     }

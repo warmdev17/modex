@@ -1,13 +1,44 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+
+private val ModexPopoverShape = RoundedCornerShape(20.dp)
 
 @Composable
 internal fun ModexDropdownMenu(
@@ -23,10 +54,119 @@ internal fun ModexDropdownMenu(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         offset = offset,
-        shape = MaterialTheme.shapes.small,
+        shape = ModexPopoverShape,
         containerColor = if (palette.isDark) palette.surface else palette.base,
         tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
         border = BorderStroke(0.5.dp, softHairline(palette)),
         content = content,
     )
+}
+
+@Composable
+internal fun ModexFloatingMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset(0.dp, 4.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModexDropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier.widthIn(min = 216.dp, max = 280.dp),
+        offset = offset,
+        content = content,
+    )
+}
+
+@Composable
+internal fun ModexPopoverActionRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ChatIcon? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    destructive: Boolean = false,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val palette = LocalModexPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState(enabled)
+    val contentColor = when {
+        destructive -> palette.danger
+        selected -> palette.accent
+        else -> palette.text
+    }
+    val rowBg = when {
+        pressed && enabled -> pressedContainerColor(if (palette.isDark) palette.surface else palette.base, palette)
+        else -> Color.Transparent
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .background(rowBg)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        when {
+            leading != null -> Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { leading() }
+            icon != null -> ChatGlyph(icon, color = contentColor, glyphSize = 18.dp)
+        }
+        Text(
+            text = title,
+            color = contentColor,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected || destructive) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+internal fun ModexPopoverDivider(modifier: Modifier = Modifier) {
+    val palette = LocalModexPalette.current
+    HorizontalDivider(
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+        thickness = 0.5.dp,
+        color = softHairline(palette),
+    )
+}
+
+internal fun Modifier.trackPopoverAnchor(onDown: (Offset) -> Unit): Modifier =
+    pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            onDown(down.position)
+        }
+    }
+
+internal fun resolvePopoverOffset(
+    touchOffset: Offset?,
+    anchorSize: IntSize,
+    density: Density,
+): DpOffset {
+    if (touchOffset == null || anchorSize.height <= 0) return DpOffset(12.dp, 4.dp)
+    val clampedX = touchOffset.x.coerceIn(0f, anchorSize.width.toFloat().coerceAtLeast(0f))
+    val clampedY = touchOffset.y.coerceIn(0f, anchorSize.height.toFloat())
+    return with(density) {
+        val x = clampedX.toDp().coerceAtLeast(8.dp)
+        val y = (clampedY - anchorSize.height).toDp() + 4.dp
+        DpOffset(x, y)
+    }
 }

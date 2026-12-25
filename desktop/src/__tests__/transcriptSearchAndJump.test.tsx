@@ -553,4 +553,88 @@ describe('Shortcuts and TopBar transcript controls', () => {
     fireEvent.click(screen.getByRole('button', { name: t.copy }));
     expect(writeText).toHaveBeenCalledWith('Move actions outside bubble');
   });
+
+  it('matches Vietnamese NFC/NFD tone-order variants and tool titles/details', () => {
+    const msgs: ChatMessage[] = [
+      makeMsg({ id: 'v1', role: 'user', text: 'Tìm chữ hòa và khoẻ và thuỷ' }),
+      makeMsg({
+        id: 'v2',
+        role: 'assistant',
+        text: 'Decomposed ho\u0300a',
+        tools: [
+          {
+            id: 'tool-1',
+            kind: 'command',
+            title: 'Check HÒA logs',
+            detail: 'Status: hoà bình',
+            status: 'completed',
+          },
+        ],
+      }),
+    ];
+
+    expect(findTranscriptMatches(msgs, 'hoà')).toEqual([
+      { messageId: 'v1', matchIndexInMessage: 0 },
+      { messageId: 'v2', matchIndexInMessage: 0 },
+      { messageId: 'v2', matchIndexInMessage: 1 },
+      { messageId: 'v2', matchIndexInMessage: 2 },
+    ]);
+    expect(findTranscriptMatches(msgs, 'khỏe')).toEqual([
+      { messageId: 'v1', matchIndexInMessage: 0 },
+    ]);
+    expect(findTranscriptMatches(msgs, 'thủy')).toEqual([
+      { messageId: 'v1', matchIndexInMessage: 0 },
+    ]);
+  });
+
+  it('triggers Search older via button and Enter when 0 matches and older history exists', () => {
+    const onSearchOlder = vi.fn();
+    render(
+      <TranscriptSearchBar
+        t={t}
+        open
+        query="hoà"
+        matchCount={0}
+        activeMatchIndex={0}
+        hasOlderHistory
+        onSearchOlder={onSearchOlder}
+        onChangeQuery={vi.fn()}
+        onNext={vi.fn()}
+        onPrev={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const btn = screen.getByRole('button', { name: t.transcriptSearchOlder });
+    fireEvent.click(btn);
+    expect(onSearchOlder).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByRole('textbox', { name: t.transcriptSearchLabel });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSearchOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it('filters PromptJumpModal across tone-order variants and offers Load older', () => {
+    const onLoadOlder = vi.fn();
+    const { container } = render(
+      <PromptJumpModal
+        t={t}
+        open
+        messages={[makeMsg({ id: 'u1', role: 'user', text: 'Chào hòa bình' })]}
+        hasOlderHistory
+        onLoadOlder={onLoadOlder}
+        onSelectPrompt={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: t.promptJumpPlaceholder });
+    expect(input.classList.contains('mx-prompt-jump-input')).toBe(true);
+    fireEvent.change(input, { target: { value: 'hoà' } });
+    const mark = container.querySelector('mark.mx-search-hl');
+    expect(mark?.textContent).toBe('hòa');
+
+    fireEvent.click(screen.getByRole('button', { name: t.loadOlder }));
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
 });

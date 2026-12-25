@@ -294,4 +294,32 @@ class TurnActivityTest {
             resolveLiveWorkAction(null, emptyList(), -1, null, "", false, ExecutionPhase.IDLE, 0, ResolvedLanguage.EN),
         )
     }
+
+    @Test fun resolveAutoExpandStepKeyRespectsOptInSetting() {
+        val singleEntries = listOf(
+            ChatEntry(id = "u1", role = "You", text = "Hi", status = "inProgress", turnId = "t1"),
+            ChatEntry(id = "r1", role = "reasoning", text = "Thinking", status = "inProgress", turnId = "t1"),
+        )
+        val singleBundle = extractTurnActivities(singleEntries, ResolvedLanguage.EN).forPrompt(singleEntries[0])!!
+        val singleKey = singleBundle.steps.single().key
+
+        assertNull(resolveAutoExpandStepKey(singleBundle, singleKey, autoExpandSteps = false))
+        assertNull(resolveAutoExpandStepKey(singleBundle, null, autoExpandSteps = false))
+        assertEquals(singleKey, resolveAutoExpandStepKey(singleBundle, null, autoExpandSteps = true))
+
+        val multiEntries = listOf(
+            ChatEntry(id = "u2", role = "You", text = "Go", status = "inProgress", turnId = "t2"),
+            ChatEntry(id = "r2", role = "reasoning", text = "Step 1", status = "completed", turnId = "t2"),
+            ChatEntry(id = "c2", role = "command", command = "ls", status = "inProgress", turnId = "t2"),
+            ChatEntry(id = "c3", role = "command", command = "pwd", status = "inProgress", turnId = "t2"),
+        )
+        val multiBundle = extractTurnActivities(multiEntries, ResolvedLanguage.EN).forPrompt(multiEntries[0])!!
+        assertNull(resolveAutoExpandStepKey(multiBundle, multiBundle.steps[0].key, autoExpandSteps = false))
+        assertEquals(multiBundle.steps[0].key, resolveAutoExpandStepKey(multiBundle, multiBundle.steps[0].key, autoExpandSteps = true))
+        assertEquals(multiBundle.steps[2].key, resolveAutoExpandStepKey(multiBundle, null, autoExpandSteps = true))
+
+        val doneEntries = multiEntries.map { it.copy(status = "completed") }
+        val doneBundle = extractTurnActivities(doneEntries, ResolvedLanguage.EN).forPrompt(doneEntries[0])!!
+        assertNull(resolveAutoExpandStepKey(doneBundle, null, autoExpandSteps = true))
+    }
 }

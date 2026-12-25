@@ -101,6 +101,8 @@ internal class AppPreferences(app: Context) {
         private set
     var showHeaderUsage by mutableStateOf(store.getBoolean("show_header_usage", false))
         private set
+    var autoExpandTurnActivity by mutableStateOf(store.getBoolean("auto_expand_turn_activity", false))
+        private set
 
     private val hasLegacyPrefs = store.contains("language") ||
         store.contains("auto_suggest_preview") ||
@@ -174,6 +176,11 @@ internal class AppPreferences(app: Context) {
     fun updateShowHeaderUsage(enabled: Boolean) {
         showHeaderUsage = enabled
         store.edit().putBoolean("show_header_usage", enabled).apply()
+    }
+
+    fun updateAutoExpandTurnActivity(enabled: Boolean) {
+        autoExpandTurnActivity = enabled
+        store.edit().putBoolean("auto_expand_turn_activity", enabled).apply()
     }
 
     fun updateThemeMode(next: ThemeMode) {

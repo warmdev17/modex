@@ -12,6 +12,9 @@ interface TranscriptSearchBarProps {
   matchCount: number;
   activeMatchIndex: number;
   focusNonce?: number;
+  hasOlderHistory?: boolean;
+  loadingOlder?: boolean;
+  onSearchOlder?: () => void;
   onChangeQuery: (query: string) => void;
   onNext: () => void;
   onPrev: () => void;
@@ -25,6 +28,9 @@ export function TranscriptSearchBar({
   matchCount,
   activeMatchIndex,
   focusNonce = 0,
+  hasOlderHistory = false,
+  loadingOlder = false,
+  onSearchOlder,
   onChangeQuery,
   onNext,
   onPrev,
@@ -77,7 +83,12 @@ export function TranscriptSearchBar({
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              if (matchCount === 0) return;
+              if (matchCount === 0) {
+                if (!e.shiftKey && hasOlderHistory && !loadingOlder && onSearchOlder) {
+                  onSearchOlder();
+                }
+                return;
+              }
               if (e.shiftKey) {
                 onPrev();
               } else {
@@ -93,6 +104,16 @@ export function TranscriptSearchBar({
           >
             {countLabel}
           </span>
+        )}
+        {hasQuery && matchCount === 0 && (hasOlderHistory || loadingOlder) && onSearchOlder && (
+          <button
+            type="button"
+            className="mx-transcript-search-older-btn"
+            disabled={loadingOlder}
+            onClick={onSearchOlder}
+          >
+            {loadingOlder ? t.transcriptSearchingOlder : t.transcriptSearchOlder}
+          </button>
         )}
         <button
           type="button"

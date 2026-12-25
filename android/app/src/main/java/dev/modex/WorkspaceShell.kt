@@ -1449,6 +1449,7 @@ private fun WorkspaceMainScaffold(
                 TurnActivitySheet(
                     bundle = bundle,
                     initialStepKey = target.focusStepKey,
+                    autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
                     onOpenFile = { path ->
                         ui.openTurnActivityTarget = null
                         openRemoteFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path)

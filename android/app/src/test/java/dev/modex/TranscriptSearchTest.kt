@@ -103,4 +103,25 @@ class TranscriptSearchTest {
             plain.spanStyles.filter { it.item == hlSpan }.map { it.start to it.end },
         )
     }
+
+    @Test fun vietnameseToneOrderAndNfdVariantsMatchAndHighlightAccurately() {
+        val hlSpan = SpanStyle(background = Color.Yellow, color = Color.Black)
+        val decomposed = "ho\u0300a"
+        val items = listOf(
+            TranscriptDisplayItem.Entry("e1", ChatEntry(id = "1", role = "You", text = "Tìm chữ hòa và khoẻ và thuỷ")),
+            TranscriptDisplayItem.Entry("e2", ChatEntry(id = "2", role = "Codex", text = "Chuẩn $decomposed HÒA")),
+        )
+
+        assertEquals(listOf("e2", "e1"), findTranscriptSearchMatches(items, "hoà").map { it.key })
+        assertEquals(listOf("e1"), findTranscriptSearchMatches(items, "khỏe").map { it.key })
+        assertEquals(listOf("e1"), findTranscriptSearchMatches(items, "thủy").map { it.key })
+
+        val highlighted = highlightPlainText("Chuẩn hòa và $decomposed", "hoà", hlSpan)
+        assertEquals(
+            listOf(6 to 9, 13 to 17),
+            highlighted.spanStyles.filter { it.item == hlSpan }.map { it.start to it.end },
+        )
+        assertEquals("hòa", highlighted.text.substring(6, 9))
+        assertEquals(decomposed, highlighted.text.substring(13, 17))
+    }
 }

@@ -1,3 +1,4 @@
+import { findNormalizedMatchRanges, normalizeSearchText } from './searchNormalize';
 import type { ChatMessage } from './types';
 
 export interface TranscriptSearchMatch {
@@ -9,20 +10,33 @@ export function findTranscriptMatches(
   messages: ChatMessage[],
   query: string,
 ): TranscriptSearchMatch[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+  const needle = query.trim();
+  if (!normalizeSearchText(needle)) return [];
   const matches: TranscriptSearchMatch[] = [];
   for (const msg of messages) {
-    if (!msg.text) continue;
-    const haystack = msg.text.toLowerCase();
-    let offset = 0;
     let matchIndexInMessage = 0;
-    while (offset <= haystack.length - needle.length) {
-      const found = haystack.indexOf(needle, offset);
-      if (found < 0) break;
-      matches.push({ messageId: msg.id, matchIndexInMessage });
-      matchIndexInMessage += 1;
-      offset = found + needle.length;
+    if (msg.text) {
+      const textRanges = findNormalizedMatchRanges(msg.text, needle);
+      for (let i = 0; i < textRanges.length; i += 1) {
+        matches.push({ messageId: msg.id, matchIndexInMessage });
+        matchIndexInMessage += 1;
+      }
+    }
+    for (const tool of msg.tools) {
+      if (tool.title) {
+        const titleRanges = findNormalizedMatchRanges(tool.title, needle);
+        for (let i = 0; i < titleRanges.length; i += 1) {
+          matches.push({ messageId: msg.id, matchIndexInMessage });
+          matchIndexInMessage += 1;
+        }
+      }
+      if (tool.detail) {
+        const detailRanges = findNormalizedMatchRanges(tool.detail, needle);
+        for (let i = 0; i < detailRanges.length; i += 1) {
+          matches.push({ messageId: msg.id, matchIndexInMessage });
+          matchIndexInMessage += 1;
+        }
+      }
     }
   }
   return matches;

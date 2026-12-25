@@ -1029,45 +1029,51 @@ export function useThreadSessionActions({
     }
   }, [activeThreadId, activeThreadRef, activeWorkspace, clientRef, openGenRef, setActiveEffort, setLoadingUsage, setModeOptions, setUsage]);
 
-  const loadOlderHistory = useCallback(async () => {
-    const c = clientRef.current;
-    if (!c || !activeThreadId || !historyCursor || loadingOlderRef?.current) return;
-    const gen = openGenRef.current;
-    const reqThread = activeThreadId;
-    if (loadingOlderRef) loadingOlderRef.current = true;
-    setLoadingOlder?.(true);
-    try {
-      const res = await c.call<Record<string, unknown>>('threads/read', {
-        thread_id: reqThread,
-        workspace: activeWorkspace,
-        include_turns: true,
-        cursor: historyCursor,
-        limit: 25,
-      });
-      if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return;
-      const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
-      if (older.length > 0) {
-        setMessages((prev) => [...older, ...prev]);
+  const loadOlderHistory = useCallback(
+    async (cursorOverride?: string): Promise<{ messages: ChatMessage[]; nextCursor: string | null } | null> => {
+      const c = clientRef.current;
+      const cursor = cursorOverride ?? historyCursor;
+      if (!c || !activeThreadId || !cursor || loadingOlderRef?.current) return null;
+      const gen = openGenRef.current;
+      const reqThread = activeThreadId;
+      if (loadingOlderRef) loadingOlderRef.current = true;
+      setLoadingOlder?.(true);
+      try {
+        const res = await c.call<Record<string, unknown>>('threads/read', {
+          thread_id: reqThread,
+          workspace: activeWorkspace,
+          include_turns: true,
+          cursor,
+          limit: 50,
+        });
+        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
+        const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
+        if (older.length > 0) {
+          setMessages((prev) => [...older, ...prev]);
+        }
+        const rawOlderSubagents = extractSubagentsFromHistory(res.messages, '', true);
+        const dismissed = getDismissedSubagentIds?.(reqThread);
+        const olderSubagents =
+          dismissed && dismissed.size > 0
+            ? rawOlderSubagents.filter((s) => !dismissed.has(s.id))
+            : rawOlderSubagents;
+        if (olderSubagents.length > 0) {
+          setSubagents?.((prev) => mergeOlderSubagents(olderSubagents, prev));
+        }
+        const nextCursor = typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null;
+        setHistoryCursor(nextCursor);
+        return { messages: older, nextCursor };
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
+        return null;
+      } finally {
+        if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
+          if (loadingOlderRef) loadingOlderRef.current = false;
+          setLoadingOlder?.(false);
+        }
       }
-      const rawOlderSubagents = extractSubagentsFromHistory(res.messages, '', true);
-      const dismissed = getDismissedSubagentIds?.(reqThread);
-      const olderSubagents =
-        dismissed && dismissed.size > 0
-          ? rawOlderSubagents.filter((s) => !dismissed.has(s.id))
-          : rawOlderSubagents;
-      if (olderSubagents.length > 0) {
-        setSubagents?.((prev) => mergeOlderSubagents(olderSubagents, prev));
-      }
-      setHistoryCursor(typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
-    } finally {
-      if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
-        if (loadingOlderRef) loadingOlderRef.current = false;
-        setLoadingOlder?.(false);
-      }
-    }
-  }, [
+    },
+    [
     activeThreadId,
     activeThreadRef,
     activeWorkspace,

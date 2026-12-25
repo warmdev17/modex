@@ -1,4 +1,5 @@
 import { Children, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { findNormalizedMatchRanges } from './searchNormalize';
 
 export interface TextSegment {
   text: string;
@@ -10,22 +11,18 @@ export function splitHighlightSegments(text: string, query: string): TextSegment
   if (!needle || !text) {
     return [{ text, match: false }];
   }
-  const lowerText = text.toLowerCase();
-  const lowerNeedle = needle.toLowerCase();
-  const segments: TextSegment[] = [];
-  let cursor = 0;
-  let idx = lowerText.indexOf(lowerNeedle, cursor);
-  if (idx < 0) {
+  const ranges = findNormalizedMatchRanges(text, needle);
+  if (ranges.length === 0) {
     return [{ text, match: false }];
   }
-  while (idx >= 0) {
-    if (idx > cursor) {
-      segments.push({ text: text.slice(cursor, idx), match: false });
+  const segments: TextSegment[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) {
+      segments.push({ text: text.slice(cursor, range.start), match: false });
     }
-    const end = idx + needle.length;
-    segments.push({ text: text.slice(idx, end), match: true });
-    cursor = end;
-    idx = lowerText.indexOf(lowerNeedle, cursor);
+    segments.push({ text: text.slice(range.start, range.end), match: true });
+    cursor = range.end;
   }
   if (cursor < text.length) {
     segments.push({ text: text.slice(cursor), match: false });
@@ -73,12 +70,13 @@ export function buildHighlightedSnippet(text: string, query: string, maxLen = 16
   if (collapsed.length <= maxLen) return collapsed;
   const needle = query.trim();
   if (!needle) return `${collapsed.slice(0, maxLen)}…`;
-  const idx = collapsed.toLowerCase().indexOf(needle.toLowerCase());
-  if (idx < 0 || idx <= maxLen - 40) {
+  const firstMatch = findNormalizedMatchRanges(collapsed, needle)[0];
+  if (!firstMatch || firstMatch.start <= maxLen - 40) {
     return `${collapsed.slice(0, maxLen)}…`;
   }
-  const half = Math.max(0, Math.floor((maxLen - needle.length) / 2));
-  const start = Math.max(0, Math.min(collapsed.length - maxLen, idx - half));
+  const matchLen = firstMatch.end - firstMatch.start;
+  const half = Math.max(0, Math.floor((maxLen - matchLen) / 2));
+  const start = Math.max(0, Math.min(collapsed.length - maxLen, firstMatch.start - half));
   const end = Math.min(collapsed.length, start + maxLen);
   const prefix = start > 0 ? '…' : '';
   const suffix = end < collapsed.length ? '…' : '';
