@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.117] - 2026-12-25
+
+### Added
+- **Multi-agent project discovery across Antigravity, Codex CLI, OpenCode & Claude (#241):** Added non-blocking Antigravity (`agy:`) workspace discovery from cached/persisted active chats, Codex CLI (`codex-ws:`) workspace discovery via bounded `threads/list`, OpenCode `project=global` (`opencode-ws:`) non-git workspace discovery, and Claude `DiscoverProjects` active chat merging with deleted/standalone/missing filters.
+- **Per-host model & agent catalogue persistence (#241):** Persisted encrypted `chat_agents` and `model_catalogue_cache` per host (`15m` fresh TTL, pure LRU stale-while-revalidate) so idle reconnects no longer flicker or drop back to fallback model labels.
+- **Desktop system tray & cross-workspace focus (#241):** Enabled `linux-ksni`, left-click window toggle with `350ms` blur grace, dynamic 3 recent chats context menu, RGBA corner notification badge, and cross-workspace focus across Hyprland, Sway, i3, X11 (`wmctrl`/`xdotool`), and Windows (`SetForegroundWindow`).
+- **Shared anti-CLS skeletons & subagent `Clear completed` (#241):** Added shared `ModexSkeleton` primitives across Android (`HostSettings`, `ChatPane`, `SessionsScreen`, `SettingsScreen`, pickers, `ActivityList`, `CheckpointSheet`, `WorkspaceGitSheet`, `HostStorageCard`, `AgentOrchestratorSheet`), Desktop, and Go TUI (7 picker skeletons + stabilized overlay heights), plus `Clear completed` subagent actions across Android, Desktop, and Go TUI (`/agents` `Ctrl+X`).
+
+### Changed
+- **Concentric Full-Pill parity across Android & Desktop (#241):** Unified `CircleShape` / `999px` Full-Pill geometry with uniform `4dp` concentric insets (`DESIGN.md` parity), flat tonal layering, and undefined Desktop CSS variable fixes.
+- **Google-style borderless activity, live reasoning & swipeable gallery (#241):** Replaced boxed `Worked`/`Changed files` cards on Android & Desktop with borderless chronological 1-line waves deep-linking into `TurnActivitySheet`, flush-left non-clickable animated live reasoning dots, swipeable composer attachment strip, and zoom-locked `HorizontalPager` fullscreen `AttachmentViewer`.
+- **Unified calm activity & default-OFF header usage (#241):** Removed Android `WelcomeSetup` and Android/Desktop `Vibe | Tech` toggles (single calm Antigravity activity view; Go TUI `DetailMode` unchanged) and defaulted `showHeaderUsage` / `showTopbarUsage` to `false` (usage remains in the right drawer and toggleable in settings).
+- **Smooth `Load earlier` / `Load older` pagination & TUI cockpit pin (#241):** Switched Android chat to `LazyColumn(reverseLayout = true)` with fixed `44dp` loader tail and prefetch, Desktop to synchronous `useLayoutEffect` anchor restore with fixed `40px` slot, balanced Android landscape display-cutout insets & centered `"Ask anything"` composer, icon-ified repeated Desktop/Android utility buttons, and pinned Go TUI cockpit on load/reload.
+
+### Fixed
+- **Real `Retry now` active socket abort (#241):** Aborts stalled in-flight Relay/SSH connect sockets, interrupts connect threads, cancels `connectJob`, and refreshes Cloud Relay endpoint/token caches immediately when tapping **Retry now**.
+- **Eliminated `Previous prompt` pill flicker during `Load earlier` (#241):** Removed the legacy `!olderHistoryLoading` unmount gate, switched top-item lookup to key-based `resolveTopVisibleDisplayIndex`, retained unloaded anchors across intermediate pages via `resolveOlderPromptAnchor`, and unblocked `jumpToPromptImpl` while loading earlier history.
+- **Stopped `$HOME` prefix-matching vacuum & bumped release `versionCode` (#241):** Changed `isHomeDirectory` to exact matching so hiding `$HOME` never hides child projects, hardened `applyProjectAnnotation` (preserving explicit Modex `proj_*` bindings and stripping derived `codex-ws:`/`opencode-ws:` IDs upstream), and bumped `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset from `+ 1000` to `+ 1003` so `v0.1.0-dev.117` ships `versionCode 1030` above local previews `1028`/`1029`.
+
 ## [v0.1.0-dev.116] - 2026-12-24
 
 ### Added
