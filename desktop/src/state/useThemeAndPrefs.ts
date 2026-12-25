@@ -184,6 +184,23 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     [setPrefsTracked],
   );
 
+  const togglePinThread = useCallback(
+    (threadId: string) => {
+      const clean = threadId.trim();
+      if (!clean) return;
+      setPrefsTracked((prev) => {
+        const exists = prev.pinnedThreads.includes(clean);
+        return {
+          ...prev,
+          pinnedThreads: exists
+            ? prev.pinnedThreads.filter((id) => id !== clean)
+            : [clean, ...prev.pinnedThreads].slice(0, 50),
+        };
+      });
+    },
+    [setPrefsTracked],
+  );
+
   const adjustZoom = useCallback(
     (delta: number) => {
       setPrefsTracked((prev) => ({
@@ -237,6 +254,7 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     syntax,
     hydrateConfig,
     toggleProjectExpanded,
+    togglePinThread,
     adjustZoom,
     resetZoom,
     resetDesktopConfig,

@@ -415,7 +415,9 @@ export function LiveTurnActivity({
     return () => window.clearInterval(id);
   }, [turnStartedAt, turnKey]);
 
-  const label = stoppingTurn ? t.stoppingTurn : liveTitle || t.working;
+  const rawLabel = (stoppingTurn ? t.stoppingTurn : liveTitle || t.working).trim() || t.working;
+  const displayLabel =
+    rawLabel.endsWith('…') || rawLabel.endsWith('.') ? rawLabel : `${rawLabel}…`;
 
   return (
     <div className="mx-live-activity-inline">
@@ -424,7 +426,7 @@ export function LiveTurnActivity({
           type="button"
           className="mx-live-activity-bar clickable"
           aria-expanded={expanded}
-          aria-label={`${t.turnActivity}: ${label}`}
+          aria-label={`${t.turnActivity}: ${rawLabel}`}
           onClick={() => setExpanded((v) => !v)}
         >
           <span className="mx-live-thinking-dots" aria-hidden="true">
@@ -433,12 +435,9 @@ export function LiveTurnActivity({
             <span />
             <span />
           </span>
-          <span className="mx-live-activity-title">{label}</span>
+          <span className="mx-live-activity-title">{displayLabel}</span>
           <span className="tabular mx-live-activity-meta">
             {formatWorkDuration(elapsedMs)}
-          </span>
-          <span className="tabular mx-live-activity-count">
-            {tools.length}
           </span>
           {expanded ? (
             <ChatGlyph name="chevronDown" size={13} style={{ flexShrink: 0, color: 'var(--mx-subtext)' }} />
@@ -454,7 +453,7 @@ export function LiveTurnActivity({
             <span />
             <span />
           </span>
-          <span className="mx-live-activity-title">{label}</span>
+          <span className="mx-live-activity-title">{displayLabel}</span>
           <span className="tabular mx-live-activity-meta">
             {formatWorkDuration(elapsedMs)}
           </span>

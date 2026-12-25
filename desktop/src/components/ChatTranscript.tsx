@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CornerUpLeft } from 'lucide-react';
+import { ArrowUp } from 'lucide-react';
 import { LiveTurnActivity } from './ActivitySteps';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { MessageBubble } from './MessageBubble';
@@ -93,10 +93,22 @@ export const ChatTranscript = memo(function ChatTranscript({
   const [showJump, setShowJump] = useState(false);
   const [prevPromptId, setPrevPromptId] = useState<string | null>(null);
 
-  const userMessageIds = useMemo(
-    () => messages.filter((m) => m.role === 'user').map((m) => m.id),
+  const userMessages = useMemo(
+    () => messages.filter((m) => m.role === 'user'),
     [messages],
   );
+  const userMessageIds = useMemo(() => userMessages.map((m) => m.id), [userMessages]);
+  const prevPromptPreview = useMemo(() => {
+    if (!prevPromptId) return '';
+    const msg = userMessages.find((m) => m.id === prevPromptId);
+    if (!msg) return t.previousPrompt;
+    const collapsed = msg.text.replace(/\s+/g, ' ').trim();
+    if (collapsed) {
+      return collapsed.length > 120 ? `${collapsed.slice(0, 120)}…` : collapsed;
+    }
+    const firstAtt = msg.attachments.find((a) => a.name || a.path);
+    return (firstAtt?.name || firstAtt?.path || t.previousPrompt).trim() || t.previousPrompt;
+  }, [prevPromptId, t.previousPrompt, userMessages]);
 
   const computePrevPromptId = useCallback(
     (el: HTMLDivElement): string | null => {
@@ -172,12 +184,13 @@ export const ChatTranscript = memo(function ChatTranscript({
         cancelJump();
         pinnedRef.current = true;
         setShowJump(false);
+        setPrevPromptId(null);
       }
       return;
     }
     pinnedRef.current = isNearBottom;
     setShowJump(!isNearBottom && el.scrollHeight > el.clientHeight + 120);
-    setPrevPromptId(computePrevPromptId(el));
+    setPrevPromptId(isNearBottom ? null : computePrevPromptId(el));
   };
 
   useEffect(() => {
@@ -257,6 +270,7 @@ export const ChatTranscript = memo(function ChatTranscript({
     jumpingRef.current = true;
     pinnedRef.current = true;
     setShowJump(false);
+    setPrevPromptId(null);
     jumpTimerRef.current = window.setTimeout(() => {
       jumpTimerRef.current = null;
       jumpingRef.current = false;
@@ -275,7 +289,27 @@ export const ChatTranscript = memo(function ChatTranscript({
 
   return (
     <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
-      {topOverlay}
+      {(topOverlay || prevPromptId) && (
+        <div className="mx-transcript-top-stack">
+          {topOverlay}
+          {prevPromptId && (
+            <button
+              type="button"
+              className="mx-transcript-prev-prompt-btn"
+              title={prevPromptPreview}
+              aria-label={`${t.previousPrompt}: ${prevPromptPreview}`}
+              onClick={() => {
+                const targetId = prevPromptId;
+                setPrevPromptId(null);
+                scrollToMessageId(targetId, 'start');
+              }}
+            >
+              <ArrowUp size={13} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--mx-accent)' }} />
+              <span className="mx-transcript-prev-prompt-text">{prevPromptPreview}</span>
+            </button>
+          )}
+        </div>
+      )}
       <div
         className="mx-transcript-scroll"
         style={{ overflowAnchor: 'none' }}
@@ -392,28 +426,16 @@ export const ChatTranscript = memo(function ChatTranscript({
         </div>
       </div>
 
-      {(prevPromptId || showJump) && (
+      {showJump && (
         <div className="mx-transcript-floating-actions">
-          {prevPromptId && (
-            <button
-              type="button"
-              className="mx-btn mx-btn-sm mx-btn-outlined"
-              onClick={() => scrollToMessageId(prevPromptId, 'start')}
-            >
-              <CornerUpLeft size={13} />
-              <span>{t.previousPrompt}</span>
-            </button>
-          )}
-          {showJump && (
-            <button
-              type="button"
-              className="mx-btn mx-btn-sm mx-btn-outlined"
-              onClick={jumpToBottom}
-            >
-              <ChatGlyph name="down" size={13} />
-              <span>{t.jumpToBottom}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="mx-btn mx-btn-sm mx-btn-outlined"
+            onClick={jumpToBottom}
+          >
+            <ChatGlyph name="down" size={13} />
+            <span>{t.jumpToBottom}</span>
+          </button>
         </div>
       )}
     </div>

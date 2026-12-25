@@ -255,19 +255,32 @@ describe('ChatTranscript search highlight, prompt jump, and Previous prompt pill
     const scroller = container.querySelector('.mx-transcript-scroll') as HTMLDivElement;
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1400 });
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 400 });
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 650 });
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 980 });
     Object.defineProperty(u1El, 'offsetTop', { configurable: true, value: 40 });
     Object.defineProperty(u2El, 'offsetTop', { configurable: true, value: 480 });
 
+    // While at/near bottom (distance < 72), Previous prompt must stay hidden.
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: new RegExp(`^${t.previousPrompt}`) })).toBeNull();
+    expect(screen.queryByRole('button', { name: t.jumpToBottom })).toBeNull();
+
+    // Scrolled up past prompt u2: Previous prompt renders at top-center with preview,
+    // while bottom-right floating actions contain ONLY Jump to latest.
+    scroller.scrollTop = 650;
     fireEvent.scroll(scroller);
 
-    const prevPromptBtn = screen.getByRole('button', { name: t.previousPrompt });
+    const prevPromptBtn = screen.getByRole('button', { name: new RegExp(`^${t.previousPrompt}: Second prompt$`) });
     const jumpLatestBtn = screen.getByRole('button', { name: t.jumpToBottom });
     expect(prevPromptBtn).toBeTruthy();
     expect(jumpLatestBtn).toBeTruthy();
+    expect(container.querySelector('.mx-transcript-top-stack')?.contains(prevPromptBtn)).toBe(true);
+    expect(container.querySelector('.mx-transcript-floating-actions')?.contains(prevPromptBtn)).toBe(false);
+    expect(container.querySelector('.mx-transcript-floating-actions')?.contains(jumpLatestBtn)).toBe(true);
 
+    // Clicking Previous prompt scrolls to target and clears the pill immediately.
     fireEvent.click(prevPromptBtn);
     expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+    expect(screen.queryByRole('button', { name: new RegExp(`^${t.previousPrompt}`) })).toBeNull();
 
     scrollIntoViewMock.mockClear();
     rerender(

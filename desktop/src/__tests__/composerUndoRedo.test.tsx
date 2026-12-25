@@ -129,4 +129,64 @@ describe('Composer Ctrl+Z / Ctrl+Y undo-redo integration', () => {
     fireEvent.keyDown(ta, { key: 'z', code: 'KeyZ', ctrlKey: true });
     expect(ta.value).toBe('second-draft');
   });
+
+  it('preserves previous unsent draft on Ctrl+Z when external non-empty draft replaces it (e.g. Edit & resend)', () => {
+    const commonProps = {
+      t,
+      client: null,
+      activeThreadId: 't1',
+      activeAgent: 'codex',
+      agents: [{ id: 'codex', label: 'Codex', ready: true, capabilities: ['plan_mode', 'steer'] }],
+      workspace: '/repo',
+      models: [],
+      activeModel: 'm',
+      activeEffort: '',
+      activeMode: 'default',
+      availableModes: ['default', 'plan'],
+      modeOptions: [],
+      thoughtOptions: [],
+      plannerOption: null,
+      executorOption: null,
+      permissionState: null,
+      activeTurnId: '',
+      pendingTurn: false,
+      stoppingTurn: false,
+      attachments: [],
+      slashCommands: [],
+      onChangeDraft: vi.fn(),
+      onChangeAttachments: vi.fn(),
+      onSend: vi.fn(),
+      onInterrupt: vi.fn(),
+      onChangeModel: vi.fn(),
+      onChangeEffort: vi.fn(),
+      onChangeMode: vi.fn(),
+      onChangeOption: vi.fn(),
+      onLoadPermissions: vi.fn(),
+      onChangePermissionProfile: vi.fn(),
+      onToggleTerminal: vi.fn(),
+      onToggleInspector: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onPreviewImage: vi.fn(),
+      onToast: vi.fn(),
+    };
+
+    const { rerender } = render(<Composer {...commonProps} draftText="" />);
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement;
+
+    fireEvent.change(ta, { target: { value: 'my unsent draft', selectionStart: 15, selectionEnd: 15 } });
+    expect(ta.value).toBe('my unsent draft');
+
+    // Simulate Edit & resend / snippet insertion pushing a non-empty draft on the same thread.
+    rerender(<Composer {...commonProps} draftText="previous sent prompt" />);
+    expect(ta.value).toBe('previous sent prompt');
+
+    fireEvent.keyDown(ta, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(ta.value).toBe('my unsent draft');
+
+    // Empty send clear still resets undo history on the same thread.
+    rerender(<Composer {...commonProps} draftText="" />);
+    expect(ta.value).toBe('');
+    fireEvent.keyDown(ta, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    expect(ta.value).toBe('');
+  });
 });

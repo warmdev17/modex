@@ -105,6 +105,8 @@ export function formatTranscriptMarkdown({
   return `${lines.join('\n')}\n`;
 }
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
 export function sanitizeMarkdownFilename(rawName: string): string {
   const base = rawName
     .replace(/[\u0000-\u001F\u007F]/g, '')
@@ -116,7 +118,8 @@ export function sanitizeMarkdownFilename(rawName: string): string {
     .replace(/^[.\-_]+|[.\-_]+$/g, '');
   const withoutExt = base.replace(/\.md$/i, '').replace(/^[.\-_]+|[.\-_]+$/g, '');
   const clamped = (withoutExt || 'conversation').slice(0, 80).replace(/[.\-_]+$/g, '') || 'conversation';
-  return `${clamped}.md`;
+  const guarded = WINDOWS_RESERVED_NAME_RE.test(clamped) ? `chat-${clamped}` : clamped;
+  return `${guarded}.md`;
 }
 
 export function buildTranscriptFilename(title?: string, exportedAt?: Date | string | number): string {

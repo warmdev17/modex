@@ -517,6 +517,16 @@ const en = {
   forkedConversationToast: 'Forked conversation',
   forkFailed: 'Failed to fork conversation',
   previousPrompt: 'Previous prompt',
+  settingsGroupApp: 'App',
+  settingsGroupHost: 'Host & Agents',
+  pinnedSection: 'PINNED',
+  pinSession: 'Pin chat',
+  unpinSession: 'Unpin chat',
+  pinnedBadge: 'Pinned',
+  filterAll: 'All',
+  filterRunning: 'Running',
+  filterUnread: 'Unread',
+  noFilteredSessions: 'No sessions match this filter.',
 };
 
 const vi: typeof en = {
@@ -1036,6 +1046,16 @@ const vi: typeof en = {
   forkedConversationToast: 'Đã rẽ nhánh cuộc trò chuyện',
   forkFailed: 'Không thể rẽ nhánh cuộc trò chuyện',
   previousPrompt: 'Prompt trước',
+  settingsGroupApp: 'Ứng dụng',
+  settingsGroupHost: 'Máy chủ & Tác nhân',
+  pinnedSection: 'ĐÃ GHIM',
+  pinSession: 'Ghim hội thoại',
+  unpinSession: 'Bỏ ghim',
+  pinnedBadge: 'Đã ghim',
+  filterAll: 'Tất cả',
+  filterRunning: 'Đang chạy',
+  filterUnread: 'Chưa đọc',
+  noFilteredSessions: 'Không có hội thoại khớp bộ lọc.',
 };
 
 export type Dict = typeof en;

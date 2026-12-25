@@ -70,7 +70,7 @@ describe('Active Turn Timer Parity with Android', () => {
           turnKey="turn-1"
         />,
       );
-      expect(screen.getByText('Working')).toBeTruthy();
+      expect(screen.getByText('Working…')).toBeTruthy();
       expect(screen.getByText('2m 5s')).toBeTruthy();
     } finally {
       dateSpy.mockRestore();

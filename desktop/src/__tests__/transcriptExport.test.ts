@@ -65,9 +65,17 @@ describe('transcriptExport', () => {
     expect(md).not.toContain('## System');
   });
 
-  it('sanitizes filenames safely and always enforces .md suffix', () => {
+  it('sanitizes filenames safely, guards Windows reserved names, and always enforces .md suffix', () => {
     expect(sanitizeMarkdownFilename('../../evil:name*?.txt')).toBe('evilname.txt.md');
     expect(sanitizeMarkdownFilename('   ///   ')).toBe('conversation.md');
+    expect(sanitizeMarkdownFilename('CON')).toBe('chat-CON.md');
+    expect(sanitizeMarkdownFilename('prn.md')).toBe('chat-prn.md');
+    expect(sanitizeMarkdownFilename('AUX.txt')).toBe('chat-AUX.txt.md');
+    expect(sanitizeMarkdownFilename('nul')).toBe('chat-nul.md');
+    expect(sanitizeMarkdownFilename('com1.log')).toBe('chat-com1.log.md');
+    expect(sanitizeMarkdownFilename('LPT9.tar.gz')).toBe('chat-LPT9.tar.gz.md');
+    expect(sanitizeMarkdownFilename('console.md')).toBe('console.md');
+    expect(sanitizeMarkdownFilename('CON-notes.md')).toBe('CON-notes.md');
     expect(buildTranscriptFilename('My Chat: v2', '2026-12-25T10:20:30Z')).toBe('My-Chat-v2-2026-12-25.md');
   });
 

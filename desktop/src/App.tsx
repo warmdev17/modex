@@ -5,12 +5,9 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
-import { PromptJumpModal } from './components/PromptJumpModal';
-import { TranscriptSearchBar, findTranscriptMatches } from './components/TranscriptSearchBar';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { InspectorPane } from './components/InspectorPane';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
 import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
 import { InAppNotificationBanner } from './components/InAppNotificationBanner';
@@ -21,6 +18,7 @@ import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
+import { findTranscriptMatches } from './lib/transcriptSearch';
 import {
   buildTranscriptFilename,
   downloadTranscriptMarkdown,
@@ -54,6 +52,15 @@ const ProjectModal = lazy(() =>
 );
 const NewOrchestratorModal = lazy(() =>
   import('./components/NewOrchestratorModal').then((m) => ({ default: m.NewOrchestratorModal })),
+);
+const InspectorPane = lazy(() =>
+  import('./components/InspectorPane').then((m) => ({ default: m.InspectorPane })),
+);
+const PromptJumpModal = lazy(() =>
+  import('./components/PromptJumpModal').then((m) => ({ default: m.PromptJumpModal })),
+);
+const TranscriptSearchBar = lazy(() =>
+  import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
 );
 
 function PaneSuspenseFallback() {
@@ -543,6 +550,8 @@ export function App() {
       projects={store.projects}
       sessions={store.sessions}
       runningThreadIds={store.runningThreadIds}
+      unreadThreadIds={store.unreadThreadIds}
+      pinnedThreadIds={store.prefs.pinnedThreads}
       orchestratorRuns={store.orchestratorRuns}
       orchestratorSupported={store.orchestratorSupported}
       loading={store.loadingCatalogue}
@@ -557,6 +566,7 @@ export function App() {
       onOpenDesktopUpdate={() => openSettingsModal('host')}
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
+      onTogglePinThread={store.togglePinThread}
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
@@ -827,18 +837,22 @@ export function App() {
                     jumpTargetMessageId={promptJumpTarget?.messageId ?? ''}
                     jumpTargetNonce={promptJumpTarget?.nonce ?? 0}
                     topOverlay={
-                      <TranscriptSearchBar
-                        t={store.t}
-                        open={transcriptSearchOpen}
-                        query={transcriptSearchQuery}
-                        matchCount={searchMatches.length}
-                        activeMatchIndex={safeSearchIdx}
-                        focusNonce={transcriptSearchFocusNonce}
-                        onChangeQuery={handleSearchQueryChange}
-                        onNext={() => stepTranscriptSearch(1)}
-                        onPrev={() => stepTranscriptSearch(-1)}
-                        onClose={closeTranscriptSearch}
-                      />
+                      transcriptSearchOpen ? (
+                        <Suspense fallback={null}>
+                          <TranscriptSearchBar
+                            t={store.t}
+                            open={transcriptSearchOpen}
+                            query={transcriptSearchQuery}
+                            matchCount={searchMatches.length}
+                            activeMatchIndex={safeSearchIdx}
+                            focusNonce={transcriptSearchFocusNonce}
+                            onChangeQuery={handleSearchQueryChange}
+                            onNext={() => stepTranscriptSearch(1)}
+                            onPrev={() => stepTranscriptSearch(-1)}
+                            onClose={closeTranscriptSearch}
+                          />
+                        </Suspense>
+                      ) : null
                     }
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
@@ -1137,39 +1151,41 @@ export function App() {
         )}
 
         {store.prefs.inspectorOpen && (
-          <InspectorPane
-            key={`inspector:${store.activeHostId}`}
-            t={store.t}
-            tab={store.prefs.inspectorTab}
-            onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
-            onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
-            client={store.client}
-            connected={store.hubStatus.connected}
-            activeThreadId={inspectorThreadId}
-            activeAgent={effectiveAgent}
-            activeWorkspace={effectiveWorkspace}
-            repoWorkspace={effectiveRepoWorkspace}
-            homeWorkspace={store.homeWorkspace}
-            activeModel={effectiveModel}
-            activeEffort={effectiveEffort}
-            activeMode={effectiveMode}
-            permissionState={store.permissionState}
-            agents={store.agents}
-            subagents={store.subagents}
-            onClearCompletedSubagents={store.clearCompletedSubagents}
-            usage={store.usage}
-            loadingUsage={store.loadingUsage}
-            goal={store.goal}
-            activeOrchRunId={store.activeOrchRunId}
-            orchInitialSubTab={orchInspectorSubTab}
-            orchSubTabNonce={orchInspectorNonce}
-            onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
-            onOpenFile={handleOpenWorkspaceFile}
-            onInsertMention={handleInsertMention}
-            onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
-            onGoalChanged={store.setGoal}
-            onToast={store.pushToast}
-          />
+          <Suspense fallback={null}>
+            <InspectorPane
+              key={`inspector:${store.activeHostId}`}
+              t={store.t}
+              tab={store.prefs.inspectorTab}
+              onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
+              onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
+              client={store.client}
+              connected={store.hubStatus.connected}
+              activeThreadId={inspectorThreadId}
+              activeAgent={effectiveAgent}
+              activeWorkspace={effectiveWorkspace}
+              repoWorkspace={effectiveRepoWorkspace}
+              homeWorkspace={store.homeWorkspace}
+              activeModel={effectiveModel}
+              activeEffort={effectiveEffort}
+              activeMode={effectiveMode}
+              permissionState={store.permissionState}
+              agents={store.agents}
+              subagents={store.subagents}
+              onClearCompletedSubagents={store.clearCompletedSubagents}
+              usage={store.usage}
+              loadingUsage={store.loadingUsage}
+              goal={store.goal}
+              activeOrchRunId={store.activeOrchRunId}
+              orchInitialSubTab={orchInspectorSubTab}
+              orchSubTabNonce={orchInspectorNonce}
+              onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
+              onOpenFile={handleOpenWorkspaceFile}
+              onInsertMention={handleInsertMention}
+              onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
+              onGoalChanged={store.setGoal}
+              onToast={store.pushToast}
+            />
+          </Suspense>
         )}
 
         {store.prefs.sidebarPosition === 'right' && sidebarEl}
@@ -1213,13 +1229,17 @@ export function App() {
         </Suspense>
       )}
 
-      <PromptJumpModal
-        t={store.t}
-        open={promptJumpOpen}
-        messages={store.messages}
-        onSelectPrompt={handlePromptJumpSelect}
-        onClose={() => setPromptJumpOpen(false)}
-      />
+      {promptJumpOpen && (
+        <Suspense fallback={null}>
+          <PromptJumpModal
+            t={store.t}
+            open={promptJumpOpen}
+            messages={store.messages}
+            onSelectPrompt={handlePromptJumpSelect}
+            onClose={() => setPromptJumpOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {projectModalOpen && (
         <Suspense fallback={null}>

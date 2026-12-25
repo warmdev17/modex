@@ -833,6 +833,7 @@ export interface DesktopClientConfig {
   show_composer_hints: boolean;
   close_to_tray?: boolean;
   expanded_projects: string[];
+  pinned_threads?: string[];
   keybindings: DesktopKeybindings;
 }
 

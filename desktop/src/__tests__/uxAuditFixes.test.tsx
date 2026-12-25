@@ -233,6 +233,11 @@ describe('ModexSelect Portal, Activity Vibe/Tech, Ctrl+M Shortcut, and Shimmer S
 
     const modalCard = container.querySelector('.mx-modal-card') as HTMLElement | null;
     expect(modalCard?.style.height).toBe('min(680px, 84vh)');
+    expect(modalCard?.style.maxWidth).toBe('860px');
+    expect(modalCard?.querySelector('.mx-modal-head .mx-seg')).toBeNull();
+    expect(modalCard?.querySelector('.mx-settings-nav')).toBeTruthy();
+    expect(screen.getByText(t.settingsGroupApp)).toBeTruthy();
+    expect(screen.getByText(t.settingsGroupHost)).toBeTruthy();
     expect(screen.getByLabelText('Loading host storage status').querySelectorAll('.mx-skeleton').length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Loading conversation…').querySelectorAll('.mx-skeleton').length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Loading checkpoints').querySelectorAll('.mx-skeleton').length).toBeGreaterThan(0);

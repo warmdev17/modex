@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, ShieldAlert, Workflow } from 'lucide-react';
+import { Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -11,6 +11,9 @@ import type { ModexWSClient } from '../lib/wsClient';
 import type { AgentInfo, OrchestratorRun, ProjectItem, SessionItem } from '../lib/types';
 
 const EMPTY_RUNNING_THREADS: ReadonlySet<string> = new Set();
+const EMPTY_PINNED_THREADS: string[] = [];
+
+type StatusFilter = 'all' | 'running' | 'unread';
 
 interface SidebarProps {
   t: Dict;
@@ -19,6 +22,8 @@ interface SidebarProps {
   projects: ProjectItem[];
   sessions: SessionItem[];
   runningThreadIds?: ReadonlySet<string>;
+  unreadThreadIds?: ReadonlySet<string>;
+  pinnedThreadIds?: string[];
   orchestratorRuns?: OrchestratorRun[];
   orchestratorSupported?: boolean;
   loading?: boolean;
@@ -33,6 +38,7 @@ interface SidebarProps {
   onOpenDesktopUpdate?: () => void;
   onSetShowArchived: (val: boolean) => void;
   onToggleProject: (projectId: string) => void;
+  onTogglePinThread?: (threadId: string) => void;
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
@@ -68,6 +74,8 @@ export function Sidebar({
   projects,
   sessions,
   runningThreadIds = EMPTY_RUNNING_THREADS,
+  unreadThreadIds = EMPTY_RUNNING_THREADS,
+  pinnedThreadIds = EMPTY_PINNED_THREADS,
   orchestratorRuns = [],
   orchestratorSupported = false,
   loading = false,
@@ -82,6 +90,7 @@ export function Sidebar({
   onOpenDesktopUpdate,
   onSetShowArchived,
   onToggleProject,
+  onTogglePinThread,
   onNewChat,
   onNewProject,
   onSelectSession,
@@ -93,6 +102,8 @@ export function Sidebar({
   onToast,
 }: SidebarProps) {
   const [filter, setFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [agentFilter, setAgentFilter] = useState('');
   const [showAllOrch, setShowAllOrch] = useState(false);
   const [menuState, setMenuState] = useState<{
     session: SessionItem;
@@ -125,6 +136,39 @@ export function Sidebar({
   }, [menuState]);
 
   const query = filter.trim().toLowerCase();
+  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
+  const agentLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ag of agents) {
+      map.set(ag.id, ag.label || ag.id);
+    }
+    return map;
+  }, [agents]);
+  const runningCount = useMemo(
+    () => (showArchived ? 0 : sessions.reduce((acc, s) => acc + (runningThreadIds.has(s.id) ? 1 : 0), 0)),
+    [runningThreadIds, sessions, showArchived],
+  );
+  const unreadCount = useMemo(
+    () => (showArchived ? 0 : sessions.reduce((acc, s) => acc + (unreadThreadIds.has(s.id) ? 1 : 0), 0)),
+    [sessions, showArchived, unreadThreadIds],
+  );
+  const distinctAgents = useMemo(() => {
+    if (showArchived) return [];
+    const seen = new Set<string>();
+    for (const s of sessions) {
+      if (s.agent) seen.add(s.agent);
+    }
+    return Array.from(seen).sort();
+  }, [sessions, showArchived]);
+  const showFilterChips =
+    !showArchived &&
+    (runningCount > 0 ||
+      unreadCount > 0 ||
+      distinctAgents.length >= 2 ||
+      statusFilter !== 'all' ||
+      agentFilter !== '');
+  const hasActiveFilter = Boolean(query) || (!showArchived && (statusFilter !== 'all' || agentFilter !== ''));
+
   const filteredRuns = useMemo(() => {
     if (showArchived) return [];
     if (!query) return orchestratorRuns;
@@ -137,14 +181,34 @@ export function Sidebar({
     );
   }, [orchestratorRuns, query, showArchived]);
   const filteredSessions = useMemo(() => {
-    if (!query) return sessions;
-    return sessions.filter(
-      (s) =>
+    return sessions.filter((s) => {
+      if (!showArchived) {
+        if (statusFilter === 'running' && !runningThreadIds.has(s.id)) return false;
+        if (statusFilter === 'unread' && !unreadThreadIds.has(s.id)) return false;
+        if (agentFilter && s.agent !== agentFilter) return false;
+      }
+      if (!query) return true;
+      return (
         s.title.toLowerCase().includes(query) ||
         s.workspace.toLowerCase().includes(query) ||
-        s.agent.toLowerCase().includes(query),
-    );
-  }, [query, sessions]);
+        s.agent.toLowerCase().includes(query)
+      );
+    });
+  }, [agentFilter, query, runningThreadIds, sessions, showArchived, statusFilter, unreadThreadIds]);
+
+  const pinnedSessions = useMemo(() => {
+    if (showArchived || pinnedThreadIds.length === 0) return [];
+    const byId = new Map<string, SessionItem>();
+    for (const s of filteredSessions) {
+      if (pinnedSet.has(s.id)) byId.set(s.id, s);
+    }
+    const ordered: SessionItem[] = [];
+    for (const id of pinnedThreadIds) {
+      const match = byId.get(id);
+      if (match) ordered.push(match);
+    }
+    return ordered;
+  }, [filteredSessions, pinnedSet, pinnedThreadIds, showArchived]);
 
   const projectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
 
@@ -153,6 +217,7 @@ export function Sidebar({
     for (const p of projects) map.set(p.id, []);
     const recents: SessionItem[] = [];
     for (const s of filteredSessions) {
+      if (!showArchived && pinnedSet.has(s.id)) continue;
       if (s.projectId && projectIds.has(s.projectId)) {
         map.get(s.projectId)!.push(s);
       } else {
@@ -167,7 +232,7 @@ export function Sidebar({
       }
     }
     return { map, recents };
-  }, [filteredSessions, projectIds, projects]);
+  }, [filteredSessions, pinnedSet, projectIds, projects, showArchived]);
 
   const handleFork = async (s: SessionItem) => {
     if (!client) return;
@@ -278,11 +343,13 @@ export function Sidebar({
   const renderSessionRow = (s: SessionItem) => {
     const active = !activeOrchRunId && s.id === activeThreadId;
     const running = runningThreadIds.has(s.id);
+    const unread = !active && unreadThreadIds.has(s.id);
+    const pinned = pinnedSet.has(s.id);
     const rel = formatRelTime(s.updatedAt);
     return (
       <div
         key={s.id}
-        className={`mx-session-row ${active ? 'active' : ''}`}
+        className={`mx-session-row${active ? ' active' : ''}${pinned ? ' pinned' : ''}`}
         role="button"
         tabIndex={0}
         onClick={() => onSelectSession(s)}
@@ -298,7 +365,18 @@ export function Sidebar({
           {running && <span className="mx-session-running-dot" aria-hidden="true" />}
         </span>
         <div className="mx-session-meta">
-          <div className="mx-session-title">{s.title}</div>
+          <div className="mx-session-title-row">
+            {pinned && (
+              <Pin
+                size={11}
+                strokeWidth={2}
+                className="mx-session-pin-icon"
+                aria-label={t.pinnedBadge}
+              />
+            )}
+            <span className="mx-session-title">{s.title}</span>
+            {unread && <span className="mx-session-unread-dot" aria-label={t.filterUnread} />}
+          </div>
           <div className="mx-session-sub">
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortPath(s.workspace)}</span>
             {rel && <span className="tabular">· {rel}</span>}
@@ -324,7 +402,7 @@ export function Sidebar({
             setMenuState({
               session: s,
               x: Math.min(rect.left, window.innerWidth - 210),
-              y: Math.min(rect.bottom + 4, window.innerHeight - 210),
+              y: Math.min(rect.bottom + 4, window.innerHeight - 240),
             });
           }}
         >
@@ -383,6 +461,61 @@ export function Sidebar({
             <ChatGlyph name="archive" size={15} />
           </button>
         </div>
+
+        {showFilterChips && (
+          <div className="mx-sidebar-chips" role="group" aria-label={t.searchSessions}>
+            <button
+              type="button"
+              className={`mx-sidebar-chip${statusFilter === 'all' && !agentFilter ? ' active' : ''}`}
+              aria-pressed={statusFilter === 'all' && !agentFilter}
+              onClick={() => {
+                setStatusFilter('all');
+                setAgentFilter('');
+              }}
+            >
+              <span>{t.filterAll}</span>
+            </button>
+            {(runningCount > 0 || statusFilter === 'running') && (
+              <button
+                type="button"
+                className={`mx-sidebar-chip${statusFilter === 'running' ? ' active' : ''}`}
+                aria-pressed={statusFilter === 'running'}
+                onClick={() => setStatusFilter((cur) => (cur === 'running' ? 'all' : 'running'))}
+              >
+                <span>{t.filterRunning}</span>
+                <span className="mx-sidebar-chip-count">{runningCount}</span>
+              </button>
+            )}
+            {(unreadCount > 0 || statusFilter === 'unread') && (
+              <button
+                type="button"
+                className={`mx-sidebar-chip${statusFilter === 'unread' ? ' active' : ''}`}
+                aria-pressed={statusFilter === 'unread'}
+                onClick={() => setStatusFilter((cur) => (cur === 'unread' ? 'all' : 'unread'))}
+              >
+                <span>{t.filterUnread}</span>
+                <span className="mx-sidebar-chip-count">{unreadCount}</span>
+              </button>
+            )}
+            {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&
+              distinctAgents.map((agId) => {
+                const active = agentFilter === agId;
+                const label = agentLabelById.get(agId) || agId;
+                return (
+                  <button
+                    key={agId}
+                    type="button"
+                    className={`mx-sidebar-chip${active ? ' active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => setAgentFilter((cur) => (cur === agId ? '' : agId))}
+                  >
+                    <AgentIcon agent={agId} size={12} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+          </div>
+        )}
       </div>
 
       <div className="mx-sidebar-scroll">
@@ -499,6 +632,16 @@ export function Sidebar({
               </div>
             )}
 
+            {!showArchived && pinnedSessions.length > 0 && (
+              <div>
+                <div className="mx-section-label">
+                  <span>{t.pinnedSection}</span>
+                  <span className="tabular">{pinnedSessions.length}</span>
+                </div>
+                {pinnedSessions.map(renderSessionRow)}
+              </div>
+            )}
+
             {!showArchived && projects.length > 0 && (
               <div>
                 <div className="mx-section-label">
@@ -507,7 +650,7 @@ export function Sidebar({
                 </div>
                 {projects.map((p) => {
                   const children = groupedByProject.map.get(p.id) ?? [];
-                  const expanded = query ? children.length > 0 : expandedProjects.includes(p.id);
+                  const expanded = hasActiveFilter ? children.length > 0 : expandedProjects.includes(p.id);
                   const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
                   return (
                     <div key={p.id} className="mx-project-group">
@@ -580,7 +723,9 @@ export function Sidebar({
               {(showArchived ? filteredSessions : groupedByProject.recents).length > 0 ? (
                 (showArchived ? filteredSessions : groupedByProject.recents).map(renderSessionRow)
               ) : (
-                <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.noSessions}</div>
+                <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+                  {hasActiveFilter && filteredSessions.length === 0 ? t.noFilteredSessions : t.noSessions}
+                </div>
               )}
             </div>
           </>
@@ -622,6 +767,20 @@ export function Sidebar({
           style={{ left: menuState.x, top: menuState.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {onTogglePinThread && (
+            <button
+              type="button"
+              className="mx-menu-item"
+              onClick={() => {
+                const targetId = menuState.session.id;
+                setMenuState(null);
+                onTogglePinThread(targetId);
+              }}
+            >
+              {pinnedSet.has(menuState.session.id) ? <PinOff size={14} /> : <Pin size={14} />}
+              <span>{pinnedSet.has(menuState.session.id) ? t.unpinSession : t.pinSession}</span>
+            </button>
+          )}
           <button
             type="button"
             className="mx-menu-item"
