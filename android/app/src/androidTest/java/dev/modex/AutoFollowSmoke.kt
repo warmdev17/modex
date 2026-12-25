@@ -160,16 +160,20 @@ internal fun Instrumentation.autoFollowSmoke() {
             )
         }
         await("DIFF_FOLLOW_END")
-        check(previousPrompt() == null) { "Previous prompt leaked before diff expand" }
-        var expandDiff = find(root()) { it.contentDescription == "Expand Changed 1 file" } ?: error("Missing Changed 1 file toggle")
-        while (!expandDiff.isClickable) expandDiff = expandDiff.parent ?: error("Changed 1 file toggle is not clickable")
-        check(expandDiff.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Diff toggle rejected click" }
+        check(previousPrompt() == null) { "Previous prompt leaked before opening turn activity" }
+        var openSummary = find(list()) { it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true }
+            ?: error("Missing TurnSummaryRow toggle")
+        while (!openSummary.isClickable) openSummary = openSummary.parent ?: error("TurnSummaryRow toggle is not clickable")
+        check(openSummary.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "TurnSummaryRow toggle rejected click" }
         waitForIdleSync(); Thread.sleep(300)
-        check(visible("Sample.kt")) { "Diff card did not expand to show Sample.kt" }
-        check(find(root()) { it.contentDescription == "Scroll to latest" } != null) { "Expected Scroll to latest after tall diff expansion" }
-        check(previousPrompt() == null) { "Previous prompt unexpectedly appeared when expanding diff" }
+        check(visible("Turn activity") && visible("Sample.kt")) { "TurnActivitySheet did not show Sample.kt" }
+        var doneBtn = find(root()) { it.text?.toString() == "Done" } ?: error("Missing Done button on TurnActivitySheet")
+        while (!doneBtn.isClickable) doneBtn = doneBtn.parent ?: error("Done button is not clickable")
+        check(doneBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Done button rejected click" }
+        waitForIdleSync(); Thread.sleep(300)
+        check(previousPrompt() == null) { "Previous prompt unexpectedly appeared after closing TurnActivitySheet" }
         scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-        check(previousPrompt() != null) { "Upward scroll after diff expand should reveal Previous prompt" }
+        check(previousPrompt() != null) { "Upward scroll after closing TurnActivitySheet should reveal Previous prompt" }
         jumpToLatest("DIFF_FOLLOW_END")
 
         runOnMainSync {
@@ -179,18 +183,12 @@ internal fun Instrumentation.autoFollowSmoke() {
         }
         waitForIdleSync(); Thread.sleep(700)
         screenshot("composer-active.png")
-        val activityNode = find(root()) { it.contentDescription?.toString()?.startsWith("Turn activity: ") == true } ?: error("No activity above composer")
+        val activityNode = find(list()) { it.contentDescription?.toString()?.startsWith("Turn activity: ") == true } ?: error("No live TurnActivityRow inside transcript")
         val activityText = activityNode.contentDescription.toString()
         check(activityText.contains("Continuing profile work") && Regex("[0-9]+s").containsMatchIn(activityText)) { "Missing thinking action or elapsed time: $activityText" }
         val activityBounds = Rect().also { activityNode.getBoundsInScreen(it) }
-        val modeNode = find(root()) { it.text?.toString() == "Enable Plan" } ?: error("No mode control")
-        val modeBounds = Rect().also(modeNode::getBoundsInScreen)
-        check(activityBounds.left >= modeBounds.right && modeBounds.centerY() in activityBounds.top until activityBounds.bottom) {
-            "Live activity is not beside the mode: $activityBounds, mode $modeBounds"
-        }
         val inputBounds = Rect().also { find(root()) { it.contentDescription == "Message Codex" }!!.getBoundsInScreen(it) }
-        check(activityBounds.bottom <= inputBounds.top) { "Activity is not above prompt input" }
-        check(find(list()) { it.text?.toString()?.contains("Continuing profile work") == true } == null) { "Thinking is duplicated inside the transcript" }
+        check(activityBounds.bottom <= inputBounds.top) { "Live activity is not above prompt input" }
         check(find(root()) { it.text == "working" } == null) { "Duplicate working beside model" }
         check(find(root()) { it.text?.contains("@ for skills") == true } == null) { "Composer has verbose placeholder" }
         var stop = find(root()) { it.contentDescription == "Stop response" } ?: error("No stop button")
@@ -210,9 +208,8 @@ internal fun Instrumentation.autoFollowSmoke() {
         }
         waitForIdleSync(); Thread.sleep(500)
         check(find(root()) { it.contentDescription?.toString()?.startsWith("Turn activity: ") == true } == null) { "Live activity remained after interrupt" }
-        check(visible("Interrupted · 12s")) { "Composer lost the interruption timer" }
-        check(find(list()) { it.text?.toString() == "Interrupted · 12s" } == null) { "Latest interruption timer is duplicated in history" }
-        check(find(list()) { it.text?.toString()?.contains("Continuing profile work") == true } == null) { "Historical thinking remained inside the transcript" }
+        check(find(list()) { it.text?.toString()?.contains("Interrupted · 12s") == true } != null) { "Interrupted timer missing in transcript summary" }
+        check(find(list()) { it.contentDescription?.toString()?.startsWith("Open turn activity: ") == true } != null) { "Completed TurnSummaryRow missing after interrupt" }
         runOnMainSync {
             busy = true
             messages = messages + ChatEntry(id = "next-user", role = "You", text = "Next task", status = "inProgress", turnId = "next")

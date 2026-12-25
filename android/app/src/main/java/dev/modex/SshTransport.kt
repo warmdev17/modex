@@ -272,10 +272,11 @@ class SshTransport {
         },
     ) {
         synchronized(handshakeLock) {
-            handshakeState = if (closed) 1 else 0
+            if (closed) return
+            handshakeState = 0
             abortedByTimeout = false
+            openThread = Thread.currentThread()
         }
-        openThread = Thread.currentThread()
         var stage = "config"
         var heartbeat: Thread? = null
         var handshakeWatchdog: Thread? = null
@@ -320,7 +321,7 @@ class SshTransport {
                     ssh.serverAliveCountMax = 2
                 }
                 check(!closed)
-                val openThread = Thread.currentThread()
+                val callerThread = Thread.currentThread()
                 val effectiveHandshakeTimeoutMs = handshakeTimeoutMs.coerceAtLeast(100L)
                 val handshakeDeadlineNs = System.nanoTime() + effectiveHandshakeTimeoutMs * 1_000_000L
                 handshakeWatchdog = Thread({
@@ -336,7 +337,7 @@ class SshTransport {
                                     // Mark closed + interrupt under handshakeLock so post-hello/finally
                                     // completion can never race with a late openThread.interrupt().
                                     closed = true
-                                    openThread.interrupt()
+                                    if (openThread === callerThread) callerThread.interrupt()
                                     break
                                 }
                                 handshakeLock.wait(remMs)
@@ -525,8 +526,13 @@ class SshTransport {
             val stderr = if (timedOut && !abortedByProbe) "" else ((error as? AttachAttemptException)?.stderr ?: lastAttachStderr)
             throw connectionFailure(effectiveStage, cause, stderr)
         } finally {
-            if (openThread === Thread.currentThread()) {
-                openThread = null
+            synchronized(handshakeLock) {
+                if (openThread === Thread.currentThread()) {
+                    openThread = null
+                    if (closed || abortedByTimeout) {
+                        Thread.interrupted()
+                    }
+                }
             }
         }
     }
@@ -760,13 +766,13 @@ class SshTransport {
     }
 
     fun close() {
-        closed = true
-        preparedAttachmentsRootCache = null
-        val opening = openThread
-        if (opening != null && opening !== Thread.currentThread()) {
-            opening.interrupt()
-        }
         synchronized(handshakeLock) {
+            closed = true
+            preparedAttachmentsRootCache = null
+            val opening = openThread
+            if (opening != null && opening !== Thread.currentThread()) {
+                opening.interrupt()
+            }
             if (handshakeState == 0) {
                 handshakeState = 1
                 handshakeLock.notifyAll()
