@@ -310,6 +310,8 @@ export const MessageBubble = memo(function MessageBubble({
           durationMs={msg.durationMs}
           detail={detail}
           streaming={msg.streaming}
+          searchQuery={searchQuery}
+          searchActive={searchActive}
         />
       )}
       {markdownText && (

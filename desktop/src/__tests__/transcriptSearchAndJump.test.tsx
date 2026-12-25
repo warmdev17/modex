@@ -637,4 +637,87 @@ describe('Shortcuts and TopBar transcript controls', () => {
     fireEvent.click(screen.getByRole('button', { name: t.loadOlder }));
     expect(onLoadOlder).toHaveBeenCalledTimes(1);
   });
+
+  it('excludes tool matches for active-turn hidden activity messages while keeping text matches', () => {
+    const msgs: ChatMessage[] = [
+      makeMsg({
+        id: 'active-tool-only',
+        role: 'assistant',
+        text: '',
+        tools: [
+          {
+            id: 't1',
+            kind: 'command',
+            title: 'Check hòa logs',
+            detail: 'hoà output',
+            status: 'running',
+          },
+        ],
+      }),
+      makeMsg({
+        id: 'active-both',
+        role: 'assistant',
+        text: 'Found hòa in text',
+        tools: [
+          {
+            id: 't2',
+            kind: 'command',
+            title: 'Also hòa in tool',
+            status: 'running',
+          },
+        ],
+      }),
+    ];
+
+    expect(
+      findTranscriptMatches(msgs, 'hoà', {
+        excludedToolMessageIds: new Set(['active-tool-only', 'active-both']),
+      }),
+    ).toEqual([{ messageId: 'active-both', matchIndexInMessage: 0 }]);
+  });
+
+  it('auto-expands ActivitySteps and matching tool detail with active highlights on tool-only search hit', () => {
+    const msg = makeMsg({
+      id: 'tool-hit',
+      role: 'assistant',
+      text: '',
+      tools: [
+        {
+          id: 'cmd-1',
+          kind: 'command',
+          title: 'Inspect hòa status',
+          detail: 'Detail line with HÒA ready',
+          status: 'completed',
+        },
+      ],
+    });
+
+    const { container } = render(
+      <MessageBubble
+        t={t}
+        msg={msg}
+        searchMatch
+        searchActive
+        searchQuery="hoà"
+        client={null}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const summaryBtn = container.querySelector('.mx-steps-summary') as HTMLButtonElement;
+    expect(summaryBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const toggleBtn = container.querySelector('.mx-step-toggle') as HTMLButtonElement;
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    const titleMarks = Array.from(container.querySelectorAll('.mx-step-title mark.mx-search-hl.active')).map(
+      (el) => el.textContent,
+    );
+    expect(titleMarks).toEqual(['hòa']);
+
+    const detailMarks = Array.from(container.querySelectorAll('.mx-step-detail-content mark.mx-search-hl.active')).map(
+      (el) => el.textContent,
+    );
+    expect(detailMarks).toEqual(['HÒA']);
+  });
 });

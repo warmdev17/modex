@@ -311,10 +311,12 @@ export function App() {
 
   const searchOlderGenRef = useRef(0);
   const lastAutoSearchKeyRef = useRef('');
+  const lastTrimmedQueryRef = useRef('');
 
   useEffect(() => {
     searchOlderGenRef.current += 1;
     lastAutoSearchKeyRef.current = '';
+    lastTrimmedQueryRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
@@ -323,8 +325,13 @@ export function App() {
   }, [store.activeThreadId, store.activeOrchRunId]);
 
   const searchMatches = useMemo(
-    () => (transcriptSearchOpen ? findTranscriptMatches(store.messages, transcriptSearchQuery) : []),
-    [store.messages, transcriptSearchOpen, transcriptSearchQuery],
+    () =>
+      transcriptSearchOpen
+        ? findTranscriptMatches(store.messages, transcriptSearchQuery, {
+            excludedToolMessageIds: activeTurnState.activeMessageIds,
+          })
+        : [],
+    [activeTurnState.activeMessageIds, store.messages, transcriptSearchOpen, transcriptSearchQuery],
   );
   const matchingMessageIds = useMemo(
     () => new Set(searchMatches.map((m) => m.messageId)),
@@ -351,6 +358,7 @@ export function App() {
         setTranscriptSearchJumpNonce((n) => n + 1);
         break;
       }
+      if (!result.nextCursor || result.nextCursor === cursor) break;
       cursor = result.nextCursor;
     }
   }, []);
@@ -397,17 +405,21 @@ export function App() {
   const closeTranscriptSearch = useCallback(() => {
     searchOlderGenRef.current += 1;
     lastAutoSearchKeyRef.current = '';
+    lastTrimmedQueryRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
   }, []);
 
   const handleSearchQueryChange = useCallback((query: string) => {
+    setTranscriptSearchQuery(query);
+    const trimmed = query.trim();
+    if (trimmed === lastTrimmedQueryRef.current) return;
+    lastTrimmedQueryRef.current = trimmed;
     searchOlderGenRef.current += 1;
     lastAutoSearchKeyRef.current = '';
-    setTranscriptSearchQuery(query);
     setTranscriptSearchIdx(0);
-    if (query.trim()) {
+    if (trimmed) {
       setTranscriptSearchJumpNonce((n) => n + 1);
     }
   }, []);

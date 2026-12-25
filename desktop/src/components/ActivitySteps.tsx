@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
+import { renderHighlightedText } from '../lib/highlightMatches';
 import { DEFAULT_VISIBLE_FINISHED_SUBAGENTS, formatWorkDuration } from '../lib/parsers';
+import { findNormalizedMatchRanges } from '../lib/searchNormalize';
 import { formatTurnActivityHeadline } from '../lib/turnActivity';
 import type { DetailLevel, ToolEvent } from '../lib/types';
 
@@ -12,11 +14,31 @@ interface ActivityStepsProps {
   durationMs?: number;
   detail?: DetailLevel;
   streaming?: boolean;
+  searchQuery?: string;
+  searchActive?: boolean;
 }
 
 interface TurnActivityTimelineProps {
   t: Dict;
   tools: ToolEvent[];
+  searchQuery?: string;
+  searchActive?: boolean;
+}
+
+function getToolDisplayText(tool: ToolEvent, t: Dict): { fullTitle: string; expandableDetail: string } {
+  const isThought = tool.kind === 'thought';
+  const fullTitle = (tool.title || (isThought ? t.thoughtLabel : tool.kind)).trim();
+  const detailText = tool.detail?.trim() ?? '';
+  const isLongTitle = fullTitle.length > 88 || fullTitle.includes('\n');
+  const hasSeparateDetail = Boolean(detailText && detailText !== fullTitle);
+  const expandableDetail = hasSeparateDetail
+    ? tool.kind === 'command' && isLongTitle && !detailText.includes(fullTitle)
+      ? `$ ${fullTitle}\n\n${detailText}`
+      : detailText
+    : isLongTitle
+      ? fullTitle
+      : '';
+  return { fullTitle, expandableDetail };
 }
 
 const KIND_LABELS: Record<ToolEvent['kind'], string> = {
@@ -51,13 +73,19 @@ function leadIconName(kind: ToolEvent['kind']) {
   }
 }
 
-export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
+export function TurnActivityTimeline({
+  t,
+  tools,
+  searchQuery = '',
+  searchActive = false,
+}: TurnActivityTimelineProps) {
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [showAllCompletedAgents, setShowAllCompletedAgents] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [copyFailedKey, setCopyFailedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  const trimmedSearchQuery = searchQuery.trim();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -107,18 +135,60 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
     }
   };
 
-  const completedAgentIndices: number[] = [];
-  for (let i = 0; i < tools.length; i++) {
-    const tool = tools[i];
-    if (tool.kind === 'agent' && tool.status !== 'running' && tool.status !== 'failed') {
-      completedAgentIndices.push(i);
+  const hiddenAgentIndices = useMemo(() => {
+    const completedAgentIndices: number[] = [];
+    for (let i = 0; i < tools.length; i++) {
+      const tool = tools[i];
+      if (tool.kind === 'agent' && tool.status !== 'running' && tool.status !== 'failed') {
+        completedAgentIndices.push(i);
+      }
     }
-  }
-  const canFoldAgents = completedAgentIndices.length > DEFAULT_VISIBLE_FINISHED_SUBAGENTS;
-  const hiddenAgentIndices =
-    canFoldAgents && !showAllCompletedAgents
-      ? new Set(completedAgentIndices.slice(0, completedAgentIndices.length - DEFAULT_VISIBLE_FINISHED_SUBAGENTS))
-      : null;
+    if (completedAgentIndices.length <= DEFAULT_VISIBLE_FINISHED_SUBAGENTS || showAllCompletedAgents) {
+      return null;
+    }
+    return new Set(completedAgentIndices.slice(0, completedAgentIndices.length - DEFAULT_VISIBLE_FINISHED_SUBAGENTS));
+  }, [showAllCompletedAgents, tools]);
+  const canFoldAgents = useMemo(() => {
+    let count = 0;
+    for (const tool of tools) {
+      if (tool.kind === 'agent' && tool.status !== 'running' && tool.status !== 'failed') count += 1;
+    }
+    return count > DEFAULT_VISIBLE_FINISHED_SUBAGENTS;
+  }, [tools]);
+
+  useEffect(() => {
+    if (!searchActive || !trimmedSearchQuery) return;
+    let needsUnfoldAgents = false;
+    const keysToExpand: string[] = [];
+    for (let toolIdx = 0; toolIdx < tools.length; toolIdx += 1) {
+      const tool = tools[toolIdx];
+      const titleHit = Boolean(tool.title && findNormalizedMatchRanges(tool.title, trimmedSearchQuery).length > 0);
+      const detailHit = Boolean(tool.detail && findNormalizedMatchRanges(tool.detail, trimmedSearchQuery).length > 0);
+      if ((titleHit || detailHit) && hiddenAgentIndices?.has(toolIdx)) {
+        needsUnfoldAgents = true;
+      }
+      const { expandableDetail } = getToolDisplayText(tool, t);
+      if (expandableDetail && findNormalizedMatchRanges(expandableDetail, trimmedSearchQuery).length > 0) {
+        keysToExpand.push(tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`);
+      }
+    }
+    if (needsUnfoldAgents) {
+      setShowAllCompletedAgents(true);
+    }
+    if (keysToExpand.length > 0) {
+      setExpandedToolIds((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const key of keysToExpand) {
+          if (!next[key]) {
+            next[key] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [hiddenAgentIndices, searchActive, t, tools, trimmedSearchQuery]);
 
   type RenderRow =
     | { kind: 'fold'; count: number }
@@ -165,15 +235,7 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
         const toolKey = tool.id ? `${tool.id}:${toolIdx}` : `step-${toolIdx}`;
         const dur = fmtDuration(tool.durationMs);
         const isThought = tool.kind === 'thought';
-        const fullTitle = (tool.title || (isThought ? t.thoughtLabel : tool.kind)).trim();
-        const detailText = tool.detail?.trim() ?? '';
-        const isLongTitle = fullTitle.length > 88 || fullTitle.includes('\n');
-        const hasSeparateDetail = Boolean(detailText && detailText !== fullTitle);
-        const expandableDetail = hasSeparateDetail
-          ? (tool.kind === 'command' && isLongTitle && !detailText.includes(fullTitle)
-              ? `$ ${fullTitle}\n\n${detailText}`
-              : detailText)
-          : (isLongTitle ? fullTitle : '');
+        const { fullTitle, expandableDetail } = getToolDisplayText(tool, t);
         const hasDetail = Boolean(expandableDetail);
         const detailOpen =
           hasDetail &&
@@ -184,7 +246,7 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
             <span className="mx-step-kind mono">{KIND_LABELS[tool.kind]}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="mx-step-title" title={fullTitle} style={{ color: isThought ? 'var(--mx-subtext)' : 'var(--mx-text)' }}>
-                {fullTitle}
+                {trimmedSearchQuery ? renderHighlightedText(fullTitle, trimmedSearchQuery, searchActive) : fullTitle}
               </div>
             </div>
             {tool.exitCode !== undefined && tool.exitCode !== null && tool.exitCode !== 0 && (
@@ -279,7 +341,9 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
                         </button>
                       </div>
                       <div className={`mx-step-detail-content ${isThought ? 'thought' : ''}`}>
-                        {expandableDetail}
+                        {trimmedSearchQuery
+                          ? renderHighlightedText(expandableDetail, trimmedSearchQuery, searchActive)
+                          : expandableDetail}
                       </div>
                     </div>
                   )}
@@ -305,16 +369,40 @@ export function TurnActivityTimeline({ t, tools }: TurnActivityTimelineProps) {
   );
 }
 
-export function ActivitySteps({ t, tools, durationMs, streaming }: ActivityStepsProps) {
+export function ActivitySteps({
+  t,
+  tools,
+  durationMs,
+  streaming,
+  searchQuery = '',
+  searchActive = false,
+}: ActivityStepsProps) {
   const [expanded, setExpanded] = useState(false);
+  const trimmedSearchQuery = searchQuery.trim();
 
   const summary = useMemo(() => formatTurnActivityHeadline(tools, t), [tools, t]);
+  const hasToolSearchMatch = useMemo(() => {
+    if (!trimmedSearchQuery) return false;
+    return tools.some(
+      (tool) =>
+        (tool.title && findNormalizedMatchRanges(tool.title, trimmedSearchQuery).length > 0) ||
+        (tool.detail && findNormalizedMatchRanges(tool.detail, trimmedSearchQuery).length > 0),
+    );
+  }, [tools, trimmedSearchQuery]);
+
+  useEffect(() => {
+    if (searchActive && hasToolSearchMatch) {
+      setExpanded(true);
+    }
+  }, [hasToolSearchMatch, searchActive, trimmedSearchQuery]);
+
   if (tools.length === 0) return null;
 
   const anyRunning = tools.some((x) => x.status === 'running');
   const activeTool = [...tools].reverse().find((x) => x.status === 'running');
   const showLive = Boolean(streaming && anyRunning);
   const formattedTotalDur = !showLive && durationMs && durationMs >= 50 ? formatWorkDuration(durationMs) : '';
+  const liveLabel = activeTool?.title || KIND_LABELS[activeTool?.kind ?? 'thought'];
 
   return (
     <div className="mx-steps-card">
@@ -351,8 +439,15 @@ export function ActivitySteps({ t, tools, durationMs, streaming }: ActivitySteps
           }}
         >
           {showLive
-            ? `${t.working} · ${activeTool?.title || KIND_LABELS[activeTool?.kind ?? 'thought']}`
-            : summary.headline}
+            ? (
+                <>
+                  {t.working} ·{' '}
+                  {trimmedSearchQuery ? renderHighlightedText(liveLabel, trimmedSearchQuery, searchActive) : liveLabel}
+                </>
+              )
+            : trimmedSearchQuery
+              ? renderHighlightedText(summary.headline, trimmedSearchQuery, searchActive)
+              : summary.headline}
         </span>
         {!showLive && summary.failedCount > 0 && (
           <span style={{ fontSize: 11.5, color: 'var(--mx-danger)', flexShrink: 0 }}>
@@ -376,7 +471,14 @@ export function ActivitySteps({ t, tools, durationMs, streaming }: ActivitySteps
 
       <div className={`mx-steps-collapse ${expanded ? 'open' : ''}`} aria-hidden={!expanded}>
         <div className="mx-steps-collapse-inner">
-          {expanded && <TurnActivityTimeline t={t} tools={tools} />}
+          {expanded && (
+            <TurnActivityTimeline
+              t={t}
+              tools={tools}
+              searchQuery={searchQuery}
+              searchActive={searchActive}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -1049,7 +1049,11 @@ export function useThreadSessionActions({
         if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
         const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
         if (older.length > 0) {
-          setMessages((prev) => [...older, ...prev]);
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((m) => m.id));
+            const fresh = older.filter((m) => !existingIds.has(m.id));
+            return fresh.length > 0 ? [...fresh, ...prev] : prev;
+          });
         }
         const rawOlderSubagents = extractSubagentsFromHistory(res.messages, '', true);
         const dismissed = getDismissedSubagentIds?.(reqThread);
@@ -1064,7 +1068,9 @@ export function useThreadSessionActions({
         setHistoryCursor(nextCursor);
         return { messages: older, nextCursor };
       } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
+        if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
+          pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);
+        }
         return null;
       } finally {
         if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
