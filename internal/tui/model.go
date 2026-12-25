@@ -211,6 +211,7 @@ type Model struct {
 	renameTargetWS           string
 	renameInput              string
 	renameReturnToSessions   bool
+	forking                  bool
 	localDeletingThreads     map[string]bool
 	hostUpdate               *HostUpdateInfo
 	confirmAction            *PendingConfirmAction
@@ -884,6 +885,7 @@ func (m *Model) isActiveOverlayLoading() bool {
 }
 
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
+	m.forking = false
 	m.loadingAgent = agentID
 	m.loadingThread = threadID
 	m.loadingTitle = title
@@ -1353,6 +1355,7 @@ func (m *Model) resetTransientChatState() {
 	m.subagentShowAll = false
 	m.stashesLoading = false
 	m.permissionsLoading = false
+	m.forking = false
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {

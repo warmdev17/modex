@@ -29,6 +29,8 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "snippets", Title: "Prompt snippets (/snip)", Description: "Insert, search, create or edit synced prompt templates", Shortcut: "/snip"},
 		{ID: "resume_last", Title: "Resume last session", Description: "Reopen the most recent exited conversation or run", Shortcut: "/resume"},
 		{ID: "rename_session", Title: "Rename conversation", Description: "Rename the active thread on host & synced clients", Shortcut: "/rename"},
+		{ID: "export_transcript", Title: "Export conversation as Markdown", Description: "Save the active transcript atomically as .md", Shortcut: "/export"},
+		{ID: "fork_session", Title: "Fork conversation", Description: "Branch the active thread into a new session", Shortcut: "/fork"},
 		{ID: "delete_session", Title: "Delete conversation", Description: "Delete the active thread (confirms first)", Shortcut: "/delete"},
 		{ID: "checkpoints", Title: "Checkpoints & undo", Description: "List, preview diff, restore or undo workspace snapshots", Shortcut: "/checkpoints"},
 		{ID: "browse_files", Title: "Browse workspace files", Description: "View code with syntax highlighting or open in $EDITOR", Shortcut: "/files"},

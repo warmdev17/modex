@@ -729,11 +729,13 @@ type promptAnchorJumpedMsg struct {
 }
 
 type sessionActionMsg struct {
-	hostGen  uint64
-	action   string
-	threadID string
-	newTitle string
-	err      error
+	hostGen   uint64
+	openGen   uint64
+	action    string
+	threadID  string
+	workspace string
+	newTitle  string
+	err       error
 }
 
 // OrchResolvedRole describes one resolved role assignment in orchestrator/config/get.
