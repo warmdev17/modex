@@ -54,7 +54,7 @@ internal data class PreparedUploadMedia(
 
 internal const val IMAGE_COMPRESS_THRESHOLD_BYTES = 1_572_864L // 1.5 MiB
 internal const val IMAGE_MAX_TARGET_BYTES = 4L * 1024 * 1024
-internal const val VIDEO_COMPRESS_THRESHOLD_BYTES = 12L * 1024 * 1024
+internal const val VIDEO_COMPRESS_THRESHOLD_BYTES = 4L * 1024 * 1024
 private const val VIDEO_TARGET_BITRATE = 2_500_000
 private const val TEMP_SWEEP_MAX_AGE_MS = 60 * 60 * 1000L
 

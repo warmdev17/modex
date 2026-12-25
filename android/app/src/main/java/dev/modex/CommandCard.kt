@@ -92,7 +92,7 @@ internal fun LiveTurnActivityRow(
     if (onOpenTurnActivity != null) {
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectModexPressedAsState()
-        Row(
+        Box(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -104,62 +104,74 @@ internal fun LiveTurnActivityRow(
                     role = Role.Button,
                     onClick = onOpenTurnActivity,
                 )
-                .padding(horizontal = 2.dp, vertical = 6.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = turnActivityDesc
                 },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            LiveThinkingDots(color = palette.subtext)
-            Text(
-                displayAction,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.subtext,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (durationText != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LiveThinkingDots(color = palette.subtext)
                 Text(
-                    durationText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtext.copy(alpha = 0.78f),
+                    displayAction,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.subtext,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (durationText != null) {
+                    Text(
+                        durationText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
             }
-            ChatGlyph(ChatIcon.ChevronRight, color = palette.subtext, glyphSize = 15.dp)
         }
     } else {
-        Row(
+        Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .heightIn(min = 48.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = turnActivityDesc
                 },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            LiveThinkingDots(color = palette.subtext)
-            Text(
-                displayAction,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.subtext,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (durationText != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 2.dp, end = 2.dp, top = 14.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LiveThinkingDots(color = palette.subtext)
                 Text(
-                    durationText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtext.copy(alpha = 0.78f),
+                    displayAction,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.subtext,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                if (durationText != null) {
+                    Text(
+                        durationText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

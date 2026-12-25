@@ -953,8 +953,14 @@ private fun WorkspaceMainScaffold(
         val syntax = LocalSyntaxPalette.current
         val appLang = LocalAppLanguage.current
         val keyboard = LocalSoftwareKeyboardController.current
+        val headerConfig = LocalConfiguration.current
+        val headerCompactLandscape = isCompactLandscapeHeight(headerConfig.screenHeightDp, headerConfig.screenWidthDp)
         val headerAgentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") }
         val onOpenAgents = { keyboard?.hide(); ui.showAgentActivity = true }
+        var searchOpen by remember(selected) { mutableStateOf(false) }
+        var searchQuery by remember(selected) { mutableStateOf("") }
+        var activeSearchMatchIndex by remember(selected) { mutableIntStateOf(0) }
+        var searchScrollGeneration by remember(selected) { mutableIntStateOf(0) }
         WorkspaceChatHeaderAndBanners(
             ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
             hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
@@ -962,6 +968,17 @@ private fun WorkspaceMainScaffold(
             agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
             showHeaderUsage = showHeaderUsage,
             onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
+            showSearchToggle = selected.isNotBlank(),
+            onToggleSearch = {
+                if (searchOpen) {
+                    searchOpen = false
+                    searchQuery = ""
+                    activeSearchMatchIndex = 0
+                } else {
+                    onDismissFocus()
+                    searchOpen = true
+                }
+            },
         )
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
@@ -985,6 +1002,42 @@ private fun WorkspaceMainScaffold(
             }
         }
         val chatDisplayItems = jumpedDisplayItems ?: displayItems
+        val searchMatches = remember(chatDisplayItems, searchQuery, searchOpen) {
+            if (searchOpen) findTranscriptSearchMatches(chatDisplayItems, searchQuery) else emptyList()
+        }
+        val safeSearchMatchIndex = if (searchMatches.isEmpty()) 0 else activeSearchMatchIndex.coerceIn(0, searchMatches.lastIndex)
+        val activeSearchMatch = searchMatches.getOrNull(safeSearchMatchIndex)
+        LaunchedEffect(searchOpen, searchQuery) {
+            if (searchOpen && searchQuery.isNotBlank()) {
+                activeSearchMatchIndex = 0
+                searchScrollGeneration++
+            }
+        }
+        if (searchOpen && selected.isNotBlank()) {
+            TranscriptSearchBar(
+                query = searchQuery,
+                matchCount = searchMatches.size,
+                activeMatchIndex = safeSearchMatchIndex,
+                onQueryChange = { next -> searchQuery = next },
+                onPrevMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, +1)
+                        searchScrollGeneration++
+                    }
+                },
+                onNextMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, -1)
+                        searchScrollGeneration++
+                    }
+                },
+                onClose = {
+                    searchOpen = false
+                    searchQuery = ""
+                    activeSearchMatchIndex = 0
+                },
+            )
+        }
         val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (chat.activeTurnId.isNotBlank() && it.turnId == chat.activeTurnId)) }
         val work = if (running) {
             val promptWork = activeWork?.let { promptEntry ->
@@ -1126,6 +1179,10 @@ private fun WorkspaceMainScaffold(
             onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
             liveWork = work,
             liveWorkAction = workAction,
+            activeSearchMatch = activeSearchMatch,
+            searchScrollGeneration = searchScrollGeneration,
+            runningAgents = if (headerCompactLandscape) 0 else (headerAgentCount ?: 0),
+            onOpenAgentActivity = onOpenAgents,
         )
 
         val isEmptyChat = selected.isBlank() && !connection.reconnecting
@@ -1167,6 +1224,8 @@ private fun WorkspaceMainScaffold(
             attachments = if (attachmentsVisible) composer.attachments else emptyList(),
             attachmentWorking = attachmentsEnabled && composer.attachmentWorking,
             attachmentProgress = composer.attachmentProgress,
+            attachmentProgressFraction = composer.attachmentProgressFraction,
+            onCancelUpload = if (attachmentsEnabled) composer.onCancelUpload else null,
             attachmentError = agyAttachmentWarning.ifEmpty { if (attachmentsVisible) composer.attachmentError else "" },
             showDismissAttachmentError = agyAttachmentWarning.isEmpty(),
             onClearAttachmentError = composer.onClearAttachmentError,
@@ -1395,6 +1454,8 @@ private fun WorkspaceChatHeaderAndBanners(
     showHeaderUsage: Boolean,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
+    showSearchToggle: Boolean = false,
+    onToggleSearch: () -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
     val config = LocalConfiguration.current
@@ -1404,6 +1465,7 @@ private fun WorkspaceChatHeaderAndBanners(
     val sessionCapabilities = runtime.sessionCapabilities
     val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
     val openSessionStatusDesc = tr("Open session status", "Mở trạng thái phiên")
+    val searchTranscriptDesc = tr("Search transcript", "Tìm trong hội thoại")
     val connectionMenuDesc = tr("Connection menu", "Menu kết nối")
     val headerTitle = if (activeDraftThread.isBlank()) "modex" else sessions.titles[activeDraftThread] ?: tr("Conversation", "Cuộc trò chuyện")
     val subtitle = buildList {
@@ -1488,6 +1550,16 @@ private fun WorkspaceChatHeaderAndBanners(
                     }
                 }
             }
+            if (showSearchToggle) {
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.Search,
+                    description = searchTranscriptDesc,
+                    onClick = onToggleSearch,
+                    buttonSize = 48.dp,
+                    circleSize = 34.dp,
+                    glyphSize = 18.dp,
+                )
+            }
             ModexHeaderCircleButton(
                 icon = ChatIcon.More,
                 description = connectionMenuDesc,
@@ -1539,7 +1611,26 @@ private fun WorkspaceChatHeaderAndBanners(
                     )
                 }
             }
-            ModexHeaderCircleButton(icon = ChatIcon.More, description = connectionMenuDesc, onClick = { onOpenSessionSheet(false) })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showSearchToggle) {
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.Search,
+                        description = searchTranscriptDesc,
+                        onClick = onToggleSearch,
+                        buttonSize = 48.dp,
+                        circleSize = 36.dp,
+                        glyphSize = 18.dp,
+                    )
+                }
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.More,
+                    description = connectionMenuDesc,
+                    onClick = { onOpenSessionSheet(false) },
+                    buttonSize = 48.dp,
+                    circleSize = if (showSearchToggle) 36.dp else 40.dp,
+                    glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                )
+            }
         }
     }
     Box(Modifier.fillMaxWidth()) {

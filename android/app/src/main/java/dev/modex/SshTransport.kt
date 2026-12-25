@@ -314,6 +314,14 @@ class SshTransport {
             try {
                 ssh.setConfig("StrictHostKeyChecking", "yes")
                 ssh.setConfig("PreferredAuthentications", "publickey")
+                ssh.setConfig(
+                    "cipher.c2s",
+                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,3des-ctr,3des-cbc",
+                )
+                ssh.setConfig(
+                    "cipher.s2c",
+                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,3des-ctr,3des-cbc",
+                )
                 if (useRelay) {
                     ssh.serverAliveInterval = 0
                 } else {

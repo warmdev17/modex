@@ -26,8 +26,12 @@ class MediaCompressorTest {
             classifyMediaCompression("bug.mp4", "video/mp4", 13_355_376L, sendOriginal = false),
         )
         assertEquals(
+            MediaCompressionMode.VIDEO,
+            classifyMediaCompression("medium.mp4", "video/mp4", 6_000_000L, sendOriginal = false),
+        )
+        assertEquals(
             MediaCompressionMode.NONE,
-            classifyMediaCompression("short.mp4", "video/mp4", 6_000_000L, sendOriginal = false),
+            classifyMediaCompression("short.mp4", "video/mp4", 3_000_000L, sendOriginal = false),
         )
         assertEquals(
             MediaCompressionMode.NONE,
