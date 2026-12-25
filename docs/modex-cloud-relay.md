@@ -75,6 +75,11 @@ VPS or opening router ports.
 Modex Cloud is a single dependency-free static Go binary plus a single private
 JSON state directory (`/var/lib/modex-cloud`, permissions `0700`/`0600`).
 
+> **1-command deploy templates:** Ready-to-use Docker Compose + Caddy
+> (`docker-compose.yml`, `Caddyfile`, `Dockerfile`, `.env.example`) and a
+> hardened loopback-only `modex-cloud.service` unit live in
+> [`deploy/cloud-relay/`](../deploy/cloud-relay/README.md).
+
 ### 1. Deploy the binary and systemd service
 
 Run the helper script from your workstation against any Linux `amd64` VPS with

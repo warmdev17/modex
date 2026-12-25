@@ -1,0 +1,10 @@
+{$MODEX_CLOUD_DOMAIN} {
+	reverse_proxy 127.0.0.1:8443 {
+		flush_interval -1
+		# Strip client-supplied IP headers so rate limiting trusts Caddy's X-Forwarded-For.
+		# If fronted by Cloudflare with MODEX_CLOUD_TRUST_CF_CONNECTING_IP=true,
+		# remove the CF-Connecting-IP line below so Cloudflare's header passes through.
+		header_up -CF-Connecting-IP
+		header_up -X-Real-IP
+	}
+}

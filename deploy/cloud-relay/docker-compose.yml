@@ -1,0 +1,83 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MODEX_CLOUD_DOMAIN: ${MODEX_CLOUD_DOMAIN:?Set MODEX_CLOUD_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  modex-cloud:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-relay/Dockerfile
+    restart: unless-stopped
+    # modex-cloud strictly requires a loopback IP on --plain-listen.
+    # Sharing Caddy's network namespace lets Caddy reach 127.0.0.1:8443
+    # without exposing plain HTTP outside the pod.
+    network_mode: "service:caddy"
+    depends_on:
+      - caddy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MODEX_GITHUB_CLIENT_ID: ${MODEX_GITHUB_CLIENT_ID:-}
+      MODEX_GITHUB_CLIENT_SECRET: ${MODEX_GITHUB_CLIENT_SECRET:-}
+      MODEX_GOOGLE_CLIENT_ID: ${MODEX_GOOGLE_CLIENT_ID:-}
+      MODEX_GOOGLE_CLIENT_SECRET: ${MODEX_GOOGLE_CLIENT_SECRET:-}
+      MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION: ${MODEX_CLOUD_DISABLE_PASSWORD_REGISTRATION:-false}
+      MODEX_CLOUD_DISABLE_PASSWORD_AUTH: ${MODEX_CLOUD_DISABLE_PASSWORD_AUTH:-false}
+      MODEX_CLOUD_REQUIRE_VERIFIED_OAUTH_EMAIL: ${MODEX_CLOUD_REQUIRE_VERIFIED_OAUTH_EMAIL:-false}
+      MODEX_CLOUD_TRUST_CF_CONNECTING_IP: ${MODEX_CLOUD_TRUST_CF_CONNECTING_IP:-false}
+      MODEX_CLOUD_MAX_OWNERS: ${MODEX_CLOUD_MAX_OWNERS:-0}
+      MODEX_CLOUD_MAX_HOSTS_PER_OWNER: ${MODEX_CLOUD_MAX_HOSTS_PER_OWNER:-0}
+      MODEX_CLOUD_MAX_TOKENS_PER_OWNER: ${MODEX_CLOUD_MAX_TOKENS_PER_OWNER:-24}
+      MODEX_CLOUD_MAX_WEB_SESSIONS_PER_OWNER: ${MODEX_CLOUD_MAX_WEB_SESSIONS_PER_OWNER:-16}
+      MODEX_CLOUD_MAX_STREAMS_PER_HOST: ${MODEX_CLOUD_MAX_STREAMS_PER_HOST:-16}
+      MODEX_CLOUD_MAX_STREAMS_PER_OWNER: ${MODEX_CLOUD_MAX_STREAMS_PER_OWNER:-32}
+      MODEX_CLOUD_MAX_TOTAL_STREAMS: ${MODEX_CLOUD_MAX_TOTAL_STREAMS:-512}
+      MODEX_CLOUD_MAX_PUSH_SUBS_PER_OWNER: ${MODEX_CLOUD_MAX_PUSH_SUBS_PER_OWNER:-8}
+      MODEX_CLOUD_CLIENT_IDLE_TIMEOUT: ${MODEX_CLOUD_CLIENT_IDLE_TIMEOUT:-15m}
+      MODEX_CLOUD_STREAM_BACKPRESSURE_TIMEOUT: ${MODEX_CLOUD_STREAM_BACKPRESSURE_TIMEOUT:-15s}
+      MODEX_CLOUD_FCM_CREDENTIALS_FILE: ${MODEX_CLOUD_FCM_CREDENTIALS_FILE:-}
+    command:
+      - serve
+      - --state-dir
+      - /var/lib/modex-cloud
+      - --mode
+      - ${MODEX_CLOUD_MODE:-all}
+      # Clear --listen so modex-cloud does not try to bind :443 with TLS.
+      - --listen=
+      - --plain-listen
+      - 127.0.0.1:8443
+      - --pop-id
+      - ${MODEX_CLOUD_POP_ID:-pop-1}
+      - --region
+      - ${MODEX_CLOUD_REGION:-default}
+      - --public-url
+      - https://${MODEX_CLOUD_DOMAIN:?Set MODEX_CLOUD_DOMAIN in .env}
+    volumes:
+      - modex_cloud_data:/var/lib/modex-cloud
+      # Optional FCM HTTP v1 credentials (ensure readable by UID 10001):
+      # - /etc/modex-cloud/firebase-sa.json:/run/secrets/firebase-sa.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8443/v1/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  modex_cloud_data:
+  caddy_data:
+  caddy_config:

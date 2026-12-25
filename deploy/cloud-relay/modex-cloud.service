@@ -1,0 +1,40 @@
+[Unit]
+Description=Modex Cloud Relay (loopback behind reverse proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=modex-cloud
+Group=modex-cloud
+Environment=MODEX_CLOUD_MODE=all
+Environment=MODEX_CLOUD_POP_ID=pop-1
+Environment=MODEX_CLOUD_REGION=default
+EnvironmentFile=/etc/modex-cloud/env
+ExecStart=/usr/local/bin/modex-cloud serve \
+  --state-dir /var/lib/modex-cloud \
+  --mode ${MODEX_CLOUD_MODE} \
+  --listen= \
+  --plain-listen 127.0.0.1:8443 \
+  --pop-id ${MODEX_CLOUD_POP_ID} \
+  --region ${MODEX_CLOUD_REGION} \
+  --public-url https://${MODEX_CLOUD_DOMAIN}
+Restart=on-failure
+RestartSec=3s
+StateDirectory=modex-cloud
+StateDirectoryMode=0700
+LimitNOFILE=65536
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+ReadWritePaths=/var/lib/modex-cloud
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
