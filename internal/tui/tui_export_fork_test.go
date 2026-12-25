@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -165,8 +166,10 @@ func TestExportAtomicWriteCleansTempAndEnforces0600(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dest: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("expected 0600 permissions, got %04o", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected 0600 permissions, got %04o", perm)
+		}
 	}
 	if err := writeFileAtomic0600(dest, []byte("# Second\n")); err != nil {
 		t.Fatalf("overwrite writeFileAtomic0600 failed: %v", err)
@@ -199,6 +202,7 @@ func TestExportSlashCommandPathsGuardsAndPalette(t *testing.T) {
 	homeDir := t.TempDir()
 	cwdDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
 	origWD, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
@@ -266,8 +270,10 @@ func TestExportSlashCommandPathsGuardsAndPalette(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected exported file at %s: %v", wantDefault, err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("expected 0600 perms on exported file, got %04o", info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 perms on exported file, got %04o", info.Mode().Perm())
+		}
 	}
 	body, err := os.ReadFile(wantDefault)
 	if err != nil || !strings.Contains(string(body), "# Demo Export") || !strings.Contains(string(body), "## Assistant") {
@@ -395,13 +401,14 @@ func TestForkSlashCommandGuardsNestedFlatAndErrors(t *testing.T) {
 	for _, msg := range runTeaBatchAndCollect(followCmd) {
 		m.Update(msg)
 	}
-	if len(forkCalls) != 1 || forkCalls[0]["thread_id"] != "cx:orig" || forkCalls[0]["workspace"] != "/repo/modex" {
+	wsFork, _ := forkCalls[0]["workspace"].(string)
+	if len(forkCalls) != 1 || forkCalls[0]["thread_id"] != "cx:orig" || filepath.ToSlash(wsFork) != "/repo/modex" {
 		t.Fatalf("unexpected threads/fork params: %+v", forkCalls)
 	}
 	if listCalls == 0 {
 		t.Fatal("expected sessions list refresh after fork")
 	}
-	if m.threadID != "cx:fork-nested" || m.workspace != "/repo/forked" || len(readIDs) == 0 || readIDs[len(readIDs)-1] != "cx:fork-nested" {
+	if m.threadID != "cx:fork-nested" || filepath.ToSlash(m.workspace) != "/repo/forked" || len(readIDs) == 0 || readIDs[len(readIDs)-1] != "cx:fork-nested" {
 		t.Fatalf("expected forked nested thread opened, threadID=%q workspace=%q readIDs=%v", m.threadID, m.workspace, readIDs)
 	}
 
