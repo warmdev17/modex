@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { Skeleton } from './Skeleton';
 import { buildXtermTheme, resolveMonoFontStack } from '../theme/applyTheme';

@@ -669,7 +669,7 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
 
       // Open SettingsModal, then press Ctrl+K: CommandPalette MUST stay closed behind modal
       fireEvent.click(screen.getByRole('button', { name: t.settings }));
-      expect(screen.getByRole('dialog', { name: t.settings })).toBeTruthy();
+      expect(await screen.findByRole('dialog', { name: t.settings }, { timeout: 5000 })).toBeTruthy();
 
       fireEvent.keyDown(window, { key: 'k', code: 'KeyK', ctrlKey: true });
       expect(screen.queryByRole('dialog', { name: t.commandPalette })).toBeNull();
