@@ -642,5 +642,31 @@ class ModexNotifierTest {
         assertTrue(shouldSuppressNotification(true, "prof-direct", "ag:uuid-1", "", "ag:uuid-1"))
         assertFalse(shouldSuppressNotification(true, "prof-direct", "ag:uuid-1", "", "ag:uuid-2"))
         assertFalse(shouldSuppressNotification(true, "prof-2", "thr-1", "prof-1", "thr-1"))
+        // Dual-transport / alias profile suppresses same thread cleanly.
+        assertTrue(
+            shouldSuppressNotification(
+                isActivityResumed = true,
+                foregroundHostId = "prof-direct",
+                foregroundThreadId = "thr-1",
+                targetHostId = "prof-cloud",
+                targetThreadId = "thr-1",
+                sameHostAlias = true,
+            ),
+        )
+        // Globally unique UUID or runtime-scoped IDs suppress across profiles without matching synthetic short IDs.
+        assertTrue(isGloballyUniqueThreadId("agy:12345678-1234-1234-1234-123456789abc"))
+        assertTrue(isGloballyUniqueThreadId("cc:abcdef12345678"))
+        assertTrue(isGloballyUniqueThreadId("oc:ses_1234567890"))
+        assertFalse(isGloballyUniqueThreadId("thr-1"))
+        assertTrue(
+            shouldSuppressNotification(
+                isActivityResumed = true,
+                foregroundHostId = "prof-direct",
+                foregroundThreadId = "agy:12345678-1234-1234-1234-123456789abc",
+                targetHostId = "prof-cloud",
+                targetThreadId = "agy:12345678-1234-1234-1234-123456789abc",
+                sameHostAlias = false,
+            ),
+        )
     }
 }

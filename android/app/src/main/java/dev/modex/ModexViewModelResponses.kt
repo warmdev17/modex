@@ -380,6 +380,7 @@ private fun ModexViewModel.applyResponseError(
     }
     if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover")) syncHistoryLoadingFlagsImpl()
     if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == reconnectThread) reconnectThread = ""
+    if (operation.first in listOf("threads/resume", "threads/start", "threads/takeover") && operation.second == pendingSelectedThread) pendingSelectedThread = ""
     if (operation.first == "threads/list") {
         threadListLoading = false
         consumePendingExternalThreadsRefreshImpl()
@@ -691,6 +692,7 @@ private fun ModexViewModel.applyResponseSuccess(
             } else null
             sessions.open(openedId)
             reconnectThread = ""
+            pendingSelectedThread = ""
             ownedThread = selected; lastThread = selected
             val openedAgent = connectionThreadAgent(backendCapabilities, openedThread)
             threadAgents = threadAgents + (selected to openedAgent)

@@ -127,6 +127,20 @@ internal fun shouldShowCollapsedComposerStatusBar(
     modeNeedsSurface: Boolean,
 ): Boolean = modeNeedsSurface
 
+internal fun computeComposerExpanded(
+    fieldFocused: Boolean,
+    hadKeyboard: Boolean,
+    keyboardVisible: Boolean,
+    imeTargetVisible: Boolean,
+    sawImeTarget: Boolean,
+    keepExpandedForPicker: Boolean,
+    hasExtraPanels: Boolean,
+): Boolean {
+    val activeImeVisible = if (sawImeTarget) imeTargetVisible else keyboardVisible
+    val imeClosing = hadKeyboard && !activeImeVisible
+    return (fieldFocused && !imeClosing) || activeImeVisible || keepExpandedForPicker || hasExtraPanels
+}
+
 @Composable
 private fun ComposerModePill(
     modeId: String,
@@ -425,8 +439,11 @@ internal fun PromptComposer(
     val keyboardVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     val imeTargetVisible by remember(imeTargetInsets, density) { derivedStateOf { imeTargetInsets.getBottom(density) > 0 } }
     var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
+    var sawImeTarget by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardVisible, imeTargetVisible) {
-        if (keyboardVisible || imeTargetVisible) {
+        if (imeTargetVisible) sawImeTarget = true
+        val activeIme = if (sawImeTarget) imeTargetVisible else keyboardVisible
+        if (activeIme) {
             hadKeyboard = true
         } else if (hadKeyboard) {
             hadKeyboard = false
@@ -513,8 +530,17 @@ internal fun PromptComposer(
         }
     }
 
-    val imeClosing = hadKeyboard && !imeTargetVisible && !keyboardVisible
-    val expanded = (fieldFocused && !imeClosing) || keyboardVisible || imeTargetVisible || keepExpandedForPicker || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
+    val expanded = computeComposerExpanded(
+        fieldFocused = fieldFocused,
+        hadKeyboard = hadKeyboard,
+        keyboardVisible = keyboardVisible,
+        imeTargetVisible = imeTargetVisible,
+        sawImeTarget = sawImeTarget,
+        keepExpandedForPicker = keepExpandedForPicker,
+        hasExtraPanels = attachments.isNotEmpty() || chosenReferences.isNotEmpty() ||
+            showCommandsPicker || showWorkspacePicker || showReferencesPicker ||
+            attachmentWorking || attachmentError.isNotEmpty(),
+    )
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
     var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
@@ -1016,7 +1042,7 @@ internal fun PromptComposer(
                 AnimatedVisibility(
                     visible = expanded,
                     enter = expandVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-                    exit = shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
+                    exit = shrinkVertically(animationSpec = tween(160, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     val attachFilesDesc = tr("Attach files", "Đính kèm tệp")
                     val chooseModelDesc = tr("Choose model", "Chọn mô hình")

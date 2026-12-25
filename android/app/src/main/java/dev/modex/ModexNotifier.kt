@@ -75,8 +75,9 @@ internal fun resolveNotificationDelivery(
     targetThreadId: String,
     inAppBannersEnabled: Boolean,
     suppressIfForeground: Boolean = false,
+    sameHostAlias: Boolean = false,
 ): NotificationDelivery {
-    if (suppressIfForeground || shouldSuppressNotification(isActivityResumed, foregroundHostId, foregroundThreadId, targetHostId, targetThreadId)) {
+    if (suppressIfForeground || shouldSuppressNotification(isActivityResumed, foregroundHostId, foregroundThreadId, targetHostId, targetThreadId, sameHostAlias)) {
         return NotificationDelivery.SUPPRESS
     }
     return if (isActivityResumed && inAppBannersEnabled) {
@@ -482,17 +483,28 @@ internal class NotificationDeduplicator(private val maxEntries: Int = 256) {
     }
 }
 
+private val uuidPattern = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+internal fun isGloballyUniqueThreadId(threadId: String): Boolean {
+    val clean = threadId.trim()
+    if (clean.length < 16) return false
+    if (uuidPattern.containsMatchIn(clean)) return true
+    return (clean.startsWith("agy:") || clean.startsWith("cc:") || clean.startsWith("oc:")) &&
+        clean.substringAfter(':').length >= 12
+}
+
 internal fun shouldSuppressNotification(
     isActivityResumed: Boolean,
     foregroundHostId: String,
     foregroundThreadId: String,
     targetHostId: String,
     targetThreadId: String,
+    sameHostAlias: Boolean = false,
 ): Boolean = isActivityResumed &&
     foregroundHostId.isNotBlank() &&
     foregroundThreadId.isNotBlank() &&
     foregroundThreadId == targetThreadId &&
-    (targetHostId.isBlank() || foregroundHostId == targetHostId)
+    (sameHostAlias || targetHostId.isBlank() || foregroundHostId == targetHostId || isGloballyUniqueThreadId(targetThreadId))
 
 internal fun notificationIdForTag(tag: String): Int =
     1000 + ((tag.hashCode() and 0x7fffffff) % 1_000_000)
@@ -1184,6 +1196,11 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (!dedup.shouldAlertEvent(hostKey, ev)) return
 
         val resolvedNavThreadId = navThreadId.trim().ifBlank { ev.threadId }
+        val sameHostAlias = app.connections.isSameOrAliasForegroundHost(
+            app.currentForegroundHostId,
+            resolvedProfileId,
+            resolvedRelayHostId,
+        )
         val delivery = resolveNotificationDelivery(
             isActivityResumed = app.foregroundActivityResumed,
             foregroundHostId = app.currentForegroundHostId,
@@ -1192,6 +1209,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             targetThreadId = resolvedNavThreadId,
             inAppBannersEnabled = currentPrefs.inAppBanners,
             suppressIfForeground = suppressIfForeground,
+            sameHostAlias = sameHostAlias,
         )
         if (delivery == NotificationDelivery.SUPPRESS) {
             if (!suppressIfForeground && app.foregroundActivityResumed && currentPrefs.sound) {
@@ -1382,7 +1400,9 @@ internal class ModexNotifier(private val app: ModexApplication) {
         val key = orchestratorRunAlertKey(hostKey = hostKey, runId = runId, status = status, alertSeq = alertSeq)
         if (!dedup.shouldAlert(key)) return
 
-        if (viewingRun && app.foregroundActivityResumed && app.currentForegroundHostId == profileId) {
+        if (viewingRun && app.foregroundActivityResumed &&
+            app.connections.isSameOrAliasForegroundHost(app.currentForegroundHostId, profileId, hostKey)
+        ) {
             if (currentPrefs.sound) soundPlayer.playInChatChime()
             return
         }

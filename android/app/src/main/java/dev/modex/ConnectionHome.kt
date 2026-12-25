@@ -377,7 +377,10 @@ internal fun ConnectionHome() {
         )
     } else if (profile != null) {
         val vm = manager.controller(profile.id)
-        val activeSelectedThread = vm.selected.ifBlank { vm.reconnectThread }.ifBlank { vm.offlineViewingThread }
+        val activeSelectedThread = vm.selected
+            .ifBlank { vm.pendingSelectedThread }
+            .ifBlank { vm.reconnectThread }
+            .ifBlank { vm.offlineViewingThread }
         DisposableEffect(profile.id, activeSelectedThread) {
             app.updateForegroundPresence(hostId = profile.id, threadId = activeSelectedThread)
             onDispose {

@@ -662,6 +662,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     cancelExternalThreadsRefreshImpl()
     leaveSessionImpl()
     reconnectThread = ""
+    pendingSelectedThread = ""
     offlineViewingThread = ""
     hadUnexpectedDrop = false
     sleptForBackgroundIdle = false

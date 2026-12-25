@@ -48,4 +48,44 @@ class LandscapeAndComposerLayoutTest {
         assertEquals(ChatIcon.Terminal, executionModeIcon("build"))
         assertEquals(ChatIcon.ModeShield, executionModeIcon("custom-unknown"))
     }
+
+    @Test
+    fun composerExpandedCollapsesImmediatelyWhenImeTargetTurnsFalse() {
+        // When IME animation target is supported, collapse starts on frame 0 even while keyboard is still sliding out.
+        assertFalse(
+            computeComposerExpanded(
+                fieldFocused = true,
+                hadKeyboard = true,
+                keyboardVisible = true,
+                imeTargetVisible = false,
+                sawImeTarget = true,
+                keepExpandedForPicker = false,
+                hasExtraPanels = false,
+            ),
+        )
+        // Picker open keeps composer expanded even after focus is cleared and IME closes.
+        assertTrue(
+            computeComposerExpanded(
+                fieldFocused = false,
+                hadKeyboard = false,
+                keyboardVisible = false,
+                imeTargetVisible = false,
+                sawImeTarget = true,
+                keepExpandedForPicker = true,
+                hasExtraPanels = false,
+            ),
+        )
+        // Before any imeAnimationTarget event is seen, fall back to keyboardVisible.
+        assertTrue(
+            computeComposerExpanded(
+                fieldFocused = false,
+                hadKeyboard = true,
+                keyboardVisible = true,
+                imeTargetVisible = false,
+                sawImeTarget = false,
+                keepExpandedForPicker = false,
+                hasExtraPanels = false,
+            ),
+        )
+    }
 }

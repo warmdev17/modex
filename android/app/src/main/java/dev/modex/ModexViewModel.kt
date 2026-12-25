@@ -80,6 +80,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var attachSynced = false
     internal var manualDisconnect by mutableStateOf(false); internal set
     internal var reconnectThread by mutableStateOf(""); internal set
+    internal var pendingSelectedThread by mutableStateOf(""); internal set
     var offlineViewingThread by mutableStateOf(""); internal set
     internal fun hasCachedHistory(id: String): Boolean =
         id.isNotBlank() && historyCache.get(id)?.entries?.isNotEmpty() == true
