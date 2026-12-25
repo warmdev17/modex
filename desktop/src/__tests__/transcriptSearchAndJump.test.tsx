@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ChatTranscript } from '../components/ChatTranscript';
+import { MessageBubble } from '../components/MessageBubble';
 import { PromptJumpModal } from '../components/PromptJumpModal';
 import { TopBar } from '../components/TopBar';
 import { TranscriptSearchBar, findTranscriptMatches } from '../components/TranscriptSearchBar';
@@ -505,5 +506,51 @@ describe('Shortcuts and TopBar transcript controls', () => {
     expect(onOpenTranscriptSearch).toHaveBeenCalledTimes(1);
     expect(onOpenPromptJump).toHaveBeenCalledTimes(1);
     expect(onExportTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders user prompt Edit and Copy actions outside the bubble with working callbacks', () => {
+    const onEditAndResend = vi.fn();
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const userMsg = makeMsg({
+      id: 'u1',
+      role: 'user',
+      text: 'Move actions outside bubble',
+    });
+
+    const { container } = render(
+      <MessageBubble
+        t={t}
+        msg={userMsg}
+        searchMatch
+        client={null}
+        onPreviewImage={vi.fn()}
+        onEditAndResend={onEditAndResend}
+      />,
+    );
+
+    const wrap = container.querySelector('[data-message-id="u1"]') as HTMLElement;
+    expect(wrap).toBeTruthy();
+    expect(wrap.classList.contains('mx-msg-user-wrap')).toBe(true);
+
+    const bubble = wrap.querySelector('.mx-msg-user') as HTMLElement;
+    expect(bubble).toBeTruthy();
+    expect(bubble.classList.contains('mx-msg-search-match')).toBe(true);
+    expect(bubble.textContent).toContain('Move actions outside bubble');
+    expect(bubble.querySelector('.mx-msg-actions')).toBeNull();
+
+    const actions = wrap.querySelector(':scope > .mx-msg-actions.mx-msg-user-actions') as HTMLElement;
+    expect(actions).toBeTruthy();
+    expect(actions.querySelector('.mx-msg-user-actions-pill')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: t.editAndResend }));
+    expect(onEditAndResend).toHaveBeenCalledWith('Move actions outside bubble');
+
+    fireEvent.click(screen.getByRole('button', { name: t.copy }));
+    expect(writeText).toHaveBeenCalledWith('Move actions outside bubble');
   });
 });

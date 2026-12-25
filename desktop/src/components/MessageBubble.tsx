@@ -207,85 +207,89 @@ export const MessageBubble = memo(function MessageBubble({
     const imgAtts = msg.attachments.filter((a) => a.kind === 'image');
     const fileAtts = msg.attachments.filter((a) => a.kind !== 'image');
     return (
-      <div data-message-id={msg.id} className={`mx-msg-user${searchCls}`}>
-        {imgAtts.length > 0 && (
-          <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || msg.text ? 8 : 0 }}>
-            {imgAtts.map((att, idx) => (
-              <ImageAttachmentTile
-                key={`${att.path}-${idx}`}
-                att={att}
-                index={idx}
-                client={client}
-                onPreviewImage={onPreviewImage}
-              />
-            ))}
-          </div>
-        )}
-        {fileAtts.length > 0 && (
-          <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
-            {fileAtts.map((att, idx) => {
-              const targetName = att.name || att.path || 'Attachment';
-              const isVid = isVideoExtension(targetName);
-              const isCode = !isVid && detectLanguageFromPath(targetName) !== 'text';
-              const icon = isVid ? (
-                <Film size={13} style={{ color: 'var(--mx-warning)' }} />
-              ) : isCode ? (
-                <FileCode2 size={13} style={{ color: 'var(--mx-accent)' }} />
-              ) : (
-                <ChatGlyph name="file" size={13} style={{ color: 'var(--mx-accent)' }} />
-              );
-              if (onOpenAttachment && att.path) {
+      <div data-message-id={msg.id} className="mx-msg-user-wrap">
+        <div className={`mx-msg-user${searchCls}`}>
+          {imgAtts.length > 0 && (
+            <div className="mx-msg-img-grid" style={{ marginBottom: fileAtts.length > 0 || msg.text ? 8 : 0 }}>
+              {imgAtts.map((att, idx) => (
+                <ImageAttachmentTile
+                  key={`${att.path}-${idx}`}
+                  att={att}
+                  index={idx}
+                  client={client}
+                  onPreviewImage={onPreviewImage}
+                />
+              ))}
+            </div>
+          )}
+          {fileAtts.length > 0 && (
+            <div className="mx-att-row" style={{ marginBottom: msg.text ? 8 : 0 }}>
+              {fileAtts.map((att, idx) => {
+                const targetName = att.name || att.path || 'Attachment';
+                const isVid = isVideoExtension(targetName);
+                const isCode = !isVid && detectLanguageFromPath(targetName) !== 'text';
+                const icon = isVid ? (
+                  <Film size={13} style={{ color: 'var(--mx-warning)' }} />
+                ) : isCode ? (
+                  <FileCode2 size={13} style={{ color: 'var(--mx-accent)' }} />
+                ) : (
+                  <ChatGlyph name="file" size={13} style={{ color: 'var(--mx-accent)' }} />
+                );
+                if (onOpenAttachment && att.path) {
+                  return (
+                    <button
+                      key={`${att.path}-${idx}`}
+                      type="button"
+                      className="mx-att-chip clickable"
+                      title={att.path || att.name}
+                      onClick={() => onOpenAttachment(att)}
+                    >
+                      {icon}
+                      <span>{att.name || 'Attachment'}</span>
+                    </button>
+                  );
+                }
                 return (
-                  <button
-                    key={`${att.path}-${idx}`}
-                    type="button"
-                    className="mx-att-chip clickable"
-                    title={att.path || att.name}
-                    onClick={() => onOpenAttachment(att)}
-                  >
+                  <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
                     {icon}
                     <span>{att.name || 'Attachment'}</span>
-                  </button>
+                  </span>
                 );
-              }
-              return (
-                <span key={`${att.path}-${idx}`} className="mx-att-chip" title={att.path || att.name}>
-                  {icon}
-                  <span>{att.name || 'Attachment'}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
+              })}
+            </div>
+          )}
+          {msg.text && (
+            <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
+            </div>
+          )}
+        </div>
         {msg.text && (
-          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-            {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
-          </div>
-        )}
-        {msg.text && (
-          <div className="mx-msg-actions">
-            {onEditAndResend && (
+          <div className="mx-msg-actions mx-msg-user-actions">
+            <div className="mx-msg-user-actions-pill">
+              {onEditAndResend && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
+                  title={t.editAndResend}
+                  aria-label={t.editAndResend}
+                  onClick={() => onEditAndResend(msg.text)}
+                >
+                  <ChatGlyph name="edit" size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 className="mx-btn mx-btn-icon"
                 style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
-                title={t.editAndResend}
-                aria-label={t.editAndResend}
-                onClick={() => onEditAndResend(msg.text)}
+                title={copied ? t.copied : t.copyMarkdown}
+                aria-label={copied ? t.copied : t.copy}
+                onClick={handleCopyMarkdown}
               >
-                <ChatGlyph name="edit" size={13} />
+                {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
               </button>
-            )}
-            <button
-              type="button"
-              className="mx-btn mx-btn-icon"
-              style={{ width: 26, height: 26, color: 'var(--mx-subtext)' }}
-              title={copied ? t.copied : t.copyMarkdown}
-              aria-label={copied ? t.copied : t.copy}
-              onClick={handleCopyMarkdown}
-            >
-              {copied ? <ChatGlyph name="check" size={13} /> : <ChatGlyph name="copy" size={13} />}
-            </button>
+            </div>
           </div>
         )}
       </div>

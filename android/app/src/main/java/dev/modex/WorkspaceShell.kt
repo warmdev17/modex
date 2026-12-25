@@ -94,6 +94,11 @@ internal fun ChatWorkspace(
         ?: runtimeCapabilities(backendCapabilities, runtime.chatAgents, activeHeaderAgent).label
     val activeWorkspace = composer.selectedWorkspace.ifBlank { sessions.threadWorkspaces[activeDraftThread].orEmpty() }
         .ifBlank { runtime.sessionStatus?.workspace.orEmpty() }
+        .ifBlank {
+            sessions.projectMembership[activeDraftThread]?.let { pid ->
+                sessions.registeredProjects.firstOrNull { it.id == pid }?.roots?.firstOrNull().orEmpty()
+            }.orEmpty()
+        }
     val activeProjectName = remember(activeWorkspace, sessions.registeredProjects, sessions.projectMembership, activeDraftThread) {
         val memberId = sessions.projectMembership[activeDraftThread]
         sessions.registeredProjects.firstOrNull { it.id == memberId }?.name
@@ -885,6 +890,8 @@ private fun WorkspaceMainScaffold(
     }
     fun openRemoteFile(path: String) {
         if (path.isBlank()) return
+        onDismissFocus()
+        ui.previewGallery = emptyList()
         ui.preview = Attachment(path, attachmentName(path), attachmentKind(path), 0L)
     }
     val connected = connection.connected

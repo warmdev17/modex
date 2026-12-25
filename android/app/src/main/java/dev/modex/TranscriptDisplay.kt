@@ -2,6 +2,9 @@ package dev.modex
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -342,30 +345,36 @@ internal fun wordRangeAt(text: String, offset: Int): TextRange {
     return TextRange(start, end)
 }
 
-internal fun Modifier.observeQuickTap(onTap: () -> Unit): Modifier = pointerInput(onTap) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val downPos = down.position
-        val downTime = down.uptimeMillis
-        var moved = false
-        var multiTouch = false
-        var upTime = downTime
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            if (event.changes.size > 1) multiTouch = true
-            val change = event.changes.firstOrNull { it.id == down.id }
-            if (change != null) {
-                if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
-                    moved = true
+@Composable
+internal fun Modifier.observeQuickTap(onTap: () -> Unit): Modifier {
+    val currentOnTap by rememberUpdatedState(onTap)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            val downPos = down.position
+            val downTime = down.uptimeMillis
+            var moved = false
+            var multiTouch = false
+            var anyConsumed = down.isConsumed
+            var upTime = downTime
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                if (event.changes.size > 1) multiTouch = true
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change != null) {
+                    if (change.isConsumed) anyConsumed = true
+                    if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                        moved = true
+                    }
+                    if (!change.pressed) {
+                        upTime = change.uptimeMillis
+                    }
                 }
-                if (!change.pressed) {
-                    upTime = change.uptimeMillis
-                }
+                if (event.changes.none { it.pressed }) break
             }
-            if (event.changes.none { it.pressed }) break
-        }
-        if (!moved && !multiTouch && (upTime - downTime) <= 280L) {
-            onTap()
+            if (!moved && !multiTouch && !anyConsumed && (upTime - downTime) <= 280L) {
+                currentOnTap()
+            }
         }
     }
 }

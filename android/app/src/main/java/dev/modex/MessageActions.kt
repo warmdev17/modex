@@ -2,12 +2,16 @@ package dev.modex
 
 import android.content.Context
 import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,11 +23,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun copyMessage(context: Context, text: String): Boolean =
     copyToClipboard(context, "Message", text)
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageActions(
     text: String,
@@ -36,14 +40,45 @@ internal fun MessageActions(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val messageActionsLabel = tr("Message actions", "Tác vụ tin nhắn")
+    val latestOpenMenu by rememberUpdatedState {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        menu = true
+    }
     Box(
-        Modifier.fillMaxWidth().combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = {},
-            onLongClickLabel = messageActionsLabel,
-            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
-        ),
+        Modifier
+            .fillMaxWidth()
+            .semantics {
+                onLongClick(label = messageActionsLabel) {
+                    latestOpenMenu()
+                    true
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                    val downPos = down.position
+                    val aborted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            if (event.changes.size > 1) return@withTimeoutOrNull true
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                            if (change.isConsumed) return@withTimeoutOrNull true
+                            if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull true
+                            if (!change.pressed) return@withTimeoutOrNull true
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        false
+                    }
+                    if (aborted == null) {
+                        latestOpenMenu()
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            event.changes.forEach { it.consume() }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    }
+                }
+            },
     ) {
         content()
     }

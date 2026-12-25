@@ -147,7 +147,7 @@ internal fun rememberWorkspaceUiState(
     val deletingThreadState = remember(host, archived) { mutableStateOf("") }
     val renameInputState = remember(renamingState.value) { mutableStateOf(sessions.titles[renamingState.value].orEmpty()) }
     val showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) }
-    val previewAttachmentState = rememberSaveable(host, selected, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
+    val previewAttachmentState = rememberSaveable(host, activeDraftThread, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
     val sessionsOpenState = rememberSaveable { mutableStateOf(false) }
     val showSessionSheetState = remember(selected) { mutableStateOf(false) }
     val expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) }
@@ -182,7 +182,7 @@ internal fun rememberWorkspaceUiState(
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
     val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
-    val previewGalleryState = remember(host, selected) { mutableStateOf<List<Attachment>>(emptyList()) }
+    val previewGalleryState = remember(host, activeDraftThread) { mutableStateOf<List<Attachment>>(emptyList()) }
     val restoreComposerKeyboardState = remember(host, selected) { mutableStateOf(false) }
 
     return remember(

@@ -1,11 +1,31 @@
 /* Transcript power-user tools: search bar, prompt jump, floating pills, message actions */
 
-.mx-msg-user:focus-within .mx-msg-actions {
-  opacity: 1;
+.mx-msg-user-wrap > .mx-msg-actions {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 0;
+  padding-top: 4px;
+  z-index: 4;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }
 
-.mx-msg-user .mx-msg-actions {
-  margin-top: 8px;
+.mx-msg-user-wrap:hover > .mx-msg-actions,
+.mx-msg-user-wrap:focus-within > .mx-msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mx-msg-user-actions-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--mx-r-pill, 999px);
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
 }
 
 .mx-msg-search-match {
