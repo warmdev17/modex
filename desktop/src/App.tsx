@@ -26,6 +26,7 @@ import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
+import { extractActiveTurnState } from './lib/turnActivity';
 import {
   parseNotificationOpenUri,
   setTauriCloseToTray,
@@ -236,6 +237,12 @@ export function App() {
     previewTurnCompletedNonce: store.previewTurnCompletedNonce,
     messagesRef,
   });
+
+  const isTurnBusy = Boolean(store.activeTurnId) || store.pendingTurn;
+  const activeTurnState = useMemo(
+    () => extractActiveTurnState(store.messages, isTurnBusy),
+    [store.messages, isTurnBusy],
+  );
 
   const cycleModeList = useMemo(() => {
     if (store.activeThreadId && store.modeOptions.length > 0) {
@@ -654,6 +661,7 @@ export function App() {
                     loadingOlder={store.loadingOlder}
                     historyCursor={store.historyCursor}
                     detail={store.prefs.detail}
+                    activeTurnMessageIds={activeTurnState.activeMessageIds}
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
                     onPreviewImage={handlePreviewImage}
@@ -756,6 +764,8 @@ export function App() {
                 permissionState={store.permissionState}
                 activeTurnId={store.activeTurnId}
                 turnStartedAt={store.turnStartedAt}
+                activeTurnTools={activeTurnState.activeTools}
+                activeTurnLiveTitle={activeTurnState.liveTitle}
                 pendingTurn={store.pendingTurn}
                 stoppingTurn={store.stoppingTurn}
                 draftText={store.draftText}

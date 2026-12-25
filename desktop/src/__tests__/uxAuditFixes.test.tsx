@@ -83,19 +83,19 @@ describe('ModexSelect Portal, Activity Vibe/Tech, Ctrl+M Shortcut, and Shimmer S
     }
   });
 
-  it('renders single borderless Antigravity activity waves with live thinking dots and inline detail toggles', () => {
+  it('renders single borderless Antigravity Turn Activity summary with live thinking dots and inline detail toggles', () => {
     const completedTools: ToolEvent[] = [
       { id: 'cmd-1', kind: 'command', title: 'git status', detail: 'On branch main\nnothing to commit', status: 'completed' },
       { id: 'read-1', kind: 'read', title: 'src/App.tsx', status: 'completed' },
     ];
 
     const { container, rerender } = render(
-      <ActivitySteps t={t} tools={completedTools} streaming={false} />,
+      <ActivitySteps t={t} tools={completedTools} durationMs={12_000} streaming={false} />,
     );
-    // Completed steps stay visible as a quiet borderless collapsible wave summary.
-    const summaryBtn = screen.getByRole('button', { name: /2 steps completed/i });
+    // Completed steps stay visible as a single quiet borderless collapsible summary row.
+    const summaryBtn = screen.getByRole('button', { name: /git status · \+1/i });
     expect(summaryBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('git status')).toBeNull();
+    expect(screen.getByText(/Worked 12s/i)).toBeTruthy();
 
     // While running, renders flush-left live thinking dots alongside live status.
     const runningTools: ToolEvent[] = [
@@ -105,15 +105,14 @@ describe('ModexSelect Portal, Activity Vibe/Tech, Ctrl+M Shortcut, and Shimmer S
     expect(container.querySelector('.mx-live-thinking-dots')).toBeTruthy();
     expect(screen.getAllByText(/Working · pnpm test/).length).toBeGreaterThanOrEqual(1);
 
-    // Completed wave expands inline and expands tool detail on demand.
-    rerender(<ActivitySteps t={t} tools={completedTools} streaming={false} />);
-    const completedSummaryBtn = screen.getByRole('button', { name: /2 steps completed/i });
+    // Completed summary expands inline and expands tool detail on demand.
+    rerender(<ActivitySteps t={t} tools={completedTools} durationMs={12_000} streaming={false} />);
+    const completedSummaryBtn = screen.getByRole('button', { name: /git status · \+1/i });
     expect(completedSummaryBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('git status')).toBeNull();
 
     fireEvent.click(completedSummaryBtn);
     expect(completedSummaryBtn.getAttribute('aria-expanded')).toBe('true');
-    const rowToggle = screen.getByRole('button', { name: /git status/i });
+    const rowToggle = screen.getByRole('button', { name: /^CMD\s+git status/i });
     expect(rowToggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText(/On branch main/)).toBeNull();
 

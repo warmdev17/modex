@@ -15,6 +15,7 @@ interface ChatTranscriptProps {
   loadingOlder?: boolean;
   historyCursor: string | null;
   detail?: DetailLevel;
+  activeTurnMessageIds?: Set<string>;
   client: ModexWSClient | null;
   onLoadOlder: () => void;
   onPreviewImage: (src: string, alt: string) => void;
@@ -31,6 +32,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   loadingOlder = false,
   historyCursor,
   detail,
+  activeTurnMessageIds,
   client,
   onLoadOlder,
   onPreviewImage,
@@ -249,6 +251,7 @@ export const ChatTranscript = memo(function ChatTranscript({
                 t={t}
                 msg={m}
                 detail={detail}
+                hideActivity={activeTurnMessageIds?.has(m.id) ?? false}
                 client={client}
                 onPreviewImage={onPreviewImage}
                 onOpenAttachment={onOpenAttachment}

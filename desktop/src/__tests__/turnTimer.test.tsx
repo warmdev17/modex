@@ -112,7 +112,8 @@ describe('Active Turn Timer Parity with Android', () => {
           onToast={vi.fn()}
         />,
       );
-      expect(screen.getByText('Working · 2m 5s')).toBeTruthy();
+      expect(screen.getByText('Working')).toBeTruthy();
+      expect(screen.getByText('2m 5s')).toBeTruthy();
     } finally {
       dateSpy.mockRestore();
     }

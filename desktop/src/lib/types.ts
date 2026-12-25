@@ -155,6 +155,7 @@ export interface ChatMessage {
   attachments: AttachmentItem[];
   tools: ToolEvent[];
   streaming?: boolean;
+  durationMs?: number;
   createdAt: number;
 }
 
