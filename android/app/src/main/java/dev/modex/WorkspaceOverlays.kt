@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.os.Build
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +24,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import java.time.Instant
 import org.json.JSONObject
 
 @Stable
@@ -492,6 +495,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     orchestratorWorkspace: OrchestratorWorkspaceState,
     agents: List<AgentTimeline> = emptyList(),
     agentLabel: String,
+    activeWorkspace: String = "",
     usesOptionsModel: Boolean,
     usesSessionOptions: Boolean,
     usesNamedModes: Boolean,
@@ -510,6 +514,11 @@ internal fun WorkspaceSessionDrawerOverlay(
     }
     if (!sessionDrawerRendered) return
     val appLang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val hasExportableTranscript = remember(chat.messages, sessions.selected) {
+        sessions.selected.isNotBlank() && hasExportableTranscriptEntries(chat.messages)
+    }
+    val transcriptTitle = sessions.titles[sessions.selected].orEmpty().ifBlank { sessions.selected }
     val defaultModelShortLabel = tr("Default", "Mặc định")
     val activeRunForThread = remember(orchestratorWorkspace.runs, sessions.selected) {
         activeOrchestratorRunForThread(orchestratorWorkspace.runs, sessions.selected)
@@ -603,6 +612,34 @@ internal fun WorkspaceSessionDrawerOverlay(
             showHandoffOrchestrator = connection.connected && runtime.backendCapabilities.orchestratorRuns && sessions.selected.isNotBlank(),
             handoffEnabled = handoffEnabled,
             handoffActiveRun = activeRunForThread,
+            showExportTranscript = hasExportableTranscript,
+            exportTranscriptFilename = { buildTranscriptFilename(transcriptTitle) },
+            onShareTranscript = if (hasExportableTranscript) {
+                {
+                    val nowIso = Instant.now().toString()
+                    val content = formatTranscriptMarkdown(
+                        title = transcriptTitle,
+                        agent = runtime.sessionAgent,
+                        workspace = activeWorkspace,
+                        exportedAt = nowIso,
+                        entries = chat.messages,
+                    )
+                    shareTranscriptMarkdown(context, buildTranscriptFilename(transcriptTitle, nowIso), content)
+                }
+            } else null,
+            onSaveTranscript = if (hasExportableTranscript && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                {
+                    val nowIso = Instant.now().toString()
+                    val content = formatTranscriptMarkdown(
+                        title = transcriptTitle,
+                        agent = runtime.sessionAgent,
+                        workspace = activeWorkspace,
+                        exportedAt = nowIso,
+                        entries = chat.messages,
+                    )
+                    saveTranscriptMarkdownToDownloads(context, buildTranscriptFilename(transcriptTitle, nowIso), content)
+                }
+            } else null,
             onOpenHandoffOrchestrator = {
                 onDismissFocus()
                 if (activeRunForThread != null) {

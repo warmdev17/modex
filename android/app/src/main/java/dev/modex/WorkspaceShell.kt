@@ -583,6 +583,7 @@ internal fun ChatWorkspace(
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 orchestratorWorkspace = orchestratorWorkspace,
                 agentLabel = agentLabel,
+                activeWorkspace = activeWorkspace,
                 usesOptionsModel = usesOptionsModel,
                 usesSessionOptions = usesSessionOptions,
                 usesNamedModes = usesNamedModes,
