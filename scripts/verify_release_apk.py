@@ -17,10 +17,20 @@ def validate(badging, signatures, version, code, expected_cert, resources=None, 
     match = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging, re.M)
     if not match or match.groups() != ('dev.modex', str(code), version):
         raise ValueError('APK package/version does not match release')
-    certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$', signatures, re.M)
     expected = expected_cert.replace(':', '').lower()
-    if not re.fullmatch('[0-9a-f]{64}', expected) or [c.lower() for c in certs] != [expected]:
+    if not re.fullmatch('[0-9a-f]{64}', expected):
         raise ValueError('APK signing certificate does not match configured release identity')
+    legacy_certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$', signatures, re.M)
+    if legacy_certs:
+        if [c.lower() for c in legacy_certs] != [expected]:
+            raise ValueError('APK signing certificate does not match configured release identity')
+    else:
+        signer_count = re.search(r'^Number of signers: (\d+)$', signatures, re.M)
+        if signer_count and signer_count.group(1) != '1':
+            raise ValueError('APK signing certificate does not match configured release identity')
+        scheme_certs = re.findall(r'^V\d+(?:\.\d+)? Signer: certificate SHA-256 digest: ([0-9a-fA-F]+)$', signatures, re.M)
+        if not scheme_certs or set(c.lower() for c in scheme_certs) != {expected}:
+            raise ValueError('APK signing certificate does not match configured release identity')
     if require_fcm:
         res_text = resources or ''
         if not all(entry in res_text for entry in FCM_REQUIRED_RESOURCES):
