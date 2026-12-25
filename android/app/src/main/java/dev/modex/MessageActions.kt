@@ -20,9 +20,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -42,9 +39,7 @@ internal fun MessageActions(
     var menu by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<String?>(null) }
     var anchorOffset by remember { mutableStateOf<Offset?>(null) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val context = LocalContext.current
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val messageActionsLabel = tr("Message actions", "Tác vụ tin nhắn")
     val latestOpenMenu by rememberUpdatedState { pos: Offset? ->
@@ -55,7 +50,6 @@ internal fun MessageActions(
     Box(
         Modifier
             .fillMaxWidth()
-            .onSizeChanged { boxSize = it }
             .semantics {
                 onLongClick(label = messageActionsLabel) {
                     latestOpenMenu(null)
@@ -90,10 +84,10 @@ internal fun MessageActions(
             },
     ) {
         content()
-        ModexFloatingMenu(
+        ModexTouchAnchoredFloatingMenu(
             expanded = menu,
             onDismissRequest = { menu = false },
-            offset = resolvePopoverOffset(anchorOffset, boxSize, density),
+            touchOffset = anchorOffset,
         ) {
             if (onEdit != null) {
                 ModexPopoverActionRow(

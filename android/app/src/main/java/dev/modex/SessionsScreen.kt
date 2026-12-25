@@ -27,10 +27,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -102,7 +99,6 @@ internal fun SessionsScreen(
     onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
@@ -217,11 +213,10 @@ internal fun SessionsScreen(
                         val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
                         var runMenu by remember(run.id) { mutableStateOf(false) }
                         var runTouchOffset by remember(run.id) { mutableStateOf<Offset?>(null) }
-                        var runSize by remember(run.id) { mutableStateOf(IntSize.Zero) }
                         val runInteraction = remember { MutableInteractionSource() }
                         val runPressed by runInteraction.collectModexPressedAsState()
                         val runActionsLabel = tr("Actions for run ${run.title.ifBlank { run.goal }.ifBlank { run.id }}", "Tác vụ cho phiên ${run.title.ifBlank { run.goal }.ifBlank { run.id }}")
-                        Box(Modifier.fillMaxWidth().padding(bottom = 2.dp).onSizeChanged { runSize = it }) {
+                        Box(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                             Surface(
                                 color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
                                 shape = RoundedCornerShape(10.dp),
@@ -289,10 +284,10 @@ internal fun SessionsScreen(
                                     }
                                 }
                             }
-                            ModexFloatingMenu(
+                            ModexTouchAnchoredFloatingMenu(
                                 expanded = runMenu,
                                 onDismissRequest = { runMenu = false },
-                                offset = resolvePopoverOffset(runTouchOffset, runSize, density),
+                                touchOffset = runTouchOffset,
                             ) {
                                 ModexPopoverActionRow(
                                     icon = ChatIcon.Plugin,
@@ -402,8 +397,7 @@ internal fun SessionsScreen(
                             val projectBusyDesc = tr("Project action pending", "Đang xử lý tác vụ dự án")
                             var rowProjectMenu by remember(project.id) { mutableStateOf(false) }
                             var projectTouchOffset by remember(project.id) { mutableStateOf<Offset?>(null) }
-                            var projectSize by remember(project.id) { mutableStateOf(IntSize.Zero) }
-                            Box(Modifier.fillMaxWidth().onSizeChanged { projectSize = it }) {
+                            Box(Modifier.fillMaxWidth()) {
                                 Surface(
                                     color = palette.mantle,
                                     shape = RoundedCornerShape(12.dp),
@@ -471,10 +465,10 @@ internal fun SessionsScreen(
                                         }
                                     }
                                 }
-                                ModexFloatingMenu(
+                                ModexTouchAnchoredFloatingMenu(
                                     expanded = rowProjectMenu && canProjectMenu,
                                     onDismissRequest = { rowProjectMenu = false },
-                                    offset = resolvePopoverOffset(projectTouchOffset, projectSize, density),
+                                    touchOffset = projectTouchOffset,
                                 ) {
                                     ModexPopoverActionRow(
                                         icon = ChatIcon.New,
@@ -972,10 +966,8 @@ private fun FullSessionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val density = LocalDensity.current
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
-    var rowSize by remember(id, archived) { mutableStateOf(IntSize.Zero) }
     val haptic = LocalHapticFeedback.current
     val hasMenu = actionsEnabled || renameEnabled
     val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
@@ -995,7 +987,7 @@ private fun FullSessionRow(
             onLongClickLabel = actionLabel,
             onLongClick = openActions,
         )
-    Box(modifier.fillMaxWidth().onSizeChanged { rowSize = it }) {
+    Box(modifier.fillMaxWidth()) {
         Surface(
             color = if (selected) palette.surface else palette.base,
             contentColor = palette.text,
@@ -1046,10 +1038,10 @@ private fun FullSessionRow(
                 }
             }
         }
-        ModexFloatingMenu(
+        ModexTouchAnchoredFloatingMenu(
             expanded = menu && hasMenu,
             onDismissRequest = { menu = false },
-            offset = resolvePopoverOffset(touchOffset, rowSize, density),
+            touchOffset = touchOffset,
         ) {
             if (renameEnabled) {
                 ModexPopoverActionRow(
