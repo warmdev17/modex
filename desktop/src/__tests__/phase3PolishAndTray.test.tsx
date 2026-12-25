@@ -290,24 +290,34 @@ describe('Phase 3 Full-Pill tokens, single activity UX, and default showTopbarUs
 describe('Phase 3 clearCompletedSubagents, unreadThreadIds, recentChats MRU, and smooth Load older', () => {
   it('clears ONLY explicit terminal statuses and persists dismissed IDs keyed by hostId:threadId', () => {
     expect(isClearableTerminalSubagentStatus('completed')).toBe(true);
+    expect(isClearableTerminalSubagentStatus('invocationCompleted')).toBe(true);
     expect(isClearableTerminalSubagentStatus('failed')).toBe(true);
+    expect(isClearableTerminalSubagentStatus('error')).toBe(true);
+    expect(isClearableTerminalSubagentStatus('errored')).toBe(true);
     expect(isClearableTerminalSubagentStatus('interrupted')).toBe(true);
     expect(isClearableTerminalSubagentStatus('cancelled')).toBe(true);
+    expect(isClearableTerminalSubagentStatus('shutdown')).toBe(true);
+    expect(isClearableTerminalSubagentStatus('notFound')).toBe(true);
     expect(isClearableTerminalSubagentStatus('unknown')).toBe(false);
     expect(isClearableTerminalSubagentStatus('running')).toBe(false);
     expect(isClearableTerminalSubagentStatus('pendingInit')).toBe(false);
+    expect(isClearableTerminalSubagentStatus('inProgress')).toBe(false);
 
     const items: SubagentItem[] = [
       { id: 's-run', label: 'Run', status: 'running', live: true },
       { id: 's-unk', label: 'Offline', status: 'unknown' },
       { id: 's-ok', label: 'Done', status: 'completed' },
+      { id: 's-agy', label: 'Agy', status: 'invocationCompleted' },
       { id: 's-fail', label: 'Fail', status: 'failed' },
+      { id: 's-err', label: 'Err', status: 'errored' },
       { id: 's-int', label: 'Int', status: 'interrupted' },
       { id: 's-can', label: 'Can', status: 'cancelled' },
+      { id: 's-shut', label: 'Shut', status: 'shutdown' },
+      { id: 's-nf', label: 'NF', status: 'notFound' },
     ];
     const { kept, clearedIds } = partitionClearableSubagents(items);
     expect(kept.map((x) => x.id)).toEqual(['s-run', 's-unk']);
-    expect(clearedIds).toEqual(['s-ok', 's-fail', 's-int', 's-can']);
+    expect(clearedIds).toEqual(['s-ok', 's-agy', 's-fail', 's-err', 's-int', 's-can', 's-shut', 's-nf']);
 
     const key = dismissedSubagentKey('vps-1', 'thr-9');
     saveDismissedSubagents({ [key]: clearedIds });
@@ -340,6 +350,30 @@ describe('Phase 3 clearCompletedSubagents, unreadThreadIds, recentChats MRU, and
     expect(clearBtn.disabled).toBe(false);
     fireEvent.click(clearBtn);
     expect(onClear).toHaveBeenCalledTimes(1);
+
+    // Antigravity invocationCompleted alone enables the Clear completed button
+    rerender(
+      <SessionInspector
+        t={t}
+        client={null}
+        connected
+        activeThreadId="thr-9"
+        activeAgent="antigravity"
+        activeWorkspace="/repo"
+        activeModel="m"
+        activeEffort=""
+        activeMode="default"
+        permissionState={null}
+        agents={[]}
+        subagents={[{ id: 's-agy', label: 'Reviewer', status: 'invocationCompleted' }]}
+        onClearCompletedSubagents={onClear}
+        usage={null}
+        goal={null}
+        onGoalChanged={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    expect((screen.getByRole('button', { name: t.clearCompletedSubagents }) as HTMLButtonElement).disabled).toBe(false);
 
     // Offline-only unknown items keep the button disabled (never cleared)
     rerender(
@@ -523,5 +557,100 @@ describe('Phase 3 clearCompletedSubagents, unreadThreadIds, recentChats MRU, and
 
     // prevScrollTop (250) + (1800 - 1200) = 850
     expect(st).toBe(850);
+  });
+
+  it('preserves live scrollTop mid-fetch and restores scroll when older tools merge into head message', () => {
+    const onLoadOlder = vi.fn();
+    const initial: ChatMessage[] = [
+      {
+        id: 'm-head',
+        role: 'assistant',
+        text: 'Head answer',
+        attachments: [],
+        tools: [{ id: 't-2', kind: 'command', title: 'cmd 2', status: 'completed' }],
+        createdAt: 2,
+      },
+    ];
+    const { container, rerender } = render(
+      <ChatTranscript
+        t={t}
+        threadId="thr-merge"
+        messages={initial}
+        loadingThread={false}
+        loadingOlder={false}
+        historyCursor="cur-1"
+        client={null}
+        onLoadOlder={onLoadOlder}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const scroller = container.querySelector('.mx-transcript-scroll') as HTMLDivElement;
+    let sh = 1000;
+    let st = 240;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => sh });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 500 });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => st,
+      set: (v: number) => {
+        st = v;
+      },
+    });
+
+    // Trigger load at scrollTop=240, then user scrolls further up to 120 mid-fetch
+    fireEvent.scroll(scroller);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    st = 120;
+    fireEvent.scroll(scroller);
+
+    // Prepending older message adds +400px -> live scrollTop (120) + 400 = 520 (no snap to 240)
+    sh = 1400;
+    const prepended: ChatMessage[] = [
+      { id: 'u-0', role: 'user', text: 'Prompt', attachments: [], tools: [], createdAt: 1 },
+      ...initial,
+    ];
+    act(() => {
+      rerender(
+        <ChatTranscript
+          t={t}
+          threadId="thr-merge"
+          messages={prepended}
+          loadingThread={false}
+          loadingOlder={false}
+          historyCursor="cur-2"
+          client={null}
+          onLoadOlder={onLoadOlder}
+          onPreviewImage={vi.fn()}
+        />,
+      );
+    });
+    expect(st).toBe(520);
+
+    // Now older tools merge into the existing head message (same id, tools.length 0 -> 1) adding +300px
+    sh = 1700;
+    const mergedHead: ChatMessage[] = [
+      {
+        ...prepended[0],
+        tools: [{ id: 't-1', kind: 'command', title: 'cmd 1', status: 'completed' }],
+      },
+      prepended[1],
+    ];
+    act(() => {
+      rerender(
+        <ChatTranscript
+          t={t}
+          threadId="thr-merge"
+          messages={mergedHead}
+          loadingThread={false}
+          loadingOlder={false}
+          historyCursor="cur-3"
+          client={null}
+          onLoadOlder={onLoadOlder}
+          onPreviewImage={vi.fn()}
+        />,
+      );
+    });
+    expect(st).toBe(820);
   });
 });

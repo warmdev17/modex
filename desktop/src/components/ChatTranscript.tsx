@@ -92,6 +92,8 @@ export const ChatTranscript = memo(function ChatTranscript({
   const prevThreadRef = useRef('');
   const anchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number; prevFirstId: string } | null>(null);
   const lastPrefetchCursorRef = useRef<string | null>(null);
+  const lastScrollHeightRef = useRef(0);
+  const prevHeadRef = useRef({ threadId: '', firstId: '', firstToolsLen: 0, msgCount: 0 });
   const [showJump, setShowJump] = useState(false);
   const [prevPromptId, setPrevPromptId] = useState<string | null>(null);
 
@@ -148,6 +150,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   const requestLoadOlder = useCallback(() => {
     const el = scrollRef.current;
     if (el && messages.length > 0) {
+      lastScrollHeightRef.current = el.scrollHeight;
       anchorRef.current = {
         prevScrollHeight: el.scrollHeight,
         prevScrollTop: el.scrollTop,
@@ -170,6 +173,7 @@ export const ChatTranscript = memo(function ChatTranscript({
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    lastScrollHeightRef.current = el.scrollHeight;
     if (
       el.scrollTop < 400 &&
       historyCursor &&
@@ -200,6 +204,8 @@ export const ChatTranscript = memo(function ChatTranscript({
       prevThreadRef.current = threadId;
       anchorRef.current = null;
       lastPrefetchCursorRef.current = null;
+      lastScrollHeightRef.current = 0;
+      prevHeadRef.current = { threadId, firstId: '', firstToolsLen: 0, msgCount: 0 };
       cancelJump();
       pinnedRef.current = true;
       setShowJump(false);
@@ -208,18 +214,42 @@ export const ChatTranscript = memo(function ChatTranscript({
   }, [cancelJump, threadId]);
 
   useLayoutEffect(() => {
-    const anchor = anchorRef.current;
     const el = scrollRef.current;
-    if (!anchor || !el) return;
-    const nextFirstId = messages[0]?.id ?? '';
-    if (nextFirstId && nextFirstId !== anchor.prevFirstId) {
-      const delta = el.scrollHeight - anchor.prevScrollHeight;
-      el.scrollTop = anchor.prevScrollTop + delta;
-      anchorRef.current = null;
-    } else if (!loadingOlder) {
+    if (!el) return;
+    const anchor = anchorRef.current;
+    const firstId = messages[0]?.id ?? '';
+    const firstToolsLen = messages[0]?.tools.length ?? 0;
+    const msgCount = messages.length;
+    const prevHead = prevHeadRef.current;
+    if (prevHead.threadId === threadId && !pinnedRef.current) {
+      const prependedNewHead = Boolean(
+        firstId &&
+          prevHead.firstId &&
+          firstId !== prevHead.firstId &&
+          messages.some((m, i) => i > 0 && m.id === prevHead.firstId),
+      );
+      const mergedIntoHead = Boolean(
+        firstId && firstId === prevHead.firstId && firstToolsLen > prevHead.firstToolsLen,
+      );
+      const anchoredNewHead = Boolean(anchor && firstId && firstId !== anchor.prevFirstId);
+      if (prependedNewHead || mergedIntoHead || anchoredNewHead) {
+        const baseHeight = anchor?.prevScrollHeight || lastScrollHeightRef.current;
+        if (baseHeight > 0) {
+          const delta = el.scrollHeight - baseHeight;
+          if (delta !== 0) {
+            el.scrollTop = Math.max(0, el.scrollTop + delta);
+          }
+        }
+        anchorRef.current = null;
+      } else if (anchor && !loadingOlder) {
+        anchorRef.current = null;
+      }
+    } else if (anchor && !loadingOlder) {
       anchorRef.current = null;
     }
-  }, [loadingOlder, messages]);
+    lastScrollHeightRef.current = el.scrollHeight;
+    prevHeadRef.current = { threadId, firstId, firstToolsLen, msgCount };
+  }, [historyCursor, loadingOlder, messages, threadId]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -232,9 +262,11 @@ export const ChatTranscript = memo(function ChatTranscript({
     if (!inner || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       const el = scrollRef.current;
-      if (el && pinnedRef.current) {
+      if (!el) return;
+      if (pinnedRef.current) {
         el.scrollTop = el.scrollHeight;
       }
+      lastScrollHeightRef.current = el.scrollHeight;
     });
     observer.observe(inner);
     return () => observer.disconnect();

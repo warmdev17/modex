@@ -367,7 +367,10 @@ internal fun WorkspaceAgentActivityOverlay(
             onLoadOlder = chat.onOlderHistory,
             onOpenAgent = chat.onOpenAgent.takeIf { chat.agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(runtime.sessionAgent, it) },
-            onClearCompleted = { chat.onClearCompletedSubagents(sessions.selected, agents) },
+            onClearCompleted = {
+                val agentThreadId = sessions.selected.ifBlank { sessions.offlineViewingThread }.ifBlank { sessions.draftThread }
+                chat.onClearCompletedSubagents(agentThreadId, agents)
+            },
         ) { ui.showAgentActivity = false }
     }
 }

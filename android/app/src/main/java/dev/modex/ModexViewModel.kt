@@ -139,7 +139,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val knownSubagentIds = LinkedHashSet<String>()
     internal var dismissedSubagents by mutableStateOf<Map<String, Map<String, Int>>>(emptyMap())
     internal fun clearCompletedSubagents(threadId: String, agents: List<AgentTimeline>) {
-        dismissedSubagents = markCompletedSubagentsDismissed(dismissedSubagents, threadId, agents)
+        val updated = markCompletedSubagentsDismissed(dismissedSubagents, threadId, agents)
+        if (updated != dismissedSubagents) {
+            dismissedSubagents = updated
+            schedulePersistImpl(urgent = true)
+        }
     }
     internal fun visibleSubagents(threadId: String, raw: List<AgentTimeline>): List<AgentTimeline> =
         filterVisibleSubagents(dismissedSubagents, threadId, raw)
@@ -773,4 +777,37 @@ internal fun filterVisibleSubagents(
         val count = dismissed[agent.id] ?: return@filter true
         agent.isActiveAgent() || agent.milestones.size > count
     }
+}
+
+internal fun dismissedSubagentsToJson(map: Map<String, Map<String, Int>>): JSONObject =
+    JSONObject().apply {
+        map.entries.toList().takeLast(32).forEach { (threadId, agents) ->
+            if (threadId.isBlank() || agents.isEmpty()) return@forEach
+            val inner = JSONObject()
+            agents.forEach { (agentId, count) ->
+                if (agentId.isNotBlank() && count >= 0) inner.put(agentId, count)
+            }
+            if (inner.length() > 0) put(threadId, inner)
+        }
+    }
+
+internal fun readDismissedSubagents(obj: JSONObject?): Map<String, Map<String, Int>> {
+    if (obj == null) return emptyMap()
+    val out = LinkedHashMap<String, Map<String, Int>>()
+    val keys = obj.keys().asSequence().toList().takeLast(32)
+    for (threadId in keys) {
+        if (threadId.isBlank()) continue
+        val inner = obj.optJSONObject(threadId) ?: continue
+        val agentMap = LinkedHashMap<String, Int>()
+        val agentKeys = inner.keys()
+        while (agentKeys.hasNext()) {
+            val agentId = agentKeys.next()
+            if (agentId.isBlank()) continue
+            val rawVal = inner.opt(agentId)
+            val count = (rawVal as? Number)?.toInt() ?: continue
+            if (count >= 0) agentMap[agentId] = count
+        }
+        if (agentMap.isNotEmpty()) out[threadId] = agentMap
+    }
+    return out
 }

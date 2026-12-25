@@ -481,7 +481,17 @@ export function isActiveSubagentStatus(status: string): boolean {
 
 export function isClearableTerminalSubagentStatus(status: string): boolean {
   const s = status.trim().toLowerCase();
-  return s === 'completed' || s === 'failed' || s === 'interrupted' || s === 'cancelled';
+  return (
+    s === 'completed' ||
+    s === 'invocationcompleted' ||
+    s === 'failed' ||
+    s === 'error' ||
+    s === 'errored' ||
+    s === 'interrupted' ||
+    s === 'cancelled' ||
+    s === 'shutdown' ||
+    s === 'notfound'
+  );
 }
 
 export function resolveAgentActivityStatus(
@@ -818,6 +828,32 @@ export function parseAttachments(raw: unknown): AttachmentItem[] {
   return out;
 }
 
+export function mergeOlderHistoryMessages(older: ChatMessage[], current: ChatMessage[]): ChatMessage[] {
+  if (older.length === 0) return current;
+  if (current.length === 0) return older;
+  const currentIds = new Set(current.map((m) => m.id));
+  const fresh = older.filter((m) => !currentIds.has(m.id));
+  if (fresh.length === 0) return current;
+  const lastOlder = fresh[fresh.length - 1];
+  const firstCur = current[0];
+  if (
+    lastOlder.role === 'assistant' &&
+    !lastOlder.text.trim() &&
+    lastOlder.attachments.length === 0 &&
+    firstCur.role === 'assistant'
+  ) {
+    const curToolIds = new Set(firstCur.tools.map((tool) => tool.id).filter(Boolean));
+    const olderTools = lastOlder.tools.filter((tool) => !tool.id || !curToolIds.has(tool.id));
+    const mergedFirst: ChatMessage = {
+      ...firstCur,
+      tools: [...olderTools, ...firstCur.tools],
+      durationMs: firstCur.durationMs ?? lastOlder.durationMs,
+    };
+    return [...fresh.slice(0, -1), mergedFirst, ...current.slice(1)];
+  }
+  return [...fresh, ...current];
+}
+
 export function decodeHistoryMessages(items: unknown): ChatMessage[] {
   if (!Array.isArray(items)) return [];
   const out: ChatMessage[] = [];
@@ -845,7 +881,7 @@ export function decodeHistoryMessages(items: unknown): ChatMessage[] {
       return;
     }
     out.push({
-      id: `hist-tools-${out.length}`,
+      id: te.id ? `hist-tools:${te.id}` : `hist-tools:${out.length}:${te.kind}:${te.title.slice(0, 32)}`,
       role: 'assistant',
       text: '',
       attachments: [],

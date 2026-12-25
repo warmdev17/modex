@@ -294,8 +294,9 @@ internal fun ChatWorkspace(
     val rawAgents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
         agentTimeline(chat.messages, chat.activeTurnId, connected && !chat.historyLoading, appLang)
     }
-    val agents = remember(rawAgents, chat.dismissedSubagents, selected) {
-        val dismissed = chat.dismissedSubagents[selected].orEmpty()
+    val agentThreadId = selected.ifBlank { sessions.offlineViewingThread }.ifBlank { activeDraftThread }
+    val agents = remember(rawAgents, chat.dismissedSubagents, agentThreadId) {
+        val dismissed = chat.dismissedSubagents[agentThreadId].orEmpty()
         if (dismissed.isEmpty()) rawAgents
         else rawAgents.filter { agent ->
             val count = dismissed[agent.id] ?: return@filter true

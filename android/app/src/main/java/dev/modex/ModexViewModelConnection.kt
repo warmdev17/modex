@@ -209,6 +209,7 @@ internal fun ModexViewModel.restoreSavedState() {
             lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
             lastProjectParent = data.optString("last_project_parent")
             expandedProjects = readExpandedProjects(data.optJSONArray("expanded_projects"))
+            dismissedSubagents = readDismissedSubagents(data.optJSONObject("dismissed_subagents"))
             historyCache.restore(data.optJSONObject("history_cache"))
             readSidebarCache(data.optJSONObject("sidebar_cache"))?.let { sidebar ->
                 projects = sidebar.projects
@@ -330,6 +331,7 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                 val lastThreadSnap = lastThread
                 val lastProjectParentSnap = lastProjectParent
                 val expandedProjectsSnap = expandedProjects
+                val dismissedSubagentsSnap = dismissedSubagents
                 val handledPlansSnap = handledPlans.toList()
                 val decisionsSnap = decisions
                 val pendingSnap = pending.entries.map { (id, op) ->
@@ -352,6 +354,7 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                                 .put("chat_agents", chatAgentsToJson(chatAgentsSnap))
                                 .put("model_catalogue_cache", modelCatalogueCacheSnapshotToJson(catalogueCacheSnap))
                                 .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
+                                .put("dismissed_subagents", dismissedSubagentsToJson(dismissedSubagentsSnap))
                                 .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                                 .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
                                 .put("pending", JSONArray().apply {
@@ -681,7 +684,6 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     sharedThreadPages.reset()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
-    dismissedSubagents = emptyMap()
     agentsLoading = false
     agentsDiscovered = false
     titles = emptyMap()

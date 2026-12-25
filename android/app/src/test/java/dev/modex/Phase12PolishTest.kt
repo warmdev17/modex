@@ -1,6 +1,7 @@
 package dev.modex
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -162,5 +163,35 @@ class Phase12PolishTest {
             listOf("ag-done", "ag-fail", "ag-run"),
             filterVisibleSubagents(dismissed, "t-2", listOf(done, failed, running)).map { it.id },
         )
+    }
+
+    @Test fun dismissedSubagentsRoundTripsJsonFiltersMalformedAndCapsAt32Threads() {
+        val raw = LinkedHashMap<String, Map<String, Int>>()
+        for (i in 1..35) {
+            raw["t-$i"] = mapOf("ag-$i" to i)
+        }
+        val json = dismissedSubagentsToJson(raw)
+        assertEquals(32, json.length())
+        // Inject malformed entries to verify reader ignores them safely
+        json.put("", org.json.JSONObject().put("ag-x", 1))
+        json.put("t-bad-obj", "not-an-object")
+        json.put(
+            "t-mixed",
+            org.json.JSONObject()
+                .put("ok", 2)
+                .put("neg", -1)
+                .put("str", "bad")
+                .put("", 5),
+        )
+        val restored = readDismissedSubagents(json)
+        assertFalse(restored.containsKey("t-1"))
+        assertFalse(restored.containsKey("t-2"))
+        assertFalse(restored.containsKey("t-3"))
+        assertFalse(restored.containsKey(""))
+        assertFalse(restored.containsKey("t-bad-obj"))
+        assertEquals(mapOf("ag-35" to 35), restored["t-35"])
+        assertEquals(mapOf("ok" to 2), restored["t-mixed"])
+        assertEquals(32, restored.size)
+        assertTrue(readDismissedSubagents(null).isEmpty())
     }
 }

@@ -5,6 +5,7 @@ import {
   extractPendingPlanFromHistory,
   filterSidebarSessions,
   formatCompactTokens,
+  mergeOlderHistoryMessages,
   parseAccountLoginUpdate,
   parseAccountSummaries,
   parseAgentsList,
@@ -466,5 +467,42 @@ describe('Modex Protocol Parsers & State Synchronisation', () => {
 
     const upserted = upsertOrchestratorRun(rawRuns, { ...rawRuns[1], updatedAt: 1_700_000_002_500 });
     expect(upserted.map((r) => r.id)).toEqual(['run-gate', 'run-done']);
+  });
+
+  it('assigns unique hist-tools IDs per page and merges boundary tool-only pages on prepend', () => {
+    const page1 = decodeHistoryMessages([
+      { id: 'cmd-1', role: 'command', command: 'echo 1', status: 'completed' },
+      { id: 'a-1', role: 'assistant', text: 'Done 1' },
+    ]);
+    const olderToolOnlyA = decodeHistoryMessages([
+      { id: 'cmd-10', role: 'command', command: 'ls -la', status: 'completed' },
+    ]);
+    const olderToolOnlyB = decodeHistoryMessages([
+      { id: 'cmd-20', role: 'command', command: 'pwd', status: 'completed' },
+    ]);
+    expect(olderToolOnlyA[0].id).toBe('hist-tools:cmd-10');
+    expect(olderToolOnlyB[0].id).toBe('hist-tools:cmd-20');
+    expect(olderToolOnlyA[0].id).not.toBe(olderToolOnlyB[0].id);
+
+    const cur = decodeHistoryMessages([
+      { id: 'cmd-10', role: 'command', command: 'ls -la', status: 'failed', exit_code: 1 },
+      { id: 'a-mid', role: 'assistant', text: 'Finished check' },
+    ]);
+    const olderWithOverlap = decodeHistoryMessages([
+      { id: 'u-0', role: 'user', text: 'Start check', duration_ms: 9000 },
+      { id: 'cmd-09', role: 'command', command: 'whoami', status: 'completed' },
+      { id: 'cmd-10', role: 'command', command: 'ls -la', status: 'running' },
+    ]);
+
+    const merged = mergeOlderHistoryMessages(olderWithOverlap, cur);
+    expect(merged.map((m) => m.id)).toEqual(['u-0', 'a-mid']);
+    expect(merged[1].tools.map((tool) => tool.id)).toEqual(['cmd-09', 'cmd-10']);
+    // Newer copy in `current` wins on overlapping tool IDs
+    expect(merged[1].tools[1].status).toBe('failed');
+    expect(merged[1].tools[1].exitCode).toBe(1);
+    expect(merged[1].durationMs).toBe(9000);
+
+    // Repeating an identical older page does not duplicate messages
+    expect(mergeOlderHistoryMessages(page1, page1)).toBe(page1);
   });
 });

@@ -4,6 +4,7 @@ import type { Dict } from '../i18n/strings';
 import {
   decodeHistoryMessages,
   extractSubagentsFromHistory,
+  mergeOlderHistoryMessages,
   mergeOlderSubagents,
   parseSessionOptions,
   parseSessionPermissions,
@@ -1049,11 +1050,7 @@ export function useThreadSessionActions({
         if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
         const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
         if (older.length > 0) {
-          setMessages((prev) => {
-            const existingIds = new Set(prev.map((m) => m.id));
-            const fresh = older.filter((m) => !existingIds.has(m.id));
-            return fresh.length > 0 ? [...fresh, ...prev] : prev;
-          });
+          setMessages((prev) => mergeOlderHistoryMessages(older, prev));
         }
         const rawOlderSubagents = extractSubagentsFromHistory(res.messages, '', true);
         const dismissed = getDismissedSubagentIds?.(reqThread);
