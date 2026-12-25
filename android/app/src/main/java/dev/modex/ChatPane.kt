@@ -449,11 +449,17 @@ internal fun ChatPane(
                 }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+            val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 2.dp),
+                contentPadding = PaddingValues(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 16.dp,
+                    bottom = if (showFloatingAgents) 50.dp else 2.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
                 item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(0.dp)) }
@@ -621,7 +627,6 @@ internal fun ChatPane(
                     }
                 }
             }
-            val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
             val showScrollToLatest = !historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))
             if (showFloatingAgents || showScrollToLatest) {
                 Row(

@@ -139,7 +139,7 @@ export function downloadTranscriptMarkdown(filename: string, content: string): s
     anchor.click();
   } finally {
     anchor.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return safeName;
 }

@@ -149,4 +149,24 @@ class AttachmentStateTest {
         assertEquals("", state.error)
         assertEquals(0, state.pendingUploadCountFor("thr-1"))
     }
+
+    @Test fun formatBatchUploadSummaryPreservesSkippedNamesAcrossInterruptedAndCompletedBatches() {
+        val skippedSummary = formatBatchUploadSummary(
+            uploaded = 2,
+            total = 3,
+            failedNames = listOf("bad.mov"),
+            interrupted = false,
+        )
+        assertTrue(skippedSummary.contains("2 of 3"))
+        assertTrue(skippedSummary.contains("bad.mov"))
+
+        val droppedSummary = formatBatchUploadSummary(
+            uploaded = 1,
+            total = 3,
+            failedNames = listOf("bad.mov"),
+            interrupted = true,
+        )
+        assertTrue(droppedSummary.contains("1 of 3"))
+        assertTrue(droppedSummary.contains("before the connection dropped"))
+    }
 }

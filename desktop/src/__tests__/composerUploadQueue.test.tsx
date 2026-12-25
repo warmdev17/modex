@@ -30,9 +30,11 @@ function makeAbortError(): Error {
 
 function Harness({
   client,
+  threadId = 't1',
   onToast = vi.fn(),
 }: {
   client: ModexWSClient;
+  threadId?: string;
   onToast?: (msg: string, isError?: boolean) => void;
 }) {
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -40,7 +42,7 @@ function Harness({
     <Composer
       t={t}
       client={client}
-      activeThreadId="t1"
+      activeThreadId={threadId}
       activeAgent="codex"
       agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: ['plan_mode', 'steer'] }]}
       workspace="/repo"
@@ -226,5 +228,37 @@ describe('Composer non-blocking FIFO upload queue', () => {
     expect(await screen.findByText('ok.txt')).toBeTruthy();
     expect(onToast).toHaveBeenCalledWith('Disk full', true);
     expect(screen.queryByText(/Uploading /)).toBeNull();
+  });
+
+  it('cancels active uploads when switching activeThreadId so files do not leak across threads', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const d = deferred<AttachmentItem>();
+    const uploadAttachment = vi.fn((_file: File, signal?: AbortSignal) => {
+      capturedSignal = signal;
+      return d.promise;
+    });
+    const client = {
+      uploadAttachment,
+      fetchAttachmentObjectUrl: vi.fn(),
+    } as unknown as ModexWSClient;
+    const onToast = vi.fn();
+
+    const { container, rerender } = render(<Harness client={client} threadId="t1" onToast={onToast} />);
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [makeFile('thread-a.txt')] } });
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender(<Harness client={client} threadId="t2" onToast={onToast} />);
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      d.resolve({ path: '/tmp/thread-a.txt', name: 'thread-a.txt', kind: 'file' });
+    });
+    expect(screen.queryByText('thread-a.txt')).toBeNull();
+    expect(screen.queryByText(/Uploading /)).toBeNull();
+    expect(onToast).not.toHaveBeenCalled();
   });
 });

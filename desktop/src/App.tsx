@@ -453,6 +453,7 @@ export function App() {
     setPaletteOpen,
     setPreviewOpen: previewCtrl.setPreviewOpen,
     onOpenTranscriptSearch: openTranscriptSearch,
+    onCloseTranscriptSearch: closeTranscriptSearch,
     onOpenPromptJump: openPromptJump,
     onToggleTerminal: toggleTerminal,
     onToggleSidebar: toggleSidebar,

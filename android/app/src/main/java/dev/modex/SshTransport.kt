@@ -316,11 +316,11 @@ class SshTransport {
                 ssh.setConfig("PreferredAuthentications", "publickey")
                 ssh.setConfig(
                     "cipher.c2s",
-                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,3des-ctr,3des-cbc",
+                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr",
                 )
                 ssh.setConfig(
                     "cipher.s2c",
-                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-cbc,3des-ctr,3des-cbc",
+                    "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr",
                 )
                 if (useRelay) {
                     ssh.serverAliveInterval = 0

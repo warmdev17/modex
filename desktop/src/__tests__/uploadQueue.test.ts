@@ -244,6 +244,32 @@ describe('UploadQueue', () => {
     expect(onProgress).not.toHaveBeenCalled();
   });
 
+  it('reports non-cancelled AbortError, drains remaining files, and returns to idle', async () => {
+    const uploaded: string[] = [];
+    const errors: Array<{ message: string; name: string }> = [];
+    const queue = new UploadQueue<string>({
+      uploadFn: async (file) => {
+        if (file.name === 'timeout.txt') {
+          const err = new Error('Internal request timeout');
+          err.name = 'AbortError';
+          throw err;
+        }
+        return `ok/${file.name}`;
+      },
+      onUploaded: (item) => uploaded.push(item),
+      onError: (err, file) => errors.push({ message: (err as Error).message, name: file.name }),
+      onProgress: vi.fn(),
+    });
+
+    queue.enqueue([makeFile('timeout.txt'), makeFile('next.txt')]);
+    await vi.waitFor(() => {
+      expect(queue.getProgress()).toEqual(IDLE_UPLOAD_PROGRESS);
+    });
+
+    expect(errors).toEqual([{ message: 'Internal request timeout', name: 'timeout.txt' }]);
+    expect(uploaded).toEqual(['ok/next.txt']);
+  });
+
   it('forwards AbortSignal from ModexWSClient.uploadAttachment to fetch', async () => {
     const fetchSpy = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(init?.signal).toBe(ctrl.signal);

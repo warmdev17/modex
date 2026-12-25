@@ -97,7 +97,7 @@ export class UploadQueue<TItem> {
           if (myGen !== this.generation || ctrl.signal.aborted) return;
           this.options.onUploaded(uploaded, file);
         } catch (err) {
-          if (myGen !== this.generation || isUploadAbortError(err, ctrl.signal)) return;
+          if (myGen !== this.generation || ctrl.signal.aborted) return;
           this.options.onError(err, file);
         } finally {
           if (this.activeController === ctrl) {
@@ -119,7 +119,12 @@ export class UploadQueue<TItem> {
       }
     } finally {
       if (myGen === this.generation && this.running && this.queue.length === 0) {
+        const wasUploading = this.progress.uploading;
         this.running = false;
+        this.progress = { ...IDLE_UPLOAD_PROGRESS };
+        if (wasUploading) {
+          this.emitProgress();
+        }
       }
     }
   }

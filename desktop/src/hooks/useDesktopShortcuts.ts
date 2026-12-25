@@ -23,6 +23,7 @@ export interface UseDesktopShortcutsDeps {
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPreviewOpen: React.Dispatch<React.SetStateAction<boolean>>;
   onOpenTranscriptSearch?: () => void;
+  onCloseTranscriptSearch?: () => void;
   onOpenPromptJump?: () => void;
   onToggleTerminal: () => void;
   onToggleSidebar: () => void;
@@ -54,6 +55,7 @@ export function useDesktopShortcuts({
   setPaletteOpen,
   setPreviewOpen,
   onOpenTranscriptSearch,
+  onCloseTranscriptSearch,
   onOpenPromptJump,
   onToggleTerminal,
   onToggleSidebar,
@@ -200,6 +202,16 @@ export function useDesktopShortcuts({
       }
       if (
         e.key === 'Escape' &&
+        transcriptSearchOpen &&
+        !anyModalOpen &&
+        !e.defaultPrevented
+      ) {
+        e.preventDefault();
+        onCloseTranscriptSearch?.();
+        return;
+      }
+      if (
+        e.key === 'Escape' &&
         !anyModalOpen &&
         !transcriptSearchOpen &&
         !e.defaultPrevented &&
@@ -221,6 +233,7 @@ export function useDesktopShortcuts({
     keybindings,
     lightboxOpen,
     onAdjustZoom,
+    onCloseTranscriptSearch,
     onInterruptTurn,
     onOpenPromptJump,
     onOpenTranscriptSearch,

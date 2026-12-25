@@ -243,6 +243,7 @@ export function Composer({
   const mountedRef = useRef(true);
   const uploadQueueRef = useRef<UploadQueue<AttachmentItem> | null>(null);
   const prevClientRef = useRef(client);
+  const prevUploadThreadIdRef = useRef(activeThreadId);
   const [permOpen, setPermOpen] = useState(false);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
@@ -874,11 +875,12 @@ export function Composer({
   }, []);
 
   useEffect(() => {
-    if (prevClientRef.current !== client) {
+    if (prevClientRef.current !== client || prevUploadThreadIdRef.current !== activeThreadId) {
       prevClientRef.current = client;
+      prevUploadThreadIdRef.current = activeThreadId;
       uploadQueueRef.current?.cancelAll();
     }
-  }, [client]);
+  }, [activeThreadId, client]);
 
   const uploadFiles = (files: FileList | File[]) => {
     if (!clientRef.current || !uploadQueueRef.current) return;

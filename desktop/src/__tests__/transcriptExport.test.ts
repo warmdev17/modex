@@ -71,7 +71,8 @@ describe('transcriptExport', () => {
     expect(buildTranscriptFilename('My Chat: v2', '2026-12-25T10:20:30Z')).toBe('My-Chat-v2-2026-12-25.md');
   });
 
-  it('creates a Markdown Blob, triggers download with sanitized name, and revokes the object URL', () => {
+  it('creates a Markdown Blob, triggers download with sanitized name, and defers object URL revocation', () => {
+    vi.useFakeTimers();
     const createObjectURL = vi.fn().mockReturnValue('blob:mock-123');
     const revokeObjectURL = vi.fn();
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
@@ -94,9 +95,12 @@ describe('transcriptExport', () => {
       expect(blobArg.type).toContain('text/markdown');
       expect(clickedDownload).toBe('bad-name1.md');
       expect(clickedHref).toBe('blob:mock-123');
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
       expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-123');
     } finally {
       HTMLAnchorElement.prototype.click = origClick;
+      vi.useRealTimers();
     }
   });
 });
