@@ -169,7 +169,7 @@ private fun ComposerModePill(
             shape = CircleShape,
             color = activeBg,
             border = BorderStroke(0.5.dp, border),
-            modifier = Modifier.heightIn(min = 38.dp),
+            modifier = Modifier.heightIn(min = 40.dp),
         ) {
             Row(
                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -710,10 +710,10 @@ internal fun PromptComposer(
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(
-                    start = if (expanded) 12.dp else 6.dp,
-                    end = if (expanded) 8.dp else 6.dp,
+                    start = 6.dp,
+                    end = 6.dp,
                     top = if (expanded) 8.dp else if (compactLandscape) 2.dp else 4.dp,
-                    bottom = if (expanded) 6.dp else if (compactLandscape) 2.dp else 4.dp,
+                    bottom = if (expanded) 4.dp else if (compactLandscape) 2.dp else 4.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
@@ -726,7 +726,7 @@ internal fun PromptComposer(
                     }
                     prevAttachCount = attachments.size
                 }
-                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chosenReferences.forEach { reference ->
                         val removeRefDesc = tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
                         InputChip(
@@ -743,7 +743,7 @@ internal fun PromptComposer(
                         )
                     }
                 }
-                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val imageGallery = remember(attachments) { attachments.filter { it.kind == "image" } }
                     attachments.forEach { file ->
                         val openAttachment = {
@@ -764,7 +764,7 @@ internal fun PromptComposer(
                     }
                 }
                 if (expanded && attachmentWorking) Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -795,7 +795,7 @@ internal fun PromptComposer(
                     }
                 }
                 if (expanded && attachmentError.isNotEmpty()) Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -815,7 +815,7 @@ internal fun PromptComposer(
                     voiceNotice,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.subtext,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    modifier = Modifier.padding(horizontal = if (expanded) 6.dp else 0.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
@@ -838,8 +838,8 @@ internal fun PromptComposer(
                         modifier = Modifier.fillMaxWidth()
                             .align(Alignment.CenterStart)
                             .padding(
-                                start = if (expanded) 0.dp else 48.dp,
-                                end = if (expanded) 0.dp else 50.dp,
+                                start = if (expanded) 6.dp else 48.dp,
+                                end = if (expanded) 6.dp else 50.dp,
                             )
                             .contentReceiver(receiveContentListener)
                             .focusRequester(focus)
@@ -955,34 +955,65 @@ internal fun PromptComposer(
                     Row(
                         Modifier.fillMaxWidth().then(if (!expanded) Modifier.clearAndSetSemantics {} else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        Surface(
-                            onClick = { addSheetOpen = true },
-                            enabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled),
-                            color = palette.surface,
-                            shape = CircleShape,
-                            modifier = Modifier.size(38.dp).semantics { contentDescription = attachFilesDesc },
+                        val attachActionEnabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled)
+                        val attachInteraction = remember { MutableInteractionSource() }
+                        val attachPressed by attachInteraction.collectModexPressedAsState(attachActionEnabled)
+                        val attachBg = if (attachPressed && attachActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                        Box(
+                            Modifier.size(48.dp)
+                                .clickable(
+                                    interactionSource = attachInteraction,
+                                    indication = null,
+                                    enabled = attachActionEnabled,
+                                    role = Role.Button,
+                                    onClick = { addSheetOpen = true },
+                                )
+                                .semantics { contentDescription = attachFilesDesc },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                ChatGlyph(ChatIcon.Attach, color = palette.text)
+                            Surface(
+                                color = attachBg,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    ChatGlyph(ChatIcon.Attach, color = palette.text)
+                                }
                             }
                         }
+                        Spacer(Modifier.width(4.dp))
                         Row(
                             Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Surface(
-                                onClick = onModel,
-                                enabled = expanded && modelEnabled,
-                                color = palette.surface,
-                                shape = CircleShape,
-                                border = BorderStroke(0.5.dp, softHairline(palette)),
-                                modifier = Modifier.weight(1f, fill = false).heightIn(min = 38.dp).semantics { contentDescription = chooseModelDesc },
+                            val modelActionEnabled = expanded && modelEnabled
+                            val modelInteraction = remember { MutableInteractionSource() }
+                            val modelPressed by modelInteraction.collectModexPressedAsState(modelActionEnabled)
+                            val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                            Box(
+                                Modifier.weight(1f, fill = false)
+                                    .heightIn(min = 48.dp)
+                                    .clickable(
+                                        interactionSource = modelInteraction,
+                                        indication = null,
+                                        enabled = modelActionEnabled,
+                                        role = Role.Button,
+                                        onClick = onModel,
+                                    )
+                                    .semantics { contentDescription = chooseModelDesc },
+                                contentAlignment = Alignment.Center,
                             ) {
+                                Surface(
+                                    color = modelBg,
+                                    shape = CircleShape,
+                                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                ) {
                                     Row(
-                                        Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -997,6 +1028,7 @@ internal fun PromptComposer(
                                         )
                                         ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
                                     }
+                                }
                             }
                             if (agyModeControl != null) {
                                 agyModeControl(expanded)
@@ -1012,47 +1044,53 @@ internal fun PromptComposer(
                                 )
                             }
                         }
-                        if (hasContent || busy) {
-                            val micInteraction = remember { MutableInteractionSource() }
-                            val micPressed by micInteraction.collectModexPressedAsState(expanded)
-                            val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
-                            val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
-                            Box(
-                                Modifier.size(48.dp)
-                                    .clickable(
-                                        interactionSource = micInteraction,
-                                        indication = null,
-                                        enabled = expanded,
-                                        role = Role.Button,
-                                        onClick = triggerVoice,
-                                    )
-                                    .semantics { contentDescription = voiceInputDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    color = micContainer,
-                                    contentColor = palette.text,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(38.dp),
+                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            if (hasContent || busy) {
+                                val micInteraction = remember { MutableInteractionSource() }
+                                val micPressed by micInteraction.collectModexPressedAsState(expanded)
+                                val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
+                                val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
+                                Box(
+                                    Modifier.size(48.dp)
+                                        .clickable(
+                                            interactionSource = micInteraction,
+                                            indication = null,
+                                            enabled = expanded,
+                                            role = Role.Button,
+                                            onClick = triggerVoice,
+                                        )
+                                        .semantics { contentDescription = voiceInputDesc },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        ChatGlyph(ChatIcon.Mic, color = palette.text)
+                                    Surface(
+                                        color = micContainer,
+                                        contentColor = palette.text,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            ChatGlyph(ChatIcon.Mic, color = palette.text)
+                                        }
                                     }
                                 }
                             }
+                            ComposerPrimaryCircleButton(
+                                hasContent = hasContent,
+                                busy = busy,
+                                sendEnabled = expanded && sendEnabled,
+                                steerSending = steerSending,
+                                stopping = stopping,
+                                stopEnabled = expanded && stopEnabled,
+                                modeColor = modeColor,
+                                onSend = triggerSend,
+                                onStop = onStop,
+                                onVoice = triggerVoice,
+                            )
                         }
-                        ComposerPrimaryCircleButton(
-                            hasContent = hasContent,
-                            busy = busy,
-                            sendEnabled = expanded && sendEnabled,
-                            steerSending = steerSending,
-                            stopping = stopping,
-                            stopEnabled = expanded && stopEnabled,
-                            modeColor = modeColor,
-                            onSend = triggerSend,
-                            onStop = onStop,
-                            onVoice = triggerVoice,
-                        )
                     }
                 }
             }

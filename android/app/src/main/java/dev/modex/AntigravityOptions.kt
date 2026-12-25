@@ -207,7 +207,7 @@ internal fun AntigravityModeButton(
             shape = CircleShape,
             color = activeChipColor,
             border = BorderStroke(0.5.dp, chipBorder),
-            modifier = Modifier.heightIn(min = 38.dp),
+            modifier = Modifier.heightIn(min = 40.dp),
         ) {
             Row(
                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

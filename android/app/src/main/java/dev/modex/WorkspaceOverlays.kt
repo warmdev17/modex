@@ -72,6 +72,7 @@ internal class WorkspaceUiState(
     val showOpenCodeModeState: MutableState<Boolean>,
     val openTurnActivityTargetState: MutableState<TurnActivityTarget?>,
     val previewGalleryState: MutableState<List<Attachment>>,
+    val restoreComposerKeyboardState: MutableState<Boolean>,
 ) {
     var deletingProject by deletingProjectState
     var deleting by deletingThreadState
@@ -80,6 +81,7 @@ internal class WorkspaceUiState(
     var showTakeover by showTakeoverState
     var preview by previewAttachmentState
     var previewGallery by previewGalleryState
+    var restoreComposerKeyboard by restoreComposerKeyboardState
     var sessionsOpen by sessionsOpenState
     var showSessionSheet by showSessionSheetState
     var expandSessionStatusOnOpen by expandSessionStatusOnOpenState
@@ -181,6 +183,7 @@ internal fun rememberWorkspaceUiState(
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
     val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
     val previewGalleryState = remember(host, selected) { mutableStateOf<List<Attachment>>(emptyList()) }
+    val restoreComposerKeyboardState = remember(host, selected) { mutableStateOf(false) }
 
     return remember(
         host,
@@ -236,6 +239,7 @@ internal fun rememberWorkspaceUiState(
             showOpenCodeModeState = showOpenCodeModeState,
             openTurnActivityTargetState = openTurnActivityTargetState,
             previewGalleryState = previewGalleryState,
+            restoreComposerKeyboardState = restoreComposerKeyboardState,
         )
     }
 }

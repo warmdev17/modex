@@ -110,11 +110,30 @@ internal fun ChatWorkspace(
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val imeInsets = WindowInsets.ime
+    val imeDensity = LocalDensity.current
     val localDrafts = remember(host) { mutableStateMapOf<String, PromptDraft>() }
 
     fun dismissComposerFocus() {
+        ui.restoreComposerKeyboard = false
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+    fun hideKeyboardForComposerPicker() {
+        if (!ui.sessionsOpen && !ui.showSessionSheet && imeInsets.getBottom(imeDensity) > 0) {
+            ui.restoreComposerKeyboard = true
+        }
+        keyboard?.hide()
+    }
+    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel) {
+        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && ui.restoreComposerKeyboard) {
+            ui.restoreComposerKeyboard = false
+            if (!ui.sessionsOpen && !ui.showSessionSheet && ui.currentPane == WorkspacePane.CHAT) {
+                withFrameNanos { }
+                runCatching { focus.requestFocus() }
+                keyboard?.show()
+            }
+        }
     }
     fun openSessions() {
         dismissComposerFocus()
@@ -228,9 +247,9 @@ internal fun ChatWorkspace(
         if (id == runtime.hostModel && runtime.hostEffort.isNotBlank()) runtime.hostEffort
         else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
     fun openModel() {
-        keyboard?.hide()
         if (selected.isBlank()) {
             if (!emptyChatUsesStartModels) return
+            hideKeyboardForComposerPicker()
             ui.modelInput = emptyChatChoice.model
             ui.effortInput = emptyChatChoice.effort
             ui.showModel = true
@@ -238,6 +257,7 @@ internal fun ChatWorkspace(
         }
         if (usesOptionsModel) {
             if (sessionCapabilities.sessionOptions) {
+                hideKeyboardForComposerPicker()
                 if (runtime.agyOptions.isEmpty() || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()) {
                     runtime.onRefreshAgyOptions()
                 }
@@ -245,6 +265,7 @@ internal fun ChatWorkspace(
             }
             return
         }
+        hideKeyboardForComposerPicker()
         ui.modelInput = runtime.sessionModel
         ui.effortInput = runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }
         ui.showModel = true
@@ -535,6 +556,7 @@ internal fun ChatWorkspace(
                 prompt = prompt,
                 chosenReferences = draft.references,
                 onDismissFocus = ::dismissComposerFocus,
+                onPrepareComposerPicker = ::hideKeyboardForComposerPicker,
                 onOpenSessions = ::openSessions,
                 onOpenSessionSheet = ::openSessionSheet,
                 onOpenNewChat = { openNewChat() },
@@ -839,6 +861,7 @@ private fun WorkspaceMainScaffold(
     prompt: String,
     chosenReferences: List<PromptReference>,
     onDismissFocus: () -> Unit,
+    onPrepareComposerPicker: () -> Unit,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
     onOpenNewChat: () -> Unit,
@@ -1308,7 +1331,7 @@ private fun WorkspaceMainScaffold(
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
                     AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
-                        keyboard?.hide(); ui.showAgyMode = true
+                        onPrepareComposerPicker(); ui.showAgyMode = true
                     }
                 })
                 usesNamedModes && selected.isNotBlank() -> ({ isActive ->
@@ -1348,7 +1371,7 @@ private fun WorkspaceMainScaffold(
                                 onClick = {
                                     if (runtime.modeUncertain) runtime.onSessionStatus()
                                     else {
-                                        keyboard?.hide()
+                                        onPrepareComposerPicker()
                                         if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
                                         ui.showOpenCodeMode = true
                                     }
@@ -1361,7 +1384,7 @@ private fun WorkspaceMainScaffold(
                             shape = CircleShape,
                             color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
                             border = BorderStroke(0.5.dp, chipBorder),
-                            modifier = Modifier.heightIn(min = 38.dp),
+                            modifier = Modifier.heightIn(min = 40.dp),
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
