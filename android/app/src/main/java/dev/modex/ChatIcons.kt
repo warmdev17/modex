@@ -24,6 +24,7 @@ internal enum class ChatIcon {
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
+    ModeShield, ModeBolt, ModePlan,
 }
 
 @Composable
@@ -228,6 +229,49 @@ internal fun ChatGlyph(
                 line(14f, 16f, 12f, 18f)
                 line(14f, 20f, 12f, 18f)
                 line(4f, 18f, 9f, 18f)
+            }
+            ChatIcon.ModeShield -> {
+                val shield = Path().apply {
+                    moveTo(12f * u, 3f * u)
+                    lineTo(19f * u, 6f * u)
+                    lineTo(19f * u, 12f * u)
+                    cubicTo(19f * u, 16.2f * u, 16f * u, 19.3f * u, 12f * u, 21f * u)
+                    cubicTo(8f * u, 19.3f * u, 5f * u, 16.2f * u, 5f * u, 12f * u)
+                    lineTo(5f * u, 6f * u)
+                    close()
+                }
+                drawPath(shield, color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            ChatIcon.ModeBolt -> {
+                val bolt = Path().apply {
+                    moveTo(13f * u, 2.5f * u)
+                    lineTo(5.5f * u, 13f * u)
+                    lineTo(11.5f * u, 13f * u)
+                    lineTo(10.5f * u, 21.5f * u)
+                    lineTo(18.5f * u, 11f * u)
+                    lineTo(12.5f * u, 11f * u)
+                    close()
+                }
+                drawPath(bolt, color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            ChatIcon.ModePlan -> {
+                val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val check1 = Path().apply {
+                    moveTo(4.5f * u, 7f * u)
+                    lineTo(6.5f * u, 9f * u)
+                    lineTo(9.5f * u, 5.5f * u)
+                }
+                val check2 = Path().apply {
+                    moveTo(4.5f * u, 13f * u)
+                    lineTo(6.5f * u, 15f * u)
+                    lineTo(9.5f * u, 11.5f * u)
+                }
+                drawPath(check1, color, style = stroke)
+                drawPath(check2, color, style = stroke)
+                line(12f, 7.5f, 20f, 7.5f)
+                line(12f, 13.5f, 20f, 13.5f)
+                drawCircle(color, 1.2f * u, Offset(6.5f * u, 18.5f * u))
+                line(12f, 18.5f, 18.5f, 18.5f)
             }
         }
     }

@@ -128,6 +128,7 @@ internal fun ChatWorkspace(
         if (!ui.sessionsOpen && !ui.showSessionSheet && imeInsets.getBottom(imeDensity) > 0) {
             ui.restoreComposerKeyboard = true
         }
+        focusManager.clearFocus()
         keyboard?.hide()
     }
     LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel) {
@@ -1326,6 +1327,7 @@ private fun WorkspaceMainScaffold(
                 !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> runtime.modeUncertain
                 else -> false
             },
+            pickerOpen = ui.showAgyMode || ui.showOpenCodeMode || ui.showModel,
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
@@ -1366,6 +1368,7 @@ private fun WorkspaceMainScaffold(
                         else -> tr("Primary agent unavailable", "Tác nhân chính không khả dụng")
                     }
                     val isPlanNamed = activeModeId == "plan"
+                    val isAutoNamed = activeModeId.equals("auto", ignoreCase = true)
                     val chipBg = when {
                         runtime.modeUncertain -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
                         isPlanNamed -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
@@ -1376,11 +1379,17 @@ private fun WorkspaceMainScaffold(
                         isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
                         else -> softHairline(palette)
                     }
+                    val iconColor = when {
+                        !available -> palette.subtext.copy(alpha = 0.65f)
+                        runtime.modeUncertain -> palette.danger
+                        isPlanNamed -> palette.planAccent
+                        isAutoNamed -> palette.accent
+                        else -> palette.text
+                    }
                     Box {
                         Box(
                             Modifier
-                                .width(84.dp)
-                                .heightIn(min = 48.dp)
+                                .size(48.dp)
                                 .clickable(
                                     interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
                                     onClick = {
@@ -1392,34 +1401,24 @@ private fun WorkspaceMainScaffold(
                                         }
                                     },
                                 )
-                                .semantics { stateDescription = modeStateDesc },
+                                .semantics {
+                                    contentDescription = label
+                                    stateDescription = modeStateDesc
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
                                 border = BorderStroke(0.5.dp, chipBorder),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                modifier = Modifier.size(40.dp),
                             ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                                ) {
-                                    if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        color = when {
-                                            !available -> palette.subtext.copy(alpha = 0.65f)
-                                            runtime.modeUncertain -> palette.danger
-                                            isPlanNamed -> palette.planAccent
-                                            else -> palette.text
-                                        },
-                                    )
+                                Box(contentAlignment = Alignment.Center) {
+                                    when {
+                                        runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                                        runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                                        else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
+                                    }
                                 }
                             }
                         }
@@ -1456,15 +1455,19 @@ private fun WorkspaceMainScaffold(
                                     val isSelected = activeModeId == option.id
                                     val accent = if (option.id == "plan") palette.planAccent else palette.accent
                                     ModexPopoverActionRow(
+                                        icon = executionModeIcon(option.id),
                                         title = option.label,
                                         subtitle = option.subtitleText(),
-                                        enabled = modeActionEnabled && !isSelected,
+                                        enabled = modeActionEnabled,
                                         selected = isSelected,
                                         accentColor = accent,
                                         trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
                                         onClick = {
-                                            runtime.onSessionMode(option.id)
-                                            ui.showOpenCodeMode = false
+                                            if (isSelected) ui.showOpenCodeMode = false
+                                            else {
+                                                runtime.onSessionMode(option.id)
+                                                ui.showOpenCodeMode = false
+                                            }
                                         },
                                     )
                                 }

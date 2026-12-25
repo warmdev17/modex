@@ -36,4 +36,16 @@ class LandscapeAndComposerLayoutTest {
         assertEquals(48 to 16, computeSymmetricHorizontalInsetPx(left = 32, right = 0, isLandscape = false, extraPx = 16))
         assertEquals(10 to 24, computeSymmetricHorizontalInsetPx(left = 10, right = 24, isLandscape = false, extraPx = 0))
     }
+
+    @Test
+    fun executionModeIconMapsKnownModesAndFallsBackToShield() {
+        assertEquals(ChatIcon.ModeShield, executionModeIcon("default"))
+        assertEquals(ChatIcon.Edit, executionModeIcon("accept_edits"))
+        assertEquals(ChatIcon.Edit, executionModeIcon("accept-edits"))
+        assertEquals(ChatIcon.ModeBolt, executionModeIcon("auto"))
+        assertEquals(ChatIcon.ModeBolt, executionModeIcon("bypassPermissions"))
+        assertEquals(ChatIcon.ModePlan, executionModeIcon("plan"))
+        assertEquals(ChatIcon.Terminal, executionModeIcon("build"))
+        assertEquals(ChatIcon.ModeShield, executionModeIcon("custom-unknown"))
+    }
 }

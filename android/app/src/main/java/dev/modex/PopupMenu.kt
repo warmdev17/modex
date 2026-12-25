@@ -144,8 +144,10 @@ internal fun ModexPopoverActionRow(
         selected -> activeAccent
         else -> palette.text
     }
+    val menuBg = if (palette.isDark) palette.surface else palette.base
     val rowBg = when {
-        pressed && enabled -> pressedContainerColor(if (palette.isDark) palette.surface else palette.base, palette)
+        pressed && enabled -> pressedContainerColor(menuBg, palette)
+        selected -> activeAccent.copy(alpha = if (palette.isDark) 0.14f else 0.10f)
         else -> Color.Transparent
     }
     Row(

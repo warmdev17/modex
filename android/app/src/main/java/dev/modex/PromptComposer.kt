@@ -129,6 +129,7 @@ internal fun shouldShowCollapsedComposerStatusBar(
 
 @Composable
 private fun ComposerModePill(
+    modeId: String,
     label: String,
     isPlan: Boolean,
     isError: Boolean,
@@ -150,11 +151,17 @@ private fun ComposerModePill(
         isPlan -> palette.planAccent.copy(alpha = 0.45f)
         else -> softHairline(palette)
     }
+    val iconColor = when {
+        !enabled -> palette.subtext.copy(alpha = 0.65f)
+        isError -> palette.danger
+        isPlan -> palette.planAccent
+        modeId.trim().equals("auto", ignoreCase = true) -> palette.accent
+        else -> palette.text
+    }
     val activeBg = if (pressed && enabled) pressedContainerColor(bg, palette) else bg
     Box(
         Modifier
-            .width(84.dp)
-            .heightIn(min = 48.dp)
+            .size(48.dp)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -162,34 +169,24 @@ private fun ComposerModePill(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics { stateDescription = stateDesc },
+            .semantics {
+                contentDescription = label
+                stateDescription = stateDesc
+            },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = CircleShape,
             color = activeBg,
             border = BorderStroke(0.5.dp, border),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+            modifier = Modifier.size(40.dp),
         ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-            ) {
-                if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    color = when {
-                        !enabled -> palette.subtext.copy(alpha = 0.65f)
-                        isError -> palette.danger
-                        isPlan -> palette.planAccent
-                        else -> palette.text
-                    },
-                )
+            Box(contentAlignment = Alignment.Center) {
+                when {
+                    changing -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                    isError -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                    else -> ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
+                }
             }
         }
     }
@@ -223,6 +220,7 @@ internal fun PromptComposer(
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     modeNeedsCollapsedSurface: Boolean = false,
+    pickerOpen: Boolean = false,
     agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
@@ -233,6 +231,8 @@ internal fun PromptComposer(
     val appLang = LocalAppLanguage.current
     val markdownOutput = remember(palette, syntax) { MarkdownComposerOutputTransformation(palette, syntax) }
     var addSheetOpen by remember { mutableStateOf(false) }
+    var addSheetFromExpanded by remember { mutableStateOf(false) }
+    val keepExpandedForPicker = pickerOpen || (addSheetOpen && addSheetFromExpanded)
     val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
     val textSync = remember(draftKey) { ComposerTextSync(prompt) }
     val currentText = textState.text.toString()
@@ -425,12 +425,12 @@ internal fun PromptComposer(
     val keyboardVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     val imeTargetVisible by remember(imeTargetInsets, density) { derivedStateOf { imeTargetInsets.getBottom(density) > 0 } }
     var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
-    LaunchedEffect(imeTargetVisible) {
-        if (imeTargetVisible) {
+    LaunchedEffect(keyboardVisible, imeTargetVisible) {
+        if (keyboardVisible || imeTargetVisible) {
             hadKeyboard = true
         } else if (hadKeyboard) {
             hadKeyboard = false
-            if (fieldFocused && !showCommandsPicker && !showWorkspacePicker && !showReferencesPicker) {
+            if (fieldFocused && !showCommandsPicker && !showWorkspacePicker && !showReferencesPicker && !keepExpandedForPicker) {
                 focusManager.clearFocus()
             }
         }
@@ -513,8 +513,8 @@ internal fun PromptComposer(
         }
     }
 
-    val imeClosing = hadKeyboard && !imeTargetVisible
-    val expanded = (fieldFocused && !imeClosing) || imeTargetVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
+    val imeClosing = hadKeyboard && !imeTargetVisible && !keyboardVisible
+    val expanded = (fieldFocused && !imeClosing) || keyboardVisible || imeTargetVisible || keepExpandedForPicker || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
     var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
@@ -622,6 +622,7 @@ internal fun PromptComposer(
                         agyModeControl(!expanded)
                     } else if (showMode) {
                         ComposerModePill(
+                            modeId = mode,
                             label = modeLabel,
                             isPlan = mode == "plan",
                             isError = control.refresh,
@@ -958,7 +959,7 @@ internal fun PromptComposer(
                     if (!expanded) {
                         Box(Modifier.align(Alignment.CenterStart)) {
                             IconButton(
-                                onClick = { addSheetOpen = true },
+                                onClick = { addSheetFromExpanded = false; addSheetOpen = true },
                                 enabled = attachEnabled || commandsEnabled || referenceEnabled,
                                 modifier = Modifier.size(44.dp),
                             ) {
@@ -991,7 +992,7 @@ internal fun PromptComposer(
                                         }
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-                                    onDismiss = { addSheetOpen = false },
+                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
                         }
@@ -1035,7 +1036,11 @@ internal fun PromptComposer(
                                     indication = null,
                                     enabled = attachActionEnabled,
                                     role = Role.Button,
-                                    onClick = { addSheetOpen = true },
+                                    onClick = {
+                                        if (!keyboardVisible) focusManager.clearFocus()
+                                        addSheetFromExpanded = true
+                                        addSheetOpen = true
+                                    },
                                 )
                                 .semantics { contentDescription = attachFilesDesc },
                             contentAlignment = Alignment.Center,
@@ -1076,15 +1081,15 @@ internal fun PromptComposer(
                                         }
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-                                    onDismiss = { addSheetOpen = false },
+                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(2.dp))
                         Row(
                             Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             val modelActionEnabled = expanded && modelEnabled
                             val modelInteraction = remember { MutableInteractionSource() }
@@ -1110,7 +1115,7 @@ internal fun PromptComposer(
                                     modifier = Modifier.heightIn(min = 40.dp),
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -1119,6 +1124,7 @@ internal fun PromptComposer(
                                             model,
                                             color = modelColor,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.labelMedium,
                                             modifier = Modifier.weight(1f, fill = false),
@@ -1131,6 +1137,7 @@ internal fun PromptComposer(
                                 agyModeControl(expanded)
                             } else if (showMode) {
                                 ComposerModePill(
+                                    modeId = mode,
                                     label = modeLabel,
                                     isPlan = mode == "plan",
                                     isError = control.refresh,
@@ -1141,7 +1148,9 @@ internal fun PromptComposer(
                                 )
                             }
                         }
-                        Spacer(Modifier.width(4.dp))
+                        if (agyModeControl == null && !showMode) {
+                            Spacer(Modifier.width(2.dp))
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(0.dp),
