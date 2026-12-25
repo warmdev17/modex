@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.119] - 2026-12-25
+
+### Added
+- **Desktop power-user chat (#245):** Added `Ctrl+F`/`Cmd+F` in-transcript search bar (`TranscriptSearchBar.tsx`, `Escape` closes even when unfocused), `Ctrl+G`/`Cmd+G` Prompt Jump modal (`PromptJumpModal.tsx`), floating `Previous prompt` pill alongside `Jump to latest`, message actions (**Copy Markdown**, **Edit & resend**, **Fork from here** via `threads/fork` with decoded/preserved `nativeMessageId`), and Markdown export (`transcriptExport.ts` with deferred Blob URL revocation for WebKitGTK).
+- **Android in-transcript search (#245):** Added `TranscriptSearch.kt` (`ModexTextField`, Full-Pill Prev/Next/Close controls, counter, and active match highlight aligned to `reverseLayout = true` indices).
+- **Non-blocking Desktop upload queue & Composer undo/redo (#245):** Added `UploadQueue` (`uploadQueue.ts`), `AbortSignal` support in `wsClient.ts`, enabled attaching additional files while earlier uploads run with inline progress/Cancel chip and thread-switch cancel guard, and added `ComposerHistory` (`composerHistory.ts`, `Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z` with 800 ms coalescing and IME/snippet boundaries).
+- **Self-host Cloud Relay 1-command deploy templates (#245):** Added `deploy/cloud-relay/` (`Dockerfile`, `docker-compose.yml` using `network_mode: "service:caddy"` + loopback `--plain-listen 127.0.0.1:8443` + explicit `--listen=` + `/v1/ping` healthcheck, `Caddyfile` with `flush_interval -1` and spoof-header stripping, hardened `modex-cloud.service`, `.env.example`, bilingual `README.md`), EN/VI docs cross-links, and `scripts/test_cloud_relay_deploy.py`.
+- **Niri workspace focus on Linux Desktop (#245):** Added `niri msg -j windows` / `focus-window --id` handling in `spawn_linux_wm_focus` so clicking the tray or reopening Modex focuses the existing window on Niri.
+
+### Changed
+- **Bottom-anchored snug live Turn Activity & floating transparent `Agents N` pill (#245):** Anchored live Turn Activity at the bottom tail of active streaming responses (jumping to the top on completion), compacted Desktop expanded activity rows into a scrollable card (`max-height: min(42vh, 340px)`), tightened Android live reasoning bottom spacing to ~`12dp`, moved `AgentActivityButton` out of `PromptComposer`'s solid strip into a frosted floating overlay beside `↓` with bottom scroll clearance (`50.dp` when active), and defaulted `closeToTray` / `close_to_tray` to `true` across Tauri Rust, Desktop prefs, and Go `clientconfig` with `RunEvent::ExitRequested` and tray-presence guards.
+- **Release Android `versionCode` offset bump (#245):** Raised `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset from `+ 1006` to `+ 1008` so `v0.1.0-dev.119` ships `versionCode 1037` above local preview `1036`.
+
+### Performance
+- **Desktop bundle code-splitting & store modularization (#245):** Configured Vite `manualChunks` (`vendor-react`, `vendor-markdown`, `vendor-lucide`, `vendor-tauri`, lazy-only `vendor-xterm` with `xterm.css` moved into `TerminalDrawer.tsx`), converted 8 heavy modals/panes to `React.lazy`/`<Suspense>` (`index-*.js`: `1,409.86 kB` → `507.48 kB`), and extracted `useThemeAndPrefs.ts` and `useTrayRecentChats.ts` from `useModexStore.ts`.
+- **Android SFTP upload throughput & media compression (#245):** Preferred `GCM + CTR` SSH ciphers (matching JSch `0.2.24`'s safe default without legacy CBC/3DES), refactored `AttachmentState.kt` to wave-based media preparation **outside `fileLock`** paired with single-`ChannelSftp` wave transfers (`%` + EMA transfer speed + non-destructive Cancel + preserved `failedNames` + per-item reopen), and lowered `VIDEO_COMPRESS_THRESHOLD_BYTES` from `12 MiB` to `4 MiB`.
+
+### Fixed
+- **Eliminated `SshTransport` close/open interrupt race & synced `AutoFollowSmoke` (#245):** Synchronized `closed`, `handshakeState`, `openThread`, and `openThread.interrupt()` under `handshakeLock` in `SshTransport.kt`, added an 8-iteration stress test to `ReconnectHardeningTest.kt`, and updated `AutoFollowSmoke.kt` selectors.
+- **Upload cancellation & cross-thread guards (#245):** Fixed Desktop `UploadQueue` stalling on non-cancelled `AbortError` timeouts and prevented cross-thread attachment leaks when switching threads mid-upload.
+
 ## [v0.1.0-dev.118] - 2026-12-25
 
 ### Added
