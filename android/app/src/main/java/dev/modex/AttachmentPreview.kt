@@ -17,6 +17,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -49,6 +50,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -137,6 +140,66 @@ private val PendingAttachmentExportStateSaver = listSaver<MutableState<PendingAt
         PendingAttachmentExport(it[0] as String, Attachment(it[1] as String, it[2] as String, it[3] as String, it[4] as Long), it[5] as String, it[6] as String)
     }) },
 )
+
+@Composable
+private fun AttachmentPreviewSkeleton(
+    isImage: Boolean,
+    contentDesc: String,
+) {
+    val palette = LocalModexPalette.current
+    val pulse = rememberSkeletonPulse("attachmentPreviewSkeleton")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isImage) {
+            Surface(
+                color = palette.mantle,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.5.dp, softHairline(palette)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.72f)
+                    .padding(horizontal = 24.dp),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .graphicsLayer { alpha = pulse.value }
+                        .background(palette.surface),
+                )
+            }
+        } else {
+            val lineWidths = remember {
+                listOf(0.56f, 0.84f, 0.72f, 0.90f, 0.44f, 0.78f, 0.66f, 0.88f, 0.52f, 0.74f, 0.60f, 0.40f)
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 18.dp)
+                    .graphicsLayer { alpha = pulse.value },
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                lineWidths.forEach { width ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeletonBox(Modifier.width(28.dp), height = 11.dp, shape = CircleShape)
+                        Box(Modifier.weight(1f)) {
+                            SkeletonLine(width, height = 11.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File, onOpen: () -> Unit, onRemove: (() -> Unit)? = null) {
@@ -513,12 +576,18 @@ internal fun AttachmentViewer(
                                         TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) }
                                     }
                                 } else {
-                                    CircularProgressIndicator()
+                                    AttachmentPreviewSkeleton(
+                                        isImage = pageFile.kind == "image" || pageFile.name.endsWith(".pdf", ignoreCase = true),
+                                        contentDesc = tr("Loading ${pageFile.name}", "Đang tải ${pageFile.name}"),
+                                    )
                                 }
                             }
                         }
                     } else when {
-                        loading -> CircularProgressIndicator()
+                        loading -> AttachmentPreviewSkeleton(
+                            isImage = activeFile.kind == "image" || activeFile.name.endsWith(".pdf", ignoreCase = true),
+                            contentDesc = tr("Loading ${activeFile.name}", "Đang tải ${activeFile.name}"),
+                        )
                         loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
                         image != null -> {
                             var scale by remember(activeFile.path) { mutableFloatStateOf(1f) }

@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,14 +105,22 @@ internal fun OrchestratorRolesPreviewCard(
             }
         }
         SheetGroupCard {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val roles = config?.roles.orEmpty()
-                if (loading && roles.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                        Text(tr("Checking role readiness…", "Đang kiểm tra agent các vai…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            val roles = config?.roles.orEmpty()
+            if (loading && roles.isEmpty()) {
+                val pulse = rememberSkeletonPulse("handoffRolesSkeleton")
+                val loadingDesc = tr("Checking role readiness", "Đang kiểm tra agent các vai")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
+                ) {
+                    repeat(requiredSet.size) { idx ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        SkeletonListRow(leadingSize = 16.dp, showTrailing = true, pulseAlpha = pulse.value)
                     }
-                } else {
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OrchestratorRoleId.entries.filter { it in requiredSet }.forEachIndexed { idx, roleId ->
                         if (idx > 0) HorizontalDivider(color = palette.hairline)
                         val cfg = roles.firstOrNull { it.role == roleId.wireKey }

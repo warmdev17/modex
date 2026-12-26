@@ -474,17 +474,27 @@ internal fun ModexViewModel.handleOrchestratorRunUpdatedEventImpl(updated: Orche
         val alertSeq = updated.pendingGate?.promptedAt?.takeIf { it > 0L }
             ?: updated.updatedAt.takeIf { it > 0L }
             ?: if (updated.status == OrchestratorRunStatus.AWAITING_BUDGET_APPROVAL) updated.budgetAlertCount.toLong() + 1L else updated.steps.size.toLong()
-        getApplication<ModexApplication>().notifier.onLocalOrchestratorRunEvent(
-            profileId = storageName,
-            hostKey = notificationRouter.hostKey(),
-            hostName = notificationRouter.hostDisplayName(),
-            runId = updated.id,
-            title = updated.title.ifBlank { updated.goal },
-            status = updated.status.wire,
-            agent = stepAgent,
-            viewingRun = orchestratorState.orchestratorPaneVisible && orchestratorState.activeOrchestratorRunId == updated.id,
-            alertSeq = alertSeq,
-        )
+        val notifier = getApplication<ModexApplication>().notifier
+        if (attachSynced) {
+            notifier.onLocalOrchestratorRunEvent(
+                profileId = storageName,
+                hostKey = notificationRouter.hostKey(),
+                hostName = notificationRouter.hostDisplayName(),
+                runId = updated.id,
+                title = updated.title.ifBlank { updated.goal },
+                status = updated.status.wire,
+                agent = stepAgent,
+                viewingRun = orchestratorState.orchestratorPaneVisible && orchestratorState.activeOrchestratorRunId == updated.id,
+                alertSeq = alertSeq,
+            )
+        } else {
+            notifier.recordOrchestratorRunEventSeen(
+                hostKey = notificationRouter.hostKey(),
+                runId = updated.id,
+                status = updated.status.wire,
+                alertSeq = alertSeq,
+            )
+        }
     }
     if (mutatingStepJustCompleted || reachedDeliveryStage) {
         if (previewState.activeTunnel != null && previewState.orchestratorRunId == updated.id) {

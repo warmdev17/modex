@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -77,6 +78,7 @@ internal fun SettingsOverlayScreen(
     connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -130,6 +132,7 @@ internal fun SettingsOverlayScreen(
                 connectedHosts = connectedHosts,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenNotificationSettings = onOpenNotificationSettings,
+                onReplayOnboarding = onReplayOnboarding,
             )
         }
     }
@@ -144,6 +147,7 @@ internal fun SettingsContent(
     connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
@@ -358,9 +362,9 @@ internal fun SettingsContent(
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 26.dp).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -400,9 +404,10 @@ internal fun SettingsContent(
                     ),
                     selected = appPrefs.themeMode,
                     onSelect = appPrefs::updateThemeMode,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 if (appPrefs.themeMode == ThemeMode.SYSTEM) {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             tr("Dark theme", "Giao diện tối"),
                             style = MaterialTheme.typography.labelMedium,
@@ -436,6 +441,39 @@ internal fun SettingsContent(
                         onClick = {
                             themePickerSlot = if (appPrefs.themeMode == ThemeMode.DARK) ThemeEditSlot.DARK else ThemeEditSlot.LIGHT
                         },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("UI style", "Phong cách giao diện"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                    )
+                    ModexSegmentedControl(
+                        options = listOf(
+                            UI_STYLE_GLASSY to tr("Glassy", "Kính mờ"),
+                            UI_STYLE_BASIC to tr("Basic", "Cơ bản"),
+                        ),
+                        selected = appPrefs.uiStyle,
+                        onSelect = appPrefs::updateUiStyle,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    SheetSwitchRow(
+                        title = tr("Enhanced effects", "Hiệu ứng nâng cao"),
+                        subtitle = tr(
+                            "Frosted rims and top specular highlights in Glassy mode",
+                            "Viền kính mờ và ánh sáng cạnh trên khi bật Kính mờ",
+                        ),
+                        checked = appPrefs.enhancedEffects,
+                        enabled = appPrefs.uiStyle == UI_STYLE_GLASSY,
+                        onCheckedChange = appPrefs::updateEnhancedEffects,
                     )
                 }
             }
@@ -669,11 +707,19 @@ internal fun SettingsContent(
                     },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                val diagnosticsInteraction = remember { MutableInteractionSource() }
+                val diagnosticsPressed by diagnosticsInteraction.collectModexPressedAsState(true)
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .clickable { showNotifDiagnostics = !showNotifDiagnostics },
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = diagnosticsInteraction,
+                            indication = null,
+                            role = Role.Button,
+                        ) { showNotifDiagnostics = !showNotifDiagnostics }
+                        .alpha(if (diagnosticsPressed) 0.52f else 1f),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -880,12 +926,13 @@ internal fun SettingsContent(
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(0.5.dp, softHairline(palette)),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     tr("Privacy", "Quyền riêng tư"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.text,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Text(
                     tr(
@@ -894,6 +941,7 @@ internal fun SettingsContent(
                     ),
                     color = palette.subtext,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 val version = remember {
                     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
@@ -904,7 +952,21 @@ internal fun SettingsContent(
                     "Modex $version",
                     color = palette.subtext,
                     style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    SheetActionRow(
+                        icon = ChatIcon.Refresh,
+                        title = tr("Replay welcome guide", "Xem lại hướng dẫn chào mừng"),
+                        subtitle = tr(
+                            "Revisit style, goals, and starter setup",
+                            "Xem lại phong cách, mục tiêu và thiết lập ban đầu",
+                        ),
+                        showChevron = true,
+                        onClick = onReplayOnboarding,
+                    )
+                }
             }
         }
     }

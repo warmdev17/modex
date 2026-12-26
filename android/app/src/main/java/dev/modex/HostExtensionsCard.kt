@@ -29,6 +29,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -258,7 +260,7 @@ private fun HostExtensionsSheet(
             }
         }
 
-        if (state.loading) {
+        if (state.loading && snap != null) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
                 color = palette.accent,
@@ -274,7 +276,22 @@ private fun HostExtensionsSheet(
 
         if (activeTab == ExtensionSheetTab.MCP) {
             val filtered = mcpServers.filter { filterKey == "all" || it.runtime == filterKey }
-            if (filtered.isEmpty()) {
+            if (state.loading && snap == null) {
+                val pulse = rememberSkeletonPulse("extensionsMcpSkeleton")
+                val loadingDesc = tr("Loading MCP servers", "Đang tải danh sách MCP server")
+                SheetGroupCard {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
+                    ) {
+                        repeat(3) { idx ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            SkeletonListRow(showTrailing = true, pulseAlpha = pulse.value)
+                        }
+                    }
+                }
+            } else if (filtered.isEmpty()) {
                 Text(
                     tr("No MCP servers found on this host.", "Không tìm thấy MCP server nào trên host này."),
                     style = MaterialTheme.typography.bodySmall,
@@ -304,7 +321,22 @@ private fun HostExtensionsSheet(
             }
         } else {
             val filtered = skills.filter { filterKey == "all" || filterKey in it.effectiveScopes() }
-            if (filtered.isEmpty()) {
+            if (state.loading && snap == null) {
+                val pulse = rememberSkeletonPulse("extensionsSkillsSkeleton")
+                val loadingDesc = tr("Loading skills", "Đang tải danh sách kỹ năng")
+                SheetGroupCard {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
+                    ) {
+                        repeat(4) { idx ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            SkeletonListRow(showTrailing = true, pulseAlpha = pulse.value)
+                        }
+                    }
+                }
+            } else if (filtered.isEmpty()) {
                 Text(
                     tr("No skills found in workspace or global runtime folders.", "Chưa tìm thấy kỹ năng nào trong workspace hoặc thư mục runtime."),
                     style = MaterialTheme.typography.bodySmall,

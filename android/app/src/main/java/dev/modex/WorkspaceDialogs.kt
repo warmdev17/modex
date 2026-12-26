@@ -9,6 +9,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -570,53 +572,82 @@ internal fun NamedModesSheet(
     val palette = LocalModexPalette.current
     val modes = sessionStatus?.availableModes.orEmpty()
     val currentMode = sessionStatus?.mode.orEmpty()
-    ModexBottomSheet(title = tr("Primary agent", "Tác nhân chính"), onDismiss = onDismiss) {
+    ModexBottomSheet(
+        title = tr("Primary agent", "Tác nhân chính"),
+        leading = {
+            ChatGlyph(
+                executionModeIcon(currentMode),
+                color = if (currentMode == "plan") palette.planAccent else palette.accent,
+            )
+        },
+        trailing = {
+            TextButton(onClick = onDismiss) { Text(tr("Close", "Đóng"), color = palette.subtext) }
+        },
+        onDismiss = onDismiss,
+    ) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SheetGroupCard {
-                if (sessionStatusError.isNotBlank()) {
-                    Text(sessionStatusError, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+            if (sessionStatusError.isNotBlank()) {
+                SheetErrorBox(sessionStatusError)
+            }
+            if (sessionStatusLoading && modes.isEmpty()) {
+                val loadingDesc = tr("Loading primary agents", "Đang tải tác nhân chính")
+                val pulse = rememberSkeletonPulse("namedModesSkeleton")
+                SheetGroupCard {
+                    Column(Modifier.fillMaxWidth().semantics { contentDescription = loadingDesc }) {
+                        repeat(3) { idx ->
+                            if (idx > 0) HorizontalDivider(color = softHairline(palette))
+                            SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value)
+                        }
+                    }
                 }
-                if (sessionStatusLoading) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = palette.accent, trackColor = palette.base)
-                }
-                if (modes.isEmpty()) {
-                    if (!sessionStatusLoading) {
+            } else {
+                SheetGroupCard {
+                    if (sessionStatusLoading) {
+                        val loadingDesc = tr("Loading primary agents", "Đang tải tác nhân chính")
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = loadingDesc },
+                            color = palette.accent,
+                            trackColor = palette.base,
+                        )
+                    }
+                    if (modes.isEmpty()) {
                         Text(
                             tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
                             Modifier.padding(14.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.subtext,
                         )
+                    } else {
+                        modes.forEachIndexed { idx, option ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            val isSelected = currentMode == option.id
+                            val canSelect = modeActionEnabled && !isSelected
+                            SheetActionRow(
+                                icon = executionModeIcon(option.id),
+                                title = option.label,
+                                subtitle = option.subtitleText(),
+                                enabled = canSelect,
+                                selected = isSelected,
+                                accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
+                                onClick = {
+                                    onSelectMode(option.id)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
-                } else {
-                    modes.forEachIndexed { idx, option ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val isSelected = currentMode == option.id
-                        val canSelect = modeActionEnabled && !isSelected
+                    if (modes.isEmpty() || sessionStatusError.isNotBlank() || modeUncertain) {
+                        HorizontalDivider(color = palette.hairline)
                         SheetActionRow(
-                            title = option.label,
-                            subtitle = option.subtitleText(),
-                            enabled = canSelect,
-                            selected = isSelected,
-                            accentColor = if (option.id == "plan") palette.planAccent else palette.accent,
-                            onClick = {
-                                onSelectMode(option.id)
-                                onDismiss()
-                            },
+                            icon = ChatIcon.Refresh,
+                            title = tr("Refresh agents", "Làm mới tác nhân"),
+                            enabled = connected && !sessionStatusLoading,
+                            onClick = onRefreshStatus,
                         )
                     }
-                }
-                if (modes.isEmpty() || sessionStatusError.isNotBlank() || modeUncertain) {
-                    HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Refresh,
-                        title = tr("Refresh agents", "Làm mới tác nhân"),
-                        enabled = connected && !sessionStatusLoading,
-                        onClick = onRefreshStatus,
-                    )
                 }
             }
         }

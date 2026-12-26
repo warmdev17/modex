@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -326,18 +327,14 @@ internal fun AntigravityModeDialog(
     val palette = LocalModexPalette.current
     ModexBottomSheet(
         title = tr("Execution mode", "Chế độ thực thi"),
+        leading = {
+            ChatGlyph(
+                executionModeIcon(mode?.current.orEmpty()),
+                color = if (mode?.current == "plan") palette.planAccent else palette.accent,
+            )
+        },
         trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (loading) {
-                    val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp).semantics { contentDescription = syncingDesc },
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
-                }
-                TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) }
-            }
+            TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) }
         },
         onDismiss = onClose,
     ) {
@@ -356,13 +353,33 @@ internal fun AntigravityModeDialog(
                 Text(tr("This Antigravity session has no available execution modes.", "Phiên Antigravity này không có chế độ thực thi khả dụng."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             val showRefresh = error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))
-            if (mode != null || showRefresh) {
+            if (loading && (mode == null || mode.values.isEmpty())) {
+                val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                val pulse = rememberSkeletonPulse("agyModeSkeleton")
                 SheetGroupCard {
+                    Column(Modifier.fillMaxWidth().semantics { contentDescription = syncingDesc }) {
+                        repeat(3) { idx ->
+                            if (idx > 0) HorizontalDivider(color = softHairline(palette))
+                            SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value)
+                        }
+                    }
+                }
+            } else if (mode != null || showRefresh) {
+                SheetGroupCard {
+                    if (loading) {
+                        val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = syncingDesc },
+                            color = palette.accent,
+                            trackColor = palette.base,
+                        )
+                    }
                     mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
                         if (idx > 0) HorizontalDivider(color = palette.hairline)
                         val selected = value == mode.current
                         val enabled = canChange && !loading && !uncertain && (!selected || recovery)
                         SheetActionRow(
+                            icon = executionModeIcon(value),
                             title = label,
                             subtitle = mode.descriptions[value],
                             enabled = enabled,

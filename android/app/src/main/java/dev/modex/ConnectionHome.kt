@@ -18,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -30,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -128,7 +130,9 @@ private fun notificationPermissionGranted(context: Context) =
     Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-internal fun ConnectionHome() {
+internal fun ConnectionHome(
+    onReplayOnboarding: () -> Unit = {},
+) {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
     val manager = app.connections
@@ -453,6 +457,7 @@ internal fun ConnectionHome() {
                 connectedHosts = connectedHostItems,
                 onRequestNotificationPermission = ::requestNotificationPermission,
                 onOpenNotificationSettings = ::openNotificationSettings,
+                onReplayOnboarding = onReplayOnboarding,
                 onBack = { appSettingsOpen = false },
             )
         }
@@ -564,6 +569,7 @@ internal fun ConnectionHome() {
                         connectedHosts = connectedHostItems,
                         onRequestNotificationPermission = ::requestNotificationPermission,
                         onOpenNotificationSettings = ::openNotificationSettings,
+                        onReplayOnboarding = onReplayOnboarding,
                     )
                 }
                 else -> {
@@ -821,13 +827,28 @@ internal fun ConnectionHome() {
                                             Text(connSubtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         val hasIssue = !isConnecting && !vm.connected && vm.error.isNotBlank()
-                                        val statusAction = if (hasIssue) Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) {
-                                            issue = host to vm.error
+                                        val issueInteraction = remember { MutableInteractionSource() }
+                                        val issuePressed by issueInteraction.collectModexPressedAsState(hasIssue)
+                                        val statusAction = if (hasIssue) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(
+                                                    interactionSource = issueInteraction,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                ) {
+                                                    issue = host to vm.error
+                                                }
                                         } else Modifier
                                         Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
                                             when {
                                                 isConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                hasIssue -> Text(tr("Issue", "Sự cố"), color = palette.danger, style = MaterialTheme.typography.labelSmall)
+                                                hasIssue -> Text(
+                                                    tr("Issue", "Sự cố"),
+                                                    color = palette.danger,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.alpha(if (issuePressed) 0.52f else 1f),
+                                                )
                                                 else -> Text(if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"), color = if (vm.connected) palette.accent else palette.subtext, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }

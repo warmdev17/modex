@@ -133,39 +133,66 @@ internal fun ModelPicker(
         if (loading || (value.isNotEmpty() && models.any { it.model == value })) custom = false
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box {
-            ModexPickerButton(
-                text = when {
-                    showLoadingPlaceholder -> loadingModelsLabel
-                    selected != null -> selected.name
-                    value.isNotBlank() -> value
-                    else -> tr("Choose model", "Chọn mô hình")
-                },
-                leading = { ModelLogo(modelBrand(value, selected?.name.orEmpty())) },
-                enabled = enabled && !showLoadingPlaceholder && (models.isNotEmpty() || allowCustom),
-                keepVisualEnabled = keepVisualEnabled,
-                maxLines = 2,
-                onClick = { expanded = true },
-            )
-            ModexFloatingMenu(expanded && enabled && !showLoadingPlaceholder, { expanded = false }, modifier = Modifier.widthIn(min = 240.dp, max = 320.dp).heightIn(max = 280.dp)) {
-                models.forEach { model ->
-                    val isSelected = model.model == value
-                    ModexPopoverActionRow(
-                        title = model.name,
-                        subtitle = if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) model.model else null,
-                        leading = { ModelLogo(modelBrand(model.model, model.name)) },
-                        selected = isSelected,
-                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
-                        onClick = { custom = false; expanded = false; onChange(model.model) },
-                    )
+        if (showLoadingPlaceholder) {
+            val pulse = rememberSkeletonPulse("modelPickerSkeleton")
+            Surface(
+                color = palette.mantle,
+                shape = CircleShape,
+                border = BorderStroke(0.5.dp, softHairline(palette)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = loadingModelsLabel },
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .graphicsLayer { alpha = pulse.value },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SkeletonBox(Modifier.size(18.dp), height = 18.dp, shape = CircleShape)
+                    Box(Modifier.weight(1f)) {
+                        SkeletonLine(0.58f, height = 13.dp)
+                    }
+                    SkeletonBox(Modifier.size(14.dp), height = 14.dp, shape = CircleShape)
                 }
-                if (allowCustom) {
-                    if (models.isNotEmpty()) ModexPopoverDivider()
-                    ModexPopoverActionRow(
-                        icon = ChatIcon.Edit,
-                        title = tr("Custom model ID…", "Mã mô hình tùy chỉnh…"),
-                        onClick = { custom = true; expanded = false },
-                    )
+            }
+        } else {
+            Box {
+                ModexPickerButton(
+                    text = when {
+                        selected != null -> selected.name
+                        value.isNotBlank() -> value
+                        else -> tr("Choose model", "Chọn mô hình")
+                    },
+                    leading = { ModelLogo(modelBrand(value, selected?.name.orEmpty())) },
+                    enabled = enabled && (models.isNotEmpty() || allowCustom),
+                    keepVisualEnabled = keepVisualEnabled,
+                    maxLines = 2,
+                    onClick = { expanded = true },
+                )
+                ModexFloatingMenu(expanded && enabled, { expanded = false }, modifier = Modifier.widthIn(min = 240.dp, max = 320.dp).heightIn(max = 280.dp)) {
+                    models.forEach { model ->
+                        val isSelected = model.model == value
+                        ModexPopoverActionRow(
+                            title = model.name,
+                            subtitle = if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) model.model else null,
+                            leading = { ModelLogo(modelBrand(model.model, model.name)) },
+                            selected = isSelected,
+                            trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                            onClick = { custom = false; expanded = false; onChange(model.model) },
+                        )
+                    }
+                    if (allowCustom) {
+                        if (models.isNotEmpty()) ModexPopoverDivider()
+                        ModexPopoverActionRow(
+                            icon = ChatIcon.Edit,
+                            title = tr("Custom model ID…", "Mã mô hình tùy chỉnh…"),
+                            onClick = { custom = true; expanded = false },
+                        )
+                    }
                 }
             }
         }

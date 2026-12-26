@@ -70,6 +70,7 @@ internal class WorkspaceUiState(
     val handoffSheetArgsState: MutableState<Pair<String, String>?>,
     val showAgentActivityState: MutableState<Boolean>,
     val showOpenCodeModeState: MutableState<Boolean>,
+    val showAddSheetState: MutableState<Boolean>,
     val openTurnActivityTargetState: MutableState<TurnActivityTarget?>,
     val previewGalleryState: MutableState<List<Attachment>>,
     val restoreComposerKeyboardState: MutableState<Boolean>,
@@ -114,6 +115,7 @@ internal class WorkspaceUiState(
     var handoffSheetArgs by handoffSheetArgsState
     var showAgentActivity by showAgentActivityState
     var showOpenCodeMode by showOpenCodeModeState
+    var showAddSheet by showAddSheetState
     var openTurnActivityTarget by openTurnActivityTargetState
 
     fun openAgentsOrchestrator(
@@ -181,6 +183,7 @@ internal fun rememberWorkspaceUiState(
     val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
+    val showAddSheetState = remember(host, selected) { mutableStateOf(false) }
     val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
     val previewGalleryState = remember(host, activeDraftThread) { mutableStateOf<List<Attachment>>(emptyList()) }
     val restoreComposerKeyboardState = remember(host, selected) { mutableStateOf(false) }
@@ -237,6 +240,7 @@ internal fun rememberWorkspaceUiState(
             handoffSheetArgsState = handoffSheetArgsState,
             showAgentActivityState = showAgentActivityState,
             showOpenCodeModeState = showOpenCodeModeState,
+            showAddSheetState = showAddSheetState,
             openTurnActivityTargetState = openTurnActivityTargetState,
             previewGalleryState = previewGalleryState,
             restoreComposerKeyboardState = restoreComposerKeyboardState,

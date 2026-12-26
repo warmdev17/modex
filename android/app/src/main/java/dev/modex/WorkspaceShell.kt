@@ -131,8 +131,8 @@ internal fun ChatWorkspace(
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel) {
-        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && ui.restoreComposerKeyboard) {
+    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel, ui.showAddSheet) {
+        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && !ui.showAddSheet && ui.restoreComposerKeyboard) {
             ui.restoreComposerKeyboard = false
             if (!ui.sessionsOpen && !ui.showSessionSheet && ui.currentPane == WorkspacePane.CHAT) {
                 withFrameNanos { }
@@ -980,11 +980,11 @@ private fun WorkspaceMainScaffold(
         val palette = LocalModexPalette.current
         val syntax = LocalSyntaxPalette.current
         val appLang = LocalAppLanguage.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        val headerConfig = LocalConfiguration.current
-        val headerCompactLandscape = isCompactLandscapeHeight(headerConfig.screenHeightDp, headerConfig.screenWidthDp)
         val headerAgentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") }
-        val onOpenAgents = { keyboard?.hide(); ui.showAgentActivity = true }
+        val onOpenAgents = {
+            onDismissFocus()
+            ui.showAgentActivity = true
+        }
         var searchOpen by remember(selected) { mutableStateOf(false) }
         var searchQuery by remember(selected) { mutableStateOf("") }
         var activeSearchMatchIndex by remember(selected) { mutableIntStateOf(0) }
@@ -996,6 +996,8 @@ private fun WorkspaceMainScaffold(
             agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
             showHeaderUsage = showHeaderUsage,
             onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
+            runningAgents = headerAgentCount ?: 0,
+            onOpenAgentActivity = onOpenAgents,
             showSearchToggle = selected.isNotBlank(),
             onToggleSearch = {
                 if (searchOpen) {
@@ -1214,8 +1216,6 @@ private fun WorkspaceMainScaffold(
             searchQuery = if (searchOpen) searchQuery else "",
             searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
-            runningAgents = if (headerCompactLandscape) 0 else (headerAgentCount ?: 0),
-            onOpenAgentActivity = onOpenAgents,
         )
 
         val isEmptyChat = selected.isBlank() && !connection.reconnecting
@@ -1350,6 +1350,10 @@ private fun WorkspaceMainScaffold(
                 else -> false
             },
             pickerOpen = ui.showAgyMode || ui.showOpenCodeMode || ui.showModel,
+            addSheetOpen = ui.showAddSheet,
+            onAddSheetOpenChange = { ui.showAddSheet = it },
+            onPrepareComposerPicker = onPrepareComposerPicker,
+            onSuppressKeyboardRestore = { ui.restoreComposerKeyboard = false },
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
@@ -1357,19 +1361,20 @@ private fun WorkspaceMainScaffold(
                         AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
                             onPrepareComposerPicker(); ui.showAgyMode = true
                         }
-                        AntigravityModePopover(
-                            expanded = ui.showAgyMode && agyModesSupported,
-                            mode = agyMode,
-                            loading = runtime.agyOptionsLoading,
-                            error = runtime.agyOptionsError,
-                            uncertain = runtime.agyOptionsUncertain,
-                            recovery = runtime.agyModeRestoreRequired,
-                            canChange = agyOptionsCanChange,
-                            canRefresh = connected,
-                            onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
-                            onRefresh = runtime.onRefreshAgyOptions,
-                            onClose = { ui.showAgyMode = false },
-                        )
+                        if (ui.showAgyMode && agyModesSupported) {
+                            AntigravityModeDialog(
+                                mode = agyMode,
+                                loading = runtime.agyOptionsLoading,
+                                error = runtime.agyOptionsError,
+                                uncertain = runtime.agyOptionsUncertain,
+                                recovery = runtime.agyModeRestoreRequired,
+                                canChange = agyOptionsCanChange,
+                                canRefresh = connected,
+                                onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
+                                onRefresh = runtime.onRefreshAgyOptions,
+                                onClose = { ui.showAgyMode = false },
+                            )
+                        }
                     }
                 })
                 usesNamedModes && selected.isNotBlank() -> ({ isActive ->
@@ -1444,65 +1449,18 @@ private fun WorkspaceMainScaffold(
                                 }
                             }
                         }
-                        ModexFloatingMenu(
-                            expanded = ui.showOpenCodeMode && usesNamedModes,
-                            onDismissRequest = { ui.showOpenCodeMode = false },
-                            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
-                            modifier = Modifier.widthIn(min = 240.dp, max = 300.dp),
-                        ) {
-                            val namedModes = runtime.sessionStatus?.availableModes.orEmpty()
-                            ModexPopoverHeader(
-                                title = tr("Primary agent", "Tác nhân chính"),
-                                loading = runtime.sessionStatusLoading,
+                        if (ui.showOpenCodeMode && usesNamedModes) {
+                            NamedModesSheet(
+                                sessionStatus = runtime.sessionStatus,
+                                sessionStatusLoading = runtime.sessionStatusLoading,
+                                sessionStatusError = runtime.sessionStatusError,
+                                modeActionEnabled = modeActionEnabled,
+                                modeUncertain = runtime.modeUncertain,
+                                connected = connected,
+                                onSelectMode = { modeId -> runtime.onSessionMode(modeId) },
+                                onRefreshStatus = runtime.onRefreshSessionStatus,
+                                onDismiss = { ui.showOpenCodeMode = false },
                             )
-                            if (runtime.sessionStatusError.isNotBlank()) {
-                                Text(
-                                    runtime.sessionStatusError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.danger,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                            if (namedModes.isEmpty() && !runtime.sessionStatusLoading) {
-                                Text(
-                                    tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.subtext,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                )
-                            }
-                            if (namedModes.isNotEmpty()) {
-                                ModexPopoverDivider()
-                                namedModes.forEach { option ->
-                                    val isSelected = activeModeId == option.id
-                                    val accent = if (option.id == "plan") palette.planAccent else palette.accent
-                                    ModexPopoverActionRow(
-                                        icon = executionModeIcon(option.id),
-                                        title = option.label,
-                                        subtitle = option.subtitleText(),
-                                        enabled = modeActionEnabled,
-                                        selected = isSelected,
-                                        accentColor = accent,
-                                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
-                                        onClick = {
-                                            if (isSelected) ui.showOpenCodeMode = false
-                                            else {
-                                                runtime.onSessionMode(option.id)
-                                                ui.showOpenCodeMode = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                            if (namedModes.isEmpty() || runtime.sessionStatusError.isNotBlank() || runtime.modeUncertain) {
-                                ModexPopoverDivider()
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.Refresh,
-                                    title = tr("Refresh agents", "Làm mới tác nhân"),
-                                    enabled = connected && !runtime.sessionStatusLoading,
-                                    onClick = runtime.onRefreshSessionStatus,
-                                )
-                            }
                         }
                     }
                 })
@@ -1600,6 +1558,8 @@ private fun WorkspaceChatHeaderAndBanners(
     showHeaderUsage: Boolean,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
+    runningAgents: Int = 0,
+    onOpenAgentActivity: () -> Unit = {},
     showSearchToggle: Boolean = false,
     onToggleSearch: () -> Unit = {},
 ) {
@@ -1672,18 +1632,27 @@ private fun WorkspaceChatHeaderAndBanners(
                 }
             }
             if (hasStatusSummary) {
+                val summaryInteraction = remember { MutableInteractionSource() }
+                val summaryPressed by summaryInteraction.collectModexPressedAsState()
+                val summaryBaseBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
-                        .clickable { onOpenSessionSheet(true) }
+                        .clickable(
+                            interactionSource = summaryInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = { onOpenSessionSheet(true) },
+                        )
                         .padding(horizontal = 2.dp)
                         .semantics { contentDescription = openSessionStatusDesc },
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = summaryBg,
+                        border = modexGlassBorder(palette),
                     ) {
                         Text(
                             headerStatusSummary(runtime.sessionStatus),
@@ -1695,6 +1664,13 @@ private fun WorkspaceChatHeaderAndBanners(
                         )
                     }
                 }
+            }
+            if (runningAgents > 0) {
+                TopBarAgentActivityPill(
+                    running = runningAgents,
+                    onClick = onOpenAgentActivity,
+                    pillHeight = 34.dp,
+                )
             }
             if (showSearchToggle) {
                 ModexHeaderCircleButton(
@@ -1758,6 +1734,13 @@ private fun WorkspaceChatHeaderAndBanners(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (runningAgents > 0) {
+                    TopBarAgentActivityPill(
+                        running = runningAgents,
+                        onClick = onOpenAgentActivity,
+                        pillHeight = 36.dp,
+                    )
+                }
                 if (showSearchToggle) {
                     ModexHeaderCircleButton(
                         icon = ChatIcon.Search,

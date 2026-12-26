@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -287,11 +288,17 @@ internal fun OrchestratorPane(
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (longGoal) {
+                            val goalToggleInteraction = remember { MutableInteractionSource() }
+                            val goalTogglePressed by goalToggleInteraction.collectModexPressedAsState(true)
                             Box(
                                 Modifier
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button) { goalExpanded = !goalExpanded }
+                                    .clickable(
+                                        interactionSource = goalToggleInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                    ) { goalExpanded = !goalExpanded }
                                     .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
@@ -299,6 +306,7 @@ internal fun OrchestratorPane(
                                     if (goalExpanded) tr("Show less", "Thu gọn") else tr("Show full goal", "Xem đầy đủ"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.accent,
+                                    modifier = Modifier.alpha(if (goalTogglePressed) 0.52f else 1f),
                                 )
                             }
                         }
@@ -1194,11 +1202,18 @@ private fun OrchestratorDeliverySummaryCard(
                         compactLists = true,
                     )
                     if (hasMore) {
+                        val summaryToggleInteraction = remember { MutableInteractionSource() }
+                        val summaryTogglePressed by summaryToggleInteraction.collectModexPressedAsState(true)
                         Box(
                             Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button, onClick = onToggleFull)
+                                .clickable(
+                                    interactionSource = summaryToggleInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onToggleFull,
+                                )
                                 .padding(horizontal = 4.dp),
                             contentAlignment = Alignment.CenterStart,
                         ) {
@@ -1208,6 +1223,7 @@ private fun OrchestratorDeliverySummaryCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.accent,
+                                modifier = Modifier.alpha(if (summaryTogglePressed) 0.52f else 1f),
                             )
                         }
                     }
@@ -1287,11 +1303,17 @@ private fun OrchestratorApprovalGateCard(
                     compactLists = true,
                 )
                 if (hasMore) {
+                    val planToggleInteraction = remember { MutableInteractionSource() }
+                    val planTogglePressed by planToggleInteraction.collectModexPressedAsState(true)
                     Box(
                         Modifier
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button) { bodyExpanded = !bodyExpanded }
+                            .clickable(
+                                interactionSource = planToggleInteraction,
+                                indication = null,
+                                role = Role.Button,
+                            ) { bodyExpanded = !bodyExpanded }
                             .padding(horizontal = 4.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -1302,6 +1324,7 @@ private fun OrchestratorApprovalGateCard(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = primaryColor,
+                            modifier = Modifier.alpha(if (planTogglePressed) 0.52f else 1f),
                         )
                     }
                 }

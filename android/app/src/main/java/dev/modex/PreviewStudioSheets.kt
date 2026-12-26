@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -166,7 +168,7 @@ internal fun PreviewTargetSheet(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (loading) {
+            if (loading && targets.isNotEmpty()) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth(),
                     color = palette.accent,
@@ -178,7 +180,20 @@ internal fun PreviewTargetSheet(
             }
 
             SheetGroupCard(label = tr("Running & saved", "Đang chạy & đã lưu")) {
-                if (targets.isEmpty() && !loading) {
+                if (targets.isEmpty() && loading) {
+                    val pulse = rememberSkeletonPulse("previewTargetsSkeleton")
+                    val loadingDesc = tr("Loading preview servers", "Đang tải danh sách máy chủ xem trước")
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
+                    ) {
+                        repeat(3) { idx ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            SkeletonListRow(leadingSize = 10.dp, showTrailing = true, pulseAlpha = pulse.value)
+                        }
+                    }
+                } else if (targets.isEmpty()) {
                     Text(
                         tr(
                             "No local web servers detected yet. Start a dev server on your host or enter a port below.",

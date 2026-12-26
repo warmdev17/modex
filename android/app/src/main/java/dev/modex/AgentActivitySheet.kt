@@ -19,13 +19,96 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun AgentActivityButton(running: Int, onClick: () -> Unit, floating: Boolean = false) {
+internal fun TopBarAgentActivityPill(
+    running: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    pillHeight: Dp = 36.dp,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
+    val runningState = tr("$running running", "$running đang chạy")
+    val baseFill = if (uiStyle == ModexUiStyle.GLASSY) {
+        lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+    } else {
+        palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+    }
+    val restBg = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassSurfaceColor(baseFill, palette, strong = false)
+    } else {
+        baseFill
+    }
+    val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, accent = palette.accent)
+    } else {
+        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+    }
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = clickLabel,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = clickLabel
+                stateDescription = runningState
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            border = borderStroke,
+            modifier = Modifier.height(pillHeight),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 14.dp)
+                Text(
+                    running.toString(),
+                    color = palette.accent,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AgentActivityButton(
+    running: Int,
+    onClick: () -> Unit,
+    floating: Boolean = false,
+    compactTopBar: Boolean = false,
+) {
+    if (compactTopBar) {
+        TopBarAgentActivityPill(running = running, onClick = onClick)
+        return
+    }
     val palette = LocalModexPalette.current
     val color = if (running > 0) palette.accent else palette.subtext
     val interaction = remember { MutableInteractionSource() }

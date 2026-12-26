@@ -57,6 +57,9 @@ class MainActivity : ComponentActivity() {
             val systemDark = isSystemDarkConfiguration(config)
             val activeThemeId = app.appPrefs.activeThemeId(systemDark)
             val (activePalette, activeSyntax) = resolveThemeAndSyntax(activeThemeId, app.appPrefs.accentId)
+            val activeUiStyle = uiStyleToEnum(app.appPrefs.uiStyle)
+            val activeEnhancedEffects = app.appPrefs.enhancedEffects
+            var replayOnboarding by rememberSaveable { mutableStateOf(false) }
             SideEffect {
                 applyThemeEdgeToEdge(activePalette)
             }
@@ -64,8 +67,32 @@ class MainActivity : ComponentActivity() {
                 LocalAppLanguage provides resolvedLanguage,
                 LocalVoiceLanguage provides app.appPrefs.voiceLanguage,
             ) {
-                ModexTheme(palette = activePalette, syntax = activeSyntax) {
-                    Surface(Modifier.fillMaxSize()) { ConnectionHome() }
+                ModexTheme(
+                    palette = activePalette,
+                    syntax = activeSyntax,
+                    uiStyle = activeUiStyle,
+                    enhancedEffects = activeEnhancedEffects,
+                ) {
+                    Surface(Modifier.fillMaxSize()) {
+                        if (!app.appPrefs.onboardingCompleted || replayOnboarding) {
+                            OnboardingScreen(
+                                appPrefs = app.appPrefs,
+                                snippetStore = app.promptSnippets,
+                                isReplay = replayOnboarding,
+                                onComplete = { finalGoals ->
+                                    app.appPrefs.updateUserGoals(finalGoals)
+                                    app.appPrefs.updateOnboardingCompleted(true)
+                                    replayOnboarding = false
+                                },
+                                onSkip = {
+                                    app.appPrefs.updateOnboardingCompleted(true)
+                                    replayOnboarding = false
+                                },
+                            )
+                        } else {
+                            ConnectionHome(onReplayOnboarding = { replayOnboarding = true })
+                        }
+                    }
                 }
             }
         }

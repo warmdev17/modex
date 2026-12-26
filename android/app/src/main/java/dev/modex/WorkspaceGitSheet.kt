@@ -9,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -971,14 +971,18 @@ private fun GitBranchesTabContent(
 
     when {
         loading && result == null -> {
+            val pulse = rememberSkeletonPulse("gitBranchesSkeleton")
+            val loadingDesc = tr("Loading branches", "Đang tải danh sách nhánh")
             SheetGroupCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(tr("Loading branches…", "Đang tải danh sách nhánh…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    repeat(3) { idx ->
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        SkeletonListRow(showTrailing = true, pulseAlpha = pulse.value)
+                    }
                 }
             }
         }
@@ -1088,14 +1092,38 @@ private fun GitStashesTabContent(
 
     when {
         loading && result == null -> {
+            val pulse = rememberSkeletonPulse("gitStashesSkeleton")
+            val loadingDesc = tr("Loading stashes", "Đang tải danh sách stash")
             SheetGroupCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(tr("Loading stashes…", "Đang tải danh sách stash…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    repeat(2) { idx ->
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                                .graphicsLayer { alpha = pulse.value },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SkeletonBox(Modifier.width(68.dp), height = 20.dp, shape = CircleShape)
+                                SkeletonLine(0.68f, height = 14.dp, modifier = Modifier.weight(1f))
+                            }
+                            SkeletonLine(0.28f, height = 10.dp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SkeletonBox(Modifier.width(78.dp), height = 40.dp, shape = CircleShape)
+                                SkeletonBox(Modifier.width(68.dp), height = 40.dp, shape = CircleShape)
+                                SkeletonBox(Modifier.width(56.dp), height = 40.dp, shape = CircleShape)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1383,13 +1411,31 @@ internal fun GitFileDiffSheet(
             }
             when {
                 loading -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    val pulse = rememberSkeletonPulse("gitDiffSkeleton")
+                    val loadingDesc = tr("Loading unified diff", "Đang tải diff")
+                    Surface(
+                        color = palette.mantle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
                     ) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                        Text(tr("Loading unified diff…", "Đang tải diff…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                                .graphicsLayer { alpha = pulse.value },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SkeletonLine(0.46f, height = 11.dp)
+                            SkeletonLine(0.88f, height = 11.dp)
+                            SkeletonLine(0.74f, height = 11.dp)
+                            SkeletonLine(0.92f, height = 11.dp)
+                            SkeletonLine(0.62f, height = 11.dp)
+                            SkeletonLine(0.80f, height = 11.dp)
+                            SkeletonLine(0.54f, height = 11.dp)
+                        }
                     }
                 }
                 error.isNotBlank() -> SheetErrorBox(error)

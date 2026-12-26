@@ -31,6 +31,10 @@ import java.util.concurrent.atomic.AtomicLong
 internal const val LEGACY_ACTION_REQUIRED_CHANNEL_ID = "modex_action_required"
 internal const val ACTION_REQUIRED_CHANNEL_ID = "modex_action_required_v2"
 internal const val MAX_TRACKED_ACTIVE_ALERTS = 256
+internal const val DEDUP_MAX_ENTRIES = 256
+internal const val DEDUP_TTL_MS = 24L * 60L * 60L * 1000L
+internal const val DEDUP_FUTURE_SKEW_MS = 60_000L
+internal const val PREF_DEDUP_CACHE = "dedup_cache_v1"
 internal const val TURN_DEDUP_WINDOW_MS = 15_000L
 internal const val LEGACY_TURN_UPDATES_CHANNEL_ID = "modex_turn_updates"
 internal const val LEGACY_TURN_UPDATES_V2_CHANNEL_ID = "modex_turn_updates_v2"
@@ -397,101 +401,250 @@ internal fun canonicalDedupKey(hostKey: String, ev: PushNotificationEvent): Stri
     }
 }
 
-internal class NotificationDeduplicator(private val maxEntries: Int = 256) {
+internal class NotificationDeduplicator(
+    private val maxEntries: Int = DEDUP_MAX_ENTRIES,
+    private val ttlMs: Long = DEDUP_TTL_MS,
+    private val onPersist: ((snapshotJson: String) -> Unit)? = null,
+) {
     private data class RecentTurnAlert(val receiptMs: Long, val turnId: String)
 
-    private val seen = LinkedHashSet<String>()
-    private val resolvedTombstones = LinkedHashSet<String>()
+    private val seen = LinkedHashMap<String, Long>()
+    private val resolvedTombstones = LinkedHashMap<String, Long>()
     private val recentTurnByKindThread = LinkedHashMap<String, RecentTurnAlert>()
 
-    @Synchronized
-    fun shouldAlert(key: String): Boolean {
-        if (key.isBlank() || key in resolvedTombstones) return false
-        if (!seen.add(key)) return false
-        trimSet(seen)
-        return true
+    fun loadSnapshot(rawJson: String?, nowMs: Long = System.currentTimeMillis()) {
+        if (rawJson.isNullOrBlank()) return
+        synchronized(this) {
+            runCatching {
+                val root = JSONObject(rawJson)
+                root.optJSONObject("seen")?.let { obj ->
+                    obj.keys().forEach { key ->
+                        val ts = obj.optLong(key, 0L)
+                        if (key.isNotBlank() && isFresh(ts, nowMs)) {
+                            seen[key] = ts
+                        }
+                    }
+                }
+                root.optJSONObject("resolved")?.let { obj ->
+                    obj.keys().forEach { key ->
+                        val ts = obj.optLong(key, 0L)
+                        if (key.isNotBlank() && isFresh(ts, nowMs)) {
+                            resolvedTombstones[key] = ts
+                            seen.putIfAbsent(key, ts)
+                        }
+                    }
+                }
+                trimMap(seen)
+                trimMap(resolvedTombstones)
+            }
+        }
     }
 
-    @Synchronized
+    fun exportSnapshot(nowMs: Long = System.currentTimeMillis()): String = synchronized(this) {
+        pruneExpiredLocked(nowMs)
+        exportSnapshotLocked()
+    }
+
+    private fun exportSnapshotLocked(): String {
+        val seenJson = JSONObject()
+        seen.forEach { (k, ts) -> seenJson.put(k, ts) }
+        val resolvedJson = JSONObject()
+        resolvedTombstones.forEach { (k, ts) -> resolvedJson.put(k, ts) }
+        return JSONObject()
+            .put("seen", seenJson)
+            .put("resolved", resolvedJson)
+            .toString()
+    }
+
+    private fun persistSnapshot(snapshot: String?) {
+        if (snapshot != null) onPersist?.invoke(snapshot)
+    }
+
+    private fun isFresh(ts: Long, nowMs: Long): Boolean =
+        ts > 0L && (nowMs - ts) in -DEDUP_FUTURE_SKEW_MS..ttlMs
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        seen.entries.removeIf { !isFresh(it.value, nowMs) }
+        resolvedTombstones.entries.removeIf { !isFresh(it.value, nowMs) }
+        recentTurnByKindThread.entries.removeIf { (nowMs - it.value.receiptMs) !in 0L..TURN_DEDUP_WINDOW_MS }
+    }
+
+    private fun recordSeenLocked(key: String, nowMs: Long) {
+        if (key.isBlank()) return
+        seen.remove(key)
+        seen[key] = nowMs
+        trimMap(seen)
+    }
+
+    fun shouldAlert(key: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val snapshot: String?
+        val alert = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            if (key.isBlank() || key in resolvedTombstones || key in seen) {
+                snapshot = null
+                false
+            } else {
+                recordSeenLocked(key, nowMs)
+                snapshot = if (onPersist != null) exportSnapshotLocked() else null
+                true
+            }
+        }
+        persistSnapshot(snapshot)
+        return alert
+    }
+
+    fun recordSeen(key: String, nowMs: Long = System.currentTimeMillis()) {
+        val snapshot = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            if (key.isBlank()) return
+            recordSeenLocked(key, nowMs)
+            if (onPersist != null) exportSnapshotLocked() else null
+        }
+        persistSnapshot(snapshot)
+    }
+
+    fun recordSeenEvent(
+        hostKey: String,
+        ev: PushNotificationEvent,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val snapshot = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            val key = canonicalDedupKey(hostKey, ev)
+            if (key.isBlank()) return
+            recordSeenLocked(key, nowMs)
+            if (ev.kind == PUSH_KIND_DECISION_REQUIRED && ev.threadId.isNotBlank() && ev.decisionId.isNotBlank()) {
+                recordSeenLocked("dec-any:${ev.threadId}:${ev.decisionId}", nowMs)
+            } else if (ev.kind != PUSH_KIND_DECISION_REQUIRED && ev.threadId.isNotBlank() && ev.turnId.isNotBlank()) {
+                recordSeenLocked("turn-any:${ev.kind}:${ev.threadId}:${ev.turnId}", nowMs)
+            }
+            if (onPersist != null) exportSnapshotLocked() else null
+        }
+        persistSnapshot(snapshot)
+    }
+
     fun shouldAlertEvent(
         hostKey: String,
         ev: PushNotificationEvent,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
-        val key = canonicalDedupKey(hostKey, ev)
-        if (key.isBlank() || key in resolvedTombstones || key in seen) return false
-
-        if (ev.kind == PUSH_KIND_DECISION_REQUIRED) {
-            val anyDecKey = if (ev.threadId.isNotBlank() && ev.decisionId.isNotBlank()) {
-                "dec-any:${ev.threadId}:${ev.decisionId}"
-            } else ""
-            if (anyDecKey.isNotEmpty() && (anyDecKey in resolvedTombstones || anyDecKey in seen)) {
-                return false
+        val snapshot: String?
+        val alert = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            val key = canonicalDedupKey(hostKey, ev)
+            if (key.isBlank() || key in resolvedTombstones || key in seen) {
+                snapshot = null
+                false
+            } else if (ev.kind == PUSH_KIND_DECISION_REQUIRED) {
+                val anyDecKey = if (ev.threadId.isNotBlank() && ev.decisionId.isNotBlank()) {
+                    "dec-any:${ev.threadId}:${ev.decisionId}"
+                } else ""
+                if (anyDecKey.isNotEmpty() && (anyDecKey in resolvedTombstones || anyDecKey in seen)) {
+                    snapshot = null
+                    false
+                } else {
+                    recordSeenLocked(key, nowMs)
+                    if (anyDecKey.isNotEmpty()) recordSeenLocked(anyDecKey, nowMs)
+                    snapshot = if (onPersist != null) exportSnapshotLocked() else null
+                    true
+                }
+            } else {
+                val turnSlot = if (ev.threadId.isNotBlank()) "${ev.kind}:${ev.threadId}" else ""
+                val anyTurnKey = if (ev.threadId.isNotBlank() && ev.turnId.isNotBlank()) {
+                    "turn-any:${ev.kind}:${ev.threadId}:${ev.turnId}"
+                } else ""
+                if (anyTurnKey.isNotEmpty() && (anyTurnKey in resolvedTombstones || anyTurnKey in seen)) {
+                    snapshot = null
+                    false
+                } else {
+                    val suppressedByRecent = if (turnSlot.isNotEmpty()) {
+                        val prev = recentTurnByKindThread[turnSlot]
+                        prev != null &&
+                            nowMs - prev.receiptMs in 0L..TURN_DEDUP_WINDOW_MS &&
+                            (ev.turnId.isBlank() || prev.turnId.isBlank() || ev.turnId == prev.turnId)
+                    } else false
+                    recordSeenLocked(key, nowMs)
+                    if (anyTurnKey.isNotEmpty()) recordSeenLocked(anyTurnKey, nowMs)
+                    if (suppressedByRecent) {
+                        snapshot = if (onPersist != null) exportSnapshotLocked() else null
+                        false
+                    } else {
+                        if (turnSlot.isNotEmpty()) {
+                            recentTurnByKindThread.remove(turnSlot)
+                            recentTurnByKindThread[turnSlot] = RecentTurnAlert(nowMs, ev.turnId)
+                            while (recentTurnByKindThread.size > maxEntries) {
+                                val first = recentTurnByKindThread.entries.iterator()
+                                if (!first.hasNext()) break
+                                first.next()
+                                first.remove()
+                            }
+                        }
+                        snapshot = if (onPersist != null) exportSnapshotLocked() else null
+                        true
+                    }
+                }
             }
-            seen.add(key)
-            if (anyDecKey.isNotEmpty()) seen.add(anyDecKey)
-            trimSet(seen)
-            return true
         }
-
-        val turnSlot = if (ev.threadId.isNotBlank()) "${ev.kind}:${ev.threadId}" else ""
-        val anyTurnKey = if (ev.threadId.isNotBlank() && ev.turnId.isNotBlank()) {
-            "turn-any:${ev.kind}:${ev.threadId}:${ev.turnId}"
-        } else ""
-        if (anyTurnKey.isNotEmpty() && (anyTurnKey in resolvedTombstones || anyTurnKey in seen)) {
-            return false
-        }
-        if (turnSlot.isNotEmpty()) {
-            val prev = recentTurnByKindThread[turnSlot]
-            if (prev != null &&
-                nowMs - prev.receiptMs in 0L..TURN_DEDUP_WINDOW_MS &&
-                (ev.turnId.isBlank() || prev.turnId.isBlank() || ev.turnId == prev.turnId)
-            ) {
-                seen.add(key)
-                if (anyTurnKey.isNotEmpty()) seen.add(anyTurnKey)
-                trimSet(seen)
-                return false
-            }
-        }
-        seen.add(key)
-        if (anyTurnKey.isNotEmpty()) seen.add(anyTurnKey)
-        trimSet(seen)
-        if (turnSlot.isNotEmpty()) {
-            recentTurnByKindThread.remove(turnSlot)
-            recentTurnByKindThread[turnSlot] = RecentTurnAlert(nowMs, ev.turnId)
-            while (recentTurnByKindThread.size > maxEntries) {
-                val first = recentTurnByKindThread.entries.iterator()
-                if (!first.hasNext()) break
-                first.next()
-                first.remove()
-            }
-        }
-        return true
+        persistSnapshot(snapshot)
+        return alert
     }
 
-    @Synchronized
-    fun markResolved(key: String) {
-        if (key.isBlank()) return
-        seen.add(key)
-        trimSet(seen)
-        resolvedTombstones.add(key)
-        trimSet(resolvedTombstones)
+    fun markResolved(key: String, nowMs: Long = System.currentTimeMillis()) {
+        val snapshot = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            if (key.isBlank()) return
+            recordSeenLocked(key, nowMs)
+            resolvedTombstones.remove(key)
+            resolvedTombstones[key] = nowMs
+            trimMap(resolvedTombstones)
+            if (onPersist != null) exportSnapshotLocked() else null
+        }
+        persistSnapshot(snapshot)
     }
 
-    @Synchronized
-    fun markDecisionResolved(hostKey: String, threadId: String, decisionId: String) {
-        if (hostKey.isNotBlank() && threadId.isNotBlank() && decisionId.isNotBlank()) {
-            markResolved("dec:$hostKey:$threadId:$decisionId")
+    fun markDecisionResolved(
+        hostKey: String,
+        threadId: String,
+        decisionId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        extraKey: String = "",
+    ) {
+        val snapshot = synchronized(this) {
+            pruneExpiredLocked(nowMs)
+            var changed = false
+            if (hostKey.isNotBlank() && threadId.isNotBlank() && decisionId.isNotBlank()) {
+                val key = "dec:$hostKey:$threadId:$decisionId"
+                recordSeenLocked(key, nowMs)
+                resolvedTombstones.remove(key)
+                resolvedTombstones[key] = nowMs
+                changed = true
+            }
+            if (threadId.isNotBlank() && decisionId.isNotBlank()) {
+                val key = "dec-any:$threadId:$decisionId"
+                recordSeenLocked(key, nowMs)
+                resolvedTombstones.remove(key)
+                resolvedTombstones[key] = nowMs
+                changed = true
+            }
+            if (extraKey.isNotBlank()) {
+                recordSeenLocked(extraKey, nowMs)
+                resolvedTombstones.remove(extraKey)
+                resolvedTombstones[extraKey] = nowMs
+                changed = true
+            }
+            if (!changed) return
+            trimMap(resolvedTombstones)
+            if (onPersist != null) exportSnapshotLocked() else null
         }
-        if (threadId.isNotBlank() && decisionId.isNotBlank()) {
-            markResolved("dec-any:$threadId:$decisionId")
-        }
+        persistSnapshot(snapshot)
     }
 
-    private fun trimSet(target: LinkedHashSet<String>) {
+    private fun trimMap(target: LinkedHashMap<String, Long>) {
         while (target.size > maxEntries) {
-            val first = target.iterator().next()
-            target.remove(first)
+            val first = target.entries.iterator()
+            if (!first.hasNext()) break
+            first.next()
+            first.remove()
         }
     }
 }
@@ -578,7 +731,13 @@ internal class ModexNotifier(private val app: ModexApplication) {
     private val store = app.getSharedPreferences("modex-notifications", Context.MODE_PRIVATE)
     private val manager by lazy { NotificationManagerCompat.from(app) }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
-    private val dedup = NotificationDeduplicator()
+    private val dedup = NotificationDeduplicator(
+        onPersist = { snapshot -> store.edit().putString(PREF_DEDUP_CACHE, snapshot).apply() },
+    )
+
+    init {
+        dedup.loadSnapshot(store.getString(PREF_DEDUP_CACHE, null))
+    }
     private val activeLock = Any()
     private val bannerSeq = AtomicLong(1L)
     private val actionReqSeq = AtomicInteger(10_000)
@@ -1139,6 +1298,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         navThreadId: String = "",
         navTitle: String = "",
         suppressIfForeground: Boolean = false,
+        suppressReplay: Boolean = false,
     ) {
         val effectiveTitle = navTitle.trim().ifBlank { title }
         val ev = parseDecisionRequiredEvent(hostKey, hostName, params, agent, effectiveTitle, System.currentTimeMillis()) ?: return
@@ -1151,7 +1311,18 @@ internal class ModexNotifier(private val app: ModexApplication) {
             decParams = params,
             navThreadId = navThreadId.trim(),
             suppressIfForeground = suppressIfForeground,
+            suppressReplay = suppressReplay,
         )
+    }
+
+    fun recordOrchestratorRunEventSeen(
+        hostKey: String,
+        runId: String,
+        status: String,
+        alertSeq: Long = 0L,
+    ) {
+        val key = orchestratorRunAlertKey(hostKey = hostKey, runId = runId, status = status, alertSeq = alertSeq)
+        dedup.recordSeen(key)
     }
 
     fun onLocalDecisionResolved(hostKey: String, decisionId: String, threadId: String = "") {
@@ -1345,9 +1516,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             }
         }
         publishCurrentBanner()
-        dedup.markDecisionResolved(hostKey, threadId, decisionId)
         val keyToMark = tracked?.dedupKey ?: if (threadId.isNotBlank()) "dec:$hostKey:$threadId:$decisionId" else ""
-        if (keyToMark.isNotBlank()) dedup.markResolved(keyToMark)
+        dedup.markDecisionResolved(hostKey, threadId, decisionId, extraKey = keyToMark)
         if (tracked != null) {
             manager.cancel(tracked.tag, tracked.id)
         } else if (threadId.isNotBlank()) {
@@ -1368,7 +1538,12 @@ internal class ModexNotifier(private val app: ModexApplication) {
         isRemotePush: Boolean = false,
         navThreadId: String = "",
         suppressIfForeground: Boolean = false,
+        suppressReplay: Boolean = false,
     ) {
+        if (suppressReplay) {
+            dedup.recordSeenEvent(hostKey, ev)
+            return
+        }
         val currentPrefs = prefs
         val isDecision = ev.kind == PUSH_KIND_DECISION_REQUIRED
         val isActionTurn = ev.kind == PUSH_KIND_TURN_COMPLETED &&

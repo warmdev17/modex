@@ -34,15 +34,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +65,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -232,23 +234,91 @@ internal class PreviewReferenceUiState {
 }
 
 @Composable
-internal fun PreviewStudioConnectingCard(tunnelConnecting: Boolean) {
+private fun PreviewViewportSkeleton(
+    label: String,
+    modifier: Modifier = Modifier,
+    contentDesc: String = label,
+) {
     val palette = LocalModexPalette.current
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    val pulse = rememberSkeletonPulse("previewViewportSkeleton")
+    Column(
+        modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .semantics { contentDescription = contentDesc },
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-            Text(
-                if (tunnelConnecting) tr("Opening encrypted preview tunnel…", "Đang mở đường hầm xem trước mã hóa…")
-                else tr("Checking local preview servers…", "Đang kiểm tra máy chủ xem trước cục bộ…"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.subtext,
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp)
+                    .graphicsLayer { alpha = pulse.value },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SkeletonBox(Modifier.size(36.dp), height = 36.dp, shape = RoundedCornerShape(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SkeletonLine(0.52f, height = 13.dp)
+                    SkeletonLine(0.80f, height = 10.dp)
+                }
+            }
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.subtext,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .graphicsLayer { alpha = pulse.value },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SkeletonLine(0.42f, height = 16.dp)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surface),
+                )
+                SkeletonLine(0.92f, height = 12.dp)
+                SkeletonLine(0.86f, height = 12.dp)
+                SkeletonLine(0.64f, height = 12.dp)
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SkeletonBox(Modifier.weight(1f), height = 64.dp, shape = RoundedCornerShape(10.dp))
+                    SkeletonBox(Modifier.weight(1f), height = 64.dp, shape = RoundedCornerShape(10.dp))
+                }
+            }
         }
     }
+}
+
+@Composable
+internal fun PreviewStudioConnectingCard(tunnelConnecting: Boolean) {
+    val label = if (tunnelConnecting) {
+        tr("Opening encrypted preview tunnel…", "Đang mở đường hầm xem trước mã hóa…")
+    } else {
+        tr("Checking local preview servers…", "Đang kiểm tra máy chủ xem trước cục bộ…")
+    }
+    PreviewViewportSkeleton(label = label)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -721,22 +791,10 @@ internal fun PreviewReferenceWebViewSurface(
         }
 
         if (!refState.pageCommitted && refState.pageError.isBlank() && refState.capturedBitmap == null) {
-            Box(
-                Modifier.fillMaxSize().background(palette.crust),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-                    Text(
-                        tr("Loading reference page…", "Đang tải trang tham khảo…"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.subtext,
-                    )
-                }
-            }
+            PreviewViewportSkeleton(
+                label = tr("Loading reference page…", "Đang tải trang tham khảo…"),
+                modifier = Modifier.background(palette.crust),
+            )
         }
     }
 }
@@ -1013,25 +1071,11 @@ internal fun PreviewStudioWebViewSurface(
 
         if (!tunnelState.pageCommitted && tunnelState.pageError.isBlank() && tunnelState.capturedBitmap == null) {
             val loadingPreviewDesc = tr("Loading preview", "Đang tải bản xem trước")
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(palette.crust)
-                    .semantics { contentDescription = loadingPreviewDesc },
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-                    Text(
-                        tr("Loading preview…", "Đang tải bản xem trước…"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.subtext,
-                    )
-                }
-            }
+            PreviewViewportSkeleton(
+                label = tr("Loading preview…", "Đang tải bản xem trước…"),
+                modifier = Modifier.background(palette.crust),
+                contentDesc = loadingPreviewDesc,
+            )
         }
     }
 }

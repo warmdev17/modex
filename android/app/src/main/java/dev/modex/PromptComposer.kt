@@ -238,6 +238,10 @@ internal fun PromptComposer(
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     modeNeedsCollapsedSurface: Boolean = false,
     pickerOpen: Boolean = false,
+    addSheetOpen: Boolean? = null,
+    onAddSheetOpenChange: ((Boolean) -> Unit)? = null,
+    onPrepareComposerPicker: () -> Unit = {},
+    onSuppressKeyboardRestore: () -> Unit = {},
     agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
@@ -259,9 +263,13 @@ internal fun PromptComposer(
     val syntax = LocalSyntaxPalette.current
     val appLang = LocalAppLanguage.current
     val markdownOutput = remember(palette, syntax) { MarkdownComposerOutputTransformation(palette, syntax) }
-    var addSheetOpen by remember { mutableStateOf(false) }
+    var localAddSheetOpen by remember { mutableStateOf(false) }
+    val effectiveAddSheetOpen = addSheetOpen ?: localAddSheetOpen
+    val setAddSheetOpen: (Boolean) -> Unit = { open ->
+        if (onAddSheetOpenChange != null) onAddSheetOpenChange(open) else localAddSheetOpen = open
+    }
     var addSheetFromExpanded by remember { mutableStateOf(false) }
-    val keepExpandedForPicker = pickerOpen || (addSheetOpen && addSheetFromExpanded)
+    val keepExpandedForPicker = pickerOpen || (effectiveAddSheetOpen && addSheetFromExpanded)
     val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
     val textSync = remember(draftKey) { ComposerTextSync(prompt) }
     val currentText = textState.text.toString()
@@ -779,7 +787,7 @@ internal fun PromptComposer(
         // and a single compact circular right action button (Send / Stop / Voice).
         val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
         val isPlanMode = mode.equals("plan", ignoreCase = true)
-        val composerBg = if (isPlanMode) {
+        val baseDockBg = if (isPlanMode) {
             androidx.compose.ui.graphics.lerp(
                 palette.mantle,
                 palette.planAccent,
@@ -792,18 +800,18 @@ internal fun PromptComposer(
         } else {
             palette.mantle
         }
-        val composerBorderColor = when {
-            isPlanMode && fieldFocused -> palette.planAccent.copy(alpha = 0.78f)
-            isPlanMode -> palette.planAccent.copy(alpha = 0.62f)
-            fieldFocused -> palette.accent.copy(alpha = 0.55f)
-            else -> softHairline(palette)
+        val composerBg = modexGlassSurfaceColor(baseDockBg, palette, strong = true)
+        val composerBorder = when {
+            isPlanMode && fieldFocused -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.78f))
+            isPlanMode -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.62f))
+            fieldFocused -> BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f))
+            else -> modexGlassBorder(palette)
         }
-        val composerBorderWidth = if (fieldFocused || isPlanMode) 1.dp else 0.5.dp
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
             shape = composerShape,
             color = composerBg,
-            border = BorderStroke(composerBorderWidth, composerBorderColor),
+            border = composerBorder,
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
@@ -1035,45 +1043,15 @@ internal fun PromptComposer(
                     if (!expanded) {
                         Box(Modifier.align(Alignment.CenterStart)) {
                             IconButton(
-                                onClick = { addSheetFromExpanded = false; addSheetOpen = true },
+                                onClick = {
+                                    addSheetFromExpanded = false
+                                    onPrepareComposerPicker()
+                                    setAddSheetOpen(true)
+                                },
                                 enabled = attachEnabled || commandsEnabled || referenceEnabled,
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = if (isPlanMode) palette.planAccent else palette.text)
-                            }
-                            if (addSheetOpen) {
-                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
-                                AddToMessagePopover(
-                                    expanded = true,
-                                    attachEnabled = attachEnabled,
-                                    workspaceFilesEnabled = workspaceFilesAvailable,
-                                    commandsAvailable = commandsAvailable,
-                                    commandsEnabled = commandsEnabled,
-                                    referencesAvailable = referencesAvailable,
-                                    referenceEnabled = referenceEnabled,
-                                    clipboardHasImage = hasClipImage,
-                                    sendOriginalMedia = sendOriginalMedia,
-                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
-                                    onPasteClipboard = ::pasteImagesFromClipboard,
-                                    onPhotos = onPhotos,
-                                    onPhoneFiles = onPhoneFiles,
-                                    onRemoteFiles = onRemoteFiles,
-                                    onWorkspaceFile = ::launchAtMention,
-                                    onSkills = {
-                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
-                                        else if (referencesAvailable) {
-                                            manualReferences = true
-                                            onRefreshReferences()
-                                            runCatching { focus.requestFocus() }
-                                        }
-                                    },
-                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-                                    onSnippets = onSnippets,
-                                    queueActionAvailable = showQueueInPopover,
-                                    queueActionEnabled = queueEnabled,
-                                    onQueueAfterTurn = triggerQueueFromPopover,
-                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
-                                )
                             }
                         }
                         Box(Modifier.align(Alignment.CenterEnd)) {
@@ -1118,9 +1096,9 @@ internal fun PromptComposer(
                                     enabled = attachActionEnabled,
                                     role = Role.Button,
                                     onClick = {
-                                        if (!keyboardVisible) focusManager.clearFocus()
                                         addSheetFromExpanded = true
-                                        addSheetOpen = true
+                                        onPrepareComposerPicker()
+                                        setAddSheetOpen(true)
                                     },
                                 )
                                 .semantics { contentDescription = attachFilesDesc },
@@ -1134,40 +1112,6 @@ internal fun PromptComposer(
                                 Box(contentAlignment = Alignment.Center) {
                                     ChatGlyph(ChatIcon.Attach, color = palette.text)
                                 }
-                            }
-                            if (addSheetOpen) {
-                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
-                                AddToMessagePopover(
-                                    expanded = true,
-                                    attachEnabled = attachEnabled,
-                                    workspaceFilesEnabled = workspaceFilesAvailable,
-                                    commandsAvailable = commandsAvailable,
-                                    commandsEnabled = commandsEnabled,
-                                    referencesAvailable = referencesAvailable,
-                                    referenceEnabled = referenceEnabled,
-                                    clipboardHasImage = hasClipImage,
-                                    sendOriginalMedia = sendOriginalMedia,
-                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
-                                    onPasteClipboard = ::pasteImagesFromClipboard,
-                                    onPhotos = onPhotos,
-                                    onPhoneFiles = onPhoneFiles,
-                                    onRemoteFiles = onRemoteFiles,
-                                    onWorkspaceFile = ::launchAtMention,
-                                    onSkills = {
-                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
-                                        else if (referencesAvailable) {
-                                            manualReferences = true
-                                            onRefreshReferences()
-                                            runCatching { focus.requestFocus() }
-                                        }
-                                    },
-                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-                                    onSnippets = onSnippets,
-                                    queueActionAvailable = showQueueInPopover,
-                                    queueActionEnabled = queueEnabled,
-                                    onQueueAfterTurn = triggerQueueFromPopover,
-                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
-                                )
                             }
                         }
                         Spacer(Modifier.width(2.dp))
@@ -1287,126 +1231,41 @@ internal fun PromptComposer(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun AddToMessagePopover(
-    expanded: Boolean,
-    attachEnabled: Boolean,
-    workspaceFilesEnabled: Boolean,
-    commandsAvailable: Boolean,
-    commandsEnabled: Boolean,
-    referencesAvailable: Boolean,
-    referenceEnabled: Boolean,
-    clipboardHasImage: Boolean,
-    sendOriginalMedia: Boolean,
-    onToggleSendOriginalMedia: (Boolean) -> Unit,
-    onPasteClipboard: () -> Unit,
-    onPhotos: () -> Unit,
-    onPhoneFiles: () -> Unit,
-    onRemoteFiles: () -> Unit,
-    onWorkspaceFile: () -> Unit,
-    onSkills: () -> Unit,
-    onCommands: () -> Unit,
-    onSnippets: (() -> Unit)? = null,
-    queueActionAvailable: Boolean = false,
-    queueActionEnabled: Boolean = false,
-    onQueueAfterTurn: (() -> Unit)? = null,
-    onDismiss: () -> Unit,
-) {
-    val palette = LocalModexPalette.current
-    ModexFloatingMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-        offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
-        modifier = Modifier.widthIn(min = 240.dp, max = 290.dp),
-    ) {
-        if (clipboardHasImage) {
-            ModexPopoverActionRow(
-                icon = ChatIcon.Image,
-                title = tr("Paste image", "Dán ảnh"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onPasteClipboard() },
-            )
-        }
-        ModexPopoverActionRow(
-            icon = ChatIcon.Image,
-            title = tr("Photos & videos", "Ảnh & video"),
-            enabled = attachEnabled,
-            onClick = { onDismiss(); onPhotos() },
-        )
-        ModexPopoverActionRow(
-            icon = ChatIcon.Phone,
-            title = tr("From this phone", "Từ điện thoại này"),
-            enabled = attachEnabled,
-            onClick = { onDismiss(); onPhoneFiles() },
-        )
-        ModexPopoverActionRow(
-            icon = ChatIcon.Computer,
-            title = tr("From connected computer", "Từ máy tính đang kết nối"),
-            enabled = attachEnabled,
-            onClick = { onDismiss(); onRemoteFiles() },
-        )
-        ModexPopoverDivider()
-        ModexPopoverActionRow(
-            icon = ChatIcon.Image,
-            title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
-            selected = sendOriginalMedia,
-            enabled = attachEnabled,
-            trailing = if (sendOriginalMedia) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
-            onClick = { onToggleSendOriginalMedia(!sendOriginalMedia) },
-        )
-        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
-            ModexPopoverDivider()
-            if (workspaceFilesEnabled) {
-                ModexPopoverActionRow(
-                    icon = ChatIcon.At,
-                    title = tr("Workspace file", "Tệp workspace"),
-                    enabled = attachEnabled,
-                    onClick = { onDismiss(); onWorkspaceFile() },
-                )
-            }
-            if (commandsAvailable || referencesAvailable) {
-                ModexPopoverActionRow(
-                    icon = ChatIcon.Skill,
-                    title = tr("Skills", "Kỹ năng"),
-                    enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
-                    onClick = { onDismiss(); onSkills() },
-                )
-            }
-            if (commandsAvailable) {
-                ModexPopoverActionRow(
-                    icon = ChatIcon.Terminal,
-                    title = tr("Commands", "Lệnh"),
-                    enabled = commandsEnabled,
-                    onClick = { onDismiss(); onCommands() },
-                )
-            }
-            if (onSnippets != null) {
-                ModexPopoverActionRow(
-                    icon = ChatIcon.File,
-                    title = tr("Snippets", "Mẫu prompt"),
-                    enabled = true,
-                    onClick = { onDismiss(); onSnippets() },
-                )
-            }
-        } else if (onSnippets != null) {
-            ModexPopoverDivider()
-            ModexPopoverActionRow(
-                icon = ChatIcon.File,
-                title = tr("Snippets", "Mẫu prompt"),
-                enabled = true,
-                onClick = { onDismiss(); onSnippets() },
-            )
-        }
-        if (queueActionAvailable && onQueueAfterTurn != null) {
-            ModexPopoverDivider()
-            ModexPopoverActionRow(
-                icon = ChatIcon.Queue,
-                title = tr("Queue after turn", "Xếp hàng sau lượt này"),
-                enabled = queueActionEnabled,
-                onClick = { onDismiss(); onQueueAfterTurn() },
+        if (effectiveAddSheetOpen) {
+            val hasClipImage = remember(effectiveAddSheetOpen) { clipboardHasImage() }
+            AddToMessageSheet(
+                attachEnabled = attachEnabled,
+                workspaceFilesEnabled = workspaceFilesAvailable,
+                commandsAvailable = commandsAvailable,
+                commandsEnabled = commandsEnabled,
+                referencesAvailable = referencesAvailable,
+                referenceEnabled = referenceEnabled,
+                clipboardHasImage = hasClipImage,
+                sendOriginalMedia = sendOriginalMedia,
+                onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+                onPasteClipboard = ::pasteImagesFromClipboard,
+                onPhotos = onPhotos,
+                onPhoneFiles = onPhoneFiles,
+                onRemoteFiles = onRemoteFiles,
+                onWorkspaceFile = ::launchAtMention,
+                onSkills = {
+                    if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
+                    else if (referencesAvailable) {
+                        manualReferences = true
+                        onRefreshReferences()
+                        runCatching { focus.requestFocus() }
+                    }
+                },
+                onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                onSnippets = onSnippets,
+                queueActionAvailable = showQueueInPopover,
+                queueActionEnabled = queueEnabled,
+                onQueueAfterTurn = triggerQueueFromPopover,
+                onSuppressKeyboardRestore = onSuppressKeyboardRestore,
+                onDismiss = {
+                    setAddSheetOpen(false)
+                    addSheetFromExpanded = false
+                },
             )
         }
     }

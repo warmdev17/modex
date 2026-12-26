@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -31,10 +32,15 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -118,8 +124,12 @@ internal fun ModexHeaderCircleButton(
     glyphSize: Dp = 20.dp,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
+    val baseFill = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+    val buttonFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
+    val buttonBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
     Box(
         modifier
             .size(buttonSize)
@@ -135,8 +145,9 @@ internal fun ModexHeaderCircleButton(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            color = if (pressed && enabled) pressedContainerColor(palette.surface, palette) else palette.surface,
+            color = buttonFill,
             shape = CircleShape,
+            border = buttonBorder,
             modifier = Modifier.size(circleSize),
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -261,6 +272,7 @@ internal fun ModexTextField(
     supportingText: String? = null,
     labelAction: (@Composable () -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     showLabel: Boolean = true,
 ) {
     val palette = LocalModexPalette.current
@@ -306,6 +318,7 @@ internal fun ModexTextField(
             shape = RoundedCornerShape(14.dp),
             colors = modexOutlinedTextFieldColors(),
             keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = label },
         )
         if (!supportingText.isNullOrBlank()) {
@@ -435,6 +448,47 @@ internal fun ModexBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val topCornerRadius = 22.dp
+    val sheetShape = RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius)
+    val sheetContainerColor = modexGlassSurfaceColor(palette.base, palette, strong = true)
+    val sheetGlassBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
+    val sheetRimModifier = if (sheetGlassBorder != null) {
+        Modifier.drawWithContent {
+            drawContent()
+            val strokePx = sheetGlassBorder.width.toPx()
+            if (strokePx <= 0f || size.width <= 0f || size.height <= 0f) return@drawWithContent
+            val half = strokePx / 2f
+            val radius = (topCornerRadius.toPx() - half)
+                .coerceAtLeast(0f)
+                .coerceAtMost(minOf(size.width, size.height) / 2f)
+            val left = half
+            val top = half
+            val right = size.width - half
+            val diameter = radius * 2f
+            val path = Path().apply {
+                moveTo(left, size.height)
+                lineTo(left, top + radius)
+                arcTo(
+                    rect = Rect(left, top, left + diameter, top + diameter),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false,
+                )
+                lineTo(right - radius, top)
+                arcTo(
+                    rect = Rect(right - diameter, top, right, top + diameter),
+                    startAngleDegrees = 270f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false,
+                )
+                lineTo(right, size.height)
+            }
+            drawPath(path = path, brush = sheetGlassBorder.brush, style = Stroke(width = strokePx))
+        }
+    } else {
+        Modifier
+    }
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { dismissible || it != SheetValue.Hidden },
@@ -443,40 +497,60 @@ internal fun ModexBottomSheet(
         onDismissRequest = { if (dismissible) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
-        containerColor = palette.base,
+        containerColor = sheetContainerColor,
         contentColor = palette.text,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
-        },
+        shape = sheetShape,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = null,
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = false)
-        Column(
-            Modifier.fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .modexSymmetricCutoutHorizontalPadding(16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(Modifier.fillMaxWidth().then(sheetRimModifier)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (dismissible) {
+                            Modifier.semantics {
+                                dismiss {
+                                    onDismiss()
+                                    true
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                leading?.invoke()
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                trailing?.invoke()
+                BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
             }
-            content()
+            Column(
+                Modifier.fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    leading?.invoke()
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    trailing?.invoke()
+                }
+                content()
+            }
         }
     }
 }
@@ -628,108 +702,148 @@ internal fun AddToMessageSheet(
     onWorkspaceFile: () -> Unit,
     onSkills: () -> Unit,
     onCommands: () -> Unit,
+    onSnippets: (() -> Unit)? = null,
+    queueActionAvailable: Boolean = false,
+    queueActionEnabled: Boolean = false,
+    onQueueAfterTurn: (() -> Unit)? = null,
+    onSuppressKeyboardRestore: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
+    fun dismissForAction(action: () -> Unit) {
+        onSuppressKeyboardRestore()
+        onDismiss()
+        action()
+    }
     ModexBottomSheet(title = tr("Add to message", "Thêm vào tin nhắn"), onDismiss = onDismiss) {
-        SheetGroupCard(label = tr("Attach", "Đính kèm")) {
-            if (clipboardHasImage) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetGroupCard(label = tr("Attach", "Đính kèm")) {
+                if (clipboardHasImage) {
+                    SheetActionRow(
+                        icon = ChatIcon.Image,
+                        title = tr("Paste image", "Dán ảnh"),
+                        subtitle = tr("From clipboard", "Từ bộ nhớ tạm"),
+                        enabled = attachEnabled,
+                        onClick = { onDismiss(); onPasteClipboard() },
+                    )
+                    HorizontalDivider(color = palette.hairline)
+                }
                 SheetActionRow(
                     icon = ChatIcon.Image,
-                    title = tr("Paste image", "Dán ảnh"),
-                    subtitle = tr("From clipboard", "Từ bộ nhớ tạm"),
+                    title = tr("Photos & videos", "Ảnh & video"),
+                    subtitle = tr("Images or videos from this phone", "Ảnh hoặc video trên điện thoại này"),
                     enabled = attachEnabled,
-                    onClick = { onDismiss(); onPasteClipboard() },
+                    onClick = { dismissForAction(onPhotos) },
                 )
                 HorizontalDivider(color = palette.hairline)
-            }
-            SheetActionRow(
-                icon = ChatIcon.Image,
-                title = tr("Photos & videos", "Ảnh & video"),
-                subtitle = tr("Images or videos from this phone", "Ảnh hoặc video trên điện thoại này"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onPhotos() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetActionRow(
-                icon = ChatIcon.Phone,
-                title = tr("From this phone", "Từ điện thoại này"),
-                subtitle = tr("Documents or files", "Tài liệu hoặc tệp"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onPhoneFiles() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetActionRow(
-                icon = ChatIcon.Computer,
-                title = tr("From connected computer", "Từ máy tính đang kết nối"),
-                subtitle = tr("Browse remote folders over SFTP", "Duyệt thư mục từ xa qua SFTP"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onRemoteFiles() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetSwitchRow(
-                title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
-                subtitle = tr("Off auto-compresses photos & videos before upload", "Tắt để tự nén ảnh và video trước khi tải lên"),
-                checked = sendOriginalMedia,
-                onCheckedChange = onToggleSendOriginalMedia,
-                enabled = attachEnabled,
-            )
-        }
-        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
-            SheetGroupCard(label = tr("Insert", "Chèn")) {
-                var added = false
-                if (workspaceFilesEnabled) {
-                    SheetActionRow(
-                        icon = ChatIcon.At,
-                        title = tr("Workspace file", "Tệp workspace"),
-                        subtitle = tr("Search and attach a project file with @", "Tìm và đính kèm tệp dự án bằng @"),
-                        enabled = attachEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onWorkspaceFile() },
-                    )
-                    added = true
-                }
-                if (commandsAvailable || referencesAvailable) {
-                    if (added) HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Skill,
-                        title = tr("Skills", "Kỹ năng"),
-                        subtitle = if (commandsAvailable) tr("Spawns / to pick a skill", "Gõ / để chọn kỹ năng") else tr("Insert skills & plugins", "Chèn kỹ năng & plugin"),
-                        enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onSkills() },
-                    )
-                    added = true
-                }
-                if (commandsAvailable) {
-                    if (added) HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Terminal,
-                        title = tr("Commands", "Lệnh"),
-                        subtitle = tr("Slash commands for this session", "Lệnh gạch chéo cho phiên này"),
-                        enabled = commandsEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onCommands() },
-                    )
-                }
-            }
-        }
-        if (onVoice != null) {
-            SheetGroupCard(label = tr("Voice", "Giọng nói")) {
                 SheetActionRow(
-                    icon = ChatIcon.Mic,
-                    title = tr("Voice input", "Nhập giọng nói"),
-                    subtitle = tr("Speak to append to your prompt", "Nói để thêm vào lời nhắc"),
-                    onClick = { onDismiss(); onVoice() },
+                    icon = ChatIcon.Phone,
+                    title = tr("From this phone", "Từ điện thoại này"),
+                    subtitle = tr("Documents or files", "Tài liệu hoặc tệp"),
+                    enabled = attachEnabled,
+                    onClick = { dismissForAction(onPhoneFiles) },
                 )
-                if (onCycleVoiceLanguage != null) {
-                    HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(color = palette.hairline)
+                SheetActionRow(
+                    icon = ChatIcon.Computer,
+                    title = tr("From connected computer", "Từ máy tính đang kết nối"),
+                    subtitle = tr("Browse remote folders over SFTP", "Duyệt thư mục từ xa qua SFTP"),
+                    enabled = attachEnabled,
+                    onClick = { dismissForAction(onRemoteFiles) },
+                )
+                HorizontalDivider(color = palette.hairline)
+                SheetSwitchRow(
+                    title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+                    subtitle = tr("Off auto-compresses photos & videos before upload", "Tắt để tự nén ảnh và video trước khi tải lên"),
+                    checked = sendOriginalMedia,
+                    onCheckedChange = onToggleSendOriginalMedia,
+                    enabled = attachEnabled,
+                )
+            }
+            if (workspaceFilesEnabled || commandsAvailable || referencesAvailable || onSnippets != null) {
+                SheetGroupCard(label = tr("Insert", "Chèn")) {
+                    var added = false
+                    if (workspaceFilesEnabled) {
+                        SheetActionRow(
+                            icon = ChatIcon.At,
+                            title = tr("Workspace file", "Tệp workspace"),
+                            subtitle = tr("Search and attach a project file with @", "Tìm và đính kèm tệp dự án bằng @"),
+                            enabled = attachEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onWorkspaceFile) },
+                        )
+                        added = true
+                    }
+                    if (commandsAvailable || referencesAvailable) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Skill,
+                            title = tr("Skills", "Kỹ năng"),
+                            subtitle = if (commandsAvailable) tr("Spawns / to pick a skill", "Gõ / để chọn kỹ năng") else tr("Insert skills & plugins", "Chèn kỹ năng & plugin"),
+                            enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onSkills) },
+                        )
+                        added = true
+                    }
+                    if (commandsAvailable) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Terminal,
+                            title = tr("Commands", "Lệnh"),
+                            subtitle = tr("Slash commands for this session", "Lệnh gạch chéo cho phiên này"),
+                            enabled = commandsEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onCommands) },
+                        )
+                        added = true
+                    }
+                    if (onSnippets != null) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.File,
+                            title = tr("Snippets", "Mẫu prompt"),
+                            subtitle = tr("Insert a saved prompt snippet", "Chèn mẫu prompt đã lưu"),
+                            showChevron = true,
+                            onClick = { dismissForAction(onSnippets) },
+                        )
+                    }
+                }
+            }
+            if (queueActionAvailable && onQueueAfterTurn != null) {
+                SheetGroupCard(label = tr("Follow-up", "Tin nhắn nối tiếp")) {
                     SheetActionRow(
-                        title = tr("Voice language", "Ngôn ngữ giọng nói"),
-                        subtitle = voiceLanguage.displayLabel(appLang),
-                        onClick = onCycleVoiceLanguage,
+                        icon = ChatIcon.Queue,
+                        title = tr("Queue after turn", "Xếp hàng sau lượt này"),
+                        subtitle = tr("Send automatically once this turn finishes", "Tự gửi ngay khi lượt hiện tại hoàn tất"),
+                        enabled = queueActionEnabled,
+                        onClick = { onDismiss(); onQueueAfterTurn() },
                     )
+                }
+            }
+            if (onVoice != null) {
+                SheetGroupCard(label = tr("Voice", "Giọng nói")) {
+                    SheetActionRow(
+                        icon = ChatIcon.Mic,
+                        title = tr("Voice input", "Nhập giọng nói"),
+                        subtitle = tr("Speak to append to your prompt", "Nói để thêm vào lời nhắc"),
+                        onClick = { dismissForAction(onVoice) },
+                    )
+                    if (onCycleVoiceLanguage != null) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            title = tr("Voice language", "Ngôn ngữ giọng nói"),
+                            subtitle = voiceLanguage.displayLabel(appLang),
+                            onClick = onCycleVoiceLanguage,
+                        )
+                    }
                 }
             }
         }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,7 +49,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -325,11 +328,18 @@ private fun PreviewAnnotationDock(
                         val isPicked = swatchColor == selectedColor
                         val inkColorDesc = tr("Ink color $swatchName", "Màu nét $swatchName")
                         val inkColorState = if (isPicked) tr("Selected", "Đã chọn") else tr("Not selected", "Chưa chọn")
+                        val swatchInteraction = remember { MutableInteractionSource() }
+                        val swatchPressed by swatchInteraction.collectModexPressedAsState(!sending)
                         Box(
                             Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !sending, role = Role.RadioButton) { onSelectColor(swatchColor) }
+                                .clickable(
+                                    interactionSource = swatchInteraction,
+                                    indication = null,
+                                    enabled = !sending,
+                                    role = Role.RadioButton,
+                                ) { onSelectColor(swatchColor) }
                                 .semantics {
                                     contentDescription = inkColorDesc
                                     stateDescription = inkColorState
@@ -339,6 +349,13 @@ private fun PreviewAnnotationDock(
                             Box(
                                 Modifier
                                     .size(if (isPicked) 26.dp else 22.dp)
+                                    .graphicsLayer {
+                                        if (swatchPressed && !sending) {
+                                            scaleX = 0.88f
+                                            scaleY = 0.88f
+                                        }
+                                    }
+                                    .alpha(if (swatchPressed && !sending) 0.72f else 1f)
                                     .clip(CircleShape)
                                     .background(swatchColor)
                                     .then(

@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -119,6 +120,25 @@ internal fun resolvePreviousPromptTarget(
     return PreviousPromptTarget.Remote(anchor)
 }
 
+internal fun computeScrollToLatestVisible(
+    currentlyVisible: Boolean,
+    historyLoading: Boolean,
+    autoScrolling: Boolean,
+    promptJumpActive: Boolean,
+    openAtLatest: Boolean,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    showThresholdPx: Int,
+    hideThresholdPx: Int,
+): Boolean {
+    if (historyLoading || autoScrolling) return false
+    if (promptJumpActive) return true
+    if (openAtLatest) return false
+    if (firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > showThresholdPx) return true
+    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= hideThresholdPx) return false
+    return currentlyVisible
+}
+
 internal fun resolveTopVisibleDisplayIndex(
     visibleKeys: List<Any>,
     indexByKey: Map<String, Int>,
@@ -184,13 +204,15 @@ internal fun ChatPane(
     searchQuery: String = "",
     searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
-    runningAgents: Int = 0,
-    onOpenAgentActivity: (() -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
+    val density = LocalDensity.current
+    val showScrollThresholdPx = remember(density) { with(density) { 120.dp.roundToPx() } }
+    val hideScrollThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
+    var showScrollToLatest by remember(activeDraftThread) { mutableStateOf(false) }
     var scrollState by remember(activeDraftThread) { mutableStateOf(TranscriptScrollOverlayState()) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
@@ -286,6 +308,23 @@ internal fun ChatPane(
         if (!olderHistoryLoading) {
             withFrameNanos { }
             requestingOlder = false
+        }
+    }
+    LaunchedEffect(activeDraftThread, historyLoading, autoScrolling, promptJump.active, openAtLatest, showScrollThresholdPx, hideScrollThresholdPx) {
+        snapshotFlow {
+            scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset
+        }.collect { (firstIndex, firstOffset) ->
+            showScrollToLatest = computeScrollToLatestVisible(
+                currentlyVisible = showScrollToLatest,
+                historyLoading = historyLoading,
+                autoScrolling = autoScrolling,
+                promptJumpActive = promptJump.active,
+                openAtLatest = openAtLatest,
+                firstVisibleItemIndex = firstIndex,
+                firstVisibleItemScrollOffset = firstOffset,
+                showThresholdPx = showScrollThresholdPx,
+                hideThresholdPx = hideScrollThresholdPx,
+            )
         }
     }
     LaunchedEffect(selected, promptJump.active) {
@@ -451,7 +490,6 @@ internal fun ChatPane(
                 }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
-            val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
             val bottomIsLiveTurn = footerItemCount == 0 && reversedDisplayItems.firstOrNull() is TranscriptDisplayItem.LiveTurn
             LazyColumn(
                 state = scroll,
@@ -461,11 +499,7 @@ internal fun ChatPane(
                     start = 18.dp,
                     end = 18.dp,
                     top = 16.dp,
-                    bottom = when {
-                        showFloatingAgents -> 50.dp
-                        bottomIsLiveTurn -> 0.dp
-                        else -> 12.dp
-                    },
+                    bottom = if (bottomIsLiveTurn) 0.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
@@ -647,40 +681,29 @@ internal fun ChatPane(
                     }
                 }
             }
-            val showScrollToLatest = !historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))
-            if (showFloatingAgents || showScrollToLatest) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showFloatingAgents) {
-                        AgentActivityButton(running = runningAgents, onClick = onOpenAgentActivity!!, floating = true)
-                    }
-                    ScrollToLatestButtonPill(
-                        visible = showScrollToLatest,
-                        onClick = {
-                            if (promptJump.active) {
-                                openAtLatest = true
+            ScrollToLatestButtonPill(
+                visible = showScrollToLatest,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 8.dp),
+                onClick = {
+                    if (promptJump.active) {
+                        openAtLatest = true
+                        scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+                        requestingOlder = false
+                        promptJump.onReturnToLatest()
+                    } else {
+                        scope.launch {
+                            if (autoScrolling) return@launch
+                            autoScrolling = true
+                            try {
+                                scroll.returnToLatest()
                                 scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                                requestingOlder = false
-                                promptJump.onReturnToLatest()
-                            } else {
-                                scope.launch {
-                                    if (autoScrolling) return@launch
-                                    autoScrolling = true
-                                    try {
-                                        scroll.returnToLatest()
-                                        scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                                    } finally { autoScrolling = false }
-                                }
-                            }
-                        },
-                    )
-                }
-            }
+                            } finally { autoScrolling = false }
+                        }
+                    }
+                },
+            )
             if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
                 scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollBackward) || promptJump.active)) {
                 val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
@@ -713,17 +736,29 @@ internal fun ChatPane(
                         is PreviousPromptTarget.Local -> true
                         is PreviousPromptTarget.Remote -> connected && !promptJump.loading
                     }
+                    val prevInteraction = remember { MutableInteractionSource() }
+                    val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
+                    val prevBaseBg = if (palette.isDark) palette.surface else palette.base
+                    val prevRestBg = modexGlassSurfaceColor(prevBaseBg, palette, strong = false)
+                    val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
+                    val prevShape = RoundedCornerShape(14.dp)
                     Surface(
-                        color = if (palette.isDark) palette.surface else palette.base,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = prevContainerBg,
+                        shape = prevShape,
+                        border = modexGlassBorder(palette),
                         shadowElevation = 0.dp,
                         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clip(prevShape)
                                 .semantics { contentDescription = jumpToPreviousPromptDesc }
-                                .clickable(enabled = canTap, role = Role.Button) {
+                                .clickable(
+                                    interactionSource = prevInteraction,
+                                    indication = null,
+                                    enabled = canTap,
+                                    role = Role.Button,
+                                ) {
                                     scrollState = scrollState.copy(showPreviousPrompt = false)
                                     when (target) {
                                         is PreviousPromptTarget.Local -> scope.launch {

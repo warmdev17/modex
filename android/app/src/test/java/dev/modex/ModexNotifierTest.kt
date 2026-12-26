@@ -623,7 +623,7 @@ class ModexNotifierTest {
 
     @Test fun `markDecisionResolved tombstones across hostKey aliases`() {
         val dedup = NotificationDeduplicator()
-        dedup.markDecisionResolved("hst_abc", "thr_42", "dec_99")
+        dedup.markDecisionResolved("hst_abc", "thr_42", "dec_99", nowMs = 5_000L)
         val delayedDirect = PushNotificationEvent(
             eventId = "local:default:dec_99",
             hostId = "default",
@@ -688,5 +688,195 @@ class ModexNotifierTest {
         assertEquals("noti.wav", sanitizeCustomSoundName("/home/user/Music/noti.wav", "wav"))
         assertEquals("clip.mp3", sanitizeCustomSoundName("..\\foo\\clip\n.mp3", "mp3"))
         assertEquals("custom.wav", sanitizeCustomSoundName("..", "wav"))
+    }
+
+    @Test fun `deduplicator persists snapshot across restarts and enforces 24h ttl and 256 cap`() {
+        var persisted = ""
+        val t0 = 1_700_000_000_000L
+        val first = NotificationDeduplicator(onPersist = { persisted = it })
+        val dec = PushNotificationEvent(
+            eventId = "local:h1:dec_snap",
+            hostId = "h1",
+            hostName = "arch",
+            threadId = "thr_snap",
+            agent = CODEX_AGENT,
+            kind = PUSH_KIND_DECISION_REQUIRED,
+            decisionId = "dec_snap",
+            decisionKind = "approval",
+            timestampMs = t0,
+        )
+        // Snapshot/attach-suppressed event records without un-tombstoning or alerting.
+        first.recordSeenEvent("h1", dec, nowMs = t0)
+        first.recordSeen(orchestratorRunAlertKey("h1", "run_7", "awaiting_plan_approval", 500L), nowMs = t0)
+        first.markDecisionResolved("h1", "thr_done", "dec_done", nowMs = t0)
+        assertTrue(persisted.isNotBlank())
+
+        // Simulated process restart loads persisted snapshot.
+        val restarted = NotificationDeduplicator()
+        restarted.loadSnapshot(persisted, nowMs = t0 + 60_000L)
+        assertFalse(restarted.shouldAlertEvent("h1", dec, nowMs = t0 + 60_000L))
+        assertFalse(restarted.shouldAlertEvent("hst_alias", dec.copy(hostId = "hst_alias"), nowMs = t0 + 60_000L))
+        assertFalse(restarted.shouldAlert(orchestratorRunAlertKey("h1", "run_7", "awaiting_plan_approval", 500L), nowMs = t0 + 60_000L))
+        assertFalse(
+            restarted.shouldAlertEvent(
+                "h1",
+                dec.copy(threadId = "thr_done", decisionId = "dec_done"),
+                nowMs = t0 + 60_000L,
+            ),
+        )
+
+        // After 24h TTL expires, the old decision key is pruned cleanly.
+        val afterTtl = NotificationDeduplicator()
+        afterTtl.loadSnapshot(persisted, nowMs = t0 + DEDUP_TTL_MS + 1L)
+        assertTrue(afterTtl.shouldAlertEvent("h1", dec, nowMs = t0 + DEDUP_TTL_MS + 1L))
+
+        // Cap at 256 entries evicts oldest.
+        val capped = NotificationDeduplicator(maxEntries = DEDUP_MAX_ENTRIES)
+        for (i in 0 until (DEDUP_MAX_ENTRIES + 10)) {
+            assertTrue(capped.shouldAlert("k:$i", nowMs = t0 + i))
+        }
+        val reloaded = NotificationDeduplicator(maxEntries = DEDUP_MAX_ENTRIES)
+        reloaded.loadSnapshot(capped.exportSnapshot(nowMs = t0 + 500L), nowMs = t0 + 500L)
+        assertTrue(reloaded.shouldAlert("k:0", nowMs = t0 + 501L))
+        assertFalse(reloaded.shouldAlert("k:${DEDUP_MAX_ENTRIES + 9}", nowMs = t0 + 501L))
+    }
+
+    @Test fun `recordSeenEvent for turn does not block subsequent real turn via recent slot`() {
+        val t0 = 1_700_000_000_000L
+        val dedup = NotificationDeduplicator()
+        val oldTurn = PushNotificationEvent(
+            eventId = "",
+            hostId = "h1",
+            hostName = "arch",
+            threadId = "thr_turn",
+            agent = CLAUDE_AGENT,
+            kind = PUSH_KIND_TURN_COMPLETED,
+            turnId = "turn_old",
+            timestampMs = t0,
+        )
+        dedup.recordSeenEvent("h1", oldTurn, nowMs = t0)
+        assertFalse(dedup.shouldAlertEvent("h1", oldTurn, nowMs = t0 + 1_000L))
+        val newTurnNoId = oldTurn.copy(turnId = "", timestampMs = t0 + 2_000L)
+        assertTrue(dedup.shouldAlertEvent("h1", newTurnNoId, nowMs = t0 + 2_000L))
+    }
+
+    @Test fun `resolveLastPushEventId prevents cross-endpoint replay and honors newer global id on single endpoint`() {
+        assertEquals(
+            "ep-1",
+            resolveLastPushEventId(
+                endpointEventId = "ep-1",
+                endpointEventTs = 100L,
+                globalEventId = "global-new",
+                globalEventTs = 200L,
+                allowGlobalFallback = false,
+            ),
+        )
+        assertEquals(
+            "global-new",
+            resolveLastPushEventId(
+                endpointEventId = "ep-1",
+                endpointEventTs = 100L,
+                globalEventId = "global-new",
+                globalEventTs = 200L,
+                allowGlobalFallback = true,
+            ),
+        )
+        assertEquals(
+            "ep-newer",
+            resolveLastPushEventId(
+                endpointEventId = "ep-newer",
+                endpointEventTs = 300L,
+                globalEventId = "global-old",
+                globalEventTs = 200L,
+                allowGlobalFallback = true,
+            ),
+        )
+        assertEquals(
+            "",
+            resolveLastPushEventId(
+                endpointEventId = "",
+                endpointEventTs = 0L,
+                globalEventId = "other-endpoint-id",
+                globalEventTs = 200L,
+                allowGlobalFallback = false,
+            ),
+        )
+        assertEquals("https://relay.example.com", normalizePushEventBaseUrl("WSS://Relay.Example.com/"))
+    }
+
+    @Test fun `hub journal preserves _modex_snapshot flag on cloned message and params`() {
+        val journal = JournalState()
+        journal.hello(JSONObject("""{"ready":true,"hub":true,"instance":"hub-snap","resynced":true,"cursor":0}"""))
+        val rawMessage = JSONObject("""{"event":"decision/required","params":{"decision_id":"d_snap","thread_id":"t1"}}""")
+        val envelope = JSONObject().put("snapshot", true).put("message", rawMessage)
+        var captured: JSONObject? = null
+        val returned = journal.frame(envelope) { captured = it }
+        assertNotNull(returned)
+        assertTrue(captured!!.optBoolean("_modex_snapshot", false))
+        assertTrue(captured!!.getJSONObject("params").optBoolean("_modex_snapshot", false))
+        assertFalse(rawMessage.optBoolean("_modex_snapshot", false))
+        assertFalse(rawMessage.getJSONObject("params").optBoolean("_modex_snapshot", false))
+    }
+
+    @Test fun `backward clock jump expires dedup entries instead of pinning indefinitely`() {
+        val t0 = 1_700_000_000_000L
+        var snapshot = ""
+        val writer = NotificationDeduplicator(onPersist = { snapshot = it })
+        assertTrue(writer.shouldAlert("dec:h1:t1:d1", nowMs = t0))
+        writer.markResolved("dec:h1:t2:d2", nowMs = t0)
+        assertTrue(snapshot.isNotBlank())
+
+        // Small backward skew within 60s remains fresh.
+        val slightSkew = NotificationDeduplicator()
+        slightSkew.loadSnapshot(snapshot, nowMs = t0 - 30_000L)
+        assertFalse(slightSkew.shouldAlert("dec:h1:t1:d1", nowMs = t0 - 30_000L))
+        assertFalse(slightSkew.shouldAlert("dec:h1:t2:d2", nowMs = t0 - 30_000L))
+
+        // Backward jump beyond 60s prunes stale future-dated entries cleanly.
+        val largeJump = NotificationDeduplicator()
+        largeJump.loadSnapshot(snapshot, nowMs = t0 - DEDUP_FUTURE_SKEW_MS - 1L)
+        assertTrue(largeJump.shouldAlert("dec:h1:t1:d1", nowMs = t0 - DEDUP_FUTURE_SKEW_MS - 1L))
+        assertTrue(largeJump.shouldAlert("dec:h1:t2:d2", nowMs = t0 - DEDUP_FUTURE_SKEW_MS - 1L))
+    }
+
+    @Test fun `markDecisionResolved with extraKey persists once and tombstones all keys`() {
+        var persistCount = 0
+        val t0 = 1_700_000_000_000L
+        val dedup = NotificationDeduplicator(onPersist = { persistCount++ })
+        dedup.markDecisionResolved(
+            hostKey = "hst_alias",
+            threadId = "thr_99",
+            decisionId = "dec_99",
+            nowMs = t0,
+            extraKey = "dec:legacy:thr_99:dec_99",
+        )
+        assertEquals(1, persistCount)
+        assertFalse(dedup.shouldAlert("dec:hst_alias:thr_99:dec_99", nowMs = t0 + 1_000L))
+        assertFalse(dedup.shouldAlert("dec-any:thr_99:dec_99", nowMs = t0 + 1_000L))
+        assertFalse(dedup.shouldAlert("dec:legacy:thr_99:dec_99", nowMs = t0 + 1_000L))
+    }
+
+    @Test fun `cold multi-endpoint push wakeup never reads or writes global cursor`() {
+        val single = normalizeKnownPushBaseUrls(listOf("WSS://Relay-A.Example/", "https://relay-a.example"))
+        assertEquals(setOf("https://relay-a.example"), single)
+        assertTrue(shouldUseLegacyGlobalPushCursor(single))
+        assertTrue(shouldWriteGlobalPushEventCursor("", single))
+        assertFalse(shouldWriteGlobalPushEventCursor("https://relay-a.example", single))
+
+        val multi = normalizeKnownPushBaseUrls(listOf("https://relay-a.example", "wss://relay-b.example/"))
+        assertEquals(setOf("https://relay-a.example", "https://relay-b.example"), multi)
+        assertFalse(shouldUseLegacyGlobalPushCursor(multi))
+        assertFalse(shouldWriteGlobalPushEventCursor("", multi))
+        assertFalse(shouldWriteGlobalPushEventCursor("https://relay-a.example", multi))
+        assertEquals(
+            "",
+            resolveLastPushEventId(
+                endpointEventId = "",
+                endpointEventTs = 0L,
+                globalEventId = "global-from-a",
+                globalEventTs = 999L,
+                allowGlobalFallback = shouldUseLegacyGlobalPushCursor(multi),
+            ),
+        )
     }
 }

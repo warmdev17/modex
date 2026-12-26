@@ -180,7 +180,7 @@ internal fun OutlinedButton(
     val pressed by interaction.collectModexPressedAsState(enabled)
     val effectiveColors = if (pressed && enabled) {
         val nextBg = if (colors.containerColor == Color.Unspecified || colors.containerColor.alpha == 0f) {
-            palette.surface.copy(alpha = 0.55f)
+            pressedContainerColor(cardControlSurfaceColor(palette), palette)
         } else {
             pressedContainerColor(colors.containerColor, palette)
         }
@@ -308,15 +308,22 @@ internal fun FilterChip(
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
-    val effectiveColors = if (pressed && enabled && !selected) {
-        colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
+    val effectiveColors = if (pressed && enabled) {
+        if (selected) {
+            colors.copy(
+                selectedContainerColor = pressedContainerColor(MaterialTheme.colorScheme.secondaryContainer, palette),
+            )
+        } else {
+            colors.copy(
+                containerColor = pressedContainerColor(cardControlSurfaceColor(palette), palette),
+            )
+        }
     } else colors
-    val pressMod = modifier.alpha(if (pressed && enabled && selected) 0.72f else 1f)
     androidx.compose.material3.FilterChip(
         selected = selected,
         onClick = onClick,
         label = label,
-        modifier = pressMod,
+        modifier = modifier,
         enabled = enabled,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
@@ -350,15 +357,22 @@ internal fun InputChip(
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
-    val effectiveColors = if (pressed && enabled && !selected) {
-        colors.copy(containerColor = palette.surface.copy(alpha = 0.55f))
+    val effectiveColors = if (pressed && enabled) {
+        if (selected) {
+            colors.copy(
+                selectedContainerColor = pressedContainerColor(MaterialTheme.colorScheme.secondaryContainer, palette),
+            )
+        } else {
+            colors.copy(
+                containerColor = pressedContainerColor(cardControlSurfaceColor(palette), palette),
+            )
+        }
     } else colors
-    val pressMod = modifier.alpha(if (pressed && enabled && selected) 0.72f else 1f)
     androidx.compose.material3.InputChip(
         selected = selected,
         onClick = onClick,
         label = label,
-        modifier = pressMod,
+        modifier = modifier,
         enabled = enabled,
         leadingIcon = leadingIcon,
         avatar = avatar,
@@ -386,7 +400,9 @@ internal fun DropdownMenuItem(
     val palette = LocalModexPalette.current
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
-    val bgMod = modifier.background(if (pressed && enabled) palette.overlay.copy(alpha = 0.35f) else Color.Transparent)
+    val bgMod = modifier.background(
+        if (pressed && enabled) pressedContainerColor(cardControlSurfaceColor(palette), palette) else Color.Transparent,
+    )
     androidx.compose.material3.DropdownMenuItem(
         text = text,
         onClick = onClick,

@@ -83,6 +83,40 @@ internal fun collectPushEndpoints(
     return byKey.values.toList()
 }
 
+internal fun resolveLastPushEventId(
+    endpointEventId: String,
+    endpointEventTs: Long,
+    globalEventId: String,
+    globalEventTs: Long,
+    allowGlobalFallback: Boolean,
+): String {
+    if (!allowGlobalFallback) return endpointEventId
+    return when {
+        endpointEventId.isBlank() -> globalEventId
+        globalEventId.isBlank() -> endpointEventId
+        globalEventTs > endpointEventTs -> globalEventId
+        else -> endpointEventId
+    }
+}
+
+internal const val KNOWN_PUSH_BASE_URLS_KEY = "known_push_base_urls"
+
+internal fun normalizePushEventBaseUrl(raw: String): String =
+    normalizeControlBaseUrl(raw).lowercase()
+
+internal fun normalizeKnownPushBaseUrls(raw: Collection<String>?): Set<String> =
+    raw.orEmpty()
+        .asSequence()
+        .map(::normalizePushEventBaseUrl)
+        .filter { it.isNotBlank() }
+        .toSet()
+
+internal fun shouldUseLegacyGlobalPushCursor(knownBaseUrls: Set<String>): Boolean =
+    knownBaseUrls.size <= 1
+
+internal fun shouldWriteGlobalPushEventCursor(baseUrl: String, knownBaseUrls: Set<String>): Boolean =
+    normalizePushEventBaseUrl(baseUrl).isBlank() && shouldUseLegacyGlobalPushCursor(knownBaseUrls)
+
 internal fun deriveNotificationsWsUrl(baseUrl: String, serverWsUrl: String, sinceEventId: String): String {
     val base = serverWsUrl.trim().takeIf { it.isNotBlank() }
         ?: (normalizeControlBaseUrl(baseUrl)
@@ -132,8 +166,15 @@ internal class CloudPushManager(private val app: ModexApplication) {
     private val streamJobs = ConcurrentHashMap<Pair<String, String>, Job>()
     private val connectedStreams = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
+    private val knownBaseUrlsLock = Any()
+
     @Volatile private var cachedDeviceId: String = ""
     @Volatile private var lastSyncedFcmToken: String = ""
+    @Volatile private var knownBaseUrls: Set<String> = emptySet()
+
+    init {
+        knownBaseUrls = loadKnownBaseUrls()
+    }
 
     var pushStatus by mutableStateOf("Local SSH only"); private set
     var fcmClientReady by mutableStateOf(false); private set
@@ -161,19 +202,114 @@ internal class CloudPushManager(private val app: ModexApplication) {
         return id
     }
 
-    private fun lastEventIdKey(baseUrl: String): String =
-        if (baseUrl.isBlank()) "last_push_event_id" else "last_push_event_id:${baseUrl.lowercase()}"
+    private fun lastEventIdKey(baseUrl: String): String {
+        val norm = normalizePushEventBaseUrl(baseUrl)
+        return if (norm.isBlank()) "last_push_event_id" else "last_push_event_id:$norm"
+    }
 
-    private fun lastEventId(baseUrl: String): String =
-        prefs.getString(lastEventIdKey(baseUrl), "").orEmpty()
-            .ifBlank { prefs.getString("last_push_event_id", "").orEmpty() }
+    private fun lastEventTsKey(baseUrl: String): String {
+        val norm = normalizePushEventBaseUrl(baseUrl)
+        return if (norm.isBlank()) "last_push_event_ts" else "last_push_event_ts:$norm"
+    }
 
-    fun recordReceivedEventId(eventId: String, baseUrl: String = "") {
+    private fun loadKnownBaseUrls(): Set<String> =
+        normalizeKnownPushBaseUrls(prefs.getStringSet(KNOWN_PUSH_BASE_URLS_KEY, null))
+
+    private fun currentKnownBaseUrls(): Set<String> = synchronized(knownBaseUrlsLock) {
+        if (knownBaseUrls.isEmpty()) {
+            knownBaseUrls = loadKnownBaseUrls()
+        }
+        knownBaseUrls
+    }
+
+    private fun updateKnownBaseUrls(urls: Collection<String>) {
+        val clean = normalizeKnownPushBaseUrls(urls)
+        synchronized(knownBaseUrlsLock) {
+            if (clean == knownBaseUrls && prefs.contains(KNOWN_PUSH_BASE_URLS_KEY)) return
+            knownBaseUrls = clean
+            prefs.edit().putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(clean)).apply()
+        }
+    }
+
+    private fun rememberKnownBaseUrl(normUrl: String) {
+        if (normUrl.isBlank()) return
+        synchronized(knownBaseUrlsLock) {
+            val base = if (knownBaseUrls.isEmpty()) loadKnownBaseUrls() else knownBaseUrls
+            if (normUrl in base) {
+                knownBaseUrls = base
+                return
+            }
+            val updated = base + normUrl
+            knownBaseUrls = updated
+            prefs.edit().putStringSet(KNOWN_PUSH_BASE_URLS_KEY, HashSet(updated)).apply()
+        }
+    }
+
+    private fun allowLegacyGlobalFallback(): Boolean =
+        shouldUseLegacyGlobalPushCursor(currentKnownBaseUrls())
+
+    private fun lastEventId(baseUrl: String): String {
+        val norm = normalizePushEventBaseUrl(baseUrl)
+        val endpointId = prefs.getString(lastEventIdKey(norm), "").orEmpty()
+        if (norm.isBlank()) return endpointId
+        val endpointTs = prefs.getLong(lastEventTsKey(norm), 0L)
+        val globalId = prefs.getString("last_push_event_id", "").orEmpty()
+        val globalTs = prefs.getLong("last_push_event_ts", 0L)
+        return resolveLastPushEventId(
+            endpointEventId = endpointId,
+            endpointEventTs = endpointTs,
+            globalEventId = globalId,
+            globalEventTs = globalTs,
+            allowGlobalFallback = allowLegacyGlobalFallback(),
+        )
+    }
+
+    fun resolveBaseUrlForEvent(ev: PushNotificationEvent): String {
+        val hostId = ev.hostId.trim()
+        val cloudUrl = runCatching { app.cloudAccount.session?.serverUrl.orEmpty() }.getOrDefault("")
+        val cloudMatch = hostId.isNotBlank() && runCatching {
+            app.cloudAccount.hosts.any { it.hostId == hostId }
+        }.getOrDefault(false)
+        if (cloudMatch && cloudUrl.isNotBlank()) {
+            return normalizePushEventBaseUrl(cloudUrl)
+        }
+        if (hostId.isNotBlank()) {
+            val sessionRelay = app.sessions.values
+                .firstOrNull { it.savedConnection?.relayHostId == hostId }
+                ?.savedConnection
+                ?.relayUrl
+                .orEmpty()
+            if (sessionRelay.isNotBlank()) {
+                return normalizePushEventBaseUrl(sessionRelay)
+            }
+        }
+        val known = currentKnownBaseUrls()
+        known.singleOrNull()?.let { return it }
+        if (shouldUseLegacyGlobalPushCursor(known) && cloudUrl.isNotBlank() && app.connections.pushEndpointsSnapshot().isEmpty()) {
+            return normalizePushEventBaseUrl(cloudUrl)
+        }
+        return ""
+    }
+
+    fun recordReceivedEventId(
+        eventId: String,
+        baseUrl: String = "",
+        timestampMs: Long = System.currentTimeMillis(),
+    ) {
         val clean = eventId.trim()
         if (clean.isBlank()) return
+        val norm = normalizePushEventBaseUrl(baseUrl)
         val editor = prefs.edit()
-        if (baseUrl.isNotBlank()) editor.putString(lastEventIdKey(baseUrl), clean)
-        else editor.putString("last_push_event_id", clean)
+        if (norm.isNotBlank()) {
+            rememberKnownBaseUrl(norm)
+            editor.putString(lastEventIdKey(norm), clean)
+            editor.putLong(lastEventTsKey(norm), timestampMs)
+        } else if (shouldWriteGlobalPushEventCursor(norm, currentKnownBaseUrls())) {
+            editor.putString("last_push_event_id", clean)
+            editor.putLong("last_push_event_ts", timestampMs)
+        } else {
+            return
+        }
         editor.apply()
     }
 
@@ -247,6 +383,7 @@ internal class CloudPushManager(private val app: ModexApplication) {
         syncMutex.withLock {
             val deviceId = getOrCreateDeviceId()
             val endpoints = collectCurrentEndpoints()
+            updateKnownBaseUrls(endpoints.map { it.baseUrl })
             val desiredKeys = endpoints.map { it.baseUrl to it.token }.toSet()
             // Prune unauthorized markers only for tokens that are no longer configured.
             unauthorizedEndpoints.retainAll(desiredKeys)

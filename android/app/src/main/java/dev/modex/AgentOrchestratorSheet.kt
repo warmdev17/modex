@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -707,7 +709,7 @@ private fun AgentAccountSwitcherSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (loading || mutating) {
+            if (mutating || (loading && summary.accounts.isNotEmpty())) {
                 LinearProgressIndicator(
                     Modifier.fillMaxWidth(),
                     color = palette.accent,
@@ -726,7 +728,22 @@ private fun AgentAccountSwitcherSheet(
                     onRefresh = onRefresh,
                 )
             }
-            if (summary.accounts.isEmpty()) {
+            if (summary.accounts.isEmpty() && loading) {
+                val pulse = rememberSkeletonPulse("agentAccountsSkeleton")
+                val loadingDesc = tr("Loading accounts", "Đang tải danh sách tài khoản")
+                SheetGroupCard(label = tr("Profiles & Credentials", "Hồ sơ & Chứng thực")) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
+                    ) {
+                        repeat(2) { idx ->
+                            if (idx > 0) HorizontalDivider(color = palette.hairline)
+                            SkeletonListRow(showTrailing = true, pulseAlpha = pulse.value)
+                        }
+                    }
+                }
+            } else if (summary.accounts.isEmpty()) {
                 SheetGroupCard {
                     Text(
                         tr("No accounts discovered on the host.", "Chưa phát hiện tài khoản nào trên máy chủ."),

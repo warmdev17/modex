@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -332,7 +333,7 @@ internal fun CheckpointPreviewDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (loading || restoring) {
+                if (restoring || (loading && preview != null)) {
                     val progressDesc = if (restoring) tr("Restoring checkpoint", "Đang khôi phục điểm khôi phục") else tr("Loading checkpoint preview", "Đang tải bản xem trước khôi phục")
                     CircularProgressIndicator(
                         Modifier.size(18.dp).semantics {
@@ -363,7 +364,32 @@ internal fun CheckpointPreviewDialog(
                     Text(error, style = MaterialTheme.typography.bodySmall, color = palette.danger)
                 }
                 if (loading && preview == null) {
-                    Text(tr("Calculating file changes…", "Đang tính toán thay đổi tệp…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    val pulse = rememberSkeletonPulse("checkpointPreviewSkeleton")
+                    val loadingDesc = tr("Loading checkpoint preview", "Đang tải bản xem trước khôi phục")
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = pulse.value }
+                            .semantics { contentDescription = loadingDesc },
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SkeletonLine(0.46f, height = 14.dp)
+                        Surface(
+                            color = palette.mantle,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SkeletonLine(0.76f, height = 12.dp)
+                                SkeletonLine(0.62f, height = 12.dp)
+                                SkeletonLine(0.84f, height = 12.dp)
+                            }
+                        }
+                    }
                 }
                 if (preview != null) {
                     Text(

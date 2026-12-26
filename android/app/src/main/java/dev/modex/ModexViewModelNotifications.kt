@@ -196,6 +196,7 @@ internal class ViewModelNotificationRouter(
             "decision/required" -> {
                 val threadId = params.optString("thread_id").ifBlank { params.optString("threadId") }.trim()
                 if (threadId in subagents) return
+                val suppressReplay = params.optBoolean("_modex_snapshot", false) || !attachSynced()
                 val orchRun = orchestratorRunForStepThread(runs, threadId)
                 val stepFlag = isOrchStep || orch.isStepThread(threadId, params.optBoolean("is_orch_step", false))
                 if (orchRun != null) {
@@ -215,6 +216,7 @@ internal class ViewModelNotificationRouter(
                         navThreadId = orchestratorRunNavThreadId(orchRun.id),
                         navTitle = orchRun.title.ifBlank { orchRun.goal },
                         suppressIfForeground = suppress,
+                        suppressReplay = suppressReplay,
                     )
                 } else if (stepFlag) {
                     val fallbackRun = runs.firstOrNull { it.id == orch.activeOrchestratorRunId && !it.isTerminal }
@@ -235,10 +237,19 @@ internal class ViewModelNotificationRouter(
                         navThreadId = orchestratorRunNavThreadId(fallbackRun.id),
                         navTitle = fallbackRun.title.ifBlank { fallbackRun.goal },
                         suppressIfForeground = suppress,
+                        suppressReplay = suppressReplay,
                     )
                 } else {
                     val agent = tAgents[threadId] ?: inferAgentFromThreadId(threadId, backend)
-                    app.notifier.onLocalDecisionRequired(storageName, key, display, params, agent, tTitles[threadId].orEmpty())
+                    app.notifier.onLocalDecisionRequired(
+                        profileId = storageName,
+                        hostKey = key,
+                        hostName = display,
+                        params = params,
+                        agent = agent,
+                        title = tTitles[threadId].orEmpty(),
+                        suppressReplay = suppressReplay,
+                    )
                 }
             }
             "decision/resolved" -> {

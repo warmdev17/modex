@@ -1,7 +1,14 @@
 package dev.modex
 
 import android.animation.ValueAnimator
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -56,34 +63,52 @@ internal fun ScrollToLatestButtonPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!visible) return
-    val palette = LocalModexPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectModexPressedAsState()
-    val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
-    val baseBg = if (palette.isDark) palette.surface else palette.base
-    val containerBg = if (pressed) pressedContainerColor(baseBg, palette) else baseBg
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = scrollDesc },
-        contentAlignment = Alignment.Center,
+    val enhanced = LocalModexEnhancedEffects.current
+    val enter = if (enhanced) {
+        fadeIn(tween(150)) + scaleIn(initialScale = 0.88f, animationSpec = tween(150))
+    } else {
+        EnterTransition.None
+    }
+    val exit = if (enhanced) {
+        fadeOut(tween(120)) + scaleOut(targetScale = 0.88f, animationSpec = tween(120))
+    } else {
+        ExitTransition.None
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = enter,
+        exit = exit,
+        modifier = modifier,
     ) {
-        Surface(
-            color = containerBg,
-            shape = CircleShape,
-            border = BorderStroke(0.5.dp, palette.hairline),
-            modifier = Modifier.size(38.dp),
+        val palette = LocalModexPalette.current
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectModexPressedAsState()
+        val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
+        val baseBg = if (palette.isDark) palette.surface else palette.base
+        val restBg = modexGlassSurfaceColor(baseBg, palette, strong = false)
+        val containerBg = if (pressed) pressedContainerColor(restBg, palette) else restBg
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics { contentDescription = scrollDesc },
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                ChatGlyph(ChatIcon.Down, null, color = palette.text, glyphSize = 18.dp)
+            Surface(
+                color = containerBg,
+                shape = CircleShape,
+                border = modexGlassBorder(palette),
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    ChatGlyph(ChatIcon.Down, null, color = palette.text, glyphSize = 18.dp)
+                }
             }
         }
     }
@@ -96,6 +121,6 @@ internal fun BoxScope.ScrollToLatestButton(visible: Boolean, onClick: () -> Unit
         onClick = onClick,
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .padding(end = 14.dp, bottom = 10.dp),
+            .padding(end = 12.dp, bottom = 8.dp),
     )
 }
