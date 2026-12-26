@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -912,6 +913,117 @@ fn load_tray_icons(app: &tauri::App) -> (Option<Image<'static>>, Option<Image<'s
     }
 }
 
+fn resolve_restart_executable(
+    current_exe: Option<PathBuf>,
+    appimage_env: Option<OsString>,
+    argv0: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(appimage) = appimage_env {
+        if !appimage.is_empty() {
+            let candidate = PathBuf::from(appimage);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(exe) = current_exe {
+        if let Some(raw) = exe.to_str() {
+            if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+                let candidate = PathBuf::from(stripped);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if exe.is_file() {
+            return Some(exe);
+        }
+    }
+    if let Some(arg0) = argv0 {
+        if !arg0.is_empty() {
+            let candidate = PathBuf::from(arg0);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsString>) {
+    (
+        OsString::from("sh"),
+        vec![
+            OsString::from("-c"),
+            OsString::from(
+                "pid=\"$1\"; exe=\"$2\"; i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 100 ]; do sleep 0.05; i=$((i+1)); done; sleep 0.15; exec \"$exe\"",
+            ),
+            OsString::from("_"),
+            OsString::from(current_pid.to_string()),
+            exe.as_os_str().to_os_string(),
+        ],
+    )
+}
+
+#[cfg(windows)]
+fn build_relaunch_command(exe: &Path, current_pid: u32) -> (OsString, Vec<OsString>) {
+    (
+        OsString::from("powershell"),
+        vec![
+            OsString::from("-NoProfile"),
+            OsString::from("-WindowStyle"),
+            OsString::from("Hidden"),
+            OsString::from("-Command"),
+            OsString::from(
+                "param($p,$e); Wait-Process -Id $p -Timeout 5 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; Start-Process -FilePath $e",
+            ),
+            OsString::from(current_pid.to_string()),
+            exe.as_os_str().to_os_string(),
+        ],
+    )
+}
+
+fn spawn_detached_relaunch(exe: &Path, current_pid: u32) -> Result<(), String> {
+    let (program, args) = build_relaunch_command(exe, current_pid);
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed spawning relaunch helper for {}: {err}", exe.display()))
+}
+
+fn request_app_restart(app_handle: &tauri::AppHandle) -> Result<(), String> {
+    let exe = resolve_restart_executable(
+        std::env::current_exe().ok(),
+        std::env::var_os("APPIMAGE"),
+        std::env::args_os().next(),
+    )
+    .ok_or_else(|| "could not resolve Modex Desktop executable path for restart".to_string())?;
+    spawn_detached_relaunch(&exe, std::process::id())?;
+    app_handle.state::<BridgeManager>().stop();
+    app_handle
+        .state::<TrayBehavior>()
+        .quitting
+        .store(true, Ordering::SeqCst);
+    app_handle.exit(0);
+    Ok(())
+}
+
 fn build_tray_menu(
     app: &tauri::AppHandle,
     recent_chats: &[TrayRecentChat],
@@ -935,9 +1047,10 @@ fn build_tray_menu(
     let show_item = MenuItem::with_id(app, "show", "Show Modex", true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, "hide", "Hide Modex", true, None::<&str>)?;
     let sep_actions = PredefinedMenuItem::separator(app)?;
+    let restart_item = MenuItem::with_id(app, "restart", "Restart Modex", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
-    let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::with_capacity(recent_items.len() + 6);
+    let mut refs: Vec<&dyn IsMenuItem<tauri::Wry>> = Vec::with_capacity(recent_items.len() + 7);
     for item in &recent_items {
         refs.push(item);
     }
@@ -948,6 +1061,7 @@ fn build_tray_menu(
     refs.push(&show_item);
     refs.push(&hide_item);
     refs.push(&sep_actions);
+    refs.push(&restart_item);
     refs.push(&quit_item);
     Menu::with_items(app, &refs)
 }
@@ -988,6 +1102,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 "show" => show_and_focus_main(app_handle),
                 "hide" => hide_main_window(app_handle),
+                "restart" => {
+                    if let Err(err) = request_app_restart(app_handle) {
+                        eprintln!("modex tray restart failed: {err}");
+                    }
+                }
                 "quit" => {
                     app_handle
                         .state::<TrayBehavior>()
@@ -1082,6 +1201,11 @@ fn get_bridge_config(state: State<'_, BridgeManager>) -> Result<BridgeConfig, St
 #[tauri::command]
 fn restart_bridge(state: State<'_, BridgeManager>) -> Result<BridgeConfig, String> {
     state.restart()
+}
+
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+    request_app_restart(&app)
 }
 
 #[tauri::command]
@@ -1255,6 +1379,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bridge_config,
             restart_bridge,
+            restart_app,
             focus_main_window,
             set_close_to_tray,
             update_tray_state,
@@ -1724,5 +1849,106 @@ mod tests {
         assert_eq!(parse_niri_window_id(json, 12345), None);
         assert_eq!(parse_niri_window_id("not-json", 9999), None);
         assert_eq!(parse_niri_window_id(r#"{"id": 312, "pid": 9999}"#, 9999), None);
+    }
+
+    #[test]
+    fn resolves_restart_executable_preferring_appimage_and_stripping_deleted_suffix() {
+        let dir = std::env::temp_dir().join(format!("modex-restart-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real_bin = dir.join("modex-desktop");
+        let appimage_bin = dir.join("Modex.AppImage");
+        std::fs::write(&real_bin, b"bin").unwrap();
+        std::fs::write(&appimage_bin, b"appimage").unwrap();
+
+        // APPIMAGE wins when valid.
+        assert_eq!(
+            resolve_restart_executable(
+                Some(real_bin.clone()),
+                Some(appimage_bin.as_os_str().to_os_string()),
+                None
+            ),
+            Some(appimage_bin)
+        );
+
+        // Linux replaced-in-place `(deleted)` suffix strips cleanly back to the new binary.
+        let deleted_exe = PathBuf::from(format!("{} (deleted)", real_bin.display()));
+        assert_eq!(
+            resolve_restart_executable(Some(deleted_exe), None, None),
+            Some(real_bin.clone())
+        );
+
+        // Missing paths fall back cleanly to argv0 or None.
+        let missing = dir.join("missing-bin");
+        assert_eq!(
+            resolve_restart_executable(
+                Some(missing.clone()),
+                Some(missing.as_os_str().to_os_string()),
+                Some(real_bin.as_os_str().to_os_string())
+            ),
+            Some(real_bin)
+        );
+        assert_eq!(resolve_restart_executable(Some(missing), None, None), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_relaunch_command_with_positional_args_and_no_shell_interpolation() {
+        let weird = PathBuf::from("/tmp/modex 'quoted' $(touch pwn)/modex-desktop");
+        let (program, args) = build_relaunch_command(&weird, 4242);
+        assert!(!program.is_empty());
+        assert!(args.iter().any(|a| a == "4242"));
+        assert!(args.iter().any(|a| a == weird.as_os_str()));
+        #[cfg(unix)]
+        {
+            assert_eq!(program, "sh");
+            assert_eq!(args[0], "-c");
+            assert!(!args[1].to_string_lossy().contains("quoted"));
+            assert!(!args[1].to_string_lossy().contains("touch pwn"));
+            assert_eq!(args[3], "4242");
+            assert_eq!(args[4], weird.as_os_str());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_relaunch_waits_for_pid_exit_before_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("modex-relaunch-proc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let marker = dir.join("relaunched.ok");
+        let script = dir.join("marker.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf ok > '{}'\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let mut dummy = Command::new("sleep").arg("0.25").spawn().unwrap();
+        spawn_detached_relaunch(&script, dummy.id()).unwrap();
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !marker.exists(),
+            "relaunch helper must wait until old PID exits"
+        );
+
+        let _ = dummy.wait();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !marker.exists() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(
+            marker.exists(),
+            "relaunch helper did not execute target after old PID exited"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
