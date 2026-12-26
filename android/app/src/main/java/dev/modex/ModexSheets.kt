@@ -221,6 +221,7 @@ internal fun ModexHeaderCircleButton(
     buttonSize: Dp = 48.dp,
     circleSize: Dp = 40.dp,
     glyphSize: Dp = 20.dp,
+    showActivityDot: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
@@ -244,20 +245,33 @@ internal fun ModexHeaderCircleButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(circleSize)
-                .clip(CircleShape)
-                .background(buttonFill, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .then(if (buttonBorder != null) Modifier.border(buttonBorder, CircleShape) else Modifier),
-            contentAlignment = Alignment.Center,
-        ) {
-            ChatGlyph(
-                icon,
-                color = iconColor,
-                glyphSize = glyphSize,
-            )
+        Box(modifier = Modifier.size(circleSize)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(buttonFill, CircleShape)
+                    .modexGlassSheen(CircleShape, palette, strong = false)
+                    .then(if (buttonBorder != null) Modifier.border(buttonBorder, CircleShape) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                ChatGlyph(
+                    icon,
+                    color = iconColor,
+                    glyphSize = glyphSize,
+                )
+            }
+            if (showActivityDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 1.dp, y = (-1).dp)
+                        .size(10.dp)
+                        .background(palette.base, CircleShape)
+                        .padding(1.5.dp)
+                        .background(palette.accent, CircleShape),
+                )
+            }
         }
     }
 }

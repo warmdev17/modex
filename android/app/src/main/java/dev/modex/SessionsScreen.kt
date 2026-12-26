@@ -1489,22 +1489,26 @@ private fun FullSessionRow(
                         }
                     }
                 }
-                if (unread && !running && !working) {
-                    val unreadDesc = tr("Unread", "Chưa đọc")
-                    Box(
-                        Modifier.size(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                            .semantics { contentDescription = unreadDesc },
-                    )
-                }
-                if (running || working) {
-                    val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
-                    CircularProgressIndicator(
-                        Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (running || working) {
+                        val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    } else if (unread) {
+                        val unreadDesc = tr("Unread", "Chưa đọc")
+                        Box(
+                            Modifier.size(8.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                                .semantics { contentDescription = unreadDesc },
+                        )
+                    }
                 }
             }
         }

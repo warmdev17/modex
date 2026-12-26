@@ -760,6 +760,65 @@ internal fun PromptComposer(
             }
         }
 
+        // Transient upload error & voice hint pills float above the measured dock so they never
+        // bounce the composer text input or jump transcript bottom clearance.
+        if (expanded && attachmentError.isNotEmpty()) {
+            val errorShape = RoundedCornerShape(14.dp)
+            Surface(
+                shape = errorShape,
+                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp)
+                    .blockSidebarSwipe(),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(errorShape, palette, strong = true)
+                        .padding(start = 12.dp, end = if (showDismissAttachmentError) 0.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        attachmentError,
+                        Modifier.weight(1f).padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                    if (showDismissAttachmentError) {
+                        IconButton(onClick = onClearAttachmentError, modifier = Modifier.size(48.dp)) {
+                            ChatGlyph(ChatIcon.Close, tr("Dismiss upload error", "Đóng lỗi tải tệp"), color = palette.subtext)
+                        }
+                    }
+                }
+            }
+        }
+        if (voiceNotice.isNotEmpty()) {
+            val noticeShape = CircleShape
+            Surface(
+                shape = noticeShape,
+                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                border = modexGlassBorder(palette),
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp)
+                    .blockSidebarSwipe(),
+            ) {
+                Text(
+                    voiceNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                    modifier = Modifier
+                        .modexGlassSheen(noticeShape, palette, strong = true)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
+
         // Measured docked bottom area: transparent in GLASSY so scrolled messages glide beneath the
         // floating pill; opaque base slab in BASIC so no text peeks through rounded corners/gutters.
         Column(
@@ -862,11 +921,18 @@ internal fun PromptComposer(
                 val refScroll = rememberScrollState()
                 val attachScroll = rememberScrollState()
                 var prevAttachCount by remember(draftKey) { mutableIntStateOf(attachments.size) }
-                LaunchedEffect(attachments.size) {
-                    if (attachments.size > prevAttachCount && attachScroll.maxValue > 0) {
-                        attachScroll.animateScrollTo(attachScroll.maxValue)
+                var prevAttachmentWorking by remember(draftKey) { mutableStateOf(attachmentWorking) }
+                LaunchedEffect(attachments.size, attachmentWorking) {
+                    val grew = attachments.size > prevAttachCount
+                    val startedUpload = attachmentWorking && !prevAttachmentWorking
+                    if (grew || startedUpload) {
+                        withFrameNanos { }
+                        if (attachScroll.maxValue > 0) {
+                            attachScroll.animateScrollTo(attachScroll.maxValue)
+                        }
                     }
                     prevAttachCount = attachments.size
+                    prevAttachmentWorking = attachmentWorking
                 }
                 if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chosenReferences.forEach { reference ->
@@ -885,80 +951,44 @@ internal fun PromptComposer(
                         )
                     }
                 }
-                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val imageGallery = remember(attachments) { attachments.filter { it.kind == "image" } }
-                    attachments.forEach { file ->
-                        val openAttachment = {
-                            if (file.kind == "image" && onPreviewGallery != null && imageGallery.size > 1) {
-                                onPreviewGallery(file, imageGallery)
+                if (expanded && (attachments.isNotEmpty() || attachmentWorking) && !showReferencesPicker && !showWorkspacePicker) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                            .yieldSidebarSwipe(attachScroll)
+                            .horizontalScroll(attachScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val imageGallery = remember(attachments) { attachments.filter { it.kind == "image" } }
+                        attachments.forEach { file ->
+                            val openAttachment = {
+                                if (file.kind == "image" && onPreviewGallery != null && imageGallery.size > 1) {
+                                    onPreviewGallery(file, imageGallery)
+                                } else {
+                                    onPreview(file)
+                                }
+                            }
+                            if (keyboardVisible) {
+                                ComposerAttachmentChip(
+                                    file = file,
+                                    onOpen = openAttachment,
+                                    onRemove = if (removeEnabled) ({ onRemove(file.path) }) else null,
+                                )
                             } else {
-                                onPreview(file)
+                                AttachmentTile(file, loadAttachment, openAttachment, if (removeEnabled) ({ onRemove(file.path) }) else null)
                             }
                         }
-                        if (keyboardVisible) InputChip(
-                            selected = false,
-                            onClick = openAttachment,
-                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = { ChatGlyph(if (file.kind == "image") ChatIcon.Image else ChatIcon.File) },
-                            trailingIcon = { if (removeEnabled) IconButton(onClick = { onRemove(file.path) }) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) } },
-                            modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 260.dp),
-                        ) else AttachmentTile(file, loadAttachment, openAttachment, if (removeEnabled) ({ onRemove(file.path) }) else null)
-                    }
-                }
-                if (expanded && attachmentWorking) Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (attachmentProgressFraction == null) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            attachmentProgress,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (attachmentProgressFraction != null) {
-                            LinearProgressIndicator(
-                                progress = { attachmentProgressFraction.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                                color = palette.accent,
-                                trackColor = palette.surface,
+                        if (attachmentWorking) {
+                            ComposerUploadingAttachmentChip(
+                                progress = attachmentProgress,
+                                progressFraction = attachmentProgressFraction,
+                                onCancel = onCancelUpload,
                             )
                         }
                     }
-                    if (onCancelUpload != null) {
-                        IconButton(onClick = onCancelUpload, modifier = Modifier.size(48.dp)) {
-                            ChatGlyph(ChatIcon.Close, tr("Cancel upload", "Hủy tải lên"), color = palette.subtext)
-                        }
-                    }
                 }
-                if (expanded && attachmentError.isNotEmpty()) Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        attachmentError,
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                    )
-                    if (showDismissAttachmentError) {
-                        IconButton(onClick = onClearAttachmentError, modifier = Modifier.size(48.dp)) {
-                            ChatGlyph(ChatIcon.Close, tr("Dismiss upload error", "Đóng lỗi tải tệp"), color = palette.subtext)
-                        }
-                    }
-                }
-                if (voiceNotice.isNotEmpty()) Text(
-                    voiceNotice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.subtext,
-                    modifier = Modifier.padding(horizontal = if (expanded) 6.dp else 0.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                )
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
                 // never unmounts, reparents, or shifts the text field's slot/focus node.
@@ -1743,6 +1773,238 @@ private fun ComposerFollowUpQueueStrip(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun conciseUploadLabel(raw: String): String {
+    val trimmed = raw.trim()
+    val stripped = trimmed
+        .removePrefix("Uploading ")
+        .removePrefix("uploading ")
+        .removePrefix("Đang tải lên ")
+        .removePrefix("Đang tải ")
+        .trim()
+    return stripped.ifBlank { trimmed.ifBlank { trNow("Uploading…", "Đang tải lên…") } }
+}
+
+/**
+ * Concentric sheer-glass attachment chip for the expanded composer (12dp radius inside the 18dp
+ * composer container with 6dp padding). Keeps a 40dp visual height centered inside a 48dp strip
+ * slot with balanced horizontal padding and a compact 22dp remove circle without InputChip voids.
+ */
+@Composable
+private fun ComposerAttachmentChip(
+    file: Attachment,
+    onOpen: () -> Unit,
+    onRemove: (() -> Unit)?,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val chipShape = RoundedCornerShape(12.dp)
+    val openInteraction = remember { MutableInteractionSource() }
+    val openPressed by openInteraction.collectModexPressedAsState()
+    val restBg = modexGlassInnerControlColor(palette.surface, palette)
+    val bg = if (openPressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else BorderStroke(0.5.dp, palette.hairline)
+    val previewDesc = tr("Preview ${file.name}", "Xem trước ${file.name}")
+    Box(
+        modifier = Modifier.height(48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .height(40.dp)
+                .clip(chipShape)
+                .background(bg, chipShape)
+                .modexGlassSheen(chipShape, palette, strong = false)
+                .border(borderStroke, chipShape),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clickable(
+                        interactionSource = openInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpen,
+                    )
+                    .padding(start = 10.dp, end = if (onRemove != null) 0.dp else 10.dp)
+                    .semantics { contentDescription = previewDesc },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ChatGlyph(
+                    if (file.kind == "image") ChatIcon.Image else ChatIcon.File,
+                    color = palette.subtext,
+                    glyphSize = 16.dp,
+                )
+                Text(
+                    file.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
+            }
+            if (onRemove != null) {
+                val removeInteraction = remember { MutableInteractionSource() }
+                val removePressed by removeInteraction.collectModexPressedAsState()
+                val removeRestBg = if (uiStyle == ModexUiStyle.GLASSY) {
+                    modexGlassInnerControlColor(palette.mantle, palette)
+                } else {
+                    palette.mantle.copy(alpha = 0.65f)
+                }
+                val removeBg = if (removePressed) pressedContainerColor(removeRestBg, palette) else removeRestBg
+                val removeDesc = tr("Remove ${file.name}", "Gỡ ${file.name}")
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = removeInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onRemove,
+                        )
+                        .padding(start = 6.dp, end = 6.dp)
+                        .semantics { contentDescription = removeDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(removeBg, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 13.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * In-place uploading chip matching [ComposerAttachmentChip] geometry (40dp visual height inside a
+ * 48dp strip slot, 12dp concentric radius) with a clipped 2dp bottom progress bar so uploading
+ * never inserts an extra row or shifts the composer vertically.
+ */
+@Composable
+private fun ComposerUploadingAttachmentChip(
+    progress: String,
+    progressFraction: Float?,
+    onCancel: (() -> Unit)?,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val chipShape = RoundedCornerShape(12.dp)
+    val restBg = modexGlassInnerControlColor(palette.surface, palette)
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f))
+    } else {
+        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+    }
+    val label = conciseUploadLabel(progress)
+    Box(
+        modifier = Modifier.height(48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .height(40.dp)
+                .clip(chipShape)
+                .background(restBg, chipShape)
+                .modexGlassSheen(chipShape, palette, strong = false)
+                .border(borderStroke, chipShape),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(start = 10.dp, end = if (onCancel != null) 0.dp else 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (progressFraction != null) {
+                    CircularProgressIndicator(
+                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                        trackColor = palette.hairline.copy(alpha = 0.55f),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.subtext,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
+                if (onCancel != null) {
+                    val cancelInteraction = remember { MutableInteractionSource() }
+                    val cancelPressed by cancelInteraction.collectModexPressedAsState()
+                    val cancelRestBg = if (uiStyle == ModexUiStyle.GLASSY) {
+                        modexGlassInnerControlColor(palette.mantle, palette)
+                    } else {
+                        palette.mantle.copy(alpha = 0.65f)
+                    }
+                    val cancelBg = if (cancelPressed) pressedContainerColor(cancelRestBg, palette) else cancelRestBg
+                    val cancelDesc = tr("Cancel upload", "Hủy tải lên")
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clickable(
+                                interactionSource = cancelInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onCancel,
+                            )
+                            .padding(start = 6.dp, end = 6.dp)
+                            .semantics { contentDescription = cancelDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(cancelBg, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ChatGlyph(ChatIcon.Close, color = palette.subtext, glyphSize = 13.dp)
+                        }
+                    }
+                }
+            }
+            if (progressFraction != null) {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.55f),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.55f),
+                )
             }
         }
     }

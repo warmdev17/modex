@@ -375,171 +375,185 @@ internal fun WorkspaceGitSheet(
             }
         },
     ) {
-        if (git.mutating) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth().height(2.dp),
-                color = palette.accent,
-                trackColor = palette.hairline.copy(alpha = 0.25f),
-            )
-        }
-
-        if (status != null && status.isRepo) {
-            GitBranchSummaryStrip(status = status, palette = palette, appLang = appLang)
-        } else if (git.statusLoading && status == null) {
-            val pulse = rememberSkeletonPulse("gitHeaderSkeleton")
-            SkeletonBox(Modifier.fillMaxWidth().padding(vertical = 2.dp), height = 34.dp, shape = CircleShape)
-        }
-
-        val changesCount = status?.totalChangesCount ?: 0
-        val stashCount = status?.stashCount ?: git.stashesResult?.stashes?.size ?: 0
-        if (status == null || status.isRepo) {
-            ModexSegmentedControl(
-                options = listOf(
-                    WorkspaceGitTab.CHANGES to if (changesCount > 0) tr("Changes ($changesCount)", "Thay đổi ($changesCount)") else tr("Changes", "Thay đổi"),
-                    WorkspaceGitTab.BRANCHES to tr("Branches", "Nhánh"),
-                    WorkspaceGitTab.STASHES to if (stashCount > 0) tr("Stashes ($stashCount)", "Stash ($stashCount)") else tr("Stashes", "Stash"),
-                ),
-                selected = selectedTab,
-                onSelect = { selectedTab = it },
-                compact = true,
-            )
-        }
-
-        Column(
-            Modifier.weight(1f, fill = false)
+        Box(
+            Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false),
         ) {
-            if (busyBanner.isNotBlank() && (status == null || status.isRepo)) {
-                GitNoticeBanner(
-                    title = tr("Read-only mode", "Chế độ chỉ đọc"),
-                    body = busyBanner,
-                    tint = palette.warning,
-                    palette = palette,
-                )
-            }
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (status != null && status.isRepo) {
+                    GitBranchSummaryStrip(status = status, palette = palette, appLang = appLang)
+                } else if (git.statusLoading && status == null) {
+                    val pulse = rememberSkeletonPulse("gitHeaderSkeleton")
+                    SkeletonBox(Modifier.fillMaxWidth().padding(vertical = 2.dp), height = 34.dp, shape = CircleShape)
+                }
 
-            if (git.statusError.isNotBlank()) {
-                SheetErrorBox(git.statusError)
-            }
-            if (git.actionError.isNotBlank()) {
-                SheetErrorBox(git.actionError)
-            }
-            if (git.actionSuccess.isNotBlank()) {
-                val successShape = RoundedCornerShape(10.dp)
-                Surface(
-                    color = modexGlassSurfaceColor(palette.mantle, palette),
-                    shape = successShape,
-                    border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth(),
+                val changesCount = status?.totalChangesCount ?: 0
+                val stashCount = status?.stashCount ?: git.stashesResult?.stashes?.size ?: 0
+                if (status == null || status.isRepo) {
+                    ModexSegmentedControl(
+                        options = listOf(
+                            WorkspaceGitTab.CHANGES to if (changesCount > 0) tr("Changes ($changesCount)", "Thay đổi ($changesCount)") else tr("Changes", "Thay đổi"),
+                            WorkspaceGitTab.BRANCHES to tr("Branches", "Nhánh"),
+                            WorkspaceGitTab.STASHES to if (stashCount > 0) tr("Stashes ($stashCount)", "Stash ($stashCount)") else tr("Stashes", "Stash"),
+                        ),
+                        selected = selectedTab,
+                        onSelect = { selectedTab = it },
+                        compact = true,
+                    )
+                }
+
+                Column(
+                    Modifier.weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .modexGlassSheen(successShape, palette)
-                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            git.actionSuccess,
-                            Modifier.weight(1f).padding(vertical = 6.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.success,
+                    if (busyBanner.isNotBlank() && (status == null || status.isRepo)) {
+                        GitNoticeBanner(
+                            title = tr("Read-only mode", "Chế độ chỉ đọc"),
+                            body = busyBanner,
+                            tint = palette.warning,
+                            palette = palette,
                         )
-                        IconButton(onClick = git.onClearFeedback) {
-                            ChatGlyph(ChatIcon.Close, tr("Dismiss", "Đóng"), color = palette.subtext, glyphSize = 16.dp)
+                    }
+
+                    if (git.statusError.isNotBlank()) {
+                        SheetErrorBox(git.statusError)
+                    }
+                    if (git.actionError.isNotBlank()) {
+                        SheetErrorBox(git.actionError)
+                    }
+                    if (git.actionSuccess.isNotBlank()) {
+                        val successShape = RoundedCornerShape(10.dp)
+                        Surface(
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = successShape,
+                            border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(successShape, palette)
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    git.actionSuccess,
+                                    Modifier.weight(1f).padding(vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.success,
+                                )
+                                IconButton(onClick = git.onClearFeedback) {
+                                    ChatGlyph(ChatIcon.Close, tr("Dismiss", "Đóng"), color = palette.subtext, glyphSize = 16.dp)
+                                }
+                            }
+                        }
+                    }
+
+                    when {
+                        git.statusLoading && status == null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                repeat(3) {
+                                    SkeletonCard(lines = listOf(0.62f, 0.38f), contentDesc = tr("Inspecting repository", "Đang kiểm tra repo"))
+                                }
+                            }
+                        }
+
+                        git.statusError.isNotBlank() && status == null -> {
+                            OutlinedButton(onClick = git.onRefreshStatus, enabled = connected) {
+                                Text(tr("Retry", "Thử lại"))
+                            }
+                        }
+
+                        status != null && !status.isRepo -> {
+                            SheetGroupCard {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        gitUnsupportedReasonTitle(status.unsupportedReason, appLang),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.text,
+                                    )
+                                    Text(
+                                        gitUnsupportedReasonBody(status.unsupportedReason, appLang),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
+                                    )
+                                }
+                            }
+                        }
+
+                        status != null -> {
+                            when (selectedTab) {
+                                WorkspaceGitTab.CHANGES -> GitChangesTabContent(
+                                    status = status,
+                                    canReadDiff = connected,
+                                    canWrite = canWrite,
+                                    commitMessage = commitMessage,
+                                    onCommitMessageChange = { commitMessage = it },
+                                    commitSignoff = commitSignoff,
+                                    onSignoffChange = { commitSignoff = it },
+                                    onOpenDiff = { entry -> git.onLoadFileDiff(entry.path, entry.staged) },
+                                    onStageFile = { entry -> git.onStageFiles(listOf(entry.path), false, entry.staged) },
+                                    onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
+                                    onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
+                                    onRequestPush = { showPushConfirm = true },
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                                WorkspaceGitTab.BRANCHES -> GitBranchesTabContent(
+                                    result = git.branchesResult,
+                                    loading = git.branchesLoading,
+                                    error = git.branchesError,
+                                    connected = connected,
+                                    canWrite = canWrite,
+                                    onOpenNewBranch = {
+                                        newBranchInput = ""
+                                        showNewBranchDialog = true
+                                    },
+                                    onSelectBranch = { branch ->
+                                        if (!branch.current) pendingCheckoutBranch = branch.name
+                                    },
+                                    onRetry = git.onRefreshBranches,
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                                WorkspaceGitTab.STASHES -> GitStashesTabContent(
+                                    result = git.stashesResult,
+                                    loading = git.stashesLoading,
+                                    error = git.stashesError,
+                                    connected = connected,
+                                    canSave = canWrite && status.totalChangesCount > 0,
+                                    canWrite = canWrite,
+                                    onOpenSaveStash = { showSaveStashDialog = true },
+                                    onApply = { item -> git.onStashAction("apply", "", item.ref, false, false) },
+                                    onPop = { item -> git.onStashAction("pop", "", item.ref, false, false) },
+                                    onRequestDrop = { item -> pendingDropStash = item },
+                                    onRetry = git.onRefreshStashes,
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                            }
                         }
                     }
                 }
             }
-
-            when {
-                git.statusLoading && status == null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        repeat(3) {
-                            SkeletonCard(lines = listOf(0.62f, 0.38f), contentDesc = tr("Inspecting repository", "Đang kiểm tra repo"))
-                        }
-                    }
-                }
-
-                git.statusError.isNotBlank() && status == null -> {
-                    OutlinedButton(onClick = git.onRefreshStatus, enabled = connected) {
-                        Text(tr("Retry", "Thử lại"))
-                    }
-                }
-
-                status != null && !status.isRepo -> {
-                    SheetGroupCard {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                gitUnsupportedReasonTitle(status.unsupportedReason, appLang),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.text,
-                            )
-                            Text(
-                                gitUnsupportedReasonBody(status.unsupportedReason, appLang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.subtext,
-                            )
-                        }
-                    }
-                }
-
-                status != null -> {
-                    when (selectedTab) {
-                        WorkspaceGitTab.CHANGES -> GitChangesTabContent(
-                            status = status,
-                            canReadDiff = connected,
-                            canWrite = canWrite,
-                            commitMessage = commitMessage,
-                            onCommitMessageChange = { commitMessage = it },
-                            commitSignoff = commitSignoff,
-                            onSignoffChange = { commitSignoff = it },
-                            onOpenDiff = { entry -> git.onLoadFileDiff(entry.path, entry.staged) },
-                            onStageFile = { entry -> git.onStageFiles(listOf(entry.path), false, entry.staged) },
-                            onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
-                            onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
-                            onRequestPush = { showPushConfirm = true },
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                        WorkspaceGitTab.BRANCHES -> GitBranchesTabContent(
-                            result = git.branchesResult,
-                            loading = git.branchesLoading,
-                            error = git.branchesError,
-                            connected = connected,
-                            canWrite = canWrite,
-                            onOpenNewBranch = {
-                                newBranchInput = ""
-                                showNewBranchDialog = true
-                            },
-                            onSelectBranch = { branch ->
-                                if (!branch.current) pendingCheckoutBranch = branch.name
-                            },
-                            onRetry = git.onRefreshBranches,
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                        WorkspaceGitTab.STASHES -> GitStashesTabContent(
-                            result = git.stashesResult,
-                            loading = git.stashesLoading,
-                            error = git.stashesError,
-                            connected = connected,
-                            canSave = canWrite && status.totalChangesCount > 0,
-                            canWrite = canWrite,
-                            onOpenSaveStash = { showSaveStashDialog = true },
-                            onApply = { item -> git.onStashAction("apply", "", item.ref, false, false) },
-                            onPop = { item -> git.onStashAction("pop", "", item.ref, false, false) },
-                            onRequestDrop = { item -> pendingDropStash = item },
-                            onRetry = git.onRefreshStashes,
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                    }
-                }
+            if (git.mutating) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.hairline.copy(alpha = 0.25f),
+                )
             }
         }
     }

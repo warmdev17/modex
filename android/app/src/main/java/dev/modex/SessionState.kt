@@ -96,6 +96,22 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         return ExecutionPhase.WORKING
     }
 
+    private fun resolveActiveSubagents(
+        prev: ThreadExecution?,
+        resolvedPhase: ExecutionPhase,
+        timelineSource: List<ChatEntry>,
+        effectiveTurn: String,
+    ): Int {
+        val liveSubagents = countRunningAgents(timelineSource, effectiveTurn, connected = true)
+        return when {
+            resolvedPhase == ExecutionPhase.WAITING_SUBAGENTS ->
+                maxOf(prev?.activeSubagents?.takeIf { it > 0 } ?: 1, liveSubagents)
+            liveSubagents > 0 -> liveSubagents
+            timelineSource.any { it.agentActivity != null } -> 0
+            else -> prev?.activeSubagents ?: 0
+        }
+    }
+
     fun reconcileActivity(
         id: String,
         active: Boolean,
@@ -109,11 +125,16 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         val prev = executions[id]
         val effectiveTurn = turn.ifBlank { prev?.turnId.orEmpty() }
         if (active) {
-            val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries)
+            val timelineSource = if (entries.isNotEmpty()) {
+                if (id == selected) preserveLiveSubagents(entries, messages, effectiveTurn, busy = true) else entries
+            } else if (id == selected) {
+                messages
+            } else {
+                emptyList()
+            }
+            val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, timelineSource)
             val resolvedPhase = resolveActivePhase(id, effectiveTurn, executionPhaseRaw)
-            val subagents = if (resolvedPhase == ExecutionPhase.WAITING_SUBAGENTS) {
-                prev?.activeSubagents?.takeIf { it > 0 } ?: 1
-            } else 0
+            val subagents = resolveActiveSubagents(prev, resolvedPhase, timelineSource, effectiveTurn)
             executions = executions + (id to ThreadExecution(effectiveTurn, resolvedPhase, resolvedStart, subagents))
         } else {
             executions = executions - id
@@ -147,18 +168,24 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
         executionPhaseRaw: String = "",
     ) {
         if (id != selected) return
-        messages = entries
+        val prev = executions[id]
+        val versionMatches = expectedActivityVersion == null || expectedActivityVersion == activityVersion(id)
+        val effectiveActive = if (versionMatches) active else prev != null
+        val effectiveTurn = activeTurnId.ifBlank { prev?.turnId.orEmpty() }
+        val mergedEntries = preserveLiveSubagents(
+            incoming = entries,
+            existing = messages,
+            activeTurn = effectiveTurn,
+            busy = effectiveActive,
+        )
+        messages = mergedEntries
         // An older history response cannot undo a newer live turn event.
-        if (expectedActivityVersion == null || expectedActivityVersion == activityVersion(id)) {
-            val prev = executions[id]
-            val effectiveTurn = activeTurnId.ifBlank { prev?.turnId.orEmpty() }
+        if (versionMatches) {
             if (!active || (activeTurnId.isNotBlank() && stoppingTurns[id] != activeTurnId)) stoppingTurns = stoppingTurns - id
             if (active) {
-                val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, entries)
+                val resolvedStart = resolveActiveStart(id, effectiveTurn, activeTurnElapsedMs, mergedEntries)
                 val resolvedPhase = resolveActivePhase(id, effectiveTurn, executionPhaseRaw)
-                val subagents = if (resolvedPhase == ExecutionPhase.WAITING_SUBAGENTS) {
-                    prev?.activeSubagents?.takeIf { it > 0 } ?: 1
-                } else 0
+                val subagents = resolveActiveSubagents(prev, resolvedPhase, mergedEntries, effectiveTurn)
                 executions = executions + (id to ThreadExecution(effectiveTurn, resolvedPhase, resolvedStart, subagents))
             } else {
                 executions = executions - id
@@ -248,13 +275,29 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
             return
         }
         val turn = params.optJSONObject("turn")?.optString("id").orEmpty()
-        if ((method == "item/started" || method == "item/completed") &&
+        if ((method == "item/started" || method == "item/updated" || method == "item/completed") &&
             params.optJSONObject("item")?.optString("type") == "agentActivity") {
             // A child can finish after the parent turn or while the next parent turn is active.
             if (id == selected) {
-                val updated = updateChat(messages, method, params)
+                val rawItem = params.optJSONObject("item") ?: return
+                val effectiveTurn = params.optString("turnId")
+                    .ifBlank { params.optString("turn_id") }
+                    .ifBlank { turn }
+                    .ifBlank { executions[id]?.turnId.orEmpty() }
+                    .ifBlank { "live" }
+                val normalizedItem = JSONObject(rawItem.toString()).put("live", true)
+                val normalizedParams = JSONObject(params.toString())
+                    .put("turnId", effectiveTurn)
+                    .put("item", normalizedItem)
+                val updateMethod = if (method == "item/updated") "item/completed" else method
+                val updated = updateChat(messages, updateMethod, normalizedParams, nowMs = now())
                 if (updated != messages) {
                     messages = updated
+                    val prevExec = executions[id]
+                    if (prevExec != null) {
+                        val liveCount = countRunningAgents(updated, prevExec.turnId, connected = true)
+                        executions = executions + (id to prevExec.copy(activeSubagents = liveCount))
+                    }
                     changed(id)
                 }
             }
@@ -266,7 +309,8 @@ internal class SessionState(private val now: () -> Long = System::currentTimeMil
                 val prev = executions[id]
                 val keepStart = prev != null && (prev.turnId == "" || prev.turnId == turn) && prev.startedAtMs != null
                 val startedAt = if (keepStart) prev!!.startedAtMs else now()
-                executions = executions + (id to ThreadExecution(turnId = turn, phase = ExecutionPhase.WORKING, startedAtMs = startedAt))
+                val keptSubagents = prev?.takeIf { it.turnId == "" || it.turnId == turn }?.activeSubagents ?: 0
+                executions = executions + (id to ThreadExecution(turnId = turn, phase = ExecutionPhase.WORKING, startedAtMs = startedAt, activeSubagents = keptSubagents))
                 if (id == selected) {
                     val index = messages.indexOfLast { it.role == "You" && it.status == "inProgress" && it.turnId.isBlank() }
                     if (index >= 0) messages = messages.toMutableList().apply { this[index] = this[index].copy(turnId = turn) }

@@ -175,6 +175,10 @@ internal fun AgentOrchestratorSheet(
         title = tr("Agents & Orchestrator", "Agent & Điều phối"),
         leading = { ChatGlyph(ChatIcon.Account, color = palette.accent) },
         trailing = {
+            val isRefreshingTab = (selectedTab == AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS &&
+                mergedSummaries.isNotEmpty() && agentAccountsLoading) ||
+                (selectedTab == AgentsOrchestratorTab.ORCHESTRATOR &&
+                    orchestratorConfig != null && (orchestratorLoading || agentAccountsLoading))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = {
@@ -188,11 +192,22 @@ internal fun AgentOrchestratorSheet(
                     enabled = connected && !agentAccountsLoading && !orchestratorLoading,
                     modifier = Modifier.size(48.dp),
                 ) {
-                    ChatGlyph(
-                        ChatIcon.Refresh,
-                        description = tr("Refresh agents and roles", "Làm mới agent và vai trò"),
-                        color = if (connected) palette.text else palette.subtext.copy(alpha = 0.5f),
-                    )
+                    if (isRefreshingTab) {
+                        val refreshingDesc = tr("Refreshing agents and roles", "Đang làm mới agent và vai trò")
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .semantics { contentDescription = refreshingDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    } else {
+                        ChatGlyph(
+                            ChatIcon.Refresh,
+                            description = tr("Refresh agents and roles", "Làm mới agent và vai trò"),
+                            color = if (connected) palette.text else palette.subtext.copy(alpha = 0.5f),
+                        )
+                    }
                 }
                 TextButton(
                     onClick = onDismiss,
@@ -219,14 +234,22 @@ internal fun AgentOrchestratorSheet(
             )
         }
 
-        Column(
+        val bodyRefreshing = (selectedTab == AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS &&
+            mergedSummaries.isNotEmpty() && agentAccountsLoading) ||
+            (selectedTab == AgentsOrchestratorTab.ORCHESTRATOR &&
+                orchestratorConfig != null && orchestratorLoading)
+        Box(
             Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false),
         ) {
-            when (selectedTab) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (selectedTab) {
                 AgentsOrchestratorTab.AGENTS_AND_ACCOUNTS -> {
                     if (agentAccountsError.isNotBlank()) {
                         SheetErrorBox(agentAccountsError)
@@ -398,6 +421,18 @@ internal fun AgentOrchestratorSheet(
                         )
                     }
                 }
+            }
+            }
+            if (bodyRefreshing) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
+                )
             }
         }
 
@@ -710,23 +745,21 @@ private fun AgentAccountSwitcherSheet(
         leading = { AgentLogo(summary.agent, size = 20.dp) },
         onDismiss = onDismiss,
     ) {
-        Column(
+        val showInlineProgress = mutating || (loading && summary.accounts.isNotEmpty())
+        Box(
             Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false),
         ) {
-            if (mutating || (loading && summary.accounts.isNotEmpty())) {
-                LinearProgressIndicator(
-                    Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
-            }
-            if (error.isNotBlank()) {
-                SheetErrorBox(error)
-            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (error.isNotBlank()) {
+                    SheetErrorBox(error)
+                }
             if (loginPrompt != null) {
                 AccountLoginCard(
                     prompt = loginPrompt,
@@ -847,6 +880,18 @@ private fun AgentAccountSwitcherSheet(
                         else tr("Connect another account", "Kết nối tài khoản khác"),
                     )
                 }
+            }
+            }
+            if (showInlineProgress) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
+                )
             }
         }
     }

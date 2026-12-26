@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -14,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -161,37 +164,48 @@ internal fun PreviewTargetSheet(
         title = tr("Preview servers", "Máy chủ xem trước"),
         leading = { ChatGlyph(ChatIcon.Preview, color = palette.accent) },
         trailing = {
+            val isRefreshingTargets = loading && targets.isNotEmpty()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onRefresh,
                     enabled = connected && !loading,
                     modifier = Modifier.size(48.dp),
                 ) {
-                    ChatGlyph(
-                        ChatIcon.Refresh,
-                        description = tr("Refresh preview servers", "Làm mới máy chủ xem trước"),
-                        color = if (connected && !loading) palette.text else palette.subtext.copy(alpha = 0.5f),
-                    )
+                    if (isRefreshingTargets) {
+                        val refreshingDesc = tr("Refreshing preview servers", "Đang làm mới máy chủ xem trước")
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .semantics { contentDescription = refreshingDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    } else {
+                        ChatGlyph(
+                            ChatIcon.Refresh,
+                            description = tr("Refresh preview servers", "Làm mới máy chủ xem trước"),
+                            color = if (connected && !loading) palette.text else palette.subtext.copy(alpha = 0.5f),
+                        )
+                    }
                 }
                 TextButton(onClick = onDismiss) { Text(tr("Done", "Xong"), color = palette.accent) }
             }
         },
         onDismiss = onDismiss,
     ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        val showInlineProgress = loading && targets.isNotEmpty()
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
         ) {
-            if (loading && targets.isNotEmpty()) {
-                LinearProgressIndicator(
-                    Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
-            }
-            if (error.isNotBlank()) {
-                SheetErrorBox(error)
-            }
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (error.isNotBlank()) {
+                    SheetErrorBox(error)
+                }
 
             SheetGroupCard(label = tr("Running & saved", "Đang chạy & đã lưu")) {
                 if (targets.isEmpty() && loading) {
@@ -307,6 +321,18 @@ internal fun PreviewTargetSheet(
                 ) {
                     Text(tr("Stop active preview tunnel", "Dừng đường hầm xem trước"), color = palette.danger)
                 }
+            }
+            }
+            if (showInlineProgress) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
+                )
             }
         }
     }

@@ -1275,6 +1275,8 @@ private fun WorkspaceMainScaffold(
             }) else null,
             turnActivities = activeTurnActivities,
             onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
+            runningAgents = headerAgentCount ?: 0,
+            onOpenAgentActivity = onOpenAgents,
             liveWork = work,
             liveWorkAction = workAction,
             activeSearchMatch = activeSearchMatch,
@@ -1299,7 +1301,6 @@ private fun WorkspaceMainScaffold(
                 showHeaderUsage = showHeaderUsage,
                 onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
                 runningAgents = headerAgentCount ?: 0,
-                onOpenAgentActivity = onOpenAgents,
                 showSearchToggle = selected.isNotBlank(),
                 onToggleSearch = {
                     if (searchOpen) {
@@ -1664,7 +1665,6 @@ private fun WorkspaceChatHeaderAndBanners(
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
     runningAgents: Int = 0,
-    onOpenAgentActivity: () -> Unit = {},
     showSearchToggle: Boolean = false,
     onToggleSearch: () -> Unit = {},
 ) {
@@ -1780,13 +1780,6 @@ private fun WorkspaceChatHeaderAndBanners(
                         }
                     }
                 }
-                if (runningAgents > 0) {
-                    TopBarAgentActivityPill(
-                        running = runningAgents,
-                        onClick = onOpenAgentActivity,
-                        pillHeight = 34.dp,
-                    )
-                }
                 if (showSearchToggle) {
                     ModexHeaderCircleButton(
                         icon = ChatIcon.Search,
@@ -1804,6 +1797,7 @@ private fun WorkspaceChatHeaderAndBanners(
                     buttonSize = 48.dp,
                     circleSize = 34.dp,
                     glyphSize = 18.dp,
+                    showActivityDot = runningAgents > 0,
                 )
             }
         }
@@ -1857,13 +1851,6 @@ private fun WorkspaceChatHeaderAndBanners(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (runningAgents > 0) {
-                        TopBarAgentActivityPill(
-                            running = runningAgents,
-                            onClick = onOpenAgentActivity,
-                            pillHeight = 36.dp,
-                        )
-                    }
                     if (showSearchToggle) {
                         ModexHeaderCircleButton(
                             icon = ChatIcon.Search,
@@ -1881,6 +1868,7 @@ private fun WorkspaceChatHeaderAndBanners(
                         buttonSize = 48.dp,
                         circleSize = if (showSearchToggle) 36.dp else 40.dp,
                         glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                        showActivityDot = runningAgents > 0,
                     )
                 }
             }

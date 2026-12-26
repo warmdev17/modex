@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.core.app.NotificationManagerCompat
@@ -800,29 +801,38 @@ internal fun ConnectionHome(
                                                 ).joinToString(" · ")
                                                 Text(subtitle, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
-                                            Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                                            Box(Modifier.sizeIn(minWidth = 76.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterEnd) {
                                                 val busyConnecting = vm?.connecting == true || vm?.reconnecting == true
                                                 when {
                                                     busyConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                                    vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
-                                                    cloud.syncing && cloud.hostsFromCache -> Text(tr("Checking…", "Đang kiểm tra…"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-                                                    cloud.hostsFromCache -> Text(tr("Unverified", "Chưa xác minh"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-                                                    ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall)
-                                                    else -> Text(tr("Offline", "Ngoại tuyến"), color = palette.subtext, style = MaterialTheme.typography.labelSmall)
+                                                    vm?.connected == true -> Text(tr("Connected", "Đã kết nối"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    cloud.syncing && cloud.hostsFromCache -> Text(tr("Checking…", "Đang kiểm tra…"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    cloud.hostsFromCache -> Text(tr("Unverified", "Chưa xác minh"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    ch.online -> Text(tr("Online", "Trực tuyến"), color = palette.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                                    else -> Text(tr("Offline", "Ngoại tuyến"), color = palette.subtext, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                         }
-                                        if (vm != null && (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty())) {
-                                            Text(
+                                        val runningCount = vm?.runningThreads?.size ?: 0
+                                        val waitingCount = vm?.decisions?.size ?: 0
+                                        val hasCloudActivity = runningCount > 0 || waitingCount > 0
+                                        Text(
+                                            if (hasCloudActivity) {
                                                 tr(
-                                                    "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
-                                                    "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
-                                                ),
-                                                color = palette.accent,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(top = 8.dp),
-                                            )
-                                        }
+                                                    "$runningCount running · $waitingCount waiting for input",
+                                                    "$runningCount đang chạy · $waitingCount chờ phản hồi",
+                                                )
+                                            } else {
+                                                " "
+                                            },
+                                            color = palette.accent,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .padding(top = 8.dp)
+                                                .then(if (hasCloudActivity) Modifier else Modifier.clearAndSetSemantics {}),
+                                        )
                                         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Spacer(Modifier.weight(1f))
                                             val hostActive = vm != null && (vm.connected || vm.connecting || vm.reconnecting)
@@ -932,30 +942,47 @@ internal fun ConnectionHome(
                                                     issue = host to vm.error
                                                 }
                                         } else Modifier
-                                        Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
+                                        Box(Modifier.sizeIn(minWidth = 76.dp, minHeight = 48.dp).then(statusAction), contentAlignment = Alignment.CenterEnd) {
                                             when {
                                                 isConnecting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                                 hasIssue -> Text(
                                                     tr("Issue", "Sự cố"),
                                                     color = palette.danger,
                                                     style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.alpha(if (issuePressed) 0.52f else 1f),
                                                 )
-                                                else -> Text(if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"), color = if (vm.connected) palette.accent else palette.subtext, style = MaterialTheme.typography.labelSmall)
+                                                else -> Text(
+                                                    if (vm.connected) tr("Online", "Trực tuyến") else tr("Offline", "Ngoại tuyến"),
+                                                    color = if (vm.connected) palette.accent else palette.subtext,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             }
                                         }
                                     }
-                                    if (vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty()) {
-                                        Text(
+                                    val hasHostActivity = vm.runningThreads.isNotEmpty() || vm.decisions.isNotEmpty()
+                                    Text(
+                                        if (hasHostActivity) {
                                             tr(
                                                 "${vm.runningThreads.size} running · ${vm.decisions.size} waiting for input",
                                                 "${vm.runningThreads.size} đang chạy · ${vm.decisions.size} chờ phản hồi",
-                                            ),
-                                            color = palette.accent,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(top = 8.dp),
-                                        )
-                                    }
+                                            )
+                                        } else {
+                                            " "
+                                        },
+                                        color = palette.accent,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .padding(top = 8.dp)
+                                            .then(if (hasHostActivity) Modifier else Modifier.clearAndSetSemantics {}),
+                                    )
                                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Box {
                                             IconButton(onClick = { actions = true }) { ChatGlyph(ChatIcon.More, tr("Manage ${host.name}", "Quản lý ${host.name}")) }

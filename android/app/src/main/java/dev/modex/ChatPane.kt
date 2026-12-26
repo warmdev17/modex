@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -199,6 +200,8 @@ internal fun ChatPane(
     onSelectEmptyAgent: ((String) -> Unit)? = null,
     turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
+    runningAgents: Int = 0,
+    onOpenAgentActivity: (() -> Unit)? = null,
     liveWork: ChatEntry? = null,
     liveWorkAction: String? = null,
     activeSearchMatch: TranscriptSearchMatch? = null,
@@ -626,17 +629,31 @@ internal fun ChatPane(
                                 turnId = item.turnId,
                             )
                             val canOpen = item.hasSteps && item.turnKey.isNotBlank() && onOpenTurnActivity != null
-                            LiveTurnActivityRow(
-                                action = liveWorkAction.orEmpty(),
-                                work = workEntry,
-                                onOpenTurnActivity = if (canOpen) {
-                                    {
-                                        onOpenTurnActivity?.invoke(
-                                            TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
-                                        )
-                                    }
-                                } else null,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    LiveTurnActivityRow(
+                                        action = liveWorkAction.orEmpty(),
+                                        work = workEntry,
+                                        onOpenTurnActivity = if (canOpen) {
+                                            {
+                                                onOpenTurnActivity?.invoke(
+                                                    TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                }
+                                if (runningAgents > 0 && onOpenAgentActivity != null) {
+                                    LiveTurnAgentActivityPill(
+                                        running = runningAgents,
+                                        onClick = onOpenAgentActivity,
+                                    )
+                                }
+                            }
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
                             val groupTarget = displayTurnTargets[item.key]
@@ -813,6 +830,73 @@ internal fun ChatPane(
             Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
                 slot()
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveTurnAgentActivityPill(
+    running: Int,
+    onClick: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val agentsDesc = tr("Agents $running", "Agent $running")
+    val runningState = tr("$running running", "$running đang chạy")
+    val baseFill = if (uiStyle == ModexUiStyle.GLASSY) {
+        androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+    } else {
+        palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+    }
+    val restBg = modexGlassInnerControlColor(baseFill, palette, accent = palette.accent)
+    val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, accent = palette.accent)
+    } else {
+        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+    }
+    // 48dp minimum touch target; visual 28dp pill starts at top=4dp so its vertical center (18dp)
+    // matches LiveTurnActivityRow's top=8dp / 20dp text line cleanly without adding row height.
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = agentsDesc,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = agentsDesc
+                stateDescription = runningState
+            },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .widthIn(min = 48.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(containerColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(borderStroke, CircleShape)
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 13.dp)
+            Text(
+                running.toString(),
+                color = palette.accent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

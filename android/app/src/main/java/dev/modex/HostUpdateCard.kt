@@ -1,27 +1,37 @@
 package dev.modex
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,7 +46,15 @@ internal fun HostUpdateCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
+    val cardShape = RoundedCornerShape(16.dp)
+    var lastCheck by remember { mutableStateOf(state.checkResult) }
+    LaunchedEffect(state.checkResult, state.unsupported) {
+        if (state.unsupported) lastCheck = null
+        else if (state.checkResult != null) lastCheck = state.checkResult
+    }
     val check = state.checkResult
+    val displayCheck = state.checkResult ?: if (state.checking || state.updating) lastCheck else null
+    val isRefreshing = state.checking || state.updating
     var confirmApply by rememberSaveable { mutableStateOf(false) }
 
     if (confirmApply && check != null && check.updateAvailable && !state.updating) {
@@ -103,151 +121,187 @@ internal fun HostUpdateCard(
     }
 
     ModexGlassCard(
+        shape = cardShape,
         baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        tr("Host update", "Cập nhật máy chủ"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = modexGlassSurfaceColor(palette.surface, palette),
-                        border = modexGlassBorder(palette),
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            modifier = Modifier
-                                .modexGlassSheen(CircleShape, palette)
-                                .padding(horizontal = 10.dp, vertical = 3.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            tr("Host update", "Cập nhật máy chủ"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
                         )
+                        Surface(
+                            shape = CircleShape,
+                            color = modexGlassSurfaceColor(palette.surface, palette),
+                            border = modexGlassBorder(palette),
+                        ) {
+                            Text(
+                                badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onCheck,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .semantics { contentDescription = badgeLabel },
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                            )
+                        } else {
+                            ChatGlyph(ChatIcon.Refresh, tr("Check for host updates", "Kiểm tra cập nhật máy chủ"), color = palette.accent)
+                        }
                     }
                 }
-                IconButton(
-                    onClick = onCheck,
-                    enabled = !state.checking && !state.updating,
-                    modifier = Modifier.size(48.dp),
+
+                if (displayCheck == null && isRefreshing) {
+                    SkeletonLine(0.45f, height = 11.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 34.dp)
+                        .graphicsLayer { alpha = if (isRefreshing && displayCheck != null) 0.55f else 1f },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ChatGlyph(ChatIcon.Refresh, tr("Check for host updates", "Kiểm tra cập nhật máy chủ"), color = palette.accent)
-                }
-            }
-
-            if (check == null && (state.checking || state.updating)) {
-                SkeletonLine(0.45f, height = 11.dp)
-            }
-
-            when {
-                state.unsupported -> {
-                    Text(
-                        tr(
-                            "This host binary predates remote self-update. Upgrade once on the computer via modex upgrade or the install script.",
-                            "Bản modex-host trên máy này cũ hơn tính năng cập nhật từ xa. Hãy chạy modex upgrade hoặc script cài đặt một lần trên máy chủ.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-                check != null -> {
-                    val verLine = if (check.updateAvailable && check.latestVersion.isNotBlank()) {
-                        "${check.currentVersion} → ${check.latestVersion}"
-                    } else {
-                        tr("Installed: ${check.currentVersion}", "Đang chạy: ${check.currentVersion}")
+                    when {
+                        state.unsupported -> {
+                            Text(
+                                tr(
+                                    "This host binary predates remote self-update. Upgrade once on the computer via modex upgrade or the install script.",
+                                    "Bản modex-host trên máy này cũ hơn tính năng cập nhật từ xa. Hãy chạy modex upgrade hoặc script cài đặt một lần trên máy chủ.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        }
+                        displayCheck != null -> {
+                            val verLine = if (displayCheck.updateAvailable && displayCheck.latestVersion.isNotBlank()) {
+                                "${displayCheck.currentVersion} → ${displayCheck.latestVersion}"
+                            } else {
+                                tr("Installed: ${displayCheck.currentVersion}", "Đang chạy: ${displayCheck.currentVersion}")
+                            }
+                            Text(
+                                verLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (displayCheck.updateAvailable) palette.text else palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (displayCheck.updateAvailable && displayCheck.releaseNotes.isNotBlank()) {
+                                Text(
+                                    displayCheck.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        !state.checking -> {
+                            Text(
+                                tr(
+                                    "Check official GitHub releases and upgrade modex-host over SSH or Cloud Relay.",
+                                    "Kiểm tra bản phát hành GitHub chính thức và nâng cấp modex-host qua SSH hoặc Cloud Relay.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        }
                     }
-                    Text(
-                        verLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (check.updateAvailable) palette.text else palette.subtext,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (check.updateAvailable && check.releaseNotes.isNotBlank()) {
+
+                    state.lastResult?.takeIf { it.updated }?.let { applied ->
+                        val summary = buildString {
+                            append(
+                                tr(
+                                    "Updated to ${applied.targetVersion}",
+                                    "Đã cập nhật lên ${applied.targetVersion}",
+                                ),
+                            )
+                            if (applied.reloadArmed) {
+                                append(" · ")
+                                append(tr("Reload armed.", "Đã kích hoạt tải lại."))
+                            } else if (applied.reloadNote.isNotBlank()) {
+                                append(" · ")
+                                append(applied.reloadNote)
+                            }
+                        }
                         Text(
-                            check.releaseNotes,
+                            summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = palette.subtext,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                            color = if (applied.reloadArmed) palette.success else palette.accent,
                         )
                     }
-                }
-                !state.checking -> {
-                    Text(
-                        tr(
-                            "Check official GitHub releases and upgrade modex-host over SSH or Cloud Relay.",
-                            "Kiểm tra bản phát hành GitHub chính thức và nâng cấp modex-host qua SSH hoặc Cloud Relay.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-            }
 
-            state.lastResult?.takeIf { it.updated }?.let { applied ->
-                val summary = buildString {
-                    append(
-                        tr(
-                            "Updated to ${applied.targetVersion}",
-                            "Đã cập nhật lên ${applied.targetVersion}",
-                        ),
-                    )
-                    if (applied.reloadArmed) {
-                        append(" · ")
-                        append(tr("Reload armed.", "Đã kích hoạt tải lại."))
-                    } else if (applied.reloadNote.isNotBlank()) {
-                        append(" · ")
-                        append(applied.reloadNote)
+                    if (state.error.isNotBlank()) {
+                        Text(
+                            localizeHostUpdateError(state.error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    if (!state.unsupported && displayCheck?.updateAvailable == true) {
+                        Button(
+                            onClick = { confirmApply = true },
+                            enabled = !isRefreshing && check?.updateAvailable == true,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                tr("Update host to ${displayCheck.latestVersion}", "Cập nhật host lên ${displayCheck.latestVersion}"),
+                                softWrap = false,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (applied.reloadArmed) palette.success else palette.accent,
-                )
             }
-
-            if (state.error.isNotBlank()) {
-                Text(
-                    localizeHostUpdateError(state.error),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
+            if (isRefreshing && displayCheck != null) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .semantics { contentDescription = badgeLabel },
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
                 )
-            }
-
-            if (!state.unsupported && check?.updateAvailable == true) {
-                Button(
-                    onClick = { confirmApply = true },
-                    enabled = !state.checking && !state.updating,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        tr("Update host to ${check.latestVersion}", "Cập nhật host lên ${check.latestVersion}"),
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }

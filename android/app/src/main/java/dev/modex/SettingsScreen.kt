@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -159,11 +160,7 @@ internal fun SettingsContent(
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val scope = rememberCoroutineScope()
-    var testNoticeKind by remember { mutableStateOf("") }
-    var customSoundNotice by remember { mutableStateOf("") }
-    var customSoundError by remember { mutableStateOf(false) }
     var snippetsSheetOpen by remember { mutableStateOf(false) }
-    var snippetsNotice by remember { mutableStateOf("") }
 
     val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -171,13 +168,19 @@ internal fun SettingsContent(
             val prepared = withContext(Dispatchers.IO) { notifier.prepareCustomSound(uri) }
             val result = prepared.mapCatching { notifier.commitCustomSound(it).getOrThrow() }
             result.onSuccess { name ->
-                customSoundError = false
-                customSoundNotice = trNow("Using $name", "Đang dùng $name", ModexI18n.current())
+                Toast.makeText(
+                    context,
+                    trNow("Using $name", "Đang dùng $name", ModexI18n.current()),
+                    Toast.LENGTH_SHORT,
+                ).show()
                 notifier.previewAlertSound()
             }.onFailure { err ->
-                customSoundError = true
-                customSoundNotice = err.message?.takeIf { it.isNotBlank() }
-                    ?: trNow("Could not load selected audio", "Không tải được file âm thanh", ModexI18n.current())
+                Toast.makeText(
+                    context,
+                    err.message?.takeIf { it.isNotBlank() }
+                        ?: trNow("Could not load selected audio", "Không tải được file âm thanh", ModexI18n.current()),
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -497,12 +500,30 @@ internal fun SettingsContent(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        tr("Backdrop wash", "Nền loang"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isGlassyStyle) palette.text else palette.subtext,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            tr("Backdrop wash", "Nền loang"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isGlassyStyle) palette.text else palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!isGlassyStyle) {
+                            Text(
+                                tr("Glassy UI style only.", "Chỉ dùng cho Kính mờ."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     ModexSegmentedControl(
                         options = listOf(
                             BACKDROP_INTENSITY_OFF to tr("Off", "Tắt"),
@@ -514,16 +535,6 @@ internal fun SettingsContent(
                         compact = true,
                         onSelect = appPrefs::updateBackdropIntensity,
                     )
-                    if (!isGlassyStyle) {
-                        Text(
-                            tr(
-                                "Available when UI style is set to Glassy.",
-                                "Chỉ khả dụng khi chọn phong cách Kính mờ.",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.subtext,
-                        )
-                    }
                 }
             }
         }
@@ -690,8 +701,11 @@ internal fun SettingsContent(
                             onClick = {
                                 runCatching { soundPicker.launch(arrayOf("audio/*")) }
                                     .onFailure {
-                                        customSoundError = true
-                                        customSoundNotice = trNow("No audio picker available", "Không mở được trình chọn file", ModexI18n.current())
+                                        Toast.makeText(
+                                            context,
+                                            trNow("No audio picker available", "Không mở được trình chọn file", ModexI18n.current()),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
                                     }
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -703,21 +717,17 @@ internal fun SettingsContent(
                             TextButton(
                                 onClick = {
                                     notifier.resetCustomSound()
-                                    customSoundError = false
-                                    customSoundNotice = trNow("Reset to Modex default", "Đã đặt lại về mặc định Modex", ModexI18n.current())
+                                    Toast.makeText(
+                                        context,
+                                        trNow("Reset to Modex default", "Đã đặt lại về mặc định Modex", ModexI18n.current()),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(tr("Reset", "Đặt lại"), maxLines = 1)
                             }
                         }
-                    }
-                    if (customSoundNotice.isNotBlank()) {
-                        Text(
-                            customSoundNotice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (customSoundError) palette.danger else palette.subtext,
-                        )
                     }
                 }
                 SettingsToggleRow(
@@ -790,10 +800,7 @@ internal fun SettingsContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                testNoticeKind = ""
-                                notifier.sendTestInAppNotification()
-                            },
+                            onClick = { notifier.sendTestInAppNotification() },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
@@ -802,7 +809,20 @@ internal fun SettingsContent(
                         OutlinedButton(
                             onClick = {
                                 val posted = notifier.sendTestSystemNotification()
-                                testNoticeKind = if (posted) "sent" else "denied"
+                                val msg = if (posted) {
+                                    trNow(
+                                        "Sent a heads-up alert. Enable Floating notifications in Channel settings if hidden.",
+                                        "Đã gửi thông báo nổi. Bật Thông báo nổi trong Cài đặt kênh nếu chưa hiện.",
+                                        ModexI18n.current(),
+                                    )
+                                } else {
+                                    trNow(
+                                        "Notification permission is off. Tap Enable notifications above first.",
+                                        "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
+                                        ModexI18n.current(),
+                                    )
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -826,20 +846,6 @@ internal fun SettingsContent(
                         ) {
                             Text(tr("Channel settings", "Cài đặt kênh"))
                         }
-                    }
-                    val testNotice = when (testNoticeKind) {
-                        "sent" -> tr(
-                            "Sent a heads-up alert. Enable Floating notifications in Channel settings if hidden.",
-                            "Đã gửi thông báo nổi. Bật Thông báo nổi trong Cài đặt kênh nếu chưa hiện.",
-                        )
-                        "denied" -> tr(
-                            "Notification permission is off. Tap Enable notifications above first.",
-                            "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
-                        )
-                        else -> ""
-                    }
-                    if (testNotice.isNotBlank()) {
-                        Text(testNotice, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     }
                 }
             }
@@ -929,14 +935,11 @@ internal fun SettingsContent(
                         )
                     }
                     OutlinedButton(
-                        onClick = { snippetsNotice = ""; snippetsSheetOpen = true },
+                        onClick = { snippetsSheetOpen = true },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(tr("Manage", "Quản lý"))
                     }
-                }
-                if (snippetsNotice.isNotBlank()) {
-                    Text(snippetsNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                 }
             }
         }
@@ -946,7 +949,11 @@ internal fun SettingsContent(
                 onCopy = { item ->
                     val clip = context.getSystemService(android.content.ClipboardManager::class.java)
                     clip?.setPrimaryClip(android.content.ClipData.newPlainText(item.name, item.body))
-                    snippetsNotice = trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current())
+                    Toast.makeText(
+                        context,
+                        trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current()),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                     snippetsSheetOpen = false
                 },
                 onSave = { name, title, body, tags -> app.promptSnippets.upsert(name, title, body, tags) },

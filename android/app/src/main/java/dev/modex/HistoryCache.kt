@@ -94,6 +94,8 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
         cursor: String,
         revision: String,
         promptAnchor: PromptAnchor? = null,
+        activeTurnId: String = "",
+        busy: Boolean = false,
     ): CachedHistory {
         val old = sessions[id]
         val hydrated = if (old != null) preserveCachedTiming(old.entries, entries) else entries
@@ -107,10 +109,15 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
             remember(id, merged)
             // Keep aged entries inside the cache, while preserving fresh live observations
             // and clock-skew-free elapsed timers on the returned snapshot for immediate display.
-            if (sessions[id] != null) return merged
+            if (sessions[id] != null) {
+                return if (busy) {
+                    merged.copy(entries = preserveLiveSubagents(merged.entries, old.entries, activeTurnId, busy = true))
+                } else merged
+            }
+            val pageEntries = if (busy) preserveLiveSubagents(hydrated, old.entries, activeTurnId, busy = true) else hydrated
             val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
             remember(id, page)
-            return page
+            return if (busy) page.copy(entries = pageEntries) else page
         }
         // Preserve already-loaded older pages when the newest page overlaps the cached tail
         // so foreground observe() / refresh does not truncate multi-page history back to page 1.
@@ -121,12 +128,18 @@ internal class HistoryCache(private val maxSessions: Int = 10, private val maxBy
                 val merged = mergeHistoryEntries(old.entries.subList(0, firstOverlap), hydrated)
                 val candidate = CachedHistory(merged, old.cursor, revision, old.promptAnchor)
                 remember(id, candidate)
-                if (sessions[id] != null) return candidate
+                if (sessions[id] != null) {
+                    return if (busy) {
+                        candidate.copy(entries = preserveLiveSubagents(candidate.entries, old.entries, activeTurnId, busy = true))
+                    } else candidate
+                }
             }
         }
         val page = CachedHistory(hydrated, cursor, revision, promptAnchor)
         remember(id, page)
-        return page
+        return if (busy) {
+            page.copy(entries = preserveLiveSubagents(page.entries, old?.entries.orEmpty(), activeTurnId, busy = true))
+        } else page
     }
     fun remember(id: String, page: CachedHistory) {
         sessions.remove(id)

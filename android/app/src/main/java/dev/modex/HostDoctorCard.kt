@@ -1,18 +1,23 @@
 package dev.modex
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -27,8 +32,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +52,13 @@ internal fun HostDoctorCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
-    val report = state.report
+    val cardShape = RoundedCornerShape(16.dp)
+    var lastReport by remember { mutableStateOf(state.report) }
+    LaunchedEffect(state.report, state.unsupported) {
+        if (state.unsupported) lastReport = null
+        else if (state.report != null) lastReport = state.report
+    }
+    val report = state.report ?: if (state.loading) lastReport else null
     var showReportSheet by rememberSaveable { mutableStateOf(false) }
 
     if (showReportSheet && report != null) {
@@ -83,152 +98,187 @@ internal fun HostDoctorCard(
     }
 
     ModexGlassCard(
+        shape = cardShape,
         baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        tr("Host health", "Sức khỏe máy chủ"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                    )
-                    DoctorTagBadge(label = badgeLabel, accentColor = badgeColor, fillColor = palette.surface)
-                }
-                IconButton(
-                    onClick = { onRun(state.noNetwork) },
-                    enabled = !state.loading && !state.unsupported,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    ChatGlyph(
-                        ChatIcon.Refresh,
-                        if (report == null) tr("Run Host Doctor", "Chạy Host Doctor") else tr("Re-run Host Doctor", "Chạy lại Host Doctor"),
-                        color = palette.accent,
-                    )
-                }
-            }
-
-            if (report == null && state.loading) {
-                SkeletonLine(0.66f, height = 11.dp)
-                SkeletonLine(0.48f, height = 11.dp)
-            }
-
-            when {
-                state.unsupported -> {
-                    Text(
-                        tr(
-                            "This host binary predates remote Host Doctor diagnostics. Upgrade modex-host via modex upgrade or the install script.",
-                            "Bản modex-host trên máy này cũ hơn tính năng Host Doctor từ xa. Hãy chạy modex upgrade hoặc script cài đặt trên máy chủ.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-                report != null -> {
-                    val envLine = formatReportEnvLine(report)
-                    if (envLine.isNotBlank()) {
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            envLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            tr("Host health", "Sức khỏe máy chủ"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
                         )
+                        DoctorTagBadge(label = badgeLabel, accentColor = badgeColor, fillColor = palette.surface)
                     }
-                    val s = report.summary
-                    Text(
-                        tr(
-                            "${s.passed} ok · ${s.warnings} warn · ${s.failed} fail · ${s.readyAgents}/${s.totalAgents} agents ready",
-                            "${s.passed} đạt · ${s.warnings} cảnh báo · ${s.failed} lỗi · ${s.readyAgents}/${s.totalAgents} agent sẵn sàng",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.text,
-                    )
-                    val highlights = report.checks
-                        .filter { it.status == HostDoctorStatus.FAIL || it.status == HostDoctorStatus.WARN }
-                        .sortedBy { if (it.status == HostDoctorStatus.FAIL) 0 else 1 }
-                        .take(2)
-                    if (highlights.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (check in highlights) {
-                                val (tag, col) = checkStatusBadge(check.status, palette)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    DoctorTagBadge(label = tag, accentColor = col, fillColor = palette.surface)
-                                    Text(
-                                        check.summary.ifBlank { check.name },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.text,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                    IconButton(
+                        onClick = { onRun(state.noNetwork) },
+                        enabled = !state.loading && !state.unsupported,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        if (state.loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .semantics { contentDescription = badgeLabel },
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                            )
+                        } else {
+                            ChatGlyph(
+                                ChatIcon.Refresh,
+                                if (report == null) tr("Run Host Doctor", "Chạy Host Doctor") else tr("Re-run Host Doctor", "Chạy lại Host Doctor"),
+                                color = palette.accent,
+                            )
+                        }
+                    }
+                }
+
+                if (report == null && state.loading) {
+                    SkeletonLine(0.66f, height = 11.dp)
+                    SkeletonLine(0.48f, height = 11.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = if (state.loading && report != null) 0.55f else 1f },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        state.unsupported -> {
+                            Text(
+                                tr(
+                                    "This host binary predates remote Host Doctor diagnostics. Upgrade modex-host via modex upgrade or the install script.",
+                                    "Bản modex-host trên máy này cũ hơn tính năng Host Doctor từ xa. Hãy chạy modex upgrade hoặc script cài đặt trên máy chủ.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        }
+                        report != null -> {
+                            val envLine = formatReportEnvLine(report)
+                            if (envLine.isNotBlank()) {
+                                Text(
+                                    envLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.subtext,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val s = report.summary
+                            Text(
+                                tr(
+                                    "${s.passed} ok · ${s.warnings} warn · ${s.failed} fail · ${s.readyAgents}/${s.totalAgents} agents ready",
+                                    "${s.passed} đạt · ${s.warnings} cảnh báo · ${s.failed} lỗi · ${s.readyAgents}/${s.totalAgents} agent sẵn sàng",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.text,
+                            )
+                            val highlights = report.checks
+                                .filter { it.status == HostDoctorStatus.FAIL || it.status == HostDoctorStatus.WARN }
+                                .sortedBy { if (it.status == HostDoctorStatus.FAIL) 0 else 1 }
+                                .take(2)
+                            if (highlights.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (check in highlights) {
+                                        val (tag, col) = checkStatusBadge(check.status, palette)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            DoctorTagBadge(label = tag, accentColor = col, fillColor = palette.surface)
+                                            Text(
+                                                check.summary.ifBlank { check.name },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.text,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                        !state.loading -> {
+                            Text(
+                                tr(
+                                    "Verify host binaries, background service, SSH keys, Cloud Relay reachability, and coding agent logins.",
+                                    "Kiểm tra binary máy chủ, dịch vụ nền, khóa SSH, kết nối Cloud Relay và trạng thái đăng nhập các agent.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                            )
+                        }
+                    }
+
+                    if (state.error.isNotBlank()) {
+                        Text(
+                            localizeHostDoctorError(state.error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    if (!state.unsupported) {
+                        OutlinedButton(
+                            onClick = {
+                                if (report != null) {
+                                    showReportSheet = true
+                                } else {
+                                    onRun(state.noNetwork)
+                                }
+                            },
+                            enabled = report != null || !state.loading,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                if (report != null) {
+                                    tr("View diagnostic report", "Xem báo cáo chi tiết")
+                                } else {
+                                    tr("Run Host Doctor", "Chạy Host Doctor")
+                                },
+                                softWrap = false,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-                !state.loading -> {
-                    Text(
-                        tr(
-                            "Verify host binaries, background service, SSH keys, Cloud Relay reachability, and coding agent logins.",
-                            "Kiểm tra binary máy chủ, dịch vụ nền, khóa SSH, kết nối Cloud Relay và trạng thái đăng nhập các agent.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
             }
-
-            if (state.error.isNotBlank()) {
-                Text(
-                    localizeHostDoctorError(state.error),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
+            if (state.loading && report != null) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .semantics { contentDescription = badgeLabel },
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
                 )
-            }
-
-            if (!state.unsupported) {
-                OutlinedButton(
-                    onClick = {
-                        if (report != null) {
-                            showReportSheet = true
-                        } else {
-                            onRun(state.noNetwork)
-                        }
-                    },
-                    enabled = report != null || !state.loading,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        if (report != null) {
-                            tr("View diagnostic report", "Xem báo cáo chi tiết")
-                        } else {
-                            tr("Run Host Doctor", "Chạy Host Doctor")
-                        },
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }
@@ -267,34 +317,30 @@ internal fun HostDoctorSheet(
         title = tr("Host Doctor", "Host Doctor"),
         onDismiss = onDismiss,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false),
         ) {
-            val envLine = formatReportEnvLine(report)
-            if (envLine.isNotBlank()) {
-                Text(
-                    envLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = palette.subtext,
-                )
-            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val envLine = formatReportEnvLine(report)
+                if (envLine.isNotBlank()) {
+                    Text(
+                        envLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.subtext,
+                    )
+                }
 
-            if (state.loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = palette.accent,
-                    trackColor = palette.surface,
-                )
-            }
-
-            if (state.error.isNotBlank()) {
-                SheetErrorBox(localizeHostDoctorError(state.error))
-            }
+                if (state.error.isNotBlank()) {
+                    SheetErrorBox(localizeHostDoctorError(state.error))
+                }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -441,6 +487,18 @@ internal fun HostDoctorSheet(
                         )
                     }
                 }
+            }
+            }
+            if (state.loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
+                )
             }
         }
     }
@@ -590,7 +648,7 @@ private fun DoctorFixBox(
             )
             TextButton(
                 onClick = onCopy,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier.widthIn(min = 84.dp).heightIn(min = 48.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp),
             ) {
                 Text(

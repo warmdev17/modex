@@ -376,36 +376,44 @@ internal fun AntigravityModeDialog(
                 }
             } else if (mode != null || showRefresh) {
                 SheetGroupCard {
-                    if (loading) {
-                        val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(2.dp).semantics { contentDescription = syncingDesc },
-                            color = palette.accent,
-                            trackColor = palette.base,
-                        )
-                    }
-                    mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val selected = value == mode.current
-                        val enabled = canChange && !loading && !uncertain && (!selected || recovery)
-                        SheetActionRow(
-                            icon = executionModeIcon(value),
-                            title = label,
-                            subtitle = mode.descriptions[value],
-                            enabled = enabled,
-                            selected = selected,
-                            accentColor = if (value == "plan") palette.planAccent else palette.accent,
-                            onClick = { onSelect(value) },
-                        )
-                    }
-                    if (showRefresh) {
-                        if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Refresh,
-                            title = tr("Refresh", "Làm mới"),
-                            enabled = canRefresh && !loading,
-                            onClick = onRefresh,
-                        )
+                    Box(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth()) {
+                            mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                                if (idx > 0) HorizontalDivider(color = palette.hairline)
+                                val selected = value == mode.current
+                                val enabled = canChange && !loading && !uncertain && (!selected || recovery)
+                                SheetActionRow(
+                                    icon = executionModeIcon(value),
+                                    title = label,
+                                    subtitle = mode.descriptions[value],
+                                    enabled = enabled,
+                                    selected = selected,
+                                    accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                                    onClick = { onSelect(value) },
+                                )
+                            }
+                            if (showRefresh) {
+                                if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
+                                SheetActionRow(
+                                    icon = ChatIcon.Refresh,
+                                    title = tr("Refresh", "Làm mới"),
+                                    enabled = canRefresh && !loading,
+                                    onClick = onRefresh,
+                                )
+                            }
+                        }
+                        if (loading) {
+                            val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .align(Alignment.TopCenter)
+                                    .semantics { contentDescription = syncingDesc },
+                                color = palette.accent,
+                                trackColor = palette.base.copy(alpha = 0.35f),
+                            )
+                        }
                     }
                 }
             }
