@@ -1517,19 +1517,19 @@ export function useModexStore() {
     (text: string): boolean => {
       const tid = activeThreadRef.current;
       if (!tid) return false;
-      let wasAdded = false;
-      setFollowUpQueues((prev) => {
-        const res = enqueueFollowUpItem(prev[tid], text);
-        if (!res.added) return prev;
-        wasAdded = true;
-        return { ...prev, [tid]: res.queue };
-      });
-      if (wasAdded) {
-        pushToastRef.current(t.followUpQueuedToast);
-      } else if (text.trim()) {
-        pushToastRef.current(t.followUpQueueFullToast, true);
+      const cur = followUpQueuesRef.current;
+      const res = enqueueFollowUpItem(cur[tid], text);
+      if (!res.added) {
+        if (text.trim()) {
+          pushToastRef.current(t.followUpQueueFullToast, true);
+        }
+        return false;
       }
-      return wasAdded;
+      const next = { ...cur, [tid]: res.queue };
+      followUpQueuesRef.current = next;
+      setFollowUpQueues(next);
+      pushToastRef.current(t.followUpQueuedToast);
+      return true;
     },
     [t.followUpQueueFullToast, t.followUpQueuedToast],
   );
@@ -1537,25 +1537,32 @@ export function useModexStore() {
   const removeQueuedFollowUp = useCallback((id: string) => {
     const tid = activeThreadRef.current;
     if (!tid) return;
-    setFollowUpQueues((prev) => {
-      const nextQueue = removeFollowUpItem(prev[tid], id);
-      if (nextQueue) return { ...prev, [tid]: nextQueue };
-      if (!(tid in prev)) return prev;
+    const prev = followUpQueuesRef.current;
+    const nextQueue = removeFollowUpItem(prev[tid], id);
+    let next = prev;
+    if (nextQueue) {
+      next = { ...prev, [tid]: nextQueue };
+    } else if (tid in prev) {
       const copy = { ...prev };
       delete copy[tid];
-      return copy;
-    });
+      next = copy;
+    } else {
+      return;
+    }
+    followUpQueuesRef.current = next;
+    setFollowUpQueues(next);
   }, []);
 
   const clearQueuedFollowUps = useCallback(() => {
     const tid = activeThreadRef.current;
     if (!tid) return;
-    setFollowUpQueues((prev) => {
-      if (!(tid in prev)) return prev;
+    const prev = followUpQueuesRef.current;
+    if (tid in prev) {
       const copy = { ...prev };
       delete copy[tid];
-      return copy;
-    });
+      followUpQueuesRef.current = copy;
+      setFollowUpQueues(copy);
+    }
     clearFollowUpQueue();
   }, []);
 
