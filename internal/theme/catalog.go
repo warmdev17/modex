@@ -398,6 +398,27 @@ func AccentByID(id string) (AccentPreset, bool) {
 	return AccentPreset{}, false
 }
 
+// NormalizeCustomAccentHex trims whitespace, accepts #RRGGBB (case-insensitive,
+// exactly 6 ASCII hex digits after '#'), and returns canonical uppercase #RRGGBB.
+// Newlines, control characters, shorthand, alpha channels, and non-hex input are rejected.
+func NormalizeCustomAccentHex(raw string) (string, bool) {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	if len(s) != 7 || s[0] != '#' {
+		return "", false
+	}
+	for i := 1; i < len(s); i++ {
+		b := s[i]
+		isHex := (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+		if !isHex {
+			return "", false
+		}
+	}
+	return strings.ToUpper(s), true
+}
+
 func parseHexRGB(hex string) (float64, float64, float64, bool) {
 	clean := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	if len(clean) != 6 {
@@ -513,26 +534,28 @@ func Resolve(mode, darkThemeID, lightThemeID, accentID string, systemDark bool) 
 		spec = darkSpec
 	}
 
-	preset := accentPresets[0]
-	if p, ok := AccentByID(accentID); ok {
-		preset = p
-	}
-
+	resolvedAccentID := accentPresets[0].ID
 	basePalette := spec.Palette
 	effectiveAccent := basePalette.Accent
-	if preset.ID != "theme" {
-		if basePalette.IsDark {
-			effectiveAccent = preset.DarkColor
-		} else {
-			effectiveAccent = preset.LightColor
+	if p, ok := AccentByID(accentID); ok {
+		resolvedAccentID = p.ID
+		if p.ID != "theme" {
+			if basePalette.IsDark {
+				effectiveAccent = p.DarkColor
+			} else {
+				effectiveAccent = p.LightColor
+			}
 		}
+	} else if customHex, ok := NormalizeCustomAccentHex(accentID); ok {
+		resolvedAccentID = customHex
+		effectiveAccent = customHex
 	}
 
 	accentHue := colorHueDegrees(effectiveAccent)
-	accentInPinkOrRose := preset.ID == "pink" || accentHue >= 275 || accentHue <= 20
+	accentInPinkOrRose := resolvedAccentID == "pink" || accentHue >= 275 || accentHue <= 20
 	basePlanHue := colorHueDegrees(basePalette.PlanAccent)
 	basePlanInPinkOrRose := basePlanHue >= 275 || basePlanHue <= 20
-	keepDefault := preset.ID != "pink" &&
+	keepDefault := resolvedAccentID != "pink" &&
 		HueDeltaDegrees(basePalette.PlanAccent, effectiveAccent) >= 55 &&
 		colorRGBDistance(basePalette.PlanAccent, effectiveAccent) >= 0.45 &&
 		!(accentInPinkOrRose && basePlanInPinkOrRose)
@@ -584,7 +607,7 @@ func Resolve(mode, darkThemeID, lightThemeID, accentID string, systemDark bool) 
 		Spec:     spec,
 		Palette:  resolvedPalette,
 		Syntax:   spec.Syntax,
-		AccentID: preset.ID,
+		AccentID: resolvedAccentID,
 	}
 }
 

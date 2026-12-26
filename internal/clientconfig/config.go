@@ -116,6 +116,7 @@ type DesktopKeybindings struct {
 	ToggleInspector string `json:"toggle_inspector"`
 	ToggleTerminal  string `json:"toggle_terminal"`
 	TogglePreview   string `json:"toggle_preview"`
+	ToggleSplitPane string `json:"toggle_split_pane"`
 	ToggleMode      string `json:"toggle_mode"`
 	ToggleDetail    string `json:"toggle_detail"`
 	ZoomIn          string `json:"zoom_in"`
@@ -148,6 +149,7 @@ type DesktopConfig struct {
 	ExpandedProjects    []string           `json:"expanded_projects"`
 	PinnedThreads       []string           `json:"pinned_threads,omitempty"`
 	UIStyle             string             `json:"ui_style"`
+	BackdropIntensity   string             `json:"backdrop_intensity"`
 	EnhancedEffects     bool               `json:"enhanced_effects"`
 	OnboardingCompleted bool               `json:"onboarding_completed"`
 	UserGoals           []string           `json:"user_goals,omitempty"`
@@ -232,6 +234,7 @@ func DefaultDesktopKeybindings() DesktopKeybindings {
 		ToggleInspector: "ctrl+i",
 		ToggleTerminal:  "ctrl+`",
 		TogglePreview:   "ctrl+shift+l",
+		ToggleSplitPane: `ctrl+\`,
 		ToggleMode:      "ctrl+m",
 		ToggleDetail:    "ctrl+d",
 		ZoomIn:          "ctrl+=",
@@ -265,6 +268,7 @@ func DefaultDesktopConfig() DesktopConfig {
 		CloseToTray:         true,
 		ExpandedProjects:    []string{},
 		UIStyle:             "glassy",
+		BackdropIntensity:   "vivid",
 		EnhancedEffects:     true,
 		OnboardingCompleted: false,
 		UserGoals:           []string{},
@@ -294,6 +298,8 @@ func (c SharedConfig) Normalize() SharedConfig {
 	}
 	if preset, ok := theme.AccentByID(c.Accent); ok {
 		c.Accent = preset.ID
+	} else if hex, ok := theme.NormalizeCustomAccentHex(c.Accent); ok {
+		c.Accent = hex
 	} else {
 		c.Accent = def.Accent
 	}
@@ -415,6 +421,12 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 	} else {
 		c.UIStyle = "glassy"
 	}
+	switch strings.ToLower(strings.TrimSpace(c.BackdropIntensity)) {
+	case "off", "subtle", "vivid":
+		c.BackdropIntensity = strings.ToLower(strings.TrimSpace(c.BackdropIntensity))
+	default:
+		c.BackdropIntensity = def.BackdropIntensity
+	}
 	c.UserGoals = cleanUserGoals(c.UserGoals, 12, 64)
 	c.Keybindings = c.Keybindings.Normalize()
 	return c
@@ -428,6 +440,7 @@ func (k DesktopKeybindings) Normalize() DesktopKeybindings {
 	k.ToggleInspector = normalizeOrDefault(k.ToggleInspector, def.ToggleInspector)
 	k.ToggleTerminal = normalizeOrDefault(k.ToggleTerminal, def.ToggleTerminal)
 	k.TogglePreview = normalizeOrDefault(k.TogglePreview, def.TogglePreview)
+	k.ToggleSplitPane = normalizeOrDefault(k.ToggleSplitPane, def.ToggleSplitPane)
 	k.ToggleMode = normalizeOrDefault(k.ToggleMode, def.ToggleMode)
 	k.ToggleDetail = normalizeOrDefault(k.ToggleDetail, def.ToggleDetail)
 	k.ZoomIn = normalizeOrDefault(k.ZoomIn, def.ZoomIn)

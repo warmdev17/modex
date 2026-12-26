@@ -510,3 +510,172 @@ func TestDesktopUserGoalsNormalizeAndOmitEmpty(t *testing.T) {
 		t.Fatalf("expected empty user_goals omitted from desktop.json, got %s", string(rawDisk))
 	}
 }
+
+func TestSharedAccentCustomHexRoundTripAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	cfg := DefaultSharedConfig()
+	cfg.Accent = " #38bdf8 "
+	saved, err := store.SaveShared(cfg)
+	if err != nil {
+		t.Fatalf("SaveShared custom accent: %v", err)
+	}
+	if saved.Accent != "#38BDF8" {
+		t.Fatalf("expected canonical #38BDF8, got %q", saved.Accent)
+	}
+	if reloaded := store.LoadShared(); reloaded.Accent != "#38BDF8" {
+		t.Fatalf("expected reloaded accent #38BDF8, got %q", reloaded.Accent)
+	}
+
+	patched, err := store.MergeSharedJSON(json.RawMessage(`{"accent":"cyan"}`))
+	if err != nil {
+		t.Fatalf("MergeSharedJSON preset accent: %v", err)
+	}
+	if patched.Accent != "cyan" {
+		t.Fatalf("expected preset accent cyan, got %q", patched.Accent)
+	}
+
+	patched, err = store.MergeSharedJSON(json.RawMessage(`{"accent":"#a1b2c3"}`))
+	if err != nil {
+		t.Fatalf("MergeSharedJSON custom hex patch: %v", err)
+	}
+	if patched.Accent != "#A1B2C3" {
+		t.Fatalf("expected canonical #A1B2C3, got %q", patched.Accent)
+	}
+
+	for _, bad := range []string{"", "#fff", "#123456ff", "#zzzzzz", "#123456\n", "not-a-color"} {
+		norm := SharedConfig{Accent: bad}.Normalize()
+		if norm.Accent != "theme" {
+			t.Fatalf("expected invalid accent %q normalized to theme, got %q", bad, norm.Accent)
+		}
+		raw, err := json.Marshal(map[string]string{"accent": bad})
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := store.MergeSharedJSON(raw)
+		if err != nil {
+			t.Fatalf("MergeSharedJSON(%q): %v", bad, err)
+		}
+		if merged.Accent != "theme" {
+			t.Fatalf("expected invalid patched accent %q fallback to theme, got %q", bad, merged.Accent)
+		}
+	}
+}
+
+func TestDesktopBackdropIntensityLegacyExplicitAndInvalid(t *testing.T) {
+	if got := DefaultDesktopConfig().BackdropIntensity; got != "vivid" {
+		t.Fatalf("expected default BackdropIntensity vivid, got %q", got)
+	}
+	if got := NewStore("").LoadBundle().Desktop.BackdropIntensity; got != "vivid" {
+		t.Fatalf("expected empty store BackdropIntensity vivid, got %q", got)
+	}
+
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if got := store.LoadDesktop().BackdropIntensity; got != "vivid" {
+		t.Fatalf("expected missing file BackdropIntensity vivid, got %q", got)
+	}
+
+	path := filepath.Join(dir, DesktopFileName)
+	for _, content := range []string{
+		`null`,
+		`{corrupt`,
+		`{"zoom": 115}`,
+		`{}`,
+		`{"backdrop_intensity": null}`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.LoadDesktop().BackdropIntensity; got != "vivid" {
+			t.Fatalf("for %s expected BackdropIntensity vivid, got %q", content, got)
+		}
+	}
+
+	if err := os.WriteFile(path, []byte(`{"BACKDROP_INTENSITY": "off"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.LoadDesktop().BackdropIntensity; got != "off" {
+		t.Fatalf("expected case-folded explicit off preserved, got %q", got)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "off", want: "off"},
+		{raw: " SUBTLE ", want: "subtle"},
+		{raw: "vivid", want: "vivid"},
+		{raw: "", want: "vivid"},
+		{raw: "   ", want: "vivid"},
+		{raw: "high", want: "vivid"},
+	} {
+		patch, err := json.Marshal(map[string]string{"backdrop_intensity": tc.raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := store.MergeDesktopJSON(patch)
+		if err != nil {
+			t.Fatalf("MergeDesktopJSON(%q): %v", tc.raw, err)
+		}
+		if merged.BackdropIntensity != tc.want {
+			t.Fatalf("patch %q -> BackdropIntensity %q, want %q", tc.raw, merged.BackdropIntensity, tc.want)
+		}
+		afterUnrelated, err := store.MergeDesktopJSON(json.RawMessage(`{"zoom": 120}`))
+		if err != nil {
+			t.Fatalf("MergeDesktopJSON unrelated: %v", err)
+		}
+		if afterUnrelated.BackdropIntensity != tc.want {
+			t.Fatalf("after unrelated patch, BackdropIntensity %q, want %q", afterUnrelated.BackdropIntensity, tc.want)
+		}
+	}
+}
+
+func TestDesktopToggleSplitPaneKeybinding(t *testing.T) {
+	if got := DefaultDesktopKeybindings().ToggleSplitPane; got != `ctrl+\` {
+		t.Fatalf(`expected default ToggleSplitPane ctrl+\, got %q`, got)
+	}
+	if norm, ok := NormalizeKeySpec(` CTRL+\ `); !ok || norm != `ctrl+\` {
+		t.Fatalf(`NormalizeKeySpec(CTRL+\) = (%q, %v), want (ctrl+\, true)`, norm, ok)
+	}
+	if norm, ok := NormalizeKeySpec(`CTRL+SHIFT+\`); !ok || norm != `ctrl+shift+\` {
+		t.Fatalf(`NormalizeKeySpec(CTRL+SHIFT+\) = (%q, %v), want (ctrl+shift+\, true)`, norm, ok)
+	}
+
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	// Legacy file omitting toggle_split_pane defaults to ctrl+\.
+	if err := os.WriteFile(filepath.Join(dir, DesktopFileName), []byte(`{"keybindings":{"palette":"ctrl+k"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.LoadDesktop().Keybindings.ToggleSplitPane; got != `ctrl+\` {
+		t.Fatalf(`expected legacy default ctrl+\, got %q`, got)
+	}
+
+	merged, err := store.MergeDesktopJSON(json.RawMessage(`{"keybindings":{"toggle_split_pane":" CTRL+SHIFT+\\ "}}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON custom toggle_split_pane: %v", err)
+	}
+	if merged.Keybindings.ToggleSplitPane != `ctrl+shift+\` {
+		t.Fatalf(`expected ctrl+shift+\, got %q`, merged.Keybindings.ToggleSplitPane)
+	}
+	if reloaded := store.LoadDesktop().Keybindings.ToggleSplitPane; reloaded != `ctrl+shift+\` {
+		t.Fatalf(`expected reloaded ctrl+shift+\, got %q`, reloaded)
+	}
+
+	for _, bad := range []string{"ctrl+c", `ctrl+\\`, "not-a-key", ""} {
+		patch, err := json.Marshal(map[string]any{"keybindings": map[string]string{"toggle_split_pane": bad}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := store.MergeDesktopJSON(patch)
+		if err != nil {
+			t.Fatalf("MergeDesktopJSON(%q): %v", bad, err)
+		}
+		if res.Keybindings.ToggleSplitPane != `ctrl+\` {
+			t.Fatalf(`expected invalid %q fallback to ctrl+\, got %q`, bad, res.Keybindings.ToggleSplitPane)
+		}
+	}
+}
