@@ -1021,4 +1021,70 @@ class GlassyPressAndContrastTest {
         }
         assertTrue("Floating glass overlay failures:\n" + failures.joinToString("\n"), failures.isEmpty())
     }
+
+    @Test
+    fun auroraBloomPigmentEdgeBarComposerAndActivityCardGuardsHold() {
+        // 1. auroraBloomPigment preserves hue & boosts saturation on dark themes, calm slate on achromatic gray.
+        for (hex in listOf("#89B4FA", "#00E5FF", "#FF4D8D", "#A855F7")) {
+            val base = parseHexColor(hex)!!
+            val darkBloom = auroraBloomPigment(base, isDark = true)
+            val baseHsl = colorToHsl(base)
+            val bloomHsl = colorToHsl(darkBloom)
+            assertTrue("Hue drifted for $hex: ${baseHsl.hue} vs ${bloomHsl.hue}", hueDeltaDegrees(base, darkBloom) <= 2.5f)
+            assertTrue("Dark bloom saturation too low for $hex: ${bloomHsl.saturation}", bloomHsl.saturation >= 0.75f)
+            assertTrue("Dark bloom lightness out of range for $hex: ${bloomHsl.lightness}", bloomHsl.lightness in 0.31f..0.45f)
+        }
+        val grayDark = auroraBloomPigment(parseHexColor("#808080")!!, isDark = true)
+        assertTrue(colorToHsl(grayDark).saturation <= 0.30f)
+        val grayLight = auroraBloomPigment(parseHexColor("#808080")!!, isDark = false)
+        assertTrue(colorToHsl(grayLight).saturation <= 0.25f)
+
+        // 2. Edge bars & composer capsule maintain WCAG >= 4.5:1 across all 19 themes × 9 accents + custom hexes.
+        val customHexes = listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")
+        val accentIds = ACCENT_PRESETS.map { it.id } + customHexes
+        val failures = mutableListOf<String>()
+        for (spec in MODEX_THEMES) {
+            for (accentId in accentIds) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, accentId)
+                assertEquals(p.base, modexGlassEdgeBarPeakColor(p, ModexUiStyle.BASIC))
+                for (enhanced in listOf(true, false)) {
+                    val peak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = enhanced, intensity = ModexBackdropIntensity.VIVID)
+                    val edgeBar = modexGlassEdgeBarPeakColor(p, ModexUiStyle.GLASSY, enhancedEffects = enhanced)
+                    val edgeComp = edgeBar.compositeOver(peak)
+                    val edgeText = contrastRatio(p.text, edgeComp)
+                    val edgeSub = contrastRatio(p.subtext, edgeComp)
+                    if (edgeText < 4.5f) failures += "${spec.id}/$accentId enh=$enhanced edgeBar text=%.2f".format(edgeText)
+                    if (edgeSub < 4.5f) failures += "${spec.id}/$accentId enh=$enhanced edgeBar subtext=%.2f".format(edgeSub)
+
+                    for (isPlan in listOf(false, true)) {
+                        for (expanded in listOf(false, true)) {
+                            val composerFill = modexGlassComposerColor(p, ModexUiStyle.GLASSY, isPlanMode = isPlan, expanded = expanded, enhancedEffects = enhanced)
+                            val composerComp = composerFill.compositeOver(peak)
+                            val cText = contrastRatio(p.text, composerComp)
+                            val cSub = contrastRatio(p.subtext, composerComp)
+                            if (cText < 4.5f) failures += "${spec.id}/$accentId enh=$enhanced plan=$isPlan exp=$expanded composer text=%.2f".format(cText)
+                            if (cSub < 4.5f) failures += "${spec.id}/$accentId enh=$enhanced plan=$isPlan exp=$expanded composer subtext=%.2f".format(cSub)
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Edge bar / composer contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+
+        // 3. ActivityList must use canonical ModexGlassCard + modexGlassCardBase (no hardcoded dark mantle card fill).
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+        val activityText = java.io.File(srcDir, "ActivityList.kt").readText()
+        assertTrue("ActivityList must use ModexGlassCard", activityText.contains("ModexGlassCard("))
+        assertTrue("ActivityList must use modexGlassCardBase", activityText.contains("modexGlassCardBase("))
+        assertFalse(
+            "ActivityList must not hardcode palette.mantle card fill",
+            activityText.contains("modexGlassSurfaceColor(palette.mantle"),
+        )
+    }
 }

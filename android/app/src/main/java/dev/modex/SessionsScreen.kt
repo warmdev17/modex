@@ -112,7 +112,8 @@ internal fun SessionsScreen(
     onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
-    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val uiStyle = LocalModexUiStyle.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
     val enhanced = LocalModexEnhancedEffects.current
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val haptic = LocalHapticFeedback.current
@@ -736,7 +737,7 @@ internal fun SessionsScreen(
                     .onSizeChanged { topOverlayHeightPx = it.height },
             ) {
                 // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
-                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                     Row(
                         Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -833,7 +834,7 @@ internal fun SessionsScreen(
                     }
                 }
                 if (error.isNotBlank() || threadListStatus.isNotBlank()) {
-                    val stripBg = if (glassy) modexGlassSurfaceColor(palette.mantle, palette, strong = true) else palette.base
+                    val stripBg = modexGlassEdgeBarPeakColor(palette, uiStyle, enhanced)
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -854,12 +855,11 @@ internal fun SessionsScreen(
             }
 
             // Layer 3: Unified full-bleed frosted glass bottom dock extending behind nav bar
-            val dockBg = if (glassy) modexGlassSurfaceColor(palette.mantle, palette, strong = true) else palette.base
             val dockHairline = softHairline(palette)
             val innerDividerColor = if (glassy) dockHairline.copy(alpha = 0.42f) else palette.hairline
             val canDisconnectHost = onDisconnect != null && (connected || connecting)
             Surface(
-                color = dockBg,
+                color = if (glassy) Color.Transparent else palette.base,
                 contentColor = palette.text,
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
@@ -871,20 +871,22 @@ internal fun SessionsScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .modexGlassSheen(RectangleShape, palette, strong = true),
+                        .let {
+                            if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                            else it
+                        },
                 ) {
                     if (glassy && enhanced) {
-                        val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
-                        val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                        val centerAlpha = if (palette.isDark) 0.08f else 0.36f
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .height(0.75.dp)
                                 .background(
                                     Brush.horizontalGradient(
-                                        0f to Color.White.copy(alpha = edgeAlpha),
+                                        0f to Color.Transparent,
                                         0.5f to Color.White.copy(alpha = centerAlpha),
-                                        1f to Color.White.copy(alpha = edgeAlpha),
+                                        1f to Color.Transparent,
                                     ),
                                 ),
                         )
@@ -1358,7 +1360,8 @@ private fun FullSessionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val uiStyle = LocalModexUiStyle.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
     val rowShape = RoundedCornerShape(10.dp)
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }

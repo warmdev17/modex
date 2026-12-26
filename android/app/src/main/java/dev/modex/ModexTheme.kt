@@ -435,6 +435,159 @@ private data class AuroraPoolAlphas(
     val neutral: Float,
 )
 
+internal fun modexGlassCardBase(
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle = ModexUiStyle.GLASSY,
+): Color = if (uiStyle == ModexUiStyle.GLASSY && palette.isDark) palette.surface else palette.mantle
+
+@Composable
+internal fun modexGlassCardBase(
+    palette: ModexPalette = LocalModexPalette.current,
+): Color = modexGlassCardBase(palette = palette, uiStyle = LocalModexUiStyle.current)
+
+internal fun modexGlassEdgeBarPeakColor(
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean = true,
+): Color {
+    if (uiStyle == ModexUiStyle.BASIC) return palette.base
+    val alpha = when {
+        !enhancedEffects && palette.isDark -> 0.78f
+        !enhancedEffects -> 0.86f
+        palette.isDark -> 0.62f
+        else -> 0.78f
+    }
+    return palette.base.copy(alpha = alpha)
+}
+
+internal fun modexGlassEdgeBarBrush(
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean = true,
+    fromTop: Boolean = true,
+): Brush {
+    if (uiStyle == ModexUiStyle.BASIC) {
+        return Brush.verticalGradient(listOf(palette.base, palette.base))
+    }
+    val (peakAlpha, midAlpha, edgeAlpha) = if (fromTop) {
+        when {
+            !enhancedEffects && palette.isDark -> Triple(0.76f, 0.52f, 0.14f)
+            !enhancedEffects -> Triple(0.86f, 0.66f, 0.22f)
+            palette.isDark -> Triple(0.62f, 0.34f, 0.0f)
+            else -> Triple(0.78f, 0.50f, 0.06f)
+        }
+    } else {
+        when {
+            !enhancedEffects && palette.isDark -> Triple(0.80f, 0.56f, 0.14f)
+            !enhancedEffects -> Triple(0.88f, 0.70f, 0.22f)
+            palette.isDark -> Triple(0.70f, 0.40f, 0.0f)
+            else -> Triple(0.82f, 0.54f, 0.06f)
+        }
+    }
+    return if (fromTop) {
+        Brush.verticalGradient(
+            0.0f to palette.base.copy(alpha = peakAlpha),
+            0.66f to palette.base.copy(alpha = midAlpha),
+            1.0f to palette.base.copy(alpha = edgeAlpha),
+        )
+    } else {
+        Brush.verticalGradient(
+            0.0f to palette.base.copy(alpha = edgeAlpha),
+            0.34f to palette.base.copy(alpha = midAlpha),
+            1.0f to palette.base.copy(alpha = peakAlpha),
+        )
+    }
+}
+
+internal fun modexGlassComposerColor(
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    isPlanMode: Boolean,
+    expanded: Boolean,
+    enhancedEffects: Boolean = true,
+): Color {
+    if (uiStyle == ModexUiStyle.BASIC) {
+        return if (isPlanMode) {
+            lerp(
+                palette.mantle,
+                palette.planAccent,
+                if (!expanded) {
+                    if (palette.isDark) 0.14f else 0.12f
+                } else {
+                    if (palette.isDark) 0.08f else 0.07f
+                },
+            )
+        } else {
+            palette.mantle
+        }
+    }
+    val lifted = lerp(
+        palette.surface,
+        palette.base,
+        when {
+            !palette.isDark -> 0.55f
+            isPlanMode -> 0.62f
+            else -> 0.25f
+        },
+    )
+    val base = if (isPlanMode) {
+        val planPigment = auroraBloomPigment(palette.planAccent, palette.isDark)
+        val mix = if (!expanded) {
+            if (palette.isDark) 0.14f else 0.12f
+        } else {
+            if (palette.isDark) 0.09f else 0.08f
+        }
+        lerp(lifted, planPigment, mix)
+    } else {
+        lifted
+    }
+    val alpha = when {
+        !enhancedEffects && palette.isDark -> 0.84f
+        !enhancedEffects -> 0.88f
+        palette.isDark -> 0.68f
+        else -> 0.80f
+    }
+    val sheen = if (palette.isDark) 0.04f else 0.18f
+    return lerp(base, Color.White, sheen).copy(alpha = alpha)
+}
+
+@Composable
+internal fun modexGlassComposerColor(
+    isPlanMode: Boolean,
+    expanded: Boolean,
+    palette: ModexPalette = LocalModexPalette.current,
+): Color = modexGlassComposerColor(
+    palette = palette,
+    uiStyle = LocalModexUiStyle.current,
+    isPlanMode = isPlanMode,
+    expanded = expanded,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+)
+
+internal fun auroraBloomPigment(color: Color, isDark: Boolean): Color {
+    val hsl = colorToHsl(color)
+    if (hsl.saturation < 0.08f) {
+        return hslToColor(
+            hue = 218f,
+            saturation = if (isDark) 0.24f else 0.20f,
+            lightness = if (isDark) 0.36f else 0.62f,
+        )
+    }
+    return if (isDark) {
+        hslToColor(
+            hue = hsl.hue,
+            saturation = (hsl.saturation * 1.18f).coerceIn(0.76f, 0.96f),
+            lightness = hsl.lightness.coerceIn(0.32f, 0.44f),
+        )
+    } else {
+        hslToColor(
+            hue = hsl.hue,
+            saturation = (hsl.saturation * 1.05f).coerceIn(0.58f, 0.84f),
+            lightness = hsl.lightness.coerceIn(0.54f, 0.66f),
+        )
+    }
+}
+
 private fun rawAuroraPoolAlphas(
     palette: ModexPalette,
     enhancedEffects: Boolean,
@@ -447,24 +600,18 @@ private fun rawAuroraPoolAlphas(
     return when (intensity) {
         ModexBackdropIntensity.OFF -> AuroraPoolAlphas(0f, 0f, 0f, 0f)
         ModexBackdropIntensity.SUBTLE -> when {
-            !enhancedEffects -> if (palette.isDark) {
-                AuroraPoolAlphas(0.05f, 0.03f, 0.02f, 0.02f)
-            } else {
-                AuroraPoolAlphas(0.04f, 0.025f, 0.02f, 0.06f)
-            }
-            isOled -> AuroraPoolAlphas(0.07f, 0.045f, 0.03f, 0.02f)
-            palette.isDark -> AuroraPoolAlphas(0.09f, 0.06f, 0.04f, 0.03f)
-            else -> AuroraPoolAlphas(0.065f, 0.045f, 0.03f, 0.09f)
+            !enhancedEffects && palette.isDark -> AuroraPoolAlphas(0.12f, 0.09f, 0.06f, 0.03f)
+            !enhancedEffects -> AuroraPoolAlphas(0.08f, 0.06f, 0.04f, 0.03f)
+            isOled -> AuroraPoolAlphas(0.20f, 0.16f, 0.10f, 0.04f)
+            palette.isDark -> AuroraPoolAlphas(0.22f, 0.17f, 0.11f, 0.05f)
+            else -> AuroraPoolAlphas(0.13f, 0.10f, 0.07f, 0.05f)
         }
         ModexBackdropIntensity.VIVID -> when {
-            !enhancedEffects -> if (palette.isDark) {
-                AuroraPoolAlphas(0.09f, 0.06f, 0.04f, 0.025f)
-            } else {
-                AuroraPoolAlphas(0.075f, 0.05f, 0.035f, 0.08f)
-            }
-            isOled -> AuroraPoolAlphas(0.16f, 0.11f, 0.075f, 0.035f)
-            palette.isDark -> AuroraPoolAlphas(0.20f, 0.14f, 0.095f, 0.045f)
-            else -> AuroraPoolAlphas(0.15f, 0.105f, 0.07f, 0.12f)
+            !enhancedEffects && palette.isDark -> AuroraPoolAlphas(0.28f, 0.22f, 0.15f, 0.06f)
+            !enhancedEffects -> AuroraPoolAlphas(0.16f, 0.12f, 0.08f, 0.06f)
+            isOled -> AuroraPoolAlphas(0.39f, 0.31f, 0.21f, 0.09f)
+            palette.isDark -> AuroraPoolAlphas(0.48f, 0.40f, 0.28f, 0.12f)
+            else -> AuroraPoolAlphas(0.28f, 0.22f, 0.15f, 0.10f)
         }
     }
 }
@@ -503,6 +650,8 @@ private fun auroraPoolAlphasForContrast(
     val raw = rawAuroraPoolAlphas(palette, enhancedEffects, intensity)
     if (intensity == ModexBackdropIntensity.OFF) return raw
     val minBackdropText = 4.7f
+    val rawSubBase = contrastRatio(palette.subtext, base)
+    val minBackdropSub = if (rawSubBase >= 4.55f) 4.55f else (rawSubBase - 0.05f).coerceAtLeast(3.0f)
     val softSurfaceFill = modexGlassSurfaceColor(
         base = palette.surface,
         palette = palette,
@@ -520,6 +669,7 @@ private fun auroraPoolAlphasForContrast(
         val worstTextBg = worstAuroraComposite(base, primary, companion, triadic, neutral, scaled, palette.text)
         if (contrastRatio(palette.text, worstTextBg) < minBackdropText) return false
         val worstSubBg = worstAuroraComposite(base, primary, companion, triadic, neutral, scaled, palette.subtext)
+        if (contrastRatio(palette.subtext, worstSubBg) < minBackdropSub) return false
         val cardEffective = softSurfaceFill.compositeOver(worstSubBg)
         return contrastRatio(palette.subtext, cardEffective) >= 4.55f
     }
@@ -559,22 +709,25 @@ internal fun ambientBackdropPeakColor(
 ): Color {
     if (intensity == ModexBackdropIntensity.OFF) return base
     val harmony = deriveAccentHarmony(palette.accent, palette.isDark)
+    val bloomPrimary = auroraBloomPigment(palette.accent, palette.isDark)
+    val bloomCompanion = auroraBloomPigment(harmony.first, palette.isDark)
+    val bloomTriadic = auroraBloomPigment(harmony.third, palette.isDark)
     val neutralColor = if (palette.isDark) palette.overlay else Color.White
     val alphas = auroraPoolAlphasForContrast(
         base = base,
         palette = palette,
-        primary = palette.accent,
-        companion = harmony.first,
-        triadic = harmony.third,
+        primary = bloomPrimary,
+        companion = bloomCompanion,
+        triadic = bloomTriadic,
         neutral = neutralColor,
         enhancedEffects = enhancedEffects,
         intensity = intensity,
     )
     return worstAuroraComposite(
         base = base,
-        primary = palette.accent,
-        companion = harmony.first,
-        triadic = harmony.third,
+        primary = bloomPrimary,
+        companion = bloomCompanion,
+        triadic = bloomTriadic,
         neutral = neutralColor,
         alphas = alphas,
         text = palette.text,
@@ -585,7 +738,8 @@ private class AuroraBrushCache {
     private val poolStops = Array(4) {
         arrayOf(
             0f to Color.Transparent,
-            0.55f to Color.Transparent,
+            0.36f to Color.Transparent,
+            0.72f to Color.Transparent,
             1f to Color.Transparent,
         )
     }
@@ -593,22 +747,23 @@ private class AuroraBrushCache {
     private val poolMidColors = Array(4) { Color.Unspecified }
     private val poolBrushes = arrayOfNulls<Brush>(4)
 
-    fun brushFor(index: Int, centerColor: Color, midStop: Float, midColor: Color): Brush {
+    fun brushFor(index: Int, centerColor: Color, mid1Color: Color, mid2Color: Color): Brush {
         val cached = poolBrushes[index]
-        if (cached != null && poolColors[index] == centerColor && poolMidColors[index] == midColor) {
+        if (cached != null && poolColors[index] == centerColor && poolMidColors[index] == mid1Color) {
             return cached
         }
         val stops = poolStops[index]
         stops[0] = 0f to centerColor
-        stops[1] = midStop to midColor
-        stops[2] = 1f to Color.Transparent
+        stops[1] = 0.36f to mid1Color
+        stops[2] = 0.72f to mid2Color
+        stops[3] = 1f to Color.Transparent
         val brush = Brush.radialGradient(
             colorStops = stops,
             center = Offset.Zero,
             radius = 1f,
         )
         poolColors[index] = centerColor
-        poolMidColors[index] = midColor
+        poolMidColors[index] = mid1Color
         poolBrushes[index] = brush
         return brush
     }
@@ -618,19 +773,21 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAuroraPool(
     brush: Brush,
     cx: Float,
     cy: Float,
-    radius: Float,
+    rx: Float,
+    ry: Float,
     w: Float,
     h: Float,
 ) {
-    val r = radius.coerceAtLeast(1f)
+    val safeRx = rx.coerceAtLeast(1f)
+    val safeRy = ry.coerceAtLeast(1f)
     withTransform({
         translate(left = cx, top = cy)
-        scale(scaleX = r, scaleY = r, pivot = Offset.Zero)
+        scale(scaleX = safeRx, scaleY = safeRy, pivot = Offset.Zero)
     }) {
         drawRect(
             brush = brush,
-            topLeft = Offset(-cx / r, -cy / r),
-            size = Size(w / r, h / r),
+            topLeft = Offset(-cx / safeRx, -cy / safeRy),
+            size = Size(w / safeRx, h / safeRy),
         )
     }
 }
@@ -654,56 +811,63 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAuroraBackdrop(
     val w = size.width
     val h = size.height
     if (w <= 0f || h <= 0f) return
-    val maxDim = max(w, h).coerceAtLeast(1f)
     val sinP = sin(phase)
     val cosP = cos(phase)
     val sinP2 = sin(phase * 0.8f + 1.3f)
     val cosP2 = cos(phase * 0.9f + 2.1f)
     val driftScale = if (phase == 0f) 0f else 1f
-    val rBreath = 1f + sinP * 0.06f * driftScale
+    val rBreath = 1f + sinP * 0.05f * driftScale
 
     val p1Color = primary.copy(alpha = alphas.primary)
-    val p1Mid = p1Color.copy(alpha = alphas.primary * 0.38f)
+    val p1Mid1 = p1Color.copy(alpha = alphas.primary * 0.52f)
+    val p1Mid2 = p1Color.copy(alpha = alphas.primary * 0.12f)
     val p2Color = companion.copy(alpha = alphas.companion)
-    val p2Mid = companionEdge.copy(alpha = alphas.companion * 0.38f)
-    val p3Color = triadic.copy(alpha = alphas.triadic)
-    val p3Mid = p3Color.copy(alpha = alphas.triadic * 0.34f)
-    val p4Color = neutralColor.copy(alpha = alphas.neutral)
-    val p4Mid = p4Color.copy(alpha = alphas.neutral * 0.30f)
+    val p2Mid1 = p2Color.copy(alpha = alphas.companion * 0.52f)
+    val p2Mid2 = p2Color.copy(alpha = alphas.companion * 0.12f)
+    val p3Color = companionEdge.copy(alpha = alphas.triadic)
+    val p3Mid1 = p3Color.copy(alpha = alphas.triadic * 0.52f)
+    val p3Mid2 = p3Color.copy(alpha = alphas.triadic * 0.12f)
+    val p4Color = triadic.copy(alpha = alphas.neutral)
+    val p4Mid1 = p4Color.copy(alpha = alphas.neutral * 0.52f)
+    val p4Mid2 = p4Color.copy(alpha = alphas.neutral * 0.12f)
 
-    // Pool 1: Primary accent (top-left aurora)
+    // Pool 1: Primary — Upper-Right Crown Crescent
     drawAuroraPool(
-        brush = brushCache.brushFor(0, p1Color, 0.52f, p1Mid),
-        cx = w * (0.14f + offsetX + sinP * 0.045f * driftScale).coerceIn(-0.10f, 1.10f),
-        cy = h * (0.09f + offsetY + cosP * 0.035f * driftScale).coerceIn(-0.10f, 1.10f),
-        radius = maxDim * 0.78f * rBreath,
+        brush = brushCache.brushFor(0, p1Color, p1Mid1, p1Mid2),
+        cx = w * (0.90f + offsetX * 0.7f + sinP * 0.04f * driftScale).coerceIn(-0.10f, 1.10f),
+        cy = h * (0.04f + offsetY * 0.5f + cosP * 0.03f * driftScale).coerceIn(-0.10f, 1.10f),
+        rx = w * 0.96f * rBreath,
+        ry = h * 0.30f * rBreath,
         w = w,
         h = h,
     )
-    // Pool 2: Shifted warm/cool analogous companion (bottom-right aurora)
+    // Pool 2: Companion — Lower-Left & Bottom Horizon Wave
     drawAuroraPool(
-        brush = brushCache.brushFor(1, p2Color, 0.56f, p2Mid),
-        cx = w * (0.86f - offsetX * 0.85f - sinP * 0.04f * driftScale).coerceIn(-0.10f, 1.10f),
-        cy = h * (0.88f - offsetY * 0.85f - cosP2 * 0.04f * driftScale).coerceIn(-0.10f, 1.10f),
-        radius = maxDim * 0.82f * (1f - sinP * 0.05f * driftScale),
+        brush = brushCache.brushFor(1, p2Color, p2Mid1, p2Mid2),
+        cx = w * (0.12f - offsetX * 0.7f - sinP * 0.04f * driftScale).coerceIn(-0.10f, 1.10f),
+        cy = h * (0.98f - offsetY * 0.4f - cosP2 * 0.03f * driftScale).coerceIn(-0.10f, 1.10f),
+        rx = w * 1.15f * (1f - sinP * 0.04f * driftScale),
+        ry = h * 0.34f,
         w = w,
         h = h,
     )
-    // Pool 3: Gentle triadic companion (upper-right / mid-right aurora)
+    // Pool 3: Opposite-Analogous companionEdge — Lower-Right Horizon Kiss
     drawAuroraPool(
-        brush = brushCache.brushFor(2, p3Color, 0.54f, p3Mid),
-        cx = w * (0.84f + offsetY * 0.7f + cosP2 * 0.035f * driftScale).coerceIn(-0.10f, 1.10f),
-        cy = h * (0.28f - offsetX * 0.7f + sinP2 * 0.045f * driftScale).coerceIn(-0.10f, 1.10f),
-        radius = maxDim * 0.68f * (1f + cosP * 0.05f * driftScale),
+        brush = brushCache.brushFor(2, p3Color, p3Mid1, p3Mid2),
+        cx = w * (0.94f + offsetY * 0.6f + cosP2 * 0.03f * driftScale).coerceIn(-0.10f, 1.10f),
+        cy = h * (0.90f - offsetX * 0.4f + sinP2 * 0.03f * driftScale).coerceIn(-0.10f, 1.10f),
+        rx = w * 0.76f,
+        ry = h * 0.25f,
         w = w,
         h = h,
     )
-    // Pool 4: Soft neutral specular lift (mid-left veil)
+    // Pool 4: Subtle Upper-Left Rim Whisper
     drawAuroraPool(
-        brush = brushCache.brushFor(3, p4Color, 0.60f, p4Mid),
-        cx = w * (0.12f - offsetY * 0.5f + sinP2 * 0.025f * driftScale).coerceIn(-0.10f, 1.10f),
-        cy = h * (0.54f + offsetX * 0.6f + cosP * 0.03f * driftScale).coerceIn(-0.10f, 1.10f),
-        radius = maxDim * 0.60f,
+        brush = brushCache.brushFor(3, p4Color, p4Mid1, p4Mid2),
+        cx = w * (0.04f - offsetY * 0.5f + sinP2 * 0.02f * driftScale).coerceIn(-0.10f, 1.10f),
+        cy = h * (0.24f + offsetX * 0.4f + cosP * 0.02f * driftScale).coerceIn(-0.10f, 1.10f),
+        rx = w * 0.52f,
+        ry = h * 0.19f,
         w = w,
         h = h,
     )
@@ -723,10 +887,22 @@ internal fun Modifier.modexAmbientGlassBackdrop(
         return this.background(palette.base)
     }
     val harmony = deriveAccentHarmony(palette.accent, palette.isDark)
-    val primary = if (isPlanMode) lerp(palette.accent, palette.planAccent, 0.55f) else palette.accent
-    val companion = if (isPlanMode) lerp(harmony.first, palette.planAccent, 0.72f) else harmony.first
-    val companionEdge = if (isPlanMode) lerp(harmony.second, palette.planAccent, 0.52f) else harmony.second
-    val triadic = if (isPlanMode) lerp(harmony.third, harmony.second, 0.50f) else harmony.third
+    val primary = auroraBloomPigment(
+        if (isPlanMode) lerp(palette.accent, palette.planAccent, 0.55f) else palette.accent,
+        palette.isDark,
+    )
+    val companion = auroraBloomPigment(
+        if (isPlanMode) lerp(harmony.first, palette.planAccent, 0.72f) else harmony.first,
+        palette.isDark,
+    )
+    val companionEdge = auroraBloomPigment(
+        if (isPlanMode) lerp(harmony.second, palette.planAccent, 0.52f) else harmony.second,
+        palette.isDark,
+    )
+    val triadic = auroraBloomPigment(
+        if (isPlanMode) lerp(harmony.third, harmony.second, 0.50f) else harmony.third,
+        palette.isDark,
+    )
     val neutralColor = if (palette.isDark) palette.overlay else Color.White
     val alphas = auroraPoolAlphasForContrast(
         base = palette.base,
@@ -777,10 +953,34 @@ internal fun Modifier.modexAmbientGlassBackdrop(
         deriveAccentHarmony(palette.accent, palette.isDark)
     }
     val (offsetX, offsetY) = remember(sessionKey) { sessionAuroraOffset(sessionKey) }
-    val targetPrimary = if (isPlanMode) lerp(palette.accent, palette.planAccent, 0.55f) else palette.accent
-    val targetCompanion = if (isPlanMode) lerp(harmony.first, palette.planAccent, 0.72f) else harmony.first
-    val targetCompanionEdge = if (isPlanMode) lerp(harmony.second, palette.planAccent, 0.52f) else harmony.second
-    val targetTriadic = if (isPlanMode) lerp(harmony.third, harmony.second, 0.50f) else harmony.third
+    val normalPrimary = remember(palette.accent, palette.isDark) {
+        auroraBloomPigment(palette.accent, palette.isDark)
+    }
+    val normalCompanion = remember(harmony.first, palette.isDark) {
+        auroraBloomPigment(harmony.first, palette.isDark)
+    }
+    val normalCompanionEdge = remember(harmony.second, palette.isDark) {
+        auroraBloomPigment(harmony.second, palette.isDark)
+    }
+    val normalTriadic = remember(harmony.third, palette.isDark) {
+        auroraBloomPigment(harmony.third, palette.isDark)
+    }
+    val targetPrimary = remember(palette.accent, palette.planAccent, palette.isDark, isPlanMode) {
+        if (isPlanMode) auroraBloomPigment(lerp(palette.accent, palette.planAccent, 0.55f), palette.isDark)
+        else normalPrimary
+    }
+    val targetCompanion = remember(harmony.first, palette.planAccent, palette.isDark, isPlanMode) {
+        if (isPlanMode) auroraBloomPigment(lerp(harmony.first, palette.planAccent, 0.72f), palette.isDark)
+        else normalCompanion
+    }
+    val targetCompanionEdge = remember(harmony.second, palette.planAccent, palette.isDark, isPlanMode) {
+        if (isPlanMode) auroraBloomPigment(lerp(harmony.second, palette.planAccent, 0.52f), palette.isDark)
+        else normalCompanionEdge
+    }
+    val targetTriadic = remember(harmony.third, harmony.second, palette.isDark, isPlanMode) {
+        if (isPlanMode) auroraBloomPigment(lerp(harmony.third, harmony.second, 0.50f), palette.isDark)
+        else normalTriadic
+    }
     val colorSpec = if (enhancedEffects) {
         tween<Color>(durationMillis = 520, easing = FastOutSlowInEasing)
     } else {
@@ -795,9 +995,9 @@ internal fun Modifier.modexAmbientGlassBackdrop(
         val normal = auroraPoolAlphasForContrast(
             base = palette.base,
             palette = palette,
-            primary = palette.accent,
-            companion = harmony.first,
-            triadic = harmony.third,
+            primary = normalPrimary,
+            companion = normalCompanion,
+            triadic = normalTriadic,
             neutral = neutralColor,
             enhancedEffects = enhancedEffects,
             intensity = intensity,
@@ -866,7 +1066,7 @@ internal fun Modifier.modexGlassSheen(
 ): Modifier {
     if (uiStyle == ModexUiStyle.BASIC || !enhancedEffects) return this
     val peakAlpha = if (palette.isDark) {
-        if (strong) 0.09f else 0.065f
+        if (strong) 0.055f else 0.038f
     } else {
         if (strong) 0.55f else 0.42f
     }
@@ -1053,8 +1253,8 @@ internal fun ModexGlassTopBarDivider(
     enhanced: Boolean = LocalModexEnhancedEffects.current,
 ) {
     if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
-        val edge = softHairline(palette)
-        val peak = if (palette.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.55f)
+        val edge = Color.Transparent
+        val peak = if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.36f)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -1081,13 +1281,8 @@ internal fun ModexGlassTopBar(
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
     val glassy = uiStyle == ModexUiStyle.GLASSY
-    val fill = if (glassy) {
-        modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced)
-    } else {
-        palette.base
-    }
     Surface(
-        color = fill,
+        color = if (glassy) Color.Transparent else palette.base,
         contentColor = palette.text,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -1096,7 +1291,13 @@ internal fun ModexGlassTopBar(
         Column(
             Modifier
                 .fillMaxWidth()
-                .modexGlassSheen(RectangleShape, palette, uiStyle, enhancedEffects = enhanced, strong = true),
+                .let {
+                    if (glassy) {
+                        it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
+                    } else {
+                        it
+                    }
+                },
         ) {
             Column(
                 Modifier

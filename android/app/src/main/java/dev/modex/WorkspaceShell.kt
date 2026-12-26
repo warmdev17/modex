@@ -1875,7 +1875,9 @@ private fun WorkspaceChatHeaderAndBanners(
         }
     }
     Box(Modifier.fillMaxWidth()) {
-        ModexGlassTopBarDivider()
+        if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+            ModexGlassTopBarDivider()
+        }
         if (chat.historyLoading || connection.connecting || connection.reconnecting) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),

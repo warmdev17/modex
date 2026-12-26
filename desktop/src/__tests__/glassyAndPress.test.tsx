@@ -16,6 +16,7 @@ import {
   applyDesktopDisplaySettings,
   applySessionBackdropState,
   applyThemeVariables,
+  auroraBloomPigment,
   computeStackedAuroraComposites,
   normalizeBackdropIntensity,
 } from '../theme/applyTheme';
@@ -410,11 +411,17 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
         const auraDParsed = parseRgba(auraD);
         const auraPlanParsed = parseRgba(auraPlan);
 
-        expect([auraAParsed.r, auraAParsed.g, auraAParsed.b], `${spec.id}/${accentId} aura-a RGB`).toEqual(hexToRgb(palette.accent));
-        expect([auraBParsed.r, auraBParsed.g, auraBParsed.b], `${spec.id}/${accentId} aura-b RGB`).toEqual(hexToRgb(harmony.cool));
-        expect([auraCParsed.r, auraCParsed.g, auraCParsed.b], `${spec.id}/${accentId} aura-c RGB`).toEqual(hexToRgb(harmony.warm));
-        expect([auraDParsed.r, auraDParsed.g, auraDParsed.b], `${spec.id}/${accentId} aura-d RGB`).toEqual(hexToRgb(harmony.triadic));
-        expect([auraPlanParsed.r, auraPlanParsed.g, auraPlanParsed.b], `${spec.id}/${accentId} aura-plan RGB`).toEqual(hexToRgb(palette.planAccent));
+        const bloomA = auroraBloomPigment(palette.accent, palette.isDark);
+        const bloomB = auroraBloomPigment(harmony.cool, palette.isDark);
+        const bloomC = auroraBloomPigment(harmony.warm, palette.isDark);
+        const bloomD = auroraBloomPigment(harmony.triadic, palette.isDark);
+        const bloomPlan = auroraBloomPigment(palette.planAccent, palette.isDark);
+
+        expect([auraAParsed.r, auraAParsed.g, auraAParsed.b], `${spec.id}/${accentId} aura-a RGB`).toEqual(hexToRgb(bloomA));
+        expect([auraBParsed.r, auraBParsed.g, auraBParsed.b], `${spec.id}/${accentId} aura-b RGB`).toEqual(hexToRgb(bloomB));
+        expect([auraCParsed.r, auraCParsed.g, auraCParsed.b], `${spec.id}/${accentId} aura-c RGB`).toEqual(hexToRgb(bloomC));
+        expect([auraDParsed.r, auraDParsed.g, auraDParsed.b], `${spec.id}/${accentId} aura-d RGB`).toEqual(hexToRgb(bloomD));
+        expect([auraPlanParsed.r, auraPlanParsed.g, auraPlanParsed.b], `${spec.id}/${accentId} aura-plan RGB`).toEqual(hexToRgb(bloomPlan));
 
         if (accentId === 'theme') {
           expect(auraAParsed.a, `${spec.id} vivid >= subtle`).toBeGreaterThanOrEqual(subtleAlphaA);
@@ -424,11 +431,11 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
         }
 
         const auraHexSet = {
-          a: palette.accent,
-          b: harmony.cool,
-          c: harmony.warm,
-          d: harmony.triadic,
-          plan: palette.planAccent,
+          a: bloomA,
+          b: bloomB,
+          c: bloomC,
+          d: bloomD,
+          plan: bloomPlan,
         };
         const auraAlphaSet = {
           a: auraAParsed.a,

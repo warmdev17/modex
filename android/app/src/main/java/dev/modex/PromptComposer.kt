@@ -879,20 +879,7 @@ internal fun PromptComposer(
         // and a single compact circular right action button (Send / Stop / Voice).
         val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
         val isPlanMode = mode.equals("plan", ignoreCase = true)
-        val baseDockBg = if (isPlanMode) {
-            androidx.compose.ui.graphics.lerp(
-                palette.mantle,
-                palette.planAccent,
-                if (!expanded) {
-                    if (palette.isDark) 0.14f else 0.12f
-                } else {
-                    if (palette.isDark) 0.08f else 0.07f
-                },
-            )
-        } else {
-            palette.mantle
-        }
-        val composerBg = modexGlassSurfaceColor(baseDockBg, palette, strong = true)
+        val composerBg = modexGlassComposerColor(isPlanMode = isPlanMode, expanded = expanded, palette = palette)
         val composerBorder = when {
             isPlanMode && fieldFocused -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.78f))
             isPlanMode -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.62f))
@@ -909,7 +896,7 @@ internal fun PromptComposer(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .modexGlassSheen(composerShape, palette, strong = true)
+                    .modexGlassSheen(composerShape, palette, strong = false)
                     .padding(
                         start = 6.dp,
                         end = 6.dp,

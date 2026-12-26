@@ -468,32 +468,34 @@ internal fun ConnectionHome(
         val palette = LocalModexPalette.current
         val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
         val enhanced = LocalModexEnhancedEffects.current
-        val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
+        val uiStyle = LocalModexUiStyle.current
+        val cardBase = modexGlassCardBase(palette, uiStyle)
         val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
         Scaffold(
             containerColor = if (glassy) Color.Transparent else palette.base,
             contentColor = palette.text,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                val dockBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
-                Surface(color = dockBg, contentColor = palette.text, tonalElevation = 0.dp, shadowElevation = 0.dp) {
+                Surface(color = if (glassy) Color.Transparent else palette.mantle, contentColor = palette.text, tonalElevation = 0.dp, shadowElevation = 0.dp) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false),
+                            .let {
+                                if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                                else it
+                            },
                     ) {
                         if (glassy && enhanced) {
-                            val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
-                            val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                            val centerAlpha = if (palette.isDark) 0.08f else 0.36f
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .height(0.75.dp)
                                     .background(
                                         Brush.horizontalGradient(
-                                            0f to Color.White.copy(alpha = edgeAlpha),
+                                            0f to Color.Transparent,
                                             0.5f to Color.White.copy(alpha = centerAlpha),
-                                            1f to Color.White.copy(alpha = edgeAlpha),
+                                            1f to Color.Transparent,
                                         ),
                                     ),
                             )
@@ -549,7 +551,7 @@ internal fun ConnectionHome(
                     "Settings" -> tr("Settings", "Cài đặt")
                     else -> page
                 }
-                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                     Row(
                         Modifier
                             .fillMaxWidth()

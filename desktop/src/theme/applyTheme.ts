@@ -1,6 +1,6 @@
 import type { ITheme } from '@xterm/xterm';
 import type { UIStyle } from '../lib/types';
-import { deriveAccentHarmony, hexToRgb, lerpHex, rgba, type ModexPalette, type SyntaxPalette } from './catalog';
+import { deriveAccentHarmony, hexToRgb, hslToHex, lerpHex, rgbToHsl, rgba, type ModexPalette, type SyntaxPalette } from './catalog';
 
 export type { UIStyle };
 export type BackdropIntensity = 'off' | 'subtle' | 'vivid';
@@ -426,6 +426,21 @@ export function applySessionBackdropState({
   root.dataset.sessionWorking = isWorking ? 'true' : 'false';
 }
 
+export function auroraBloomPigment(hex: string, isDark: boolean): string {
+  const [h, s, l] = rgbToHsl(hex);
+  if (s < 0.08) {
+    return hslToHex(218, isDark ? 0.24 : 0.20, isDark ? 0.36 : 0.62);
+  }
+  if (isDark) {
+    const sat = Math.max(0.76, Math.min(0.96, s * 1.18));
+    const lig = Math.max(0.32, Math.min(0.44, l));
+    return hslToHex(h, sat, lig);
+  }
+  const sat = Math.max(0.58, Math.min(0.84, s * 1.05));
+  const lig = Math.max(0.54, Math.min(0.66, l));
+  return hslToHex(h, sat, lig);
+}
+
 export function applyThemeVariables(
   palette: ModexPalette,
   syntax: SyntaxPalette,
@@ -469,10 +484,10 @@ export function applyThemeVariables(
   const chromeAlpha = palette.isDark ? 0.68 : 0.72;
   const intensityScale = intensity === 'off' ? 0 : intensity === 'subtle' ? 0.36 : 1;
   const vividTargets: AuroraAlphaSet = isOled
-    ? { a: 0.21, b: 0.16, c: 0.13, d: 0.11, plan: 0.20 }
+    ? { a: 0.44, b: 0.36, c: 0.28, d: 0.14, plan: 0.42 }
     : palette.isDark
-      ? { a: 0.25, b: 0.20, c: 0.15, d: 0.13, plan: 0.23 }
-      : { a: 0.22, b: 0.18, c: 0.14, d: 0.12, plan: 0.20 };
+      ? { a: 0.38, b: 0.30, c: 0.24, d: 0.12, plan: 0.36 }
+      : { a: 0.26, b: 0.20, c: 0.16, d: 0.10, plan: 0.24 };
   const chromeFill: LayerFillSpec = {
     hex: palette.isDark ? palette.mantle : palette.base,
     alpha: chromeAlpha,
@@ -522,11 +537,11 @@ export function applyThemeVariables(
     alpha: palette.isDark ? 0.84 : 0.88,
   };
   const auraHexes: AuroraHexSet = {
-    a: palette.accent,
-    b: harmony.cool,
-    c: harmony.warm,
-    d: harmony.triadic,
-    plan: palette.planAccent,
+    a: auroraBloomPigment(palette.accent, palette.isDark),
+    b: auroraBloomPigment(harmony.cool, palette.isDark),
+    c: auroraBloomPigment(harmony.warm, palette.isDark),
+    d: auroraBloomPigment(harmony.triadic, palette.isDark),
+    plan: auroraBloomPigment(palette.planAccent, palette.isDark),
   };
   const auraAlphas = resolveAuroraAlphasForContrast(
     palette,

@@ -26,18 +26,18 @@
   position: relative;
   isolation: isolate;
   background:
-    radial-gradient(64% 56% at 8% -4%, var(--mx-glass-aura-a) 0%, transparent 66%),
-    radial-gradient(56% 50% at 94% 6%, var(--mx-glass-aura-b) 0%, transparent 68%),
-    radial-gradient(52% 50% at 84% 102%, var(--mx-glass-aura-c) 0%, transparent 68%),
-    radial-gradient(48% 52% at 14% 104%, var(--mx-glass-aura-d) 0%, transparent 70%),
+    radial-gradient(64% 34% at 90% 4%, var(--mx-glass-aura-a) 0%, transparent 72%),
+    radial-gradient(76% 36% at 12% 98%, var(--mx-glass-aura-b) 0%, transparent 74%),
+    radial-gradient(56% 28% at 94% 90%, var(--mx-glass-aura-c) 0%, transparent 72%),
+    radial-gradient(38% 22% at 4% 24%, var(--mx-glass-aura-d) 0%, transparent 72%),
     var(--mx-base);
 }
 
 :root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell:not(:has(> .mx-ambient-aura)) {
   background:
-    radial-gradient(64% 56% at 12% -2%, var(--mx-glass-aura-plan) 0%, transparent 66%),
-    radial-gradient(56% 50% at 92% 8%, var(--mx-glass-aura-b) 0%, transparent 68%),
-    radial-gradient(48% 52% at 62% 104%, var(--mx-glass-aura-plan) 0%, transparent 70%),
+    radial-gradient(64% 34% at 88% 4%, var(--mx-glass-aura-plan) 0%, transparent 72%),
+    radial-gradient(76% 36% at 14% 98%, var(--mx-glass-aura-b) 0%, transparent 74%),
+    radial-gradient(56% 28% at 92% 90%, var(--mx-glass-aura-plan) 0%, transparent 72%),
     var(--mx-base);
 }
 
@@ -67,19 +67,19 @@
 
 :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before {
   background:
-    radial-gradient(58% 50% at 14% 10%, var(--mx-glass-aura-a) 0%, transparent 64%),
-    radial-gradient(52% 46% at 88% 16%, var(--mx-glass-aura-b) 0%, transparent 66%),
-    radial-gradient(48% 46% at 80% 88%, var(--mx-glass-aura-c) 0%, transparent 66%),
-    radial-gradient(46% 48% at 18% 90%, var(--mx-glass-aura-d) 0%, transparent 68%);
+    radial-gradient(64% 34% at 88% 12%, var(--mx-glass-aura-a) 0%, transparent 70%),
+    radial-gradient(76% 36% at 16% 88%, var(--mx-glass-aura-b) 0%, transparent 72%),
+    radial-gradient(54% 28% at 88% 84%, var(--mx-glass-aura-c) 0%, transparent 70%),
+    radial-gradient(38% 22% at 12% 26%, var(--mx-glass-aura-d) 0%, transparent 72%);
   transform: translate3d(var(--mx-aura-shift-x, 0%), var(--mx-aura-shift-y, 0%), 0) rotate(var(--mx-aura-rot, 0deg));
   opacity: 1;
 }
 
 :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
   background:
-    radial-gradient(58% 50% at 18% 12%, var(--mx-glass-aura-plan) 0%, transparent 64%),
-    radial-gradient(52% 46% at 86% 18%, var(--mx-glass-aura-b) 0%, transparent 66%),
-    radial-gradient(48% 48% at 64% 88%, var(--mx-glass-aura-plan) 0%, transparent 68%);
+    radial-gradient(64% 34% at 86% 12%, var(--mx-glass-aura-plan) 0%, transparent 70%),
+    radial-gradient(76% 36% at 18% 88%, var(--mx-glass-aura-b) 0%, transparent 72%),
+    radial-gradient(54% 28% at 84% 84%, var(--mx-glass-aura-plan) 0%, transparent 70%);
   transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6), calc(var(--mx-aura-shift-y, 0%) * -0.6), 0)
     rotate(calc(var(--mx-aura-rot, 0deg) * -0.5));
   opacity: 0;

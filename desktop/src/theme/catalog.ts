@@ -534,7 +534,7 @@ export function normalizeCustomAccentHex(raw: string): string | null {
   return s.toUpperCase();
 }
 
-function rgbToHsl(hex: string): [number, number, number] {
+export function rgbToHsl(hex: string): [number, number, number] {
   const [ri, gi, bi] = hexToRgb(hex);
   const r = ri / 255;
   const g = gi / 255;
@@ -552,7 +552,7 @@ function rgbToHsl(hex: string): [number, number, number] {
   return [(h * 60 + 360) % 360, s, l];
 }
 
-function hslToHex(h: number, s: number, l: number): string {
+export function hslToHex(h: number, s: number, l: number): string {
   const hue = ((h % 360) + 360) % 360;
   const sat = Math.max(0, Math.min(1, s));
   const lig = Math.max(0, Math.min(1, l));
