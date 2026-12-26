@@ -542,7 +542,11 @@ export function Composer({
     }
     lastSyncedRef.current = draftText;
     latestDraftRef.current = draftText;
-    historyRef.current.reset(draftText);
+    if (!threadChanged && draftText.length > 0) {
+      historyRef.current.record(draftText, draftText.length, draftText.length, { forceBoundary: true });
+    } else {
+      historyRef.current.reset(draftText);
+    }
     setLocalDraft(draftText);
   }, [activeThreadId, draftText]);
 
@@ -1374,6 +1378,7 @@ export function Composer({
                     quiet
                     disabled
                     placement="up"
+                    className="mx-mode-select"
                     value={activeMode || defaultBuildMode}
                     options={selectModeOptions}
                     planAccent={isPlan}
@@ -1392,6 +1397,7 @@ export function Composer({
                   <ModexSelect
                     quiet
                     placement="up"
+                    className="mx-mode-select"
                     value={activeMode || defaultBuildMode}
                     options={selectModeOptions}
                     planAccent={isPlan}

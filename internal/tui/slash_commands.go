@@ -78,6 +78,10 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			}
 			clean = truncateUTF8Bytes(clean, 200)
 			return m, m.renameSessionCmd(m.threadID, m.workspace, clean)
+		case "export":
+			return m.handleExportSlash(arg)
+		case "fork":
+			return m.handleForkSlash()
 		case "delete":
 			if m.activeOrchRunID != "" {
 				return m.handleActiveOrchSlash(cmdName, arg)
@@ -398,7 +402,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "help":
 			kb := m.activeKeybinds()
 			helpMsg := fmt.Sprintf(
-				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /snip · /theme · /accent · /keys · /settings · /usage",
+				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /export · /fork · /snip · /theme · /accent · /keys · /settings · /usage",
 				keyDisplayLabel(kb.Palette), keyDisplayLabel(kb.SwitchMode), keyDisplayLabel(kb.PasteClipboard),
 				keyDisplayLabel(kb.ToggleDetail), keyDisplayLabel(kb.ToggleSidebar), keyDisplayLabel(kb.CopyLast),
 			)

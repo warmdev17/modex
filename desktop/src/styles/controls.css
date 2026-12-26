@@ -856,11 +856,20 @@
 }
 
 .mx-code-line-highlight {
-  background: rgba(137, 180, 250, 0.14);
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
 }
 .mx-code-line-highlight .mx-code-viewer-ln {
   color: var(--mx-accent);
-  box-shadow: inset 2px 0 0 var(--mx-accent);
+  box-shadow: inset 3px 0 0 var(--mx-accent);
+}
+
+.mx-mode-select {
+  min-width: 112px;
+}
+
+.mx-mode-select .mx-select-trigger {
+  width: 100%;
+  justify-content: space-between;
 }
 
 .mx-file-viewer-card {

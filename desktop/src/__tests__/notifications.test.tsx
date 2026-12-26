@@ -10,6 +10,7 @@ import {
   type InAppNotificationItem,
   type NotificationLookupContext,
 } from '../lib/notifications';
+import { playModexSound, resetModexSoundStateForTests } from '../lib/notificationSound';
 import type { NotificationClientConfig } from '../lib/types';
 
 function makeLookup(overrides: Partial<NotificationLookupContext> = {}): NotificationLookupContext {
@@ -34,6 +35,7 @@ describe('Desktop Notification Routing & UI', () => {
   });
 
   afterEach(() => {
+    resetModexSoundStateForTests();
     vi.useRealTimers();
     window.localStorage?.clear?.();
     window.sessionStorage?.clear?.();
@@ -96,16 +98,31 @@ describe('Desktop Notification Routing & UI', () => {
       ),
     ).toBeNull();
 
-    // Active focused thread suppresses alerts without burning dedup key.
+    // Active focused thread suppresses visual banners; when sound=false it returns null without burning dedup key.
     expect(
       evaluateHubNotificationEvent(
         'turn/completed',
-        { threadId: 'cx:active', turn: { id: 't-act', status: 'completed' } },
+        { threadId: 'cx:active', turn: { id: 't-act-silent', status: 'completed' } },
         lookup,
-        DEFAULT_NOTIFICATION_PREFS,
+        { ...DEFAULT_NOTIFICATION_PREFS, sound: false },
         dedup,
       ),
     ).toBeNull();
+
+    // Active focused thread with default sound=true skips in-app/OS banners and requests the soft in-chat chime.
+    const sameChatChime = evaluateHubNotificationEvent(
+      'turn/completed',
+      { threadId: 'cx:active', turn: { id: 't-act', status: 'completed' } },
+      lookup,
+      DEFAULT_NOTIFICATION_PREFS,
+      dedup,
+    );
+    expect(sameChatChime).not.toBeNull();
+    expect(sameChatChime?.showInApp).toBe(false);
+    expect(sameChatChime?.sendOS).toBe(false);
+    expect(sameChatChime?.playInChatSound).toBe(true);
+    expect(() => playModexSound('chime')).not.toThrow();
+    expect(() => playModexSound('notify')).not.toThrow();
 
     // Background focused thread fires In-App only (WhenUnfocusedOnly skips OS popup).
     const bgEval = evaluateHubNotificationEvent(
@@ -122,20 +139,22 @@ describe('Desktop Notification Routing & UI', () => {
     expect(bgEval).not.toBeNull();
     expect(bgEval?.showInApp).toBe(true);
     expect(bgEval?.sendOS).toBe(false);
+    expect(bgEval?.playInChatSound).toBe(false);
     expect(bgEval?.heading).toBe('Codex finished');
     expect(bgEval?.body).toContain('PR checks passed');
 
-    // Blurred window alerts active thread + remaps Orch step decision in VI.
+    // Blurred window on active thread still suppresses redundant in-app banner while sending OS alert.
     const blurViLookup = makeLookup({ focused: false, lang: 'vi' });
     const activeUnfocused = evaluateHubNotificationEvent(
       'turn/completed',
-      { threadId: 'cx:active', turn: { id: 't-act', status: 'completed' } },
+      { threadId: 'cx:active', turn: { id: 't-act-blur', status: 'completed' } },
       blurViLookup,
       DEFAULT_NOTIFICATION_PREFS,
       dedup,
     );
-    expect(activeUnfocused?.showInApp).toBe(true);
+    expect(activeUnfocused?.showInApp).toBe(false);
     expect(activeUnfocused?.sendOS).toBe(true);
+    expect(activeUnfocused?.playInChatSound).toBe(false);
     expect(activeUnfocused?.heading).toBe('Codex đã chạy xong');
 
     const orchDecision = evaluateHubNotificationEvent(
@@ -313,10 +332,11 @@ describe('Desktop Notification Routing & UI', () => {
       />,
     );
 
+    expect(DEFAULT_NOTIFICATION_PREFS.sound).toBe(true);
     const soundSwitch = screen.getByRole('switch', { name: t.notifSound });
-    expect(soundSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(soundSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(soundSwitch);
-    expect(onChangeNotifications).toHaveBeenCalledWith({ ...prefs, sound: true });
+    expect(onChangeNotifications).toHaveBeenCalledWith({ ...prefs, sound: false });
 
     const testBtn = screen.getByRole('button', { name: t.notifSendTest });
     fireEvent.click(testBtn);

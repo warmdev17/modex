@@ -191,4 +191,136 @@ class MarkdownTest {
             openedFiles,
         )
     }
+
+    @Test fun stripLinkAnnotationsPreservesVisualStyleOffsetsAndPlainFastPath() {
+        val plain = androidx.compose.ui.text.AnnotatedString("Just plain text")
+        val plainPrepared = stripLinkAnnotationsForDirectHitTest(plain)
+        assertSame(plain, plainPrepared.text)
+        assertTrue(plainPrepared.links.isEmpty())
+
+        val doc = markdownDocument(
+            "Install [modex-0.1.0-dev.120-preview.6.apk](file:///home/warmdev/Workspace/modex/.modex/previews/modex-0.1.0-dev.120-preview.6.apk) " +
+                "or `.modex/previews/modex-0.1.0-dev.120-preview.6.apk`.",
+        )
+        val styled = buildInlineMarkdown(
+            node = doc.firstChild,
+            palette = CatppuccinMochaPalette,
+            workspace = "/home/warmdev/Workspace/modex",
+            onOpenFile = {},
+            inSurfaceBubble = true,
+        )
+        val origLinks = styled.getLinkAnnotations(0, styled.length)
+        assertEquals(2, origLinks.size)
+
+        val prepared = stripLinkAnnotationsForDirectHitTest(styled)
+        assertEquals(styled.text, prepared.text.text)
+        assertTrue(prepared.text.getLinkAnnotations(0, prepared.text.length).isEmpty())
+        assertEquals(2, prepared.links.size)
+        assertEquals(origLinks[0].start, prepared.links[0].start)
+        assertEquals(origLinks[0].end, prepared.links[0].end)
+        assertEquals(origLinks[1].start, prepared.links[1].start)
+        assertEquals(origLinks[1].end, prepared.links[1].end)
+        assertNotNull(prepared.links[0].pressedBackground)
+        assertNotNull(prepared.links[1].pressedBackground)
+        assertTrue(
+            prepared.text.spanStyles.any {
+                it.start == origLinks[0].start && it.end == origLinks[0].end &&
+                    it.item.color == CatppuccinMochaPalette.accent &&
+                    it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.Underline
+            },
+        )
+        assertTrue(
+            prepared.text.spanStyles.any {
+                it.start == origLinks[1].start && it.end == origLinks[1].end &&
+                    it.item.background == CatppuccinMochaPalette.mantle &&
+                    it.item.color == CatppuccinMochaPalette.accent
+            },
+        )
+    }
+
+    @Test fun findNearestLinkHitIndexHandlesExactSlopMultilineAndAdjacentLinks() {
+        val single = LinkRectHit(0, listOf(androidx.compose.ui.geometry.Rect(10f, 20f, 90f, 44f)))
+        assertEquals(0, findNearestLinkHitIndex(50f, 30f, listOf(single), 6f, 10f))
+        // Expanded thumb slop just above/below the line
+        assertEquals(0, findNearestLinkHitIndex(50f, 12f, listOf(single), 6f, 10f))
+        assertEquals(0, findNearestLinkHitIndex(50f, 52f, listOf(single), 6f, 10f))
+        // Blank margin far to the right must NOT trigger the link
+        assertNull(findNearestLinkHitIndex(140f, 30f, listOf(single), 6f, 10f))
+
+        // Multi-line wrapped link (end of line 1 + start of line 2)
+        val wrapped = LinkRectHit(
+            1,
+            listOf(
+                androidx.compose.ui.geometry.Rect(180f, 20f, 320f, 44f),
+                androidx.compose.ui.geometry.Rect(0f, 46f, 120f, 70f),
+            ),
+        )
+        assertEquals(1, findNearestLinkHitIndex(250f, 30f, listOf(wrapped), 6f, 10f))
+        assertEquals(1, findNearestLinkHitIndex(60f, 55f, listOf(wrapped), 6f, 10f))
+        assertNull(findNearestLinkHitIndex(250f, 65f, listOf(wrapped), 6f, 10f))
+
+        // Two adjacent links pick the strictly closer one inside slop
+        val left = LinkRectHit(0, listOf(androidx.compose.ui.geometry.Rect(10f, 20f, 50f, 44f)))
+        val right = LinkRectHit(1, listOf(androidx.compose.ui.geometry.Rect(60f, 20f, 100f, 44f)))
+        assertEquals(0, findNearestLinkHitIndex(53f, 30f, listOf(left, right), 6f, 10f))
+        assertEquals(1, findNearestLinkHitIndex(57f, 30f, listOf(left, right), 6f, 10f))
+    }
+
+    @Test fun invokeMarkdownLinkDispatchesClickableAndUrlFallbacks() {
+        val events = mutableListOf<String>()
+        val uriHandler = object : androidx.compose.ui.platform.UriHandler {
+            override fun openUri(uri: String) {
+                events += "uri:$uri"
+            }
+        }
+        val clickable = androidx.compose.ui.text.LinkAnnotation.Clickable(
+            tag = "file:/tmp/a.apk",
+            linkInteractionListener = { events += "clickable" },
+        )
+        val urlWithListener = androidx.compose.ui.text.LinkAnnotation.Url(
+            url = "https://modex.io.vn",
+            linkInteractionListener = { events += "listener" },
+        )
+        val urlFallback = androidx.compose.ui.text.LinkAnnotation.Url(
+            url = "https://example.com",
+            linkInteractionListener = null,
+        )
+
+        invokeMarkdownLink(clickable, uriHandler)
+        invokeMarkdownLink(urlWithListener, uriHandler)
+        invokeMarkdownLink(urlFallback, uriHandler)
+
+        assertEquals(listOf("clickable", "listener", "uri:https://example.com"), events)
+    }
+
+    @Test fun lineRangeColumnSuffixesTrailingColonsAndInlineSpecsDecodeCleanly() {
+        assertEquals(175..195, parseMarkdownFileLineRange("hub.go#L175-L195"))
+        assertEquals(175..195, parseMarkdownFileLineRange("hub.go#L175C1-L195C20"))
+        assertEquals(175..195, parseMarkdownFileLineRange("internal/hub.go:175-195"))
+        assertEquals(175..175, parseMarkdownFileLineRange("internal/hub.go:175:12"))
+        assertEquals(175..175, parseMarkdownFileLineRange("file:///repo/internal/hub.go:175"))
+        assertNull(parseMarkdownFileLineRange("C:/repo/main.go"))
+
+        assertEquals("/repo/internal/hub.go#L175-L195", resolveMarkdownFileOpenSpec("internal/hub.go:175-195", "/repo"))
+        assertEquals("/repo/internal/hub.go#L175-L195", resolveInlineFileCode("internal/hub.go:175-195", "/repo"))
+        assertEquals("/repo/internal/hub.go#L175", resolveInlineFileCode("internal/hub.go:175:12", "/repo"))
+        assertEquals(Triple("/repo/internal/hub.go", 175, 195), decodeFileOpenSpec("/repo/internal/hub.go#L175-L195"))
+        assertEquals(Triple("/repo/internal/hub.go", 175, 175), decodeFileOpenSpec("/repo/internal/hub.go#L175"))
+
+        val styled = androidx.compose.ui.text.buildAnnotatedString {
+            append("line1\n")
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = CatppuccinMochaPalette.accent))
+            append("line2")
+            pop()
+            append("\n")
+        }
+        val split = splitAnnotatedStringLines(styled)
+        assertEquals(listOf("line1", "line2", ""), split.map { it.text })
+        assertEquals(CatppuccinMochaPalette.accent, split[1].spanStyles.single().item.color)
+
+        assertEquals("", formatViewerFileSize(0L))
+        assertEquals("512 B", formatViewerFileSize(512L))
+        assertEquals("13 kB", formatViewerFileSize(13 * 1024L))
+        assertEquals("1.5 MB", formatViewerFileSize((1.5 * 1024 * 1024).toLong()))
+    }
 }

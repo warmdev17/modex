@@ -1,4 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  Cpu,
+  FileText,
+  Keyboard,
+  Palette,
+  Plug,
+  Server,
+  SlidersHorizontal,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
 import { AccountsSection } from './AccountsSection';
 import { ConfirmDialog } from './ConfirmDialog';
 import { HostsSection } from './HostsSection';
@@ -295,43 +307,66 @@ export function SettingsModal({
 
   if (!open) return null;
 
+  const navGroups: Array<{
+    label: string;
+    items: Array<{ key: SettingsTab; label: string; icon: LucideIcon }>;
+  }> = [
+    {
+      label: t.settingsGroupApp,
+      items: [
+        { key: 'appearance', label: t.themeMode, icon: Palette },
+        { key: 'layout', label: t.layoutTab, icon: SlidersHorizontal },
+        { key: 'shortcuts', label: t.shortcutsTab, icon: Keyboard },
+        { key: 'snippets', label: t.snippetsTab, icon: FileText },
+        { key: 'notifications', label: t.notificationsTab, icon: Bell },
+      ],
+    },
+    {
+      label: t.settingsGroupHost,
+      items: [
+        { key: 'hosts', label: t.hostsTab, icon: Server },
+        { key: 'host', label: 'Host', icon: Cpu },
+        { key: 'accounts', label: t.accountsTab, icon: Users },
+        { key: 'extensions', label: t.extensionsTab, icon: Plug },
+      ],
+    },
+  ];
+
   return (
     <div className="mx-modal-backdrop" onMouseDown={onClose} role="dialog" aria-modal="true" aria-label={t.settings}>
-      <div className="mx-modal-card" style={{ maxWidth: 760, height: 'min(680px, 84vh)' }} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="mx-modal-card" style={{ maxWidth: 860, height: 'min(680px, 84vh)' }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="mx-modal-head" style={{ gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
-            <h3 className="mx-modal-title">{t.settings}</h3>
-            <div className="mx-seg" style={{ flexWrap: 'wrap' }}>
-              {(
-                [
-                  ['appearance', t.themeMode],
-                  ['layout', t.layoutTab],
-                  ['shortcuts', t.shortcutsTab],
-                  ['snippets', t.snippetsTab],
-                  ['notifications', t.notificationsTab],
-                  ['accounts', t.accountsTab],
-                  ['extensions', t.extensionsTab],
-                  ['hosts', t.hostsTab],
-                  ['host', 'Host'],
-                ] as Array<[SettingsTab, string]>
-              ).map(([tabKey, label]) => (
-                <button
-                  key={tabKey}
-                  type="button"
-                  className={`mx-seg-item ${tab === tabKey ? 'active' : ''}`}
-                  onClick={() => setTab(tabKey)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <h3 className="mx-modal-title">{t.settings}</h3>
           <button type="button" className="mx-btn mx-btn-icon" onClick={onClose} aria-label={t.close}>
             <ChatGlyph name="close" size={16} />
           </button>
         </div>
 
-        <div className="mx-modal-body">
+        <div className="mx-settings-shell">
+          <nav className="mx-settings-nav" aria-label={t.settings}>
+            {navGroups.map((group) => (
+              <div key={group.label} className="mx-settings-nav-group">
+                <div className="mx-settings-nav-group-label">{group.label}</div>
+                {group.items.map(({ key: tabKey, label, icon: Icon }) => {
+                  const active = tab === tabKey;
+                  return (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      className={`mx-settings-nav-item${active ? ' active' : ''}`}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setTab(tabKey)}
+                    >
+                      <Icon size={15} strokeWidth={1.75} className="mx-settings-nav-icon" aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+
+          <div className="mx-settings-content">
           {tab === 'appearance' ? (
             <AppearanceTab
               t={t}
@@ -454,6 +489,7 @@ export function SettingsModal({
               onToast={onToast}
             />
           )}
+          </div>
         </div>
       </div>
 

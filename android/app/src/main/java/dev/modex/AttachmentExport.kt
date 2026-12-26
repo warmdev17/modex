@@ -78,9 +78,13 @@ internal fun resolveApkInstallLaunchAction(
         ApkInstallLaunchAction.LAUNCH_INSTALLER
     }
 
-internal fun attachmentMime(name: String): String = when {
-    isApkAttachmentName(name) -> APK_MIME_TYPE
-    else -> URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
+internal fun attachmentMime(name: String): String {
+    val ext = name.trim().substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+    return when {
+        isApkAttachmentName(name) -> APK_MIME_TYPE
+        ext == "md" || ext == "markdown" -> "text/markdown"
+        else -> URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
+    }
 }
 
 /** Computes a lowercase SHA-256 hex digest from [stream] without buffering the entire file in memory. */

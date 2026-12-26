@@ -11,6 +11,7 @@ Environment=MODEX_CLOUD_MODE=all
 Environment=MODEX_CLOUD_POP_ID=pop-1
 Environment=MODEX_CLOUD_REGION=default
 EnvironmentFile=/etc/modex-cloud/env
+ExecStartPre=/bin/sh -c 'test -n "$$MODEX_CLOUD_DOMAIN"'
 ExecStart=/usr/local/bin/modex-cloud serve \
   --state-dir /var/lib/modex-cloud \
   --mode ${MODEX_CLOUD_MODE} \

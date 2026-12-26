@@ -117,6 +117,7 @@ describe('Desktop Disk Config Sync', () => {
         show_composer_hints: false,
         close_to_tray: true,
         expanded_projects: ['p1', 'p2'],
+        pinned_threads: ['th-pin-1', 'th-pin-1', '  th-pin-2  '],
         keybindings: {
           ...makeBundle().desktop.keybindings,
           palette: 'ctrl+space' as unknown as string, // invalid normalized back to default
@@ -156,6 +157,7 @@ describe('Desktop Disk Config Sync', () => {
       showComposerHints: false,
       closeToTray: true,
       expandedProjects: ['p1', 'p2'],
+      pinnedThreads: ['th-pin-1', 'th-pin-2'],
       notifications: {
         in_app: false,
         os: true,
@@ -214,6 +216,7 @@ describe('Desktop Disk Config Sync', () => {
       show_composer_hints: false,
       close_to_tray: true,
       expanded_projects: ['p1', 'p2'],
+      pinned_threads: ['th-pin-1', 'th-pin-2'],
       keybindings: {
         ...makeBundle().desktop.keybindings,
         palette: 'ctrl+k',

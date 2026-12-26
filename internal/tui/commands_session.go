@@ -92,6 +92,7 @@ func (m *Model) startThreadAndSendCmd(agent AgentInfo, workspace, reqModel, reqM
 	hub := m.hub
 	ctx := m.ctx
 	m.openGen++
+	m.forking = false
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
 	m.pendingResume = false
@@ -271,6 +272,7 @@ func (m *Model) openThreadCmd(agent AgentInfo, threadID, ws string, startNew boo
 	hub := m.hub
 	ctx := m.ctx
 	m.openGen++
+	m.forking = false
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
 	m.pendingResume = false

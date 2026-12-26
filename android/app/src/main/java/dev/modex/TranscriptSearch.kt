@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -26,8 +27,175 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.Normalizer
+import java.util.Locale
+
+internal data class TranscriptSearchHighlight(
+    val query: String = "",
+    val isActiveMatch: Boolean = false,
+)
+
+internal val LocalTranscriptSearchHighlight = compositionLocalOf { TranscriptSearchHighlight() }
+
+internal fun searchHighlightSpanStyle(palette: ModexPalette, isActiveMatch: Boolean): SpanStyle =
+    SpanStyle(
+        background = palette.warning.copy(
+            alpha = if (isActiveMatch) {
+                if (palette.isDark) 0.42f else 0.55f
+            } else {
+                if (palette.isDark) 0.24f else 0.35f
+            },
+        ),
+        color = palette.text,
+        fontWeight = if (isActiveMatch) FontWeight.SemiBold else null,
+    )
+
+private val viToneMarks = charArrayOf('\u0300', '\u0301', '\u0309', '\u0303', '\u0323')
+
+private class SearchCluster(
+    var origStart: Int,
+    var origEnd: Int,
+    var nfd: String,
+)
+
+private class NormalizedSearchText(
+    val text: String,
+    val starts: IntArray,
+    val ends: IntArray,
+)
+
+private fun isAsciiOnly(raw: String): Boolean {
+    for (ch in raw) {
+        if (ch.code > 0x7f) return false
+    }
+    return true
+}
+
+private fun normalizeSearchClusters(raw: String): NormalizedSearchText {
+    val clusters = mutableListOf<SearchCluster>()
+    var i = 0
+    while (i < raw.length) {
+        val origStart = i
+        val cp = Character.codePointAt(raw, i)
+        i += Character.charCount(cp)
+        while (i < raw.length && raw[i] in '\u0300'..'\u036f') {
+            i += 1
+        }
+        val slice = raw.substring(origStart, i)
+        val nfd = Normalizer.normalize(slice, Normalizer.Form.NFD).lowercase(Locale.ROOT)
+        clusters += SearchCluster(origStart, i, nfd)
+    }
+
+    for (k in 0 until clusters.size - 1) {
+        val cur = clusters[k]
+        val next = clusters[k + 1]
+        if (cur.nfd.length != 2) continue
+        val base = cur.nfd[0]
+        val tone = cur.nfd[1]
+        if (tone !in viToneMarks) continue
+        val isOaOe = base == 'o' && (next.nfd == "a" || next.nfd == "e")
+        val isUy = base == 'u' && next.nfd == "y"
+        if (!isOaOe && !isUy) continue
+        cur.nfd = base.toString()
+        next.nfd = "${next.nfd}$tone"
+        val spanStart = cur.origStart
+        val spanEnd = next.origEnd
+        cur.origStart = spanStart
+        cur.origEnd = spanEnd
+        next.origStart = spanStart
+        next.origEnd = spanEnd
+    }
+
+    val out = StringBuilder(clusters.size)
+    val starts = mutableListOf<Int>()
+    val ends = mutableListOf<Int>()
+    for (cluster in clusters) {
+        val nfc = Normalizer.normalize(cluster.nfd, Normalizer.Form.NFC)
+        for (ch in nfc) {
+            out.append(ch)
+            starts += cluster.origStart
+            ends += cluster.origEnd
+        }
+    }
+    return NormalizedSearchText(out.toString(), starts.toIntArray(), ends.toIntArray())
+}
+
+internal fun normalizeSearchText(raw: String): String {
+    if (raw.isEmpty()) return ""
+    return if (isAsciiOnly(raw)) raw.lowercase(Locale.ROOT) else normalizeSearchClusters(raw).text
+}
+
+internal fun findNormalizedMatchRanges(text: String, query: String): List<IntRange> {
+    val needle = normalizeSearchText(query.trim())
+    if (text.isEmpty() || needle.isEmpty()) return emptyList()
+    if (isAsciiOnly(text) && isAsciiOnly(query)) {
+        val lowerText = text.lowercase(Locale.ROOT)
+        val ranges = mutableListOf<IntRange>()
+        var cursor = 0
+        while (cursor <= lowerText.length - needle.length) {
+            val idx = lowerText.indexOf(needle, cursor)
+            if (idx < 0) break
+            val endExclusive = idx + needle.length
+            ranges += idx until endExclusive
+            cursor = endExclusive
+        }
+        return ranges
+    }
+    val normalized = normalizeSearchClusters(text)
+    val ranges = mutableListOf<IntRange>()
+    var cursor = 0
+    while (cursor <= normalized.text.length - needle.length) {
+        val idx = normalized.text.indexOf(needle, cursor)
+        if (idx < 0) break
+        val normEnd = idx + needle.length
+        val origStart = normalized.starts[idx]
+        val origEnd = normalized.ends[normEnd - 1]
+        if (ranges.isNotEmpty() && origStart < ranges.last().last + 1) {
+            val prev = ranges.removeAt(ranges.lastIndex)
+            ranges += prev.first until maxOf(prev.last + 1, origEnd)
+        } else {
+            ranges += origStart until origEnd
+        }
+        cursor = normEnd
+    }
+    return ranges
+}
+
+internal fun containsNormalizedSearch(text: String, query: String): Boolean {
+    val needle = normalizeSearchText(query.trim())
+    if (needle.isEmpty()) return true
+    if (text.isEmpty()) return false
+    return normalizeSearchText(text).contains(needle)
+}
+
+internal fun applySearchHighlight(
+    source: AnnotatedString,
+    query: String,
+    highlightStyle: SpanStyle,
+): AnnotatedString {
+    val needle = query.trim()
+    if (needle.isEmpty() || source.isEmpty()) return source
+    val ranges = findNormalizedMatchRanges(source.text, needle)
+    if (ranges.isEmpty()) return source
+    return buildAnnotatedString {
+        append(source)
+        for (range in ranges) {
+            addStyle(highlightStyle, range.first, range.last + 1)
+        }
+    }
+}
+
+internal fun highlightPlainText(
+    text: String,
+    query: String,
+    highlightStyle: SpanStyle,
+): AnnotatedString = applySearchHighlight(AnnotatedString(text), query, highlightStyle)
 
 internal data class TranscriptSearchMatch(
     val displayIndex: Int,
@@ -36,16 +204,16 @@ internal data class TranscriptSearchMatch(
 )
 
 private fun entryMatchesSearchQuery(entry: ChatEntry, needle: String): Boolean =
-    entry.text.contains(needle, ignoreCase = true) ||
-        entry.command.contains(needle, ignoreCase = true) ||
-        entry.activity.contains(needle, ignoreCase = true)
+    containsNormalizedSearch(entry.text, needle) ||
+        containsNormalizedSearch(entry.command, needle) ||
+        containsNormalizedSearch(entry.activity, needle)
 
 private fun turnSummaryMatchesSearchQuery(summary: TranscriptDisplayItem.TurnSummary, needle: String): Boolean =
     summary.bundle.steps.any { step ->
-        step.title.contains(needle, ignoreCase = true) ||
-            step.subtitle.contains(needle, ignoreCase = true) ||
-            step.body.contains(needle, ignoreCase = true) ||
-            step.commandText.contains(needle, ignoreCase = true) ||
+        containsNormalizedSearch(step.title, needle) ||
+            containsNormalizedSearch(step.subtitle, needle) ||
+            containsNormalizedSearch(step.body, needle) ||
+            containsNormalizedSearch(step.commandText, needle) ||
             entryMatchesSearchQuery(step.entry, needle)
     }
 
@@ -67,7 +235,7 @@ internal fun findTranscriptSearchMatches(
             is TranscriptDisplayItem.ActivityGroup -> item.entries.any { entryMatchesSearchQuery(it, needle) }
             is TranscriptDisplayItem.TurnSummary -> turnSummaryMatchesSearchQuery(item, needle)
             is TranscriptDisplayItem.DiffSummary ->
-                item.summary.files.any { it.path.contains(needle, ignoreCase = true) || it.rawDiff.contains(needle, ignoreCase = true) } ||
+                item.summary.files.any { containsNormalizedSearch(it.path, needle) || containsNormalizedSearch(it.rawDiff, needle) } ||
                     item.sourceEntries.any { entryMatchesSearchQuery(it, needle) }
             is TranscriptDisplayItem.LiveTurn -> false
         }

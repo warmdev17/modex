@@ -1,10 +1,11 @@
-import { memo, useMemo, useState } from 'react';
+import { createContext, memo, useContext, useMemo, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileCode2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { parseFileLinkHref, type ParsedFileLink } from '../lib/fileLinks';
+import { highlightReactChildren, renderHighlightedText } from '../lib/highlightMatches';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
 import { roleColorVar, tokenizeCode } from '../lib/syntax';
@@ -16,14 +17,19 @@ export function CodeBlock({
   code,
   lang,
   t,
+  searchQuery = '',
+  searchActive = false,
 }: {
   code: string;
   lang: string;
   t: Dict;
+  searchQuery?: string;
+  searchActive?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const trimmed = code.replace(/\n$/, '');
   const tokenizedLines = useMemo(() => tokenizeCode(trimmed, lang), [trimmed, lang]);
+  const needle = searchQuery.trim();
 
   const doCopy = () => {
     const write = navigator.clipboard?.writeText(trimmed);
@@ -59,7 +65,7 @@ export function CodeBlock({
                 const color = roleColorVar(tok.role);
                 return (
                   <span key={tidx} style={color ? { color } : undefined}>
-                    {tok.text}
+                    {needle ? renderHighlightedText(tok.text, needle, searchActive) : tok.text}
                   </span>
                 );
               })}
@@ -72,21 +78,77 @@ export function CodeBlock({
   );
 }
 
+const InsideMarkdownLinkContext = createContext(false);
+
+function InlineCodeElement({
+  children,
+  rawText,
+  onOpenFileLink,
+  hl,
+}: {
+  children: React.ReactNode;
+  rawText: string;
+  onOpenFileLink?: (link: ParsedFileLink) => void;
+  hl: (c: React.ReactNode) => React.ReactNode;
+}) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
+  const trimmed = rawText.trim();
+  const inlineFile =
+    !insideLink && onOpenFileLink && trimmed && !/\s/.test(trimmed)
+      ? parseFileLinkHref(trimmed)
+      : null;
+  if (inlineFile && onOpenFileLink) {
+    const lineHint = inlineFile.lineStart
+      ? `:${inlineFile.lineStart}${inlineFile.lineEnd && inlineFile.lineEnd !== inlineFile.lineStart ? `-${inlineFile.lineEnd}` : ''}`
+      : '';
+    return (
+      <code
+        role="button"
+        tabIndex={0}
+        className="mx-inline-code mx-file-link"
+        title={`${inlineFile.path}${lineHint}`}
+        onClick={(e) => {
+          e.preventDefault();
+          onOpenFileLink(inlineFile);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenFileLink(inlineFile);
+          }
+        }}
+      >
+        {hl(children)}
+      </code>
+    );
+  }
+  return <code className="mx-inline-code">{hl(children)}</code>;
+}
+
 export function useModexMarkdownComponents(
   t: Dict,
   onOpenPreviewLink?: (link: { host: string; port: number; path: string }) => void,
   onOpenFileLink?: (link: ParsedFileLink) => void,
+  searchQuery = '',
+  searchActive = false,
 ): Components {
-  return useMemo<Components>(
-    () => ({
+  const q = searchQuery.trim();
+  return useMemo<Components>(() => {
+    const hl = (children: React.ReactNode) =>
+      q ? highlightReactChildren(children, q, searchActive) : children;
+    const base: Components = {
       code({ className, children }) {
         const match = /language-([^\s]+)/.exec(className || '');
         const text = String(children ?? '');
         const isBlock = Boolean(match) || text.includes('\n');
         if (!isBlock) {
-          return <code className="mx-inline-code">{children}</code>;
+          return (
+            <InlineCodeElement rawText={text} onOpenFileLink={onOpenFileLink} hl={hl}>
+              {children}
+            </InlineCodeElement>
+          );
         }
-        return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} />;
+        return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} searchQuery={q} searchActive={searchActive} />;
       },
       pre({ children }) {
         return <>{children}</>;
@@ -104,7 +166,7 @@ export function useModexMarkdownComponents(
                 onOpenPreviewLink(localTarget);
               }}
             >
-              {children}
+              {hl(children)}
             </a>
           );
         }
@@ -124,7 +186,9 @@ export function useModexMarkdownComponents(
               }}
             >
               <FileCode2 size={12} aria-hidden="true" />
-              <span>{children}</span>
+              <InsideMarkdownLinkContext.Provider value={true}>
+                <span>{hl(children)}</span>
+              </InsideMarkdownLinkContext.Provider>
             </a>
           );
         }
@@ -140,7 +204,7 @@ export function useModexMarkdownComponents(
               }
             }}
           >
-            {children}
+            {hl(children)}
           </a>
         );
       },
@@ -152,9 +216,26 @@ export function useModexMarkdownComponents(
         }
         return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 'var(--mx-r-md)' }} />;
       },
-    }),
-    [t, onOpenPreviewLink, onOpenFileLink],
-  );
+    };
+    if (!q) return base;
+    return {
+      ...base,
+      p: ({ children }) => <p>{hl(children)}</p>,
+      li: ({ children }) => <li>{hl(children)}</li>,
+      blockquote: ({ children }) => <blockquote>{hl(children)}</blockquote>,
+      h1: ({ children }) => <h1>{hl(children)}</h1>,
+      h2: ({ children }) => <h2>{hl(children)}</h2>,
+      h3: ({ children }) => <h3>{hl(children)}</h3>,
+      h4: ({ children }) => <h4>{hl(children)}</h4>,
+      h5: ({ children }) => <h5>{hl(children)}</h5>,
+      h6: ({ children }) => <h6>{hl(children)}</h6>,
+      td: ({ children }) => <td>{hl(children)}</td>,
+      th: ({ children }) => <th>{hl(children)}</th>,
+      strong: ({ children }) => <strong>{hl(children)}</strong>,
+      em: ({ children }) => <em>{hl(children)}</em>,
+      del: ({ children }) => <del>{hl(children)}</del>,
+    };
+  }, [t, onOpenPreviewLink, onOpenFileLink, q, searchActive]);
 }
 
 export function modexMarkdownUrlTransform(url: string): string {

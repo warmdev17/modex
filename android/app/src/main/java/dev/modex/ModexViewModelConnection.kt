@@ -645,7 +645,6 @@ internal fun ModexViewModel.forgetImpl() {
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
-    dismissedSubagents = emptyMap()
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
 }
 
@@ -663,6 +662,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     cancelExternalThreadsRefreshImpl()
     leaveSessionImpl()
     reconnectThread = ""
+    pendingSelectedThread = ""
     offlineViewingThread = ""
     hadUnexpectedDrop = false
     sleptForBackgroundIdle = false
@@ -681,7 +681,6 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     sharedThreadPages.reset()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
-    dismissedSubagents = emptyMap()
     agentsLoading = false
     agentsDiscovered = false
     titles = emptyMap()

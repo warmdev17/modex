@@ -133,34 +133,4 @@ class Phase12PolishTest {
         assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "12", mergedEntries = withU0))
         assertEquals(null, resolveOlderPromptAnchor(null, prev, nextCursor = "", mergedEntries = withoutU0))
     }
-
-    @Test fun clearCompletedSubagentsHidesTerminalAndResurfacesWhenActiveOrNewMilestone() {
-        val done = AgentTimeline(id = "ag-done", label = "Research", status = "completed", milestones = listOf("m1"))
-        val failed = AgentTimeline(id = "ag-fail", label = "Build", status = "errored", milestones = listOf("m1", "m2"))
-        val running = AgentTimeline(id = "ag-run", label = "Review", status = "running", milestones = listOf("m1"))
-
-        val dismissed = markCompletedSubagentsDismissed(emptyMap(), "t-1", listOf(done, failed, running))
-        val visibleAfterClear = filterVisibleSubagents(dismissed, "t-1", listOf(done, failed, running))
-        assertEquals(listOf("ag-run"), visibleAfterClear.map { it.id })
-
-        // Resurface if a previously completed agent becomes active again.
-        val reactivated = done.copy(status = "running")
-        assertEquals(
-            listOf("ag-done", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-1", listOf(reactivated, failed, running)).map { it.id },
-        )
-
-        // Resurface if a previously completed agent gains a new milestone.
-        val extended = failed.copy(milestones = listOf("m1", "m2", "m3"))
-        assertEquals(
-            listOf("ag-fail", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-1", listOf(done, extended, running)).map { it.id },
-        )
-
-        // Other threads remain unaffected.
-        assertEquals(
-            listOf("ag-done", "ag-fail", "ag-run"),
-            filterVisibleSubagents(dismissed, "t-2", listOf(done, failed, running)).map { it.id },
-        )
-    }
 }

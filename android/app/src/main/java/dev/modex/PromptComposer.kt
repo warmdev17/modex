@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.animation.expandVertically
@@ -128,8 +127,23 @@ internal fun shouldShowCollapsedComposerStatusBar(
     modeNeedsSurface: Boolean,
 ): Boolean = modeNeedsSurface
 
+internal fun computeComposerExpanded(
+    fieldFocused: Boolean,
+    hadKeyboard: Boolean,
+    keyboardVisible: Boolean,
+    imeTargetVisible: Boolean,
+    sawImeTarget: Boolean,
+    keepExpandedForPicker: Boolean,
+    hasExtraPanels: Boolean,
+): Boolean {
+    val activeImeVisible = if (sawImeTarget) imeTargetVisible else keyboardVisible
+    val imeClosing = hadKeyboard && !activeImeVisible
+    return (fieldFocused && !imeClosing) || activeImeVisible || keepExpandedForPicker || hasExtraPanels
+}
+
 @Composable
 private fun ComposerModePill(
+    modeId: String,
     label: String,
     isPlan: Boolean,
     isError: Boolean,
@@ -151,11 +165,17 @@ private fun ComposerModePill(
         isPlan -> palette.planAccent.copy(alpha = 0.45f)
         else -> softHairline(palette)
     }
+    val iconColor = when {
+        !enabled -> palette.subtext.copy(alpha = 0.65f)
+        isError -> palette.danger
+        isPlan -> palette.planAccent
+        modeId.trim().equals("auto", ignoreCase = true) -> palette.accent
+        else -> palette.text
+    }
     val activeBg = if (pressed && enabled) pressedContainerColor(bg, palette) else bg
     Box(
         Modifier
-            .widthIn(min = 48.dp, max = 96.dp)
-            .heightIn(min = 48.dp)
+            .size(48.dp)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -163,34 +183,24 @@ private fun ComposerModePill(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .semantics { stateDescription = stateDesc },
+            .semantics {
+                contentDescription = label
+                stateDescription = stateDesc
+            },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = CircleShape,
             color = activeBg,
             border = BorderStroke(0.5.dp, border),
-            modifier = Modifier.heightIn(min = 38.dp),
+            modifier = Modifier.size(40.dp),
         ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    color = when {
-                        !enabled -> palette.subtext.copy(alpha = 0.65f)
-                        isError -> palette.danger
-                        isPlan -> palette.planAccent
-                        else -> palette.text
-                    },
-                )
+            Box(contentAlignment = Alignment.Center) {
+                when {
+                    changing -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                    isError -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                    else -> ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
+                }
             }
         }
     }
@@ -224,6 +234,7 @@ internal fun PromptComposer(
     workspaceFilesStatus: String, onQueryWorkspaceFiles: (String) -> Unit, onAttachWorkspaceFile: (WorkspaceFile) -> Unit,
     suggestionsEnabled: Boolean, mode: String, modeChanging: Boolean, modeUncertain: Boolean, showMode: Boolean, modeEnabled: Boolean,
     modeNeedsCollapsedSurface: Boolean = false,
+    pickerOpen: Boolean = false,
     agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
@@ -234,6 +245,8 @@ internal fun PromptComposer(
     val appLang = LocalAppLanguage.current
     val markdownOutput = remember(palette, syntax) { MarkdownComposerOutputTransformation(palette, syntax) }
     var addSheetOpen by remember { mutableStateOf(false) }
+    var addSheetFromExpanded by remember { mutableStateOf(false) }
+    val keepExpandedForPicker = pickerOpen || (addSheetOpen && addSheetFromExpanded)
     val textState = remember(draftKey) { TextFieldState(initialText = prompt, initialSelection = TextRange(prompt.length)) }
     val textSync = remember(draftKey) { ComposerTextSync(prompt) }
     val currentText = textState.text.toString()
@@ -421,15 +434,20 @@ internal fun PromptComposer(
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
     val sendEnabled = enabled && hasContent
     val density = LocalDensity.current
-    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    val imeTargetVisible = WindowInsets.imeAnimationTarget.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeTargetInsets = WindowInsets.imeAnimationTarget
+    val keyboardVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+    val imeTargetVisible by remember(imeTargetInsets, density) { derivedStateOf { imeTargetInsets.getBottom(density) > 0 } }
     var hadKeyboard by remember(draftKey) { mutableStateOf(false) }
-    LaunchedEffect(imeTargetVisible) {
-        if (imeTargetVisible) {
+    var sawImeTarget by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboardVisible, imeTargetVisible) {
+        if (imeTargetVisible) sawImeTarget = true
+        val activeIme = if (sawImeTarget) imeTargetVisible else keyboardVisible
+        if (activeIme) {
             hadKeyboard = true
         } else if (hadKeyboard) {
             hadKeyboard = false
-            if (fieldFocused && !showCommandsPicker && !showWorkspacePicker && !showReferencesPicker) {
+            if (fieldFocused && !showCommandsPicker && !showWorkspacePicker && !showReferencesPicker && !keepExpandedForPicker) {
                 focusManager.clearFocus()
             }
         }
@@ -512,8 +530,17 @@ internal fun PromptComposer(
         }
     }
 
-    val imeClosing = hadKeyboard && !imeTargetVisible
-    val expanded = (fieldFocused && !imeClosing) || imeTargetVisible || attachments.isNotEmpty() || chosenReferences.isNotEmpty() || showCommandsPicker || showWorkspacePicker || showReferencesPicker || attachmentWorking || attachmentError.isNotEmpty()
+    val expanded = computeComposerExpanded(
+        fieldFocused = fieldFocused,
+        hadKeyboard = hadKeyboard,
+        keyboardVisible = keyboardVisible,
+        imeTargetVisible = imeTargetVisible,
+        sawImeTarget = sawImeTarget,
+        keepExpandedForPicker = keepExpandedForPicker,
+        hasExtraPanels = attachments.isNotEmpty() || chosenReferences.isNotEmpty() ||
+            showCommandsPicker || showWorkspacePicker || showReferencesPicker ||
+            attachmentWorking || attachmentError.isNotEmpty(),
+    )
     val control = modeControl(mode, modeUncertain, modeChanging)
     val modeColor = if (mode == "plan") palette.planAccent else palette.accent
     var textLayout by remember(draftKey) { mutableStateOf<TextLayoutResult?>(null) }
@@ -621,6 +648,7 @@ internal fun PromptComposer(
                         agyModeControl(!expanded)
                     } else if (showMode) {
                         ComposerModePill(
+                            modeId = mode,
                             label = modeLabel,
                             isPlan = mode == "plan",
                             isError = control.refresh,
@@ -699,20 +727,41 @@ internal fun PromptComposer(
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
-        val composerCorner by animateDpAsState(if (expanded) 18.dp else 26.dp, tween(220, easing = FastOutSlowInEasing), label = "composerCorner")
+        val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
+        val isPlanMode = mode.equals("plan", ignoreCase = true)
+        val composerBg = if (isPlanMode) {
+            androidx.compose.ui.graphics.lerp(
+                palette.mantle,
+                palette.planAccent,
+                if (!expanded) {
+                    if (palette.isDark) 0.14f else 0.12f
+                } else {
+                    if (palette.isDark) 0.08f else 0.07f
+                },
+            )
+        } else {
+            palette.mantle
+        }
+        val composerBorderColor = when {
+            isPlanMode && fieldFocused -> palette.planAccent.copy(alpha = 0.78f)
+            isPlanMode -> palette.planAccent.copy(alpha = 0.62f)
+            fieldFocused -> palette.accent.copy(alpha = 0.55f)
+            else -> softHairline(palette)
+        }
+        val composerBorderWidth = if (fieldFocused || isPlanMode) 1.dp else 0.5.dp
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
-            shape = RoundedCornerShape(composerCorner),
-            color = palette.mantle,
-            border = BorderStroke(if (fieldFocused) 1.dp else 0.5.dp, if (fieldFocused) palette.accent.copy(alpha = 0.55f) else softHairline(palette)),
+            shape = composerShape,
+            color = composerBg,
+            border = BorderStroke(composerBorderWidth, composerBorderColor),
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(
-                    start = if (expanded) 12.dp else 6.dp,
-                    end = if (expanded) 8.dp else 6.dp,
+                    start = 6.dp,
+                    end = 6.dp,
                     top = if (expanded) 8.dp else if (compactLandscape) 2.dp else 4.dp,
-                    bottom = if (expanded) 6.dp else if (compactLandscape) 2.dp else 4.dp,
+                    bottom = if (expanded) 4.dp else if (compactLandscape) 2.dp else 4.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
@@ -725,7 +774,7 @@ internal fun PromptComposer(
                     }
                     prevAttachCount = attachments.size
                 }
-                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (expanded && chosenReferences.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(refScroll).horizontalScroll(refScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chosenReferences.forEach { reference ->
                         val removeRefDesc = tr("Remove ${reference.kind} ${reference.name}", "Gỡ ${reference.kind} ${reference.name}")
                         InputChip(
@@ -742,7 +791,7 @@ internal fun PromptComposer(
                         )
                     }
                 }
-                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (expanded && attachments.isNotEmpty() && !showReferencesPicker && !showWorkspacePicker) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).yieldSidebarSwipe(attachScroll).horizontalScroll(attachScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val imageGallery = remember(attachments) { attachments.filter { it.kind == "image" } }
                     attachments.forEach { file ->
                         val openAttachment = {
@@ -763,7 +812,7 @@ internal fun PromptComposer(
                     }
                 }
                 if (expanded && attachmentWorking) Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -794,7 +843,7 @@ internal fun PromptComposer(
                     }
                 }
                 if (expanded && attachmentError.isNotEmpty()) Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -814,7 +863,7 @@ internal fun PromptComposer(
                     voiceNotice,
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.subtext,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    modifier = Modifier.padding(horizontal = if (expanded) 6.dp else 0.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
 
                 // Single persistent Box with BasicTextField ALWAYS at child index 0 so expanding
@@ -825,7 +874,7 @@ internal fun PromptComposer(
                         state = textState,
                         onTextLayout = { getResult -> textLayout = getResult() },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.text),
-                        cursorBrush = SolidColor(palette.accent),
+                        cursorBrush = SolidColor(if (isPlanMode) palette.planAccent else palette.accent),
                         outputTransformation = markdownOutput,
                         lineLimits = TextFieldLineLimits.MultiLine(
                             maxHeightInLines = if (compactLandscape) {
@@ -837,8 +886,8 @@ internal fun PromptComposer(
                         modifier = Modifier.fillMaxWidth()
                             .align(Alignment.CenterStart)
                             .padding(
-                                start = if (expanded) 0.dp else 48.dp,
-                                end = if (expanded) 0.dp else 50.dp,
+                                start = if (expanded) 6.dp else 48.dp,
+                                end = if (expanded) 6.dp else 50.dp,
                             )
                             .contentReceiver(receiveContentListener)
                             .focusRequester(focus)
@@ -914,18 +963,64 @@ internal fun PromptComposer(
                                     },
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                if (currentText.isEmpty()) Text(tr("Ask anything", "Hỏi bất cứ điều gì…"), color = palette.subtext, style = MaterialTheme.typography.bodyLarge)
+                                if (currentText.isEmpty()) {
+                                    if (isPlanMode && !expanded) {
+                                        Text(
+                                            tr("Plan · Ask anything", "Plan · Hỏi bất cứ điều gì…"),
+                                            color = palette.planAccent.copy(alpha = 0.88f),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    } else {
+                                        Text(
+                                            tr("Ask anything", "Hỏi bất cứ điều gì…"),
+                                            color = palette.subtext,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    }
+                                }
                                 inner()
                             }
                         },
                     )
                     if (!expanded) {
-                        IconButton(
-                            onClick = { addSheetOpen = true },
-                            enabled = attachEnabled || commandsEnabled || referenceEnabled,
-                            modifier = Modifier.align(Alignment.CenterStart).size(44.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = palette.text)
+                        Box(Modifier.align(Alignment.CenterStart)) {
+                            IconButton(
+                                onClick = { addSheetFromExpanded = false; addSheetOpen = true },
+                                enabled = attachEnabled || commandsEnabled || referenceEnabled,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Attach, tr("Attach files", "Đính kèm tệp"), color = if (isPlanMode) palette.planAccent else palette.text)
+                            }
+                            if (addSheetOpen) {
+                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
+                                AddToMessagePopover(
+                                    expanded = true,
+                                    attachEnabled = attachEnabled,
+                                    workspaceFilesEnabled = workspaceFilesAvailable,
+                                    commandsAvailable = commandsAvailable,
+                                    commandsEnabled = commandsEnabled,
+                                    referencesAvailable = referencesAvailable,
+                                    referenceEnabled = referenceEnabled,
+                                    clipboardHasImage = hasClipImage,
+                                    sendOriginalMedia = sendOriginalMedia,
+                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+                                    onPasteClipboard = ::pasteImagesFromClipboard,
+                                    onPhotos = onPhotos,
+                                    onPhoneFiles = onPhoneFiles,
+                                    onRemoteFiles = onRemoteFiles,
+                                    onWorkspaceFile = ::launchAtMention,
+                                    onSkills = {
+                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
+                                        else if (referencesAvailable) {
+                                            manualReferences = true
+                                            onRefreshReferences()
+                                            runCatching { focus.requestFocus() }
+                                        }
+                                    },
+                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
+                                )
+                            }
                         }
                         Box(Modifier.align(Alignment.CenterEnd)) {
                             ComposerPrimaryCircleButton(
@@ -947,41 +1042,106 @@ internal fun PromptComposer(
                 AnimatedVisibility(
                     visible = expanded,
                     enter = expandVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-                    exit = shrinkVertically(animationSpec = tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(140)),
+                    exit = shrinkVertically(animationSpec = tween(160, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
                 ) {
                     val attachFilesDesc = tr("Attach files", "Đính kèm tệp")
                     val chooseModelDesc = tr("Choose model", "Chọn mô hình")
                     Row(
                         Modifier.fillMaxWidth().then(if (!expanded) Modifier.clearAndSetSemantics {} else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
-                        Surface(
-                            onClick = { addSheetOpen = true },
-                            enabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled),
-                            color = palette.surface,
-                            shape = CircleShape,
-                            modifier = Modifier.size(38.dp).semantics { contentDescription = attachFilesDesc },
+                        val attachActionEnabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled)
+                        val attachInteraction = remember { MutableInteractionSource() }
+                        val attachPressed by attachInteraction.collectModexPressedAsState(attachActionEnabled)
+                        val attachBg = if (attachPressed && attachActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                        Box(
+                            Modifier.size(48.dp)
+                                .clickable(
+                                    interactionSource = attachInteraction,
+                                    indication = null,
+                                    enabled = attachActionEnabled,
+                                    role = Role.Button,
+                                    onClick = {
+                                        if (!keyboardVisible) focusManager.clearFocus()
+                                        addSheetFromExpanded = true
+                                        addSheetOpen = true
+                                    },
+                                )
+                                .semantics { contentDescription = attachFilesDesc },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                ChatGlyph(ChatIcon.Attach, color = palette.text)
+                            Surface(
+                                color = attachBg,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    ChatGlyph(ChatIcon.Attach, color = palette.text)
+                                }
+                            }
+                            if (addSheetOpen) {
+                                val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
+                                AddToMessagePopover(
+                                    expanded = true,
+                                    attachEnabled = attachEnabled,
+                                    workspaceFilesEnabled = workspaceFilesAvailable,
+                                    commandsAvailable = commandsAvailable,
+                                    commandsEnabled = commandsEnabled,
+                                    referencesAvailable = referencesAvailable,
+                                    referenceEnabled = referenceEnabled,
+                                    clipboardHasImage = hasClipImage,
+                                    sendOriginalMedia = sendOriginalMedia,
+                                    onToggleSendOriginalMedia = onToggleSendOriginalMedia,
+                                    onPasteClipboard = ::pasteImagesFromClipboard,
+                                    onPhotos = onPhotos,
+                                    onPhoneFiles = onPhoneFiles,
+                                    onRemoteFiles = onRemoteFiles,
+                                    onWorkspaceFile = ::launchAtMention,
+                                    onSkills = {
+                                        if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
+                                        else if (referencesAvailable) {
+                                            manualReferences = true
+                                            onRefreshReferences()
+                                            runCatching { focus.requestFocus() }
+                                        }
+                                    },
+                                    onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
+                                )
                             }
                         }
+                        Spacer(Modifier.width(2.dp))
                         Row(
                             Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Surface(
-                                onClick = onModel,
-                                enabled = expanded && modelEnabled,
-                                color = palette.surface,
-                                shape = CircleShape,
-                                border = BorderStroke(0.5.dp, softHairline(palette)),
-                                modifier = Modifier.weight(1f, fill = false).heightIn(min = 38.dp).semantics { contentDescription = chooseModelDesc },
+                            val modelActionEnabled = expanded && modelEnabled
+                            val modelInteraction = remember { MutableInteractionSource() }
+                            val modelPressed by modelInteraction.collectModexPressedAsState(modelActionEnabled)
+                            val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                            Box(
+                                Modifier.weight(1f, fill = false)
+                                    .heightIn(min = 48.dp)
+                                    .clickable(
+                                        interactionSource = modelInteraction,
+                                        indication = null,
+                                        enabled = modelActionEnabled,
+                                        role = Role.Button,
+                                        onClick = onModel,
+                                    )
+                                    .semantics { contentDescription = chooseModelDesc },
+                                contentAlignment = Alignment.Center,
                             ) {
+                                Surface(
+                                    color = modelBg,
+                                    shape = CircleShape,
+                                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                ) {
                                     Row(
-                                        Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -990,17 +1150,20 @@ internal fun PromptComposer(
                                             model,
                                             color = modelColor,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.labelMedium,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
                                     }
+                                }
                             }
                             if (agyModeControl != null) {
                                 agyModeControl(expanded)
                             } else if (showMode) {
                                 ComposerModePill(
+                                    modeId = mode,
                                     label = modeLabel,
                                     isPlan = mode == "plan",
                                     isError = control.refresh,
@@ -1011,84 +1174,152 @@ internal fun PromptComposer(
                                 )
                             }
                         }
-                        if (hasContent || busy) {
-                            val micInteraction = remember { MutableInteractionSource() }
-                            val micPressed by micInteraction.collectModexPressedAsState(expanded)
-                            val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
-                            val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
-                            Box(
-                                Modifier.size(48.dp)
-                                    .clickable(
-                                        interactionSource = micInteraction,
-                                        indication = null,
-                                        enabled = expanded,
-                                        role = Role.Button,
-                                        onClick = triggerVoice,
-                                    )
-                                    .semantics { contentDescription = voiceInputDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Surface(
-                                    color = micContainer,
-                                    contentColor = palette.text,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(38.dp),
+                        if (agyModeControl == null && !showMode) {
+                            Spacer(Modifier.width(2.dp))
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            if (hasContent || busy) {
+                                val micInteraction = remember { MutableInteractionSource() }
+                                val micPressed by micInteraction.collectModexPressedAsState(expanded)
+                                val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
+                                val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
+                                Box(
+                                    Modifier.size(48.dp)
+                                        .clickable(
+                                            interactionSource = micInteraction,
+                                            indication = null,
+                                            enabled = expanded,
+                                            role = Role.Button,
+                                            onClick = triggerVoice,
+                                        )
+                                        .semantics { contentDescription = voiceInputDesc },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        ChatGlyph(ChatIcon.Mic, color = palette.text)
+                                    Surface(
+                                        color = micContainer,
+                                        contentColor = palette.text,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            ChatGlyph(ChatIcon.Mic, color = palette.text)
+                                        }
                                     }
                                 }
                             }
+                            ComposerPrimaryCircleButton(
+                                hasContent = hasContent,
+                                busy = busy,
+                                sendEnabled = expanded && sendEnabled,
+                                steerSending = steerSending,
+                                stopping = stopping,
+                                stopEnabled = expanded && stopEnabled,
+                                modeColor = modeColor,
+                                onSend = triggerSend,
+                                onStop = onStop,
+                                onVoice = triggerVoice,
+                            )
                         }
-                        ComposerPrimaryCircleButton(
-                            hasContent = hasContent,
-                            busy = busy,
-                            sendEnabled = expanded && sendEnabled,
-                            steerSending = steerSending,
-                            stopping = stopping,
-                            stopEnabled = expanded && stopEnabled,
-                            modeColor = modeColor,
-                            onSend = triggerSend,
-                            onStop = onStop,
-                            onVoice = triggerVoice,
-                        )
                     }
                 }
             }
         }
     }
+}
 
-    if (addSheetOpen) {
-        val hasClipImage = remember(addSheetOpen) { clipboardHasImage() }
-        AddToMessageSheet(
-            attachEnabled = attachEnabled,
-            workspaceFilesEnabled = workspaceFilesAvailable,
-            commandsAvailable = commandsAvailable,
-            commandsEnabled = commandsEnabled,
-            referencesAvailable = referencesAvailable,
-            referenceEnabled = referenceEnabled,
-            clipboardHasImage = hasClipImage,
-            sendOriginalMedia = sendOriginalMedia,
-            onToggleSendOriginalMedia = onToggleSendOriginalMedia,
-            voiceLanguage = voiceLanguage,
-            onVoice = triggerVoice,
-            onCycleVoiceLanguage = { onChangeVoiceLanguage(voiceLanguage.next()) },
-            onPasteClipboard = ::pasteImagesFromClipboard,
-            onPhotos = onPhotos,
-            onPhoneFiles = onPhoneFiles,
-            onRemoteFiles = onRemoteFiles,
-            onWorkspaceFile = ::launchAtMention,
-            onSkills = {
-                if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
-                else if (referencesAvailable) {
-                    manualReferences = true
-                    onRefreshReferences()
-                    runCatching { focus.requestFocus() }
-                }
-            },
-            onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
-            onDismiss = { addSheetOpen = false },
+@Composable
+private fun AddToMessagePopover(
+    expanded: Boolean,
+    attachEnabled: Boolean,
+    workspaceFilesEnabled: Boolean,
+    commandsAvailable: Boolean,
+    commandsEnabled: Boolean,
+    referencesAvailable: Boolean,
+    referenceEnabled: Boolean,
+    clipboardHasImage: Boolean,
+    sendOriginalMedia: Boolean,
+    onToggleSendOriginalMedia: (Boolean) -> Unit,
+    onPasteClipboard: () -> Unit,
+    onPhotos: () -> Unit,
+    onPhoneFiles: () -> Unit,
+    onRemoteFiles: () -> Unit,
+    onWorkspaceFile: () -> Unit,
+    onSkills: () -> Unit,
+    onCommands: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    ModexFloatingMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+        modifier = Modifier.widthIn(min = 240.dp, max = 290.dp),
+    ) {
+        if (clipboardHasImage) {
+            ModexPopoverActionRow(
+                icon = ChatIcon.Image,
+                title = tr("Paste image", "Dán ảnh"),
+                enabled = attachEnabled,
+                onClick = { onDismiss(); onPasteClipboard() },
+            )
+        }
+        ModexPopoverActionRow(
+            icon = ChatIcon.Image,
+            title = tr("Photos & videos", "Ảnh & video"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onPhotos() },
         )
+        ModexPopoverActionRow(
+            icon = ChatIcon.Phone,
+            title = tr("From this phone", "Từ điện thoại này"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onPhoneFiles() },
+        )
+        ModexPopoverActionRow(
+            icon = ChatIcon.Computer,
+            title = tr("From connected computer", "Từ máy tính đang kết nối"),
+            enabled = attachEnabled,
+            onClick = { onDismiss(); onRemoteFiles() },
+        )
+        ModexPopoverDivider()
+        ModexPopoverActionRow(
+            icon = ChatIcon.Image,
+            title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+            selected = sendOriginalMedia,
+            enabled = attachEnabled,
+            trailing = if (sendOriginalMedia) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+            onClick = { onToggleSendOriginalMedia(!sendOriginalMedia) },
+        )
+        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
+            ModexPopoverDivider()
+            if (workspaceFilesEnabled) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.At,
+                    title = tr("Workspace file", "Tệp workspace"),
+                    enabled = attachEnabled,
+                    onClick = { onDismiss(); onWorkspaceFile() },
+                )
+            }
+            if (commandsAvailable || referencesAvailable) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Skill,
+                    title = tr("Skills", "Kỹ năng"),
+                    enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
+                    onClick = { onDismiss(); onSkills() },
+                )
+            }
+            if (commandsAvailable) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Terminal,
+                    title = tr("Commands", "Lệnh"),
+                    enabled = commandsEnabled,
+                    onClick = { onDismiss(); onCommands() },
+                )
+            }
+        }
     }
 }
 

@@ -112,6 +112,7 @@ type DesktopConfig struct {
 	ShowComposerHints   bool               `json:"show_composer_hints"`
 	CloseToTray         bool               `json:"close_to_tray"`
 	ExpandedProjects    []string           `json:"expanded_projects"`
+	PinnedThreads       []string           `json:"pinned_threads,omitempty"`
 	Keybindings         DesktopKeybindings `json:"keybindings"`
 }
 
@@ -134,7 +135,7 @@ func DefaultNotificationConfig() NotificationConfig {
 		OnTurnCompleted:    true,
 		OnTurnFailed:       true,
 		OnDecisionRequired: true,
-		Sound:              false,
+		Sound:              true,
 		WhenUnfocusedOnly:  true,
 	}
 }
@@ -365,6 +366,7 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 		c.InspectorTab = def.InspectorTab
 	}
 	c.ExpandedProjects = cleanStringSlice(c.ExpandedProjects, 200)
+	c.PinnedThreads = cleanStringSlice(c.PinnedThreads, 50)
 	c.Keybindings = c.Keybindings.Normalize()
 	return c
 }

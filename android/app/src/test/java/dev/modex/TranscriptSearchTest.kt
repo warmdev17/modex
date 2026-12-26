@@ -1,6 +1,12 @@
 package dev.modex
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,5 +72,56 @@ class TranscriptSearchTest {
         assertEquals("0", formatTranscriptSearchCounter("missing", 0, 0))
         assertEquals("2/5", formatTranscriptSearchCounter("alpha", 1, 5))
         assertEquals("5/5", formatTranscriptSearchCounter("alpha", 9, 5))
+    }
+
+    @Test fun applySearchHighlightMarksAllMatchesAndPreservesExistingSpans() {
+        val baseSpan = SpanStyle(color = Color.Cyan, fontWeight = FontWeight.Bold)
+        val source = buildAnnotatedString {
+            append("Alpha beta ")
+            pushStyle(baseSpan)
+            append("ALPHA")
+            pop()
+            append(" gamma")
+        }
+        val hlSpan = SpanStyle(background = Color.Yellow, color = Color.Black)
+
+        // Blank or missing queries return the exact same AnnotatedString instance untouched.
+        assertSame(source, applySearchHighlight(source, "   ", hlSpan))
+        assertSame(source, applySearchHighlight(source, "omega", hlSpan))
+
+        val highlighted = applySearchHighlight(source, " alpha ", hlSpan)
+        assertEquals(source.text, highlighted.text)
+        assertEquals(
+            listOf(0 to 5, 11 to 16),
+            highlighted.spanStyles.filter { it.item == hlSpan }.map { it.start to it.end },
+        )
+        assertTrue(highlighted.spanStyles.any { it.item == baseSpan && it.start == 11 && it.end == 16 })
+
+        val plain = highlightPlainText("Relay one, relay two", "RELAY", hlSpan)
+        assertEquals(
+            listOf(0 to 5, 11 to 16),
+            plain.spanStyles.filter { it.item == hlSpan }.map { it.start to it.end },
+        )
+    }
+
+    @Test fun vietnameseToneOrderAndNfdVariantsMatchAndHighlightAccurately() {
+        val hlSpan = SpanStyle(background = Color.Yellow, color = Color.Black)
+        val decomposed = "ho\u0300a"
+        val items = listOf(
+            TranscriptDisplayItem.Entry("e1", ChatEntry(id = "1", role = "You", text = "Tìm chữ hòa và khoẻ và thuỷ")),
+            TranscriptDisplayItem.Entry("e2", ChatEntry(id = "2", role = "Codex", text = "Chuẩn $decomposed HÒA")),
+        )
+
+        assertEquals(listOf("e2", "e1"), findTranscriptSearchMatches(items, "hoà").map { it.key })
+        assertEquals(listOf("e1"), findTranscriptSearchMatches(items, "khỏe").map { it.key })
+        assertEquals(listOf("e1"), findTranscriptSearchMatches(items, "thủy").map { it.key })
+
+        val highlighted = highlightPlainText("Chuẩn hòa và $decomposed", "hoà", hlSpan)
+        assertEquals(
+            listOf(6 to 9, 13 to 17),
+            highlighted.spanStyles.filter { it.item == hlSpan }.map { it.start to it.end },
+        )
+        assertEquals("hòa", highlighted.text.substring(6, 9))
+        assertEquals(decomposed, highlighted.text.substring(13, 17))
     }
 }

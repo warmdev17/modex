@@ -580,6 +580,7 @@ func (m *Model) takeoverThreadCmd(agent AgentInfo, threadID, ws string) tea.Cmd 
 	hub := m.hub
 	ctx := m.ctx
 	m.openGen++
+	m.forking = false
 	gen := m.openGen
 	m.pendingBootstrapOpen = false
 	m.pendingResume = false

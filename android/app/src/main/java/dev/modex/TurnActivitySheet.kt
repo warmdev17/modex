@@ -61,10 +61,28 @@ internal data class TurnFullscreenContent(
     val bodyText: String,
 )
 
+internal fun resolveAutoExpandStepKey(
+    bundle: TurnActivityBundle,
+    initialStepKey: String?,
+    autoExpandSteps: Boolean,
+): String? {
+    if (!autoExpandSteps) return null
+    val focused = initialStepKey?.takeIf(String::isNotBlank)?.let { key ->
+        bundle.steps.firstOrNull { it.key == key }?.key
+    }
+    return when {
+        focused != null -> focused
+        bundle.steps.size == 1 -> bundle.steps.single().key
+        bundle.running -> bundle.steps.lastOrNull { it.running }?.key
+        else -> null
+    }
+}
+
 @Composable
 internal fun TurnActivitySheet(
     bundle: TurnActivityBundle,
     initialStepKey: String? = null,
+    autoExpandSteps: Boolean = false,
     onOpenFile: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -75,33 +93,17 @@ internal fun TurnActivitySheet(
     var scrolledToInitial by remember(bundle.turnKey, initialStepKey) { mutableStateOf(false) }
     var fullscreenTarget by remember(bundle.turnKey) { mutableStateOf<TurnFullscreenContent?>(null) }
 
-    LaunchedEffect(bundle.turnKey, initialStepKey, bundle.steps.size, bundle.running) {
+    LaunchedEffect(bundle.turnKey, initialStepKey, bundle.steps.size, bundle.running, autoExpandSteps) {
         val focusedIdx = initialStepKey?.takeIf(String::isNotBlank)?.let { key ->
             bundle.steps.indexOfFirst { it.key == key }
         }?.takeIf { it >= 0 }
-        when {
-            focusedIdx != null -> {
-                val targetStep = bundle.steps[focusedIdx]
-                if (targetStep.key !in userToggled && targetStep.key !in expandedMap) {
-                    expandedMap[targetStep.key] = true
-                }
-                if (!scrolledToInitial) {
-                    scrolledToInitial = true
-                    listState.scrollToItem(focusedIdx)
-                }
-            }
-            bundle.steps.size == 1 -> {
-                val only = bundle.steps.single()
-                if (only.key !in userToggled && only.key !in expandedMap) {
-                    expandedMap[only.key] = true
-                }
-            }
-            bundle.running -> {
-                val latestRunning = bundle.steps.lastOrNull { it.running }
-                if (latestRunning != null && latestRunning.key !in userToggled && latestRunning.key !in expandedMap) {
-                    expandedMap[latestRunning.key] = true
-                }
-            }
+        if (focusedIdx != null && !scrolledToInitial) {
+            scrolledToInitial = true
+            listState.scrollToItem(focusedIdx)
+        }
+        val autoKey = resolveAutoExpandStepKey(bundle, initialStepKey, autoExpandSteps)
+        if (autoKey != null && autoKey !in userToggled && autoKey !in expandedMap) {
+            expandedMap[autoKey] = true
         }
     }
 

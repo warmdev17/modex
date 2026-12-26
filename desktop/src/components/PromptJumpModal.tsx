@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
+import { buildHighlightedSnippet, renderHighlightedText } from '../lib/highlightMatches';
+import { includesNormalizedSearch } from '../lib/searchNormalize';
 import type { ChatMessage } from '../lib/types';
 
 interface PromptEntry {
   messageId: string;
   index: number;
+  fullText: string;
   preview: string;
 }
 
@@ -13,15 +16,16 @@ interface PromptJumpModalProps {
   t: Dict;
   open: boolean;
   messages: ChatMessage[];
+  hasOlderHistory?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: () => void;
   onSelectPrompt: (messageId: string) => void;
   onClose: () => void;
 }
 
-function buildPromptPreview(msg: ChatMessage): string {
+function collapsePromptText(msg: ChatMessage): string {
   const collapsed = msg.text.replace(/\s+/g, ' ').trim();
-  if (collapsed) {
-    return collapsed.length > 160 ? `${collapsed.slice(0, 160)}…` : collapsed;
-  }
+  if (collapsed) return collapsed;
   if (msg.attachments.length > 0) {
     return msg.attachments.map((a) => a.name || a.path).filter(Boolean).join(', ');
   }
@@ -32,6 +36,9 @@ export function PromptJumpModal({
   t,
   open,
   messages,
+  hasOlderHistory = false,
+  loadingOlder = false,
+  onLoadOlder,
   onSelectPrompt,
   onClose,
 }: PromptJumpModalProps) {
@@ -51,24 +58,26 @@ export function PromptJumpModal({
     const entries: PromptEntry[] = [];
     for (const msg of messages) {
       if (msg.role !== 'user') continue;
-      const preview = buildPromptPreview(msg);
-      if (!preview) continue;
+      const fullText = collapsePromptText(msg);
+      if (!fullText) continue;
       entries.push({
         messageId: msg.id,
         index: entries.length + 1,
-        preview,
+        fullText,
+        preview: buildHighlightedSnippet(fullText, '', 160),
       });
     }
     return entries;
   }, [messages]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     if (!q) return prompts;
+    const qLower = q.toLowerCase();
     return prompts.filter(
       (entry) =>
-        entry.preview.toLowerCase().includes(q) ||
-        `#${entry.index}`.includes(q) ||
+        includesNormalizedSearch(entry.fullText, q) ||
+        `#${entry.index}`.includes(qLower) ||
         String(entry.index) === q,
     );
   }, [prompts, query]);
@@ -105,7 +114,7 @@ export function PromptJumpModal({
           <input
             ref={inputRef}
             type="text"
-            className="mx-input"
+            className="mx-input mx-prompt-jump-input"
             style={{ border: 'none', background: 'transparent', padding: 0, height: 28 }}
             placeholder={t.promptJumpPlaceholder}
             aria-label={t.promptJumpPlaceholder}
@@ -154,13 +163,33 @@ export function PromptJumpModal({
                 onClose();
               }}
             >
-              <span className="mx-prompt-jump-idx">#{entry.index}</span>
-              <span className="mx-prompt-jump-text">{entry.preview}</span>
+              <span className="mx-prompt-jump-idx">
+                {renderHighlightedText(`#${entry.index}`, query, idx === selected)}
+              </span>
+              <span className="mx-prompt-jump-text">
+                {renderHighlightedText(
+                  query.trim() ? buildHighlightedSnippet(entry.fullText, query, 160) : entry.preview,
+                  query,
+                  idx === selected,
+                )}
+              </span>
             </button>
           ))}
           {filtered.length === 0 && (
             <div style={{ padding: 18, textAlign: 'center', color: 'var(--mx-subtext)', fontSize: 13 }}>
               {prompts.length === 0 ? t.promptJumpEmpty : t.promptJumpNoMatches}
+            </div>
+          )}
+          {hasOlderHistory && onLoadOlder && (
+            <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0 4px' }}>
+              <button
+                type="button"
+                className="mx-transcript-search-older-btn"
+                disabled={loadingOlder}
+                onClick={onLoadOlder}
+              >
+                {loadingOlder ? t.transcriptSearchingOlder : t.loadOlder}
+              </button>
             </div>
           )}
         </div>

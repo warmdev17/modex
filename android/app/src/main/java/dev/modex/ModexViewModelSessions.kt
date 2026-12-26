@@ -427,10 +427,11 @@ internal fun ModexViewModel.selectImpl(id: String) {
     }
     offlineViewingThread = ""
     clearSelectionImpl()
+    pendingSelectedThread = id
     lastThread = id
     request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)
         ?.let { selectionRequests += it }
-        ?: run { historyLoading = false }
+        ?: run { pendingSelectedThread = ""; historyLoading = false }
 }
 
 internal fun ModexViewModel.clearSelectionImpl() {
@@ -438,6 +439,7 @@ internal fun ModexViewModel.clearSelectionImpl() {
     attachments.clearError()
     promptDrafts.clearError()
     reconnectThread = ""
+    pendingSelectedThread = ""
     offlineViewingThread = ""
     selectedWorkspace = ""
     takeoverThread = ""

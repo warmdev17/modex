@@ -443,6 +443,16 @@ internal fun SettingsContent(
                     checked = appPrefs.showHeaderUsage,
                     onCheckedChange = appPrefs::updateShowHeaderUsage,
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                SettingsToggleRow(
+                    title = tr("Auto-expand turn activity", "Tự mở chi tiết hoạt động lượt chạy"),
+                    subtitle = tr(
+                        "Automatically open the focused, single, or running step when viewing Turn activity.",
+                        "Tự động mở bước đang chọn, bước duy nhất hoặc bước đang chạy khi xem chi tiết lượt chạy.",
+                    ),
+                    checked = appPrefs.autoExpandTurnActivity,
+                    onCheckedChange = appPrefs::updateAutoExpandTurnActivity,
+                )
             }
         }
 
@@ -504,6 +514,17 @@ internal fun SettingsContent(
                     checked = notifPrefs.inAppBanners,
                     onCheckedChange = { checked ->
                         notifier.updatePrefs(notifPrefs.copy(inAppBanners = checked))
+                    },
+                )
+                SettingsToggleRow(
+                    title = tr("Notification & chat sound", "Âm thanh thông báo & chat"),
+                    subtitle = tr(
+                        "Play the Modex alert pop or soft in-chat completion chime",
+                        "Phát tiếng Modex đặc trưng khi có thông báo hoặc khi lượt chat đang mở hoàn tất",
+                    ),
+                    checked = notifPrefs.sound,
+                    onCheckedChange = { checked ->
+                        notifier.updatePrefs(notifPrefs.copy(sound = checked))
                     },
                 )
                 SettingsToggleRow(

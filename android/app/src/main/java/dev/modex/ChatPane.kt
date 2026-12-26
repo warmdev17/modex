@@ -181,6 +181,8 @@ internal fun ChatPane(
     liveWork: ChatEntry? = null,
     liveWorkAction: String? = null,
     activeSearchMatch: TranscriptSearchMatch? = null,
+    searchQuery: String = "",
+    searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
     runningAgents: Int = 0,
     onOpenAgentActivity: (() -> Unit)? = null,
@@ -197,7 +199,7 @@ internal fun ChatPane(
     val displayIndexByKey = remember(displayItems) {
         displayItems.withIndex().associate { (i, item) -> item.key to i }
     }
-    val footerItemCount = 1 + if (!promptJump.active) {
+    val footerItemCount = if (!promptJump.active) {
         selectedDecisions.size + queuedQuestions.size + if (activePlan != null) 1 else 0
     } else 0
     val displayTurnTargets = remember(displayItems, turnActivities) {
@@ -450,6 +452,7 @@ internal fun ChatPane(
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
             val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
+            val bottomIsLiveTurn = footerItemCount == 0 && reversedDisplayItems.firstOrNull() is TranscriptDisplayItem.LiveTurn
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
@@ -458,11 +461,14 @@ internal fun ChatPane(
                     start = 18.dp,
                     end = 18.dp,
                     top = 16.dp,
-                    bottom = if (showFloatingAgents) 50.dp else 2.dp,
+                    bottom = when {
+                        showFloatingAgents -> 50.dp
+                        bottomIsLiveTurn -> 0.dp
+                        else -> 12.dp
+                    },
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
-                item(key = "history-bottom", contentType = "spacer") { Spacer(Modifier.height(0.dp)) }
                 if (!promptJump.active) {
                     if (activePlan != null) {
                         item(key = "plan-review-${planKey(activePlan)}", contentType = "plan") {
@@ -496,8 +502,9 @@ internal fun ChatPane(
                         }
                     },
                 ) { item ->
-                    val isSearchHighlighted = activeSearchMatch != null && activeSearchMatch.key == item.key
-                    val rowModifier = if (isSearchHighlighted) {
+                    val isActiveSearch = activeSearchMatch != null && activeSearchMatch.key == item.key
+                    val isAnySearchMatch = isActiveSearch || (searchQuery.isNotBlank() && item.key in searchMatchKeys)
+                    val rowModifier = if (isActiveSearch) {
                         val shape = RoundedCornerShape(14.dp)
                         Modifier
                             .fillMaxWidth()
@@ -505,9 +512,21 @@ internal fun ChatPane(
                             .background(palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.10f))
                             .border(0.5.dp, palette.accent.copy(alpha = 0.45f), shape)
                             .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else if (isAnySearchMatch) {
+                        val shape = RoundedCornerShape(14.dp)
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.accent.copy(alpha = if (palette.isDark) 0.06f else 0.05f))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
                     } else {
                         Modifier.fillMaxWidth()
                     }
+                    val itemHighlight = remember(isAnySearchMatch, isActiveSearch, searchQuery) {
+                        if (isAnySearchMatch) TranscriptSearchHighlight(searchQuery.trim(), isActiveSearch)
+                        else TranscriptSearchHighlight()
+                    }
+                    CompositionLocalProvider(LocalTranscriptSearchHighlight provides itemHighlight) {
                     Box(rowModifier) {
                     when (item) {
                         is TranscriptDisplayItem.Entry -> {
@@ -585,7 +604,7 @@ internal fun ChatPane(
                                 summary = item.summary,
                                 workspace = activeWorkspace,
                                 defaultExpanded = false,
-                                onOpenFile = { path -> onOpenFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path) },
+                                onOpenFile = { path -> onOpenFile(resolveMarkdownFileOpenSpec(path, activeWorkspace) ?: path) },
                                 onExpandDiff = {
                                     scrollState = onTranscriptDiffExpanded(scrollState)
                                     openAtLatest = false
@@ -595,6 +614,7 @@ internal fun ChatPane(
                                 },
                             )
                         }
+                    }
                     }
                     }
                 }

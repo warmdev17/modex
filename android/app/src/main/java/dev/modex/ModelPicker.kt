@@ -147,21 +147,25 @@ internal fun ModelPicker(
                 maxLines = 2,
                 onClick = { expanded = true },
             )
-            ModexDropdownMenu(expanded && enabled && !showLoadingPlaceholder, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            ModexFloatingMenu(expanded && enabled && !showLoadingPlaceholder, { expanded = false }, modifier = Modifier.widthIn(min = 240.dp, max = 320.dp).heightIn(max = 280.dp)) {
                 models.forEach { model ->
-                    DropdownMenuItem(
-                        text = { Column {
-                            Text(model.name)
-                            if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) Text(model.model, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
-                        } },
-                        leadingIcon = { ModelLogo(modelBrand(model.model, model.name)) },
-                        trailingIcon = if (model.model == value) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
+                    val isSelected = model.model == value
+                    ModexPopoverActionRow(
+                        title = model.name,
+                        subtitle = if (allowCustom && !model.name.equals(model.model, ignoreCase = true)) model.model else null,
+                        leading = { ModelLogo(modelBrand(model.model, model.name)) },
+                        selected = isSelected,
+                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
                         onClick = { custom = false; expanded = false; onChange(model.model) },
                     )
                 }
                 if (allowCustom) {
-                    if (models.isNotEmpty()) HorizontalDivider(color = palette.hairline)
-                    DropdownMenuItem(text = { Text(tr("Custom model ID…", "Mã mô hình tùy chỉnh…")) }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { custom = true; expanded = false })
+                    if (models.isNotEmpty()) ModexPopoverDivider()
+                    ModexPopoverActionRow(
+                        icon = ChatIcon.Edit,
+                        title = tr("Custom model ID…", "Mã mô hình tùy chỉnh…"),
+                        onClick = { custom = true; expanded = false },
+                    )
                 }
             }
         }
@@ -239,9 +243,14 @@ internal fun ModelLevelControl(
                 enabled = enabled,
                 onClick = { expanded = true },
             )
-            ModexDropdownMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
+            ModexFloatingMenu(expanded && enabled, { expanded = false }, modifier = Modifier.heightIn(max = 280.dp)) {
                 choices.forEach { (id, _) ->
-                    DropdownMenuItem(text = { Text(effortDisplayLabel(id, labels[id].orEmpty(), lang)) }, onClick = { expanded = false; onChange(id) })
+                    ModexPopoverActionRow(
+                        title = effortDisplayLabel(id, labels[id].orEmpty(), lang),
+                        selected = id == value,
+                        trailing = if (id == value) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                        onClick = { expanded = false; onChange(id) },
+                    )
                 }
             }
         }

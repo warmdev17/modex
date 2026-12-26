@@ -7,7 +7,7 @@
 <p align="center">Hệ thống Zero-Trust điều khiển Codex, Claude Code, OpenCode và Antigravity chạy ngay trên máy bạn qua Android native, Bubble Tea TUI &amp; CLI xuất JSON, hoặc Modex Desktop (Tauri v2) — đồng bộ trực tiếp qua SSH hoặc Cloud Relay tự host.</p>
 
 <p align="center">
-  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.119"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.119-89b4fa?labelColor=1e1e2e"></a>
+  <a href="https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.120"><img alt="Bản xem trước mới nhất" src="https://img.shields.io/badge/preview-v0.1.0--dev.120-89b4fa?labelColor=1e1e2e"></a>
   <a href="LICENSE"><img alt="Giấy phép: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-cba6f7?labelColor=1e1e2e"></a>
   <a href="https://github.com/warmdev17/modex/actions/workflows/verify.yml"><img alt="CI" src="https://github.com/warmdev17/modex/actions/workflows/verify.yml/badge.svg"></a>
   <a href="#hỗ-trợ-runtime"><img alt="Codex 100%" src="https://img.shields.io/badge/Codex-100%25-a6e3a1?labelColor=1e1e2e"></a>
@@ -36,7 +36,7 @@ Thay vì căng mắt gõ lệnh qua terminal tí hon hay đứt mạch khi chuy�
 
 ## Tải xuống
 
-Tải bộ cài **Modex Desktop** độc lập (tích hợp sẵn local host cho Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), **APK Android đã ký** (`dev.modex`, Android 8.0+), hoặc binary host/CLI (`modex`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.119](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.119), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
+Tải bộ cài **Modex Desktop** độc lập (tích hợp sẵn local host cho Linux `.deb`/`.rpm`/`.tar.gz`, macOS `.dmg`, Windows NSIS `-setup.exe`), **APK Android đã ký** (`dev.modex`, Android 8.0+), hoặc binary host/CLI (`modex`, `modex-host`, `modex-cloud`) tại [GitHub pre-release v0.1.0-dev.120](https://github.com/warmdev17/modex/releases/tag/v0.1.0-dev.120), hoặc xem [trang giới thiệu tương tác](https://modex.io.vn/).
 
 ## Bắt đầu nhanh
 

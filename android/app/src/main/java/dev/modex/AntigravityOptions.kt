@@ -161,6 +161,15 @@ internal fun readAntigravityOptionsSnapshot(result: JSONObject): AntigravityOpti
     return AntigravityOptionsSnapshot(options, recovery)
 }
 
+internal fun executionModeIcon(modeId: String): ChatIcon = when (modeId.trim().lowercase()) {
+    "plan" -> ChatIcon.ModePlan
+    "auto", "bypasspermissions", "bypass", "yolo", "full-auto" -> ChatIcon.ModeBolt
+    "accept_edits", "acceptedits", "accept-edits", "edit", "edits" -> ChatIcon.Edit
+    "build", "code", "agent" -> ChatIcon.Terminal
+    "default", "ask", "safe" -> ChatIcon.ModeShield
+    else -> ChatIcon.ModeShield
+}
+
 @Composable
 internal fun AntigravityModeButton(
     mode: AntigravityOption?, loading: Boolean, changing: Boolean, needsAttention: Boolean,
@@ -178,7 +187,9 @@ internal fun AntigravityModeButton(
         mode != null -> tr("Current execution mode", "Chế độ thực thi hiện tại")
         else -> tr("Execution mode unavailable", "Chế độ thực thi không khả dụng")
     }
-    val isPlan = mode?.current == "plan"
+    val modeId = mode?.current.orEmpty()
+    val isPlan = modeId == "plan"
+    val isAuto = modeId == "auto"
     val chipColor = when {
         needsAttention -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
         isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
@@ -189,16 +200,23 @@ internal fun AntigravityModeButton(
         isPlan -> palette.planAccent.copy(alpha = 0.45f)
         else -> softHairline(palette)
     }
+    val iconColor = when {
+        needsAttention -> palette.danger
+        isPlan -> palette.planAccent
+        isAuto -> palette.accent
+        mode != null -> palette.text
+        else -> palette.subtext
+    }
     val activeChipColor = if (pressed && buttonEnabled) pressedContainerColor(chipColor, palette) else chipColor
     Box(
         Modifier
-            .widthIn(min = 48.dp, max = 96.dp)
-            .heightIn(min = 48.dp)
+            .size(48.dp)
             .clickable(
                 interactionSource = interaction, indication = null, role = Role.Button,
                 enabled = buttonEnabled, onClick = onClick,
             )
             .semantics {
+                contentDescription = label
                 stateDescription = stateDesc
             },
         contentAlignment = Alignment.Center,
@@ -207,26 +225,95 @@ internal fun AntigravityModeButton(
             shape = CircleShape,
             color = activeChipColor,
             border = BorderStroke(0.5.dp, chipBorder),
-            modifier = Modifier.heightIn(min = 38.dp),
+            modifier = Modifier.size(40.dp),
         ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (changing) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 14.dp)
-                Text(
-                    label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = when {
-                        needsAttention -> palette.danger
-                        isPlan -> palette.planAccent
-                        mode != null -> palette.text
-                        else -> palette.subtext
-                    },
+            Box(contentAlignment = Alignment.Center) {
+                if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AntigravityModePopover(
+    expanded: Boolean,
+    mode: AntigravityOption?,
+    loading: Boolean,
+    error: String,
+    uncertain: Boolean,
+    recovery: Boolean,
+    canChange: Boolean,
+    canRefresh: Boolean,
+    onSelect: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    ModexFloatingMenu(
+        expanded = expanded,
+        onDismissRequest = onClose,
+        offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+        modifier = Modifier.widthIn(min = 240.dp, max = 300.dp),
+    ) {
+        ModexPopoverHeader(
+            title = tr("Execution mode", "Chế độ thực thi"),
+            loading = loading,
+            loadingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên"),
+        )
+        if (error.isNotBlank()) {
+            Text(
+                error,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.danger,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (recovery) {
+            Text(
+                if (mode == null) tr("Antigravity did not provide any execution modes. Update Antigravity and refresh.", "Antigravity không cung cấp chế độ thực thi nào. Hãy cập nhật Antigravity rồi làm mới.")
+                else tr("Choose an execution mode to resume sending. You can choose the current mode.", "Chọn chế độ thực thi để tiếp tục gửi. Bạn có thể chọn lại chế độ hiện tại."),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (!loading && mode == null && !recovery && error.isBlank()) {
+            Text(
+                tr("This Antigravity session has no available execution modes.", "Phiên Antigravity này không có chế độ thực thi khả dụng."),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.subtext,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
+        val showRefresh = error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))
+        if (mode?.values?.isNotEmpty() == true) {
+            ModexPopoverDivider()
+            mode.values.entries.forEach { (value, label) ->
+                val selected = value == mode.current
+                val enabled = canChange && !loading && !uncertain
+                val accent = if (value == "plan") palette.planAccent else palette.accent
+                ModexPopoverActionRow(
+                    icon = executionModeIcon(value),
+                    title = label,
+                    subtitle = mode.descriptions[value],
+                    enabled = enabled,
+                    selected = selected,
+                    accentColor = accent,
+                    trailing = if (selected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
+                    onClick = { if (selected && !recovery) onClose() else onSelect(value) },
                 )
             }
+        }
+        if (showRefresh) {
+            ModexPopoverDivider()
+            ModexPopoverActionRow(
+                icon = ChatIcon.Refresh,
+                title = tr("Refresh", "Làm mới"),
+                enabled = canRefresh && !loading,
+                onClick = onRefresh,
+            )
         }
     }
 }

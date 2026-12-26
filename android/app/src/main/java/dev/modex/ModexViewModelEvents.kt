@@ -304,6 +304,7 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
     threads = threads.filterNot { it in deletedThreads }
     if (lastThread in deletedThreads) lastThread = ""
     if (reconnectThread in deletedThreads) reconnectThread = ""
+    if (pendingSelectedThread in deletedThreads) pendingSelectedThread = ""
     if (takeoverThread in deletedThreads) takeoverThread = ""
     decisions = decisions.filterNot { it.optString("thread_id") in deletedThreads }
     modelChoices = modelChoices - deletedThreads

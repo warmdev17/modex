@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isExternalHttpUrl, openExternalUrl, parseNotificationOpenUri } from '../lib/tauriNative';
+import {
+  isExternalHttpUrl,
+  isNewChatDeepLink,
+  openExternalUrl,
+  parseNotificationOpenUri,
+} from '../lib/tauriNative';
 
 describe('tauriNative helpers', () => {
   afterEach(() => {
@@ -45,5 +50,27 @@ describe('tauriNative helpers', () => {
     expect(parseNotificationOpenUri('modex://pair/v1?h=1.2.3.4')).toBeNull();
     expect(parseNotificationOpenUri('https://evil.example/?host=local')).toBeNull();
     expect(parseNotificationOpenUri(`modex://open?host=${'a'.repeat(520)}`)).toBeNull();
+  });
+
+  it('matches only modex://new-chat deep links safely', () => {
+    expect(isNewChatDeepLink('modex://new-chat')).toBe(true);
+    expect(isNewChatDeepLink('MODEX://NEW-CHAT')).toBe(true);
+    expect(isNewChatDeepLink('  modex://new-chat/  ')).toBe(true);
+    expect(isNewChatDeepLink('modex://new-chat?  ')).toBe(true);
+    expect(isNewChatDeepLink('modex://new-chat/?source=tray')).toBe(true);
+
+    expect(isNewChatDeepLink('')).toBe(false);
+    expect(isNewChatDeepLink('modex://open?host=local&thread=cx-1')).toBe(false);
+    expect(isNewChatDeepLink('modex://open?thread=new-chat')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat-evil')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat.evil.example')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat/extra')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat:8080')).toBe(false);
+    expect(isNewChatDeepLink('modex://user@new-chat')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat\\evil')).toBe(false);
+    expect(isNewChatDeepLink('modex://new-chat\nbad')).toBe(false);
+    expect(isNewChatDeepLink('modex:new-chat')).toBe(false);
+    expect(isNewChatDeepLink('https://new-chat')).toBe(false);
+    expect(isNewChatDeepLink(`modex://new-chat?pad=${'a'.repeat(520)}`)).toBe(false);
   });
 });

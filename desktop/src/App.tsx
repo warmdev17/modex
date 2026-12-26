@@ -5,12 +5,9 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
-import { PromptJumpModal } from './components/PromptJumpModal';
-import { TranscriptSearchBar, findTranscriptMatches } from './components/TranscriptSearchBar';
 import { DecisionPanel } from './components/DecisionPanel';
 import { Composer } from './components/Composer';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { InspectorPane } from './components/InspectorPane';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
 import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
 import { InAppNotificationBanner } from './components/InAppNotificationBanner';
@@ -21,13 +18,14 @@ import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { expandSnippet } from './lib/snippets';
+import { findTranscriptMatches } from './lib/transcriptSearch';
 import {
   buildTranscriptFilename,
   downloadTranscriptMarkdown,
   formatTranscriptMarkdown,
 } from './lib/transcriptExport';
 import { extractActiveTurnState } from './lib/turnActivity';
-import { parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
+import { isNewChatDeepLink, parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
 import { resolveMonoFontStack } from './theme/applyTheme';
 
@@ -54,6 +52,15 @@ const ProjectModal = lazy(() =>
 );
 const NewOrchestratorModal = lazy(() =>
   import('./components/NewOrchestratorModal').then((m) => ({ default: m.NewOrchestratorModal })),
+);
+const InspectorPane = lazy(() =>
+  import('./components/InspectorPane').then((m) => ({ default: m.InspectorPane })),
+);
+const PromptJumpModal = lazy(() =>
+  import('./components/PromptJumpModal').then((m) => ({ default: m.PromptJumpModal })),
+);
+const TranscriptSearchBar = lazy(() =>
+  import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
 );
 
 function PaneSuspenseFallback() {
@@ -302,7 +309,14 @@ export function App() {
     [store.messages, isTurnBusy],
   );
 
+  const searchOlderGenRef = useRef(0);
+  const lastAutoSearchKeyRef = useRef('');
+  const lastTrimmedQueryRef = useRef('');
+
   useEffect(() => {
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
+    lastTrimmedQueryRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
@@ -311,8 +325,13 @@ export function App() {
   }, [store.activeThreadId, store.activeOrchRunId]);
 
   const searchMatches = useMemo(
-    () => (transcriptSearchOpen ? findTranscriptMatches(store.messages, transcriptSearchQuery) : []),
-    [store.messages, transcriptSearchOpen, transcriptSearchQuery],
+    () =>
+      transcriptSearchOpen
+        ? findTranscriptMatches(store.messages, transcriptSearchQuery, {
+            excludedToolMessageIds: activeTurnState.activeMessageIds,
+          })
+        : [],
+    [activeTurnState.activeMessageIds, store.messages, transcriptSearchOpen, transcriptSearchQuery],
   );
   const matchingMessageIds = useMemo(
     () => new Set(searchMatches.map((m) => m.messageId)),
@@ -322,6 +341,61 @@ export function App() {
   const activeSearchMessageId =
     transcriptSearchOpen && searchMatches.length > 0 ? (searchMatches[safeSearchIdx]?.messageId ?? '') : '';
 
+  const runSearchOlderBatch = useCallback(async (rawQuery: string, maxPages: number) => {
+    const query = rawQuery.trim();
+    const startThreadId = storeRef.current.activeThreadId;
+    if (!query || !startThreadId || storeRef.current.activeOrchRunId) return;
+    lastAutoSearchKeyRef.current = `${startThreadId}\u0000${query}`;
+    const gen = ++searchOlderGenRef.current;
+    let cursor = storeRef.current.historyCursor;
+    for (let page = 0; page < maxPages; page += 1) {
+      if (!cursor) break;
+      if (gen !== searchOlderGenRef.current || storeRef.current.activeThreadId !== startThreadId) break;
+      const result = await loadOlderRef.current(cursor);
+      if (!result) break;
+      if (gen !== searchOlderGenRef.current || storeRef.current.activeThreadId !== startThreadId) break;
+      if (findTranscriptMatches(result.messages, query).length > 0) {
+        setTranscriptSearchJumpNonce((n) => n + 1);
+        break;
+      }
+      if (!result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      !transcriptSearchOpen ||
+      !store.activeThreadId ||
+      store.activeOrchRunId ||
+      store.loadingThread ||
+      store.loadingOlder ||
+      !store.historyCursor
+    ) {
+      return;
+    }
+    const trimmed = transcriptSearchQuery.trim();
+    if (trimmed.length < 2 || searchMatches.length > 0) return;
+    const key = `${store.activeThreadId}\u0000${trimmed}`;
+    if (lastAutoSearchKeyRef.current === key) return;
+    const timer = window.setTimeout(() => {
+      if (lastAutoSearchKeyRef.current === key) return;
+      lastAutoSearchKeyRef.current = key;
+      void runSearchOlderBatch(trimmed, 4);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    runSearchOlderBatch,
+    searchMatches.length,
+    store.activeOrchRunId,
+    store.activeThreadId,
+    store.historyCursor,
+    store.loadingOlder,
+    store.loadingThread,
+    transcriptSearchOpen,
+    transcriptSearchQuery,
+  ]);
+
   const openTranscriptSearch = useCallback(() => {
     if (!storeRef.current.activeThreadId || storeRef.current.activeOrchRunId) return;
     setTranscriptSearchOpen(true);
@@ -329,6 +403,9 @@ export function App() {
   }, []);
 
   const closeTranscriptSearch = useCallback(() => {
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
+    lastTrimmedQueryRef.current = '';
     setTranscriptSearchOpen(false);
     setTranscriptSearchQuery('');
     setTranscriptSearchIdx(0);
@@ -336,8 +413,13 @@ export function App() {
 
   const handleSearchQueryChange = useCallback((query: string) => {
     setTranscriptSearchQuery(query);
+    const trimmed = query.trim();
+    if (trimmed === lastTrimmedQueryRef.current) return;
+    lastTrimmedQueryRef.current = trimmed;
+    searchOlderGenRef.current += 1;
+    lastAutoSearchKeyRef.current = '';
     setTranscriptSearchIdx(0);
-    if (query.trim()) {
+    if (trimmed) {
       setTranscriptSearchJumpNonce((n) => n + 1);
     }
   }, []);
@@ -504,6 +586,17 @@ export function App() {
 
   useEffect(() => {
     return subscribeDeepLinks((uri) => {
+      if (isNewChatDeepLink(uri)) {
+        setPaletteOpen(false);
+        setPromptJumpOpen(false);
+        setProjectModalOpen(false);
+        setOrchModalOpen(false);
+        setSettingsOpen(false);
+        setTakeoverConfirmOpen(false);
+        closeTranscriptSearch();
+        storeRef.current.resetToHome();
+        return;
+      }
       if (/^modex:\/\/pair\b/i.test(uri)) {
         setIncomingPairUri(uri);
         setSettingsTab('hosts');
@@ -543,6 +636,8 @@ export function App() {
       projects={store.projects}
       sessions={store.sessions}
       runningThreadIds={store.runningThreadIds}
+      unreadThreadIds={store.unreadThreadIds}
+      pinnedThreadIds={store.prefs.pinnedThreads}
       orchestratorRuns={store.orchestratorRuns}
       orchestratorSupported={store.orchestratorSupported}
       loading={store.loadingCatalogue}
@@ -557,6 +652,9 @@ export function App() {
       onOpenDesktopUpdate={() => openSettingsModal('host')}
       onSetShowArchived={store.setShowArchived}
       onToggleProject={store.toggleProjectExpanded}
+      onTogglePinThread={store.togglePinThread}
+      onPrunePinnedThreads={store.prunePinnedThreads}
+      onRemoveExpandedProject={store.removeExpandedProject}
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
@@ -823,22 +921,30 @@ export function App() {
                     activeTurnLiveTitle={activeTurnState.liveTitle}
                     matchingMessageIds={matchingMessageIds}
                     activeSearchMessageId={activeSearchMessageId}
+                    searchQuery={transcriptSearchOpen ? transcriptSearchQuery : ''}
                     searchJumpNonce={transcriptSearchJumpNonce}
                     jumpTargetMessageId={promptJumpTarget?.messageId ?? ''}
                     jumpTargetNonce={promptJumpTarget?.nonce ?? 0}
                     topOverlay={
-                      <TranscriptSearchBar
-                        t={store.t}
-                        open={transcriptSearchOpen}
-                        query={transcriptSearchQuery}
-                        matchCount={searchMatches.length}
-                        activeMatchIndex={safeSearchIdx}
-                        focusNonce={transcriptSearchFocusNonce}
-                        onChangeQuery={handleSearchQueryChange}
-                        onNext={() => stepTranscriptSearch(1)}
-                        onPrev={() => stepTranscriptSearch(-1)}
-                        onClose={closeTranscriptSearch}
-                      />
+                      transcriptSearchOpen ? (
+                        <Suspense fallback={null}>
+                          <TranscriptSearchBar
+                            t={store.t}
+                            open={transcriptSearchOpen}
+                            query={transcriptSearchQuery}
+                            matchCount={searchMatches.length}
+                            activeMatchIndex={safeSearchIdx}
+                            focusNonce={transcriptSearchFocusNonce}
+                            hasOlderHistory={Boolean(store.historyCursor)}
+                            loadingOlder={store.loadingOlder}
+                            onSearchOlder={() => void runSearchOlderBatch(transcriptSearchQuery, 4)}
+                            onChangeQuery={handleSearchQueryChange}
+                            onNext={() => stepTranscriptSearch(1)}
+                            onPrev={() => stepTranscriptSearch(-1)}
+                            onClose={closeTranscriptSearch}
+                          />
+                        </Suspense>
+                      ) : null
                     }
                     client={store.client}
                     onLoadOlder={handleLoadOlder}
@@ -1137,39 +1243,40 @@ export function App() {
         )}
 
         {store.prefs.inspectorOpen && (
-          <InspectorPane
-            key={`inspector:${store.activeHostId}`}
-            t={store.t}
-            tab={store.prefs.inspectorTab}
-            onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
-            onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
-            client={store.client}
-            connected={store.hubStatus.connected}
-            activeThreadId={inspectorThreadId}
-            activeAgent={effectiveAgent}
-            activeWorkspace={effectiveWorkspace}
-            repoWorkspace={effectiveRepoWorkspace}
-            homeWorkspace={store.homeWorkspace}
-            activeModel={effectiveModel}
-            activeEffort={effectiveEffort}
-            activeMode={effectiveMode}
-            permissionState={store.permissionState}
-            agents={store.agents}
-            subagents={store.subagents}
-            onClearCompletedSubagents={store.clearCompletedSubagents}
-            usage={store.usage}
-            loadingUsage={store.loadingUsage}
-            goal={store.goal}
-            activeOrchRunId={store.activeOrchRunId}
-            orchInitialSubTab={orchInspectorSubTab}
-            orchSubTabNonce={orchInspectorNonce}
-            onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
-            onOpenFile={handleOpenWorkspaceFile}
-            onInsertMention={handleInsertMention}
-            onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
-            onGoalChanged={store.setGoal}
-            onToast={store.pushToast}
-          />
+          <Suspense fallback={null}>
+            <InspectorPane
+              key={`inspector:${store.activeHostId}`}
+              t={store.t}
+              tab={store.prefs.inspectorTab}
+              onChangeTab={(inspectorTab) => store.setPrefs((p) => ({ ...p, inspectorTab }))}
+              onClose={() => store.setPrefs((p) => ({ ...p, inspectorOpen: false }))}
+              client={store.client}
+              connected={store.hubStatus.connected}
+              activeThreadId={inspectorThreadId}
+              activeAgent={effectiveAgent}
+              activeWorkspace={effectiveWorkspace}
+              repoWorkspace={effectiveRepoWorkspace}
+              homeWorkspace={store.homeWorkspace}
+              activeModel={effectiveModel}
+              activeEffort={effectiveEffort}
+              activeMode={effectiveMode}
+              permissionState={store.permissionState}
+              agents={store.agents}
+              subagents={store.subagents}
+              usage={store.usage}
+              loadingUsage={store.loadingUsage}
+              goal={store.goal}
+              activeOrchRunId={store.activeOrchRunId}
+              orchInitialSubTab={orchInspectorSubTab}
+              orchSubTabNonce={orchInspectorNonce}
+              onOpenOrchRun={(runId) => void store.openOrchestratorRun(runId)}
+              onOpenFile={handleOpenWorkspaceFile}
+              onInsertMention={handleInsertMention}
+              onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
+              onGoalChanged={store.setGoal}
+              onToast={store.pushToast}
+            />
+          </Suspense>
         )}
 
         {store.prefs.sidebarPosition === 'right' && sidebarEl}
@@ -1213,13 +1320,20 @@ export function App() {
         </Suspense>
       )}
 
-      <PromptJumpModal
-        t={store.t}
-        open={promptJumpOpen}
-        messages={store.messages}
-        onSelectPrompt={handlePromptJumpSelect}
-        onClose={() => setPromptJumpOpen(false)}
-      />
+      {promptJumpOpen && (
+        <Suspense fallback={null}>
+          <PromptJumpModal
+            t={store.t}
+            open={promptJumpOpen}
+            messages={store.messages}
+            hasOlderHistory={Boolean(store.historyCursor)}
+            loadingOlder={store.loadingOlder}
+            onLoadOlder={handleLoadOlder}
+            onSelectPrompt={handlePromptJumpSelect}
+            onClose={() => setPromptJumpOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {projectModalOpen && (
         <Suspense fallback={null}>

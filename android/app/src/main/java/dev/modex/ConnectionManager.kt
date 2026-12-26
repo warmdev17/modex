@@ -74,6 +74,15 @@ internal class ConnectionManager(private val app: ModexApplication) {
     }
     fun hostKeyForProfile(profileId: String): String =
         hostMeta[profileId]?.relayHostId?.takeIf { it.isNotBlank() } ?: profileId
+    fun isSameOrAliasForegroundHost(foregroundProfileId: String, targetProfileId: String, targetRelayHostId: String): Boolean {
+        if (foregroundProfileId.isBlank()) return false
+        if (targetProfileId.isBlank() || foregroundProfileId == targetProfileId) return true
+        val fgRelay = hostMeta[foregroundProfileId]?.relayHostId.orEmpty()
+        val tgtRelay = targetRelayHostId.ifBlank { hostMeta[targetProfileId]?.relayHostId.orEmpty() }
+        if (fgRelay.isNotBlank() && tgtRelay.isNotBlank() && fgRelay == tgtRelay) return true
+        if (fgRelay.isBlank() != tgtRelay.isBlank()) return true
+        return false
+    }
     fun hostDisplayName(profileId: String, relayHostId: String, fallback: String): String {
         hostMeta[profileId]?.name?.takeIf { it.isNotBlank() }?.let { return it }
         if (relayHostId.isNotBlank()) {

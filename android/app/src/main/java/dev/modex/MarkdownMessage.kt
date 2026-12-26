@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -8,13 +10,27 @@ import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
 import org.commonmark.ext.gfm.tables.*
@@ -127,36 +143,80 @@ private fun decodePercentEscapes(raw: String): String? = runCatching {
     java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
 }.getOrNull()
 
+private val fragmentLineRangeRegex = Regex("""^[Ll]?(\d+)(?:[Cc]\d+)?(?:-[Ll]?(\d+)(?:[Cc]\d+)?)?$""")
+private val trailingColonLineRangeRegex = Regex("""^(.+?):(\d+)(?:-(\d+)|:(\d+))?$""")
+
+private fun stripTrailingColonLineRange(raw: String): Pair<String, IntRange?> {
+    if (raw.startsWith("file://", ignoreCase = true) || raw.contains("://")) return raw to null
+    val match = trailingColonLineRangeRegex.matchEntire(raw) ?: return raw to null
+    val base = match.groupValues[1]
+    if (base.isBlank() || base.endsWith(":")) return raw to null
+    // Guard against matching Windows drive letter paths like C: or schemes like mailto:
+    if (base.length == 1 && base[0].isLetter()) return raw to null
+    val start = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return raw to null
+    val endGroup = match.groupValues[3]
+    val end = if (endGroup.isNotEmpty()) {
+        endGroup.toIntOrNull()?.takeIf { it >= start } ?: start
+    } else {
+        start
+    }
+    return base to (start..end)
+}
+
 internal fun parseMarkdownFileLineRange(destination: String): IntRange? {
-    val fragment = destination.trim().substringAfter('#', "").substringBefore('?').trim()
-    if (fragment.isEmpty()) return null
-    val match = Regex("""^[Ll]?(\d+)(?:-[Ll]?(\d+))?$""").matchEntire(fragment) ?: return null
-    val start = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
-    val end = match.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+    val trimmed = destination.trim()
+    val fragment = trimmed.substringAfter('#', "").substringBefore('?').trim()
+    if (fragment.isNotEmpty()) {
+        val match = fragmentLineRangeRegex.matchEntire(fragment)
+        if (match != null) {
+            val start = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val end = match.groupValues[2].toIntOrNull()?.takeIf { it >= start } ?: start
+            return start..end
+        }
+    }
+    val beforeQuery = trimmed.substringBefore('#').substringBefore('?')
+    val restForColon = if (beforeQuery.startsWith("file://", ignoreCase = true)) {
+        beforeQuery.substring(7).removePrefix("localhost")
+    } else {
+        beforeQuery
+    }
+    if (!beforeQuery.startsWith("file://", ignoreCase = true) && beforeQuery.contains("://")) return null
+    val match = trailingColonLineRangeRegex.matchEntire(restForColon) ?: return null
+    val base = match.groupValues[1]
+    if (base.length == 1 && base[0].isLetter()) return null
+    val start = match.groupValues[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val endGroup = match.groupValues[3]
+    val end = if (endGroup.isNotEmpty()) {
+        endGroup.toIntOrNull()?.takeIf { it >= start } ?: start
+    } else {
+        start
+    }
     return start..end
 }
 
 internal fun resolveMarkdownFileTarget(destination: String, workspace: String): String? {
-    val raw = destination.trim().substringBefore('#').substringBefore('?')
-    if (raw.isBlank() || raw.any { it.isISOControl() }) return null
-    if (raw.startsWith("file://", ignoreCase = true)) {
-        var rest = raw.substring(7)
+    val rawBeforeFragment = destination.trim().substringBefore('#').substringBefore('?')
+    if (rawBeforeFragment.isBlank() || rawBeforeFragment.any { it.isISOControl() }) return null
+    if (rawBeforeFragment.startsWith("file://", ignoreCase = true)) {
+        var rest = rawBeforeFragment.substring(7)
         if (rest.startsWith("localhost/", ignoreCase = true)) {
             rest = rest.substring("localhost".length)
         }
         val decoded = decodePercentEscapes(rest) ?: return null
         if (decoded.any { it.isISOControl() }) return null
-        val normalizedWin = if (decoded.length >= 4 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':' && decoded[3] == '/') {
-            decoded.substring(1)
+        val (colonStripped, _) = stripTrailingColonLineRange(decoded)
+        val normalizedWin = if (colonStripped.length >= 4 && colonStripped[0] == '/' && colonStripped[1].isLetter() && colonStripped[2] == ':' && colonStripped[3] == '/') {
+            colonStripped.substring(1)
         } else {
-            decoded
+            colonStripped
         }
         val isWinAbs = normalizedWin.length >= 3 && normalizedWin[0].isLetter() && normalizedWin[1] == ':' && normalizedWin[2] == '/'
         if (!normalizedWin.startsWith("/") && !isWinAbs) return null
         if (normalizedWin.contains("/../") || normalizedWin.endsWith("/..") || normalizedWin.contains("\\..\\")) return null
         return normalizedWin
     }
-    if (raw.contains("://") || raw.startsWith("mailto:", true)) return null
+    if (rawBeforeFragment.contains("://") || rawBeforeFragment.startsWith("mailto:", true)) return null
+    val (raw, _) = stripTrailingColonLineRange(rawBeforeFragment)
     if (raw.startsWith("/")) {
         return raw.takeIf { !it.contains("/../") && !it.endsWith("/..") && it.length > 1 }
     }
@@ -168,11 +228,27 @@ internal fun resolveMarkdownFileTarget(destination: String, workspace: String): 
     return "$cleanRoot/$normalized"
 }
 
+internal fun resolveMarkdownFileOpenSpec(destination: String, workspace: String): String? {
+    val path = resolveMarkdownFileTarget(destination, workspace) ?: return null
+    val range = parseMarkdownFileLineRange(destination) ?: return path
+    return if (range.last > range.first) "$path#L${range.first}-L${range.last}" else "$path#L${range.first}"
+}
+
+internal fun decodeFileOpenSpec(spec: String): Triple<String, Int?, Int?> {
+    val trimmed = spec.trim()
+    val range = parseMarkdownFileLineRange(trimmed)
+    val base = trimmed.substringBefore('#').substringBefore('?')
+    val (cleanPath, _) = stripTrailingColonLineRange(base)
+    return Triple(cleanPath, range?.first, range?.last)
+}
+
 internal fun resolveInlineFileCode(code: String, workspace: String): String? {
     val trimmed = code.trim()
     if (trimmed.isBlank() || trimmed.length > 240 || trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
-    if (!filePathExtensionPattern.matches(trimmed) && !isKnownExtensionlessFile(trimmed)) return null
-    return resolveMarkdownFileTarget(trimmed, workspace)
+    val withoutFragment = trimmed.substringBefore('#').substringBefore('?')
+    val (bare, _) = stripTrailingColonLineRange(withoutFragment)
+    if (!filePathExtensionPattern.matches(bare) && !isKnownExtensionlessFile(bare)) return null
+    return resolveMarkdownFileOpenSpec(trimmed, workspace)
 }
 
 private fun Node.children(): List<Node> = buildList { var child = firstChild; while (child != null) { add(child); child = child.next } }
@@ -323,7 +399,14 @@ private fun MarkdownBlocks(
         }
         is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
         is TableBlock -> MarkdownTable(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard)
-        is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyMedium)
+        is HtmlBlock -> {
+            val searchHighlight = LocalTranscriptSearchHighlight.current
+            val htmlText = remember(node.literal, searchHighlight, palette) {
+                if (searchHighlight.query.isEmpty()) AnnotatedString(node.literal)
+                else highlightPlainText(node.literal, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+            }
+            Text(htmlText, style = MaterialTheme.typography.bodyMedium)
+        }
         else -> MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
     }
 }
@@ -478,7 +561,7 @@ internal fun buildInlineMarkdown(
                 is Link -> {
                     val localLink = if (!inLink && onOpenLocalPreviewUrl != null) parseLocalPreviewUrl(n.destination) else null
                     val externalUrl = if (!inLink && localLink == null) resolveExternalWebUrl(n.destination) else null
-                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveMarkdownFileTarget(n.destination, workspace) else null
+                    val fileTarget = if (!inLink && localLink == null && externalUrl == null && onOpenFile != null) resolveMarkdownFileOpenSpec(n.destination, workspace) else null
                     when {
                         !inLink && localLink != null && onOpenLocalPreviewUrl != null -> withLink(
                             LinkAnnotation.Clickable(
@@ -520,6 +603,134 @@ internal fun buildInlineMarkdown(
     }
 }
 
+internal data class InlineLinkRange(
+    val start: Int,
+    val end: Int,
+    val annotation: LinkAnnotation,
+    val pressedBackground: Color?,
+)
+
+internal data class PreparedInlineMarkdown(
+    val text: AnnotatedString,
+    val links: List<InlineLinkRange>,
+)
+
+internal fun stripLinkAnnotationsForDirectHitTest(annotated: AnnotatedString): PreparedInlineMarkdown {
+    val rawLinks = annotated.getLinkAnnotations(0, annotated.length)
+    if (rawLinks.isEmpty()) return PreparedInlineMarkdown(annotated, emptyList())
+    val stripped = buildAnnotatedString {
+        append(annotated.text)
+        rawLinks.forEach { range ->
+            range.item.styles?.style?.let { baseStyle ->
+                addStyle(baseStyle, range.start, range.end)
+            }
+        }
+        annotated.spanStyles.forEach { span ->
+            addStyle(span.item, span.start, span.end)
+        }
+        annotated.paragraphStyles.forEach { style ->
+            addStyle(style.item, style.start, style.end)
+        }
+        annotated.getStringAnnotations(0, annotated.length).forEach { ann ->
+            addStringAnnotation(ann.tag, ann.item, ann.start, ann.end)
+        }
+        annotated.getTtsAnnotations(0, annotated.length).forEach { ann ->
+            addTtsAnnotation(ann.item, ann.start, ann.end)
+        }
+    }
+    val links = rawLinks.map { range ->
+        InlineLinkRange(
+            start = range.start,
+            end = range.end,
+            annotation = range.item,
+            pressedBackground = range.item.styles?.pressedStyle?.background?.takeIf { it != Color.Unspecified },
+        )
+    }
+    return PreparedInlineMarkdown(stripped, links)
+}
+
+internal data class LinkRectHit(
+    val linkIndex: Int,
+    val rects: List<Rect>,
+)
+
+internal fun findNearestLinkHitIndex(
+    pointX: Float,
+    pointY: Float,
+    candidates: List<LinkRectHit>,
+    horizontalSlopPx: Float,
+    verticalSlopPx: Float,
+): Int? {
+    for (candidate in candidates) {
+        if (candidate.rects.any { rect ->
+                pointX in rect.left..rect.right && pointY in rect.top..rect.bottom
+            }
+        ) {
+            return candidate.linkIndex
+        }
+    }
+    var bestIndex: Int? = null
+    var bestDistSq = Float.POSITIVE_INFINITY
+    for (candidate in candidates) {
+        for (rect in candidate.rects) {
+            if (pointX in (rect.left - horizontalSlopPx)..(rect.right + horizontalSlopPx) &&
+                pointY in (rect.top - verticalSlopPx)..(rect.bottom + verticalSlopPx)
+            ) {
+                val clampedX = pointX.coerceIn(rect.left, rect.right)
+                val clampedY = pointY.coerceIn(rect.top, rect.bottom)
+                val dx = pointX - clampedX
+                val dy = pointY - clampedY
+                val distSq = dx * dx + dy * dy
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq
+                    bestIndex = candidate.linkIndex
+                }
+            }
+        }
+    }
+    return bestIndex
+}
+
+private fun linkRectsForRange(layout: TextLayoutResult, start: Int, end: Int): List<Rect> {
+    val textLen = layout.layoutInput.text.length
+    if (textLen <= 0 || end <= start) return emptyList()
+    val s = start.coerceIn(0, textLen - 1)
+    val e = end.coerceIn(s + 1, textLen)
+    val firstLine = layout.getLineForOffset(s)
+    val lastLine = layout.getLineForOffset(e - 1)
+    return buildList {
+        for (line in firstLine..lastLine) {
+            val lineStart = maxOf(s, layout.getLineStart(line))
+            val lineEnd = minOf(e, layout.getLineEnd(line, visibleEnd = true))
+            if (lineEnd <= lineStart) continue
+            val firstBox = layout.getBoundingBox(lineStart)
+            val lastBox = layout.getBoundingBox(lineEnd - 1)
+            var left = minOf(firstBox.left, lastBox.left)
+            var right = maxOf(firstBox.right, lastBox.right)
+            if (right <= left) {
+                left = layout.getLineLeft(line)
+                right = layout.getLineRight(line)
+            }
+            val top = layout.getLineTop(line)
+            val bottom = layout.getLineBottom(line)
+            if (right > left && bottom > top) {
+                add(Rect(left, top, right, bottom))
+            }
+        }
+    }
+}
+
+internal fun invokeMarkdownLink(annotation: LinkAnnotation, uriHandler: UriHandler) {
+    when (annotation) {
+        is LinkAnnotation.Clickable -> annotation.linkInteractionListener?.onClick(annotation)
+        is LinkAnnotation.Url -> {
+            val listener = annotation.linkInteractionListener
+            if (listener != null) listener.onClick(annotation)
+            else runCatching { uriHandler.openUri(annotation.url) }
+        }
+    }
+}
+
 @Composable
 private fun InlineText(
     node: Node,
@@ -548,7 +759,130 @@ private fun InlineText(
             onMantleCard = onMantleCard,
         )
     }
-    Text(content, style = style, modifier = Modifier.fillMaxWidth())
+    val prepared = remember(content) { stripLinkAnnotationsForDirectHitTest(content) }
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val displayContent = remember(prepared, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) prepared.text
+        else applySearchHighlight(prepared.text, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var pressedLinkIndex by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(prepared) { pressedLinkIndex = null }
+    val textModifier = if (prepared.links.isNotEmpty()) {
+        val latestLinks by rememberUpdatedState(prepared.links)
+        val latestDisplayLen by rememberUpdatedState(displayContent.length)
+        val latestUri by rememberUpdatedState(uri)
+        val latestPalette by rememberUpdatedState(palette)
+        val linkAccessibilityActions = remember(prepared, latestUri) {
+            prepared.links.mapNotNull { link ->
+                val rawLabel = prepared.text.text
+                    .substring(
+                        link.start.coerceIn(0, prepared.text.text.length),
+                        link.end.coerceIn(link.start.coerceIn(0, prepared.text.text.length), prepared.text.text.length),
+                    )
+                    .trim()
+                if (rawLabel.isEmpty()) null
+                else CustomAccessibilityAction(rawLabel) {
+                    invokeMarkdownLink(link.annotation, latestUri)
+                    true
+                }
+            }
+        }
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val idx = pressedLinkIndex ?: return@drawBehind
+                val layout = textLayout ?: return@drawBehind
+                val link = latestLinks.getOrNull(idx) ?: return@drawBehind
+                if (layout.layoutInput.text.length != latestDisplayLen) return@drawBehind
+                val bg = link.pressedBackground ?: latestPalette.accent.copy(alpha = if (latestPalette.isDark) 0.22f else 0.16f)
+                val hPad = 2.dp.toPx()
+                val radius = 4.dp.toPx()
+                linkRectsForRange(layout, link.start, link.end).forEach { rect ->
+                    drawRoundRect(
+                        color = bg,
+                        topLeft = Offset((rect.left - hPad).coerceAtLeast(0f), rect.top),
+                        size = Size(rect.width + hPad * 2f, rect.height),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                }
+            }
+            .semantics {
+                if (linkAccessibilityActions.isNotEmpty()) {
+                    customActions = linkAccessibilityActions
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                    val layout = textLayout ?: return@awaitEachGesture
+                    val links = latestLinks
+                    if (links.isEmpty() || layout.layoutInput.text.length != latestDisplayLen) return@awaitEachGesture
+                    val candidates = links.mapIndexed { i, link ->
+                        LinkRectHit(i, linkRectsForRange(layout, link.start, link.end))
+                    }
+                    val hitIndex = findNearestLinkHitIndex(
+                        pointX = down.position.x,
+                        pointY = down.position.y,
+                        candidates = candidates,
+                        horizontalSlopPx = 6.dp.toPx(),
+                        verticalSlopPx = 10.dp.toPx(),
+                    ) ?: return@awaitEachGesture
+                    pressedLinkIndex = hitIndex
+                    val downPos = down.position
+                    val downTime = down.uptimeMillis
+                    val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                    var lastEventTime = downTime
+                    var cancelled = false
+                    var upChange: PointerInputChange? = null
+                    try {
+                        while (true) {
+                            val remaining = (longPressTimeoutMs - (lastEventTime - downTime)).coerceAtLeast(1L)
+                            val event = withTimeoutOrNull(remaining) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                            if (event == null || event.changes.size > 1) {
+                                cancelled = true
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || change.isConsumed) {
+                                cancelled = true
+                                break
+                            }
+                            lastEventTime = change.uptimeMillis
+                            if ((change.position - downPos).getDistance() > viewConfiguration.touchSlop) {
+                                cancelled = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                upChange = change
+                                break
+                            }
+                        }
+                    } finally {
+                        pressedLinkIndex = null
+                    }
+                    val released = upChange
+                    if (!cancelled && released != null && !released.isConsumed &&
+                        (released.uptimeMillis - downTime) < longPressTimeoutMs
+                    ) {
+                        released.consume()
+                        latestLinks.getOrNull(hitIndex)?.let { link ->
+                            invokeMarkdownLink(link.annotation, latestUri)
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Text(
+        displayContent,
+        style = style,
+        modifier = textModifier,
+        onTextLayout = { textLayout = it },
+    )
 }
 
 @Composable
@@ -577,6 +911,11 @@ private fun CodeBlock(
         }
     }
     val highlighted = remember(trimmed, language, syntax) { highlightCode(trimmed, language, syntax) }
+    val searchHighlight = LocalTranscriptSearchHighlight.current
+    val displayCode = remember(highlighted, searchHighlight, palette) {
+        if (searchHighlight.query.isEmpty()) highlighted
+        else applySearchHighlight(highlighted, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
+    }
     val borderColor = softHairline(palette)
     Surface(
         color = if (onMantleCard) palette.crust else palette.mantle,
@@ -598,7 +937,7 @@ private fun CodeBlock(
             HorizontalDivider(color = borderColor)
             val codeScroll = rememberScrollState()
             Text(
-                highlighted,
+                displayCode,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.yieldSidebarSwipe(codeScroll).horizontalScroll(codeScroll).padding(14.dp),

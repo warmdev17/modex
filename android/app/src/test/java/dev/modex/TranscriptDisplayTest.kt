@@ -95,6 +95,11 @@ class TranscriptDisplayTest {
         assertEquals(2, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 1))
         assertEquals(1, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 1, displayItemIndex = 2))
         assertEquals(0, resolveReversedDisplayIndex(displayItemsSize = 0, footerItemCount = 1, displayItemIndex = 0))
+        // Without a dummy history-bottom spacer (footerItemCount = 0), newest maps directly to index 0.
+        assertEquals(2, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 0, displayItemIndex = 0))
+        assertEquals(1, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 0, displayItemIndex = 1))
+        assertEquals(0, resolveReversedDisplayIndex(displayItemsSize = 3, footerItemCount = 0, displayItemIndex = 2))
+        assertEquals(0, resolveReversedDisplayIndex(displayItemsSize = 0, footerItemCount = 0, displayItemIndex = 0))
 
         // resolveTopVisibleDisplayIndex scans visual top-down by item key, ignoring footer and history-top keys.
         val keyMap = mapOf("k0" to 0, "k1" to 1, "k2" to 2)

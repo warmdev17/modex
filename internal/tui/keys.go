@@ -40,6 +40,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			m.openGen++
+			m.forking = false
 			m.clearThreadLoading()
 			m.setToast("Cancelled opening session")
 		}
@@ -498,9 +499,6 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.ovSelected >= len(nextItems) {
 				m.ovSelected = max(0, len(nextItems)-1)
 			}
-			return m, nil
-		case tea.KeyCtrlX:
-			m.clearCompletedSubagents()
 			return m, nil
 		}
 	}

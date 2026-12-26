@@ -268,6 +268,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stashesLoading = false
 		m.filesLoading = false
 		m.checkpointsLoading = false
+		m.forking = false
 		m.checkpointPreviewLoading = false
 		m.checkpointRestoring = false
 		m.jumpingPrompt = false
@@ -777,7 +778,7 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.historyCursor = msg.nextCursor
 		added := m.prependOlderMessages(msg.messages)
-		m.subagents = mergeOlderSubagents(filterClearedSubagents(msg.subagents, m.clearedSubagentIDs), m.subagents)
+		m.subagents = mergeOlderSubagents(msg.subagents, m.subagents)
 		if msg.promptAnchor != nil && strings.TrimSpace(msg.promptAnchor.Cursor) != "" && !containsMessageID(m.messages, msg.promptAnchor.ID) {
 			m.promptAnchor = msg.promptAnchor
 		} else if m.historyCursor == "" || (m.promptAnchor != nil && containsMessageID(m.messages, m.promptAnchor.ID)) {
@@ -970,13 +971,34 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hostGen != 0 && msg.hostGen != m.hostGen {
 			return m, nil
 		}
+		if msg.action == "fork" {
+			if msg.openGen != 0 && msg.openGen != m.openGen {
+				return m, nil
+			}
+			m.forking = false
+		}
 		if msg.action == "delete" && msg.threadID != "" {
 			delete(m.localDeletingThreads, msg.threadID)
 		}
 		if msg.err != nil {
+			if msg.action == "fork" {
+				m.setErrorToast("Fork failed: " + hubclient.SanitizeTerminalText(msg.err.Error()))
+				return m, nil
+			}
 			return m, m.showNotice("Session "+msg.action+" failed: "+msg.err.Error(), true)
 		}
 		switch msg.action {
+		case "fork":
+			forkedID := strings.TrimSpace(msg.threadID)
+			if forkedID == "" {
+				m.setErrorToast("Fork failed: runtime returned empty forked thread ID")
+				return m, nil
+			}
+			ws := firstNonEmpty(msg.workspace, m.workspace)
+			ag := m.findAgent(m.agentID)
+			m.beginThreadLoading(ag.ID, forkedID, forkedID)
+			m.setToast("Forked conversation")
+			return m, batchNonNil(m.ensureSpinnerCmd(), m.refreshSessionsCmd(), m.openThreadCmd(ag, forkedID, ws, false))
 		case "rename":
 			m.updateSessionTitle(msg.threadID, msg.newTitle)
 			if m.lastExitedSession != nil && strings.TrimSpace(m.lastExitedSession.ThreadID) == msg.threadID {

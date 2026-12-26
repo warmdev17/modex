@@ -321,11 +321,12 @@ internal fun NewConversationDialog(
                             enabled = !launchingOrch,
                             onClick = { projectMenu = true },
                         )
-                        ModexDropdownMenu(expanded = projectMenu, onDismissRequest = { projectMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(outsideProjectsLabel) },
-                                leadingIcon = { ChatGlyph(ChatIcon.Folder, color = palette.subtext) },
-                                trailingIcon = if (!projectSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
+                        ModexFloatingMenu(expanded = projectMenu, onDismissRequest = { projectMenu = false }, modifier = Modifier.widthIn(min = 240.dp, max = 320.dp)) {
+                            ModexPopoverActionRow(
+                                icon = ChatIcon.Folder,
+                                title = outsideProjectsLabel,
+                                selected = !projectSelected,
+                                trailing = if (!projectSelected) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
                                 onClick = {
                                     if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
                                     onWorkspaceSelected("", "")
@@ -335,21 +336,12 @@ internal fun NewConversationDialog(
                             registeredProjects.forEach { project ->
                                 project.roots.forEach { root ->
                                     val isChosen = newProjectId == project.id && newWorkspace == root
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(project.name)
-                                                Text(
-                                                    root,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = palette.subtext,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        },
-                                        leadingIcon = { ChatGlyph(ChatIcon.Folder, color = if (isChosen) palette.accent else palette.subtext) },
-                                        trailingIcon = if (isChosen) ({ ChatGlyph(ChatIcon.Check, color = palette.accent) }) else null,
+                                    ModexPopoverActionRow(
+                                        icon = ChatIcon.Folder,
+                                        title = project.name,
+                                        subtitle = root,
+                                        selected = isChosen,
+                                        trailing = if (isChosen) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
                                         onClick = {
                                             if (orchestratorRunError.isNotBlank()) onClearOrchestratorRunError()
                                             onWorkspaceSelected(root, project.id)
@@ -359,10 +351,11 @@ internal fun NewConversationDialog(
                                 }
                             }
                             if (backendCapabilities.projectCreation && onNewProject != null) {
-                                HorizontalDivider(color = palette.hairline)
-                                DropdownMenuItem(
-                                    text = { Text(tr("New project…", "Dự án mới…"), color = palette.accent, fontWeight = FontWeight.Medium) },
-                                    leadingIcon = { ChatGlyph(ChatIcon.FolderPlus, color = palette.accent) },
+                                ModexPopoverDivider()
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.FolderPlus,
+                                    title = tr("New project…", "Dự án mới…"),
+                                    selected = true,
                                     onClick = { projectMenu = false; onNewProject() },
                                 )
                             }

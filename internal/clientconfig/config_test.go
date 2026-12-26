@@ -193,3 +193,65 @@ func TestDefaultAgentAndDefaultModelsRoundTripAndPatchReplace(t *testing.T) {
 		t.Fatalf("expected default_agent and default_models cleared, got agent=%q models=%+v", bundle.Shared.DefaultAgent, bundle.Shared.DefaultModels)
 	}
 }
+
+func TestPinnedThreadsNormalizePreserveReplaceAndReload(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	// Build 55 unique IDs plus duplicates and blank/whitespace entries.
+	raw := []string{"  th-1 ", "th-1", "  ", "th-2"}
+	for i := 3; i <= 55; i++ {
+		raw = append(raw, "th-"+string(rune('a'+(i%26)))+"-"+string(rune('0'+(i/10)))+string(rune('0'+(i%10))))
+	}
+	patchBytes, err := json.Marshal(map[string]any{"pinned_threads": raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := store.MergeDesktopJSON(patchBytes)
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON pinned_threads: %v", err)
+	}
+	if len(merged.PinnedThreads) != 50 {
+		t.Fatalf("expected pinned_threads capped at 50, got %d", len(merged.PinnedThreads))
+	}
+	if merged.PinnedThreads[0] != "th-1" || merged.PinnedThreads[1] != "th-2" {
+		t.Fatalf("expected trimmed deduped order preserved, got %v", merged.PinnedThreads[:3])
+	}
+
+	// Unrelated desktop patch must preserve pinned_threads.
+	merged, err = store.MergeDesktopJSON(json.RawMessage(`{"zoom":110}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON unrelated: %v", err)
+	}
+	if len(merged.PinnedThreads) != 50 || merged.Zoom != 110 {
+		t.Fatalf("expected pinned_threads preserved across unrelated patch, got len=%d zoom=%d", len(merged.PinnedThreads), merged.Zoom)
+	}
+
+	// Reload from disk preserves pinned_threads.
+	reloaded := store.LoadDesktop()
+	if len(reloaded.PinnedThreads) != 50 || reloaded.PinnedThreads[0] != "th-1" {
+		t.Fatalf("expected pinned_threads preserved on reload, got %v", reloaded.PinnedThreads)
+	}
+
+	// Explicit empty array clears pinned_threads and omits it on disk.
+	cleared, err := store.MergeDesktopJSON(json.RawMessage(`{"pinned_threads":[]}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON clear: %v", err)
+	}
+	if len(cleared.PinnedThreads) != 0 {
+		t.Fatalf("expected pinned_threads cleared, got %v", cleared.PinnedThreads)
+	}
+	rawDisk, err := os.ReadFile(filepath.Join(dir, DesktopFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Valid(rawDisk) {
+		var m map[string]any
+		if err := json.Unmarshal(rawDisk, &m); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := m["pinned_threads"]; exists {
+			t.Fatalf("expected empty pinned_threads omitted from desktop.json, got %s", string(rawDisk))
+		}
+	}
+}

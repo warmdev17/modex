@@ -378,6 +378,9 @@ internal fun ConnectionHome() {
     } else if (profile != null) {
         val vm = manager.controller(profile.id)
         val activeSelectedThread = vm.selected
+            .ifBlank { vm.pendingSelectedThread }
+            .ifBlank { vm.reconnectThread }
+            .ifBlank { vm.offlineViewingThread }
         DisposableEffect(profile.id, activeSelectedThread) {
             app.updateForegroundPresence(hostId = profile.id, threadId = activeSelectedThread)
             onDispose {
@@ -843,9 +846,19 @@ internal fun ConnectionHome() {
                                     Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Box {
                                             IconButton(onClick = { actions = true }) { ChatGlyph(ChatIcon.More, tr("Manage ${host.name}", "Quản lý ${host.name}")) }
-                                            ModexDropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
-                                                DropdownMenuItem(text = { Text(tr("Edit host", "Sửa máy chủ")) }, leadingIcon = { ChatGlyph(ChatIcon.Edit) }, onClick = { actions = false; opened = host.id; editor = true })
-                                                DropdownMenuItem(text = { Text(tr("Remove host", "Xóa máy chủ"), color = palette.danger) }, leadingIcon = { ChatGlyph(ChatIcon.Delete, color = palette.danger) }, onClick = { actions = false; delete = host.id })
+                                            ModexFloatingMenu(expanded = actions, onDismissRequest = { actions = false }) {
+                                                ModexPopoverActionRow(
+                                                    icon = ChatIcon.Edit,
+                                                    title = tr("Edit host", "Sửa máy chủ"),
+                                                    onClick = { actions = false; opened = host.id; editor = true },
+                                                )
+                                                ModexPopoverDivider()
+                                                ModexPopoverActionRow(
+                                                    icon = ChatIcon.Delete,
+                                                    title = tr("Remove host", "Xóa máy chủ"),
+                                                    destructive = true,
+                                                    onClick = { actions = false; delete = host.id },
+                                                )
                                             }
                                         }
                                         Spacer(Modifier.weight(1f))

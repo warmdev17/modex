@@ -149,15 +149,12 @@ internal fun RemoteFilePicker(
                             onClick = { sortMenu = true },
                             modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = sortContentDesc },
                         ) { Text(sort.localizedShortLabel()) }
-                        DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        ModexFloatingMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                             RemoteFileSort.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            option.localizedMenuLabel(),
-                                            color = if (option == sort) palette.accent else palette.text,
-                                        )
-                                    },
+                                ModexPopoverActionRow(
+                                    title = option.localizedMenuLabel(),
+                                    selected = option == sort,
+                                    trailing = if (option == sort) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
                                     onClick = {
                                         sortName = option.name
                                         sortMenu = false

@@ -46,6 +46,13 @@ const en = {
   archive: 'Archive',
   unarchive: 'Unarchive',
   deleteAction: 'Delete',
+  deleteProjectTitle: 'Delete project?',
+  deleteProjectAction: 'Delete project',
+  deleteProjectConfirm: (name: string, root?: string) => {
+    const detail = root ? ` (${root})` : '';
+    return `Remove project "${name}"${detail} and permanently delete all conversations in this project? This cannot be undone. Files on disk are kept.`;
+  },
+  deleteSessionConfirm: (title: string) => `Delete "${title}"?`,
   cancel: 'Cancel',
   confirm: 'Confirm',
   create: 'Create',
@@ -488,7 +495,6 @@ const en = {
   subagentsNoneDone: 'No finished subagents yet',
   subagentsShowDone: 'Show completed ({count})',
   subagentsHiddenInline: '+{count} older completed agents hidden',
-  clearCompletedSubagents: 'Clear completed',
   subagentStatusStarting: 'Starting',
   subagentStatusRunning: 'Running',
   subagentStatusCompleted: 'Completed',
@@ -503,6 +509,8 @@ const en = {
   transcriptSearchPrev: 'Previous match',
   transcriptSearchNext: 'Next match',
   transcriptSearchNoMatches: '0 matches',
+  transcriptSearchOlder: 'Search older',
+  transcriptSearchingOlder: 'Searching…',
   promptJumpTitle: 'Jump to prompt',
   promptJumpPlaceholder: 'Filter user prompts…',
   promptJumpEmpty: 'No user prompts in this conversation yet.',
@@ -517,6 +525,16 @@ const en = {
   forkedConversationToast: 'Forked conversation',
   forkFailed: 'Failed to fork conversation',
   previousPrompt: 'Previous prompt',
+  settingsGroupApp: 'App',
+  settingsGroupHost: 'Host & Agents',
+  pinnedSection: 'PINNED',
+  pinSession: 'Pin chat',
+  unpinSession: 'Unpin chat',
+  pinnedBadge: 'Pinned',
+  filterAll: 'All',
+  filterRunning: 'Running',
+  filterUnread: 'Unread',
+  noFilteredSessions: 'No sessions match this filter.',
 };
 
 const vi: typeof en = {
@@ -565,6 +583,13 @@ const vi: typeof en = {
   archive: 'Lưu trữ',
   unarchive: 'Bỏ lưu trữ',
   deleteAction: 'Xoá',
+  deleteProjectTitle: 'Xóa dự án?',
+  deleteProjectAction: 'Xóa dự án',
+  deleteProjectConfirm: (name: string, root?: string) => {
+    const detail = root ? ` (${root})` : '';
+    return `Gỡ dự án "${name}"${detail} và xóa vĩnh viễn mọi cuộc trò chuyện trong dự án này? Không thể hoàn tác. Các tệp trên máy vẫn được giữ nguyên.`;
+  },
+  deleteSessionConfirm: (title: string) => `Xóa "${title}"?`,
   cancel: 'Huỷ',
   confirm: 'Xác nhận',
   create: 'Tạo',
@@ -1007,7 +1032,6 @@ const vi: typeof en = {
   subagentsNoneDone: 'Chưa có agent nào đã xong',
   subagentsShowDone: 'Xem đã xong ({count})',
   subagentsHiddenInline: 'Đã ẩn {count} agent đã xong cũ hơn',
-  clearCompletedSubagents: 'Xóa đã xong',
   subagentStatusStarting: 'Đang khởi động',
   subagentStatusRunning: 'Đang chạy',
   subagentStatusCompleted: 'Hoàn tất',
@@ -1022,6 +1046,8 @@ const vi: typeof en = {
   transcriptSearchPrev: 'Kết quả trước',
   transcriptSearchNext: 'Kết quả tiếp theo',
   transcriptSearchNoMatches: '0 kết quả',
+  transcriptSearchOlder: 'Tìm cũ hơn',
+  transcriptSearchingOlder: 'Đang tìm…',
   promptJumpTitle: 'Nhảy tới prompt',
   promptJumpPlaceholder: 'Lọc các prompt đã gửi…',
   promptJumpEmpty: 'Chưa có prompt nào trong cuộc trò chuyện này.',
@@ -1036,6 +1062,16 @@ const vi: typeof en = {
   forkedConversationToast: 'Đã rẽ nhánh cuộc trò chuyện',
   forkFailed: 'Không thể rẽ nhánh cuộc trò chuyện',
   previousPrompt: 'Prompt trước',
+  settingsGroupApp: 'Ứng dụng',
+  settingsGroupHost: 'Máy chủ & Tác nhân',
+  pinnedSection: 'ĐÃ GHIM',
+  pinSession: 'Ghim hội thoại',
+  unpinSession: 'Bỏ ghim',
+  pinnedBadge: 'Đã ghim',
+  filterAll: 'Tất cả',
+  filterRunning: 'Đang chạy',
+  filterUnread: 'Chưa đọc',
+  noFilteredSessions: 'Không có hội thoại khớp bộ lọc.',
 };
 
 export type Dict = typeof en;

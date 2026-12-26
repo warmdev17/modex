@@ -94,6 +94,11 @@ internal fun ChatWorkspace(
         ?: runtimeCapabilities(backendCapabilities, runtime.chatAgents, activeHeaderAgent).label
     val activeWorkspace = composer.selectedWorkspace.ifBlank { sessions.threadWorkspaces[activeDraftThread].orEmpty() }
         .ifBlank { runtime.sessionStatus?.workspace.orEmpty() }
+        .ifBlank {
+            sessions.projectMembership[activeDraftThread]?.let { pid ->
+                sessions.registeredProjects.firstOrNull { it.id == pid }?.roots?.firstOrNull().orEmpty()
+            }.orEmpty()
+        }
     val activeProjectName = remember(activeWorkspace, sessions.registeredProjects, sessions.projectMembership, activeDraftThread) {
         val memberId = sessions.projectMembership[activeDraftThread]
         sessions.registeredProjects.firstOrNull { it.id == memberId }?.name
@@ -110,11 +115,31 @@ internal fun ChatWorkspace(
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val imeInsets = WindowInsets.ime
+    val imeDensity = LocalDensity.current
     val localDrafts = remember(host) { mutableStateMapOf<String, PromptDraft>() }
 
     fun dismissComposerFocus() {
+        ui.restoreComposerKeyboard = false
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+    fun hideKeyboardForComposerPicker() {
+        if (!ui.sessionsOpen && !ui.showSessionSheet && imeInsets.getBottom(imeDensity) > 0) {
+            ui.restoreComposerKeyboard = true
+        }
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel) {
+        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && ui.restoreComposerKeyboard) {
+            ui.restoreComposerKeyboard = false
+            if (!ui.sessionsOpen && !ui.showSessionSheet && ui.currentPane == WorkspacePane.CHAT) {
+                withFrameNanos { }
+                runCatching { focus.requestFocus() }
+                keyboard?.show()
+            }
+        }
     }
     fun openSessions() {
         dismissComposerFocus()
@@ -228,9 +253,9 @@ internal fun ChatWorkspace(
         if (id == runtime.hostModel && runtime.hostEffort.isNotBlank()) runtime.hostEffort
         else catalogue.firstOrNull { it.model == id }?.defaultEffort.orEmpty()
     fun openModel() {
-        keyboard?.hide()
         if (selected.isBlank()) {
             if (!emptyChatUsesStartModels) return
+            hideKeyboardForComposerPicker()
             ui.modelInput = emptyChatChoice.model
             ui.effortInput = emptyChatChoice.effort
             ui.showModel = true
@@ -238,6 +263,7 @@ internal fun ChatWorkspace(
         }
         if (usesOptionsModel) {
             if (sessionCapabilities.sessionOptions) {
+                hideKeyboardForComposerPicker()
                 if (runtime.agyOptions.isEmpty() || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()) {
                     runtime.onRefreshAgyOptions()
                 }
@@ -245,6 +271,7 @@ internal fun ChatWorkspace(
             }
             return
         }
+        hideKeyboardForComposerPicker()
         ui.modelInput = runtime.sessionModel
         ui.effortInput = runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }
         ui.showModel = true
@@ -265,16 +292,8 @@ internal fun ChatWorkspace(
     )
 
     val appLang = LocalAppLanguage.current
-    val rawAgents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
+    val agents = remember(chat.messages, chat.activeTurnId, connected, chat.historyLoading, appLang) {
         agentTimeline(chat.messages, chat.activeTurnId, connected && !chat.historyLoading, appLang)
-    }
-    val agents = remember(rawAgents, chat.dismissedSubagents, selected) {
-        val dismissed = chat.dismissedSubagents[selected].orEmpty()
-        if (dismissed.isEmpty()) rawAgents
-        else rawAgents.filter { agent ->
-            val count = dismissed[agent.id] ?: return@filter true
-            agent.isActiveAgent() || agent.milestones.size > count
-        }
     }
     WorkspaceAgentActivityOverlay(
         ui = ui,
@@ -523,6 +542,7 @@ internal fun ChatWorkspace(
                 agyModelLabel = agyModelLabel,
                 agyModesSupported = agyModesSupported,
                 agyMode = agyMode,
+                agyOptionsCanChange = agyOptionsCanChange,
                 agents = agents,
                 effectiveSubagents = effectiveSubagents,
                 selectedDecisions = selectedDecisions,
@@ -535,6 +555,7 @@ internal fun ChatWorkspace(
                 prompt = prompt,
                 chosenReferences = draft.references,
                 onDismissFocus = ::dismissComposerFocus,
+                onPrepareComposerPicker = ::hideKeyboardForComposerPicker,
                 onOpenSessions = ::openSessions,
                 onOpenSessionSheet = ::openSessionSheet,
                 onOpenNewChat = { openNewChat() },
@@ -583,6 +604,7 @@ internal fun ChatWorkspace(
                 agentOrchestratorBindings = agentOrchestratorBindings,
                 orchestratorWorkspace = orchestratorWorkspace,
                 agentLabel = agentLabel,
+                activeWorkspace = activeWorkspace,
                 usesOptionsModel = usesOptionsModel,
                 usesSessionOptions = usesSessionOptions,
                 usesNamedModes = usesNamedModes,
@@ -826,6 +848,7 @@ private fun WorkspaceMainScaffold(
     agyModelLabel: String,
     agyModesSupported: Boolean,
     agyMode: AntigravityOption?,
+    agyOptionsCanChange: Boolean,
     agents: List<AgentTimeline>,
     effectiveSubagents: Int,
     selectedDecisions: List<JSONObject>,
@@ -838,6 +861,7 @@ private fun WorkspaceMainScaffold(
     prompt: String,
     chosenReferences: List<PromptReference>,
     onDismissFocus: () -> Unit,
+    onPrepareComposerPicker: () -> Unit,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
     onOpenNewChat: () -> Unit,
@@ -859,9 +883,13 @@ private fun WorkspaceMainScaffold(
             ui.showCheckpoints = false
         }
     }
-    fun openRemoteFile(path: String) {
-        if (path.isBlank()) return
-        ui.preview = Attachment(path, attachmentName(path), attachmentKind(path), 0L)
+    fun openRemoteFile(spec: String) {
+        if (spec.isBlank()) return
+        val (cleanPath, lineStart, lineEnd) = decodeFileOpenSpec(spec)
+        if (cleanPath.isBlank()) return
+        onDismissFocus()
+        ui.previewGallery = emptyList()
+        ui.preview = Attachment(cleanPath, attachmentName(cleanPath), attachmentKind(cleanPath), 0L, lineStart = lineStart, lineEnd = lineEnd)
     }
     val connected = connection.connected
     val selected = sessions.selected
@@ -1004,6 +1032,9 @@ private fun WorkspaceMainScaffold(
         val chatDisplayItems = jumpedDisplayItems ?: displayItems
         val searchMatches = remember(chatDisplayItems, searchQuery, searchOpen) {
             if (searchOpen) findTranscriptSearchMatches(chatDisplayItems, searchQuery) else emptyList()
+        }
+        val searchMatchKeys = remember(searchMatches) {
+            searchMatches.mapTo(HashSet(searchMatches.size)) { it.key }
         }
         val safeSearchMatchIndex = if (searchMatches.isEmpty()) 0 else activeSearchMatchIndex.coerceIn(0, searchMatches.lastIndex)
         val activeSearchMatch = searchMatches.getOrNull(safeSearchMatchIndex)
@@ -1180,6 +1211,8 @@ private fun WorkspaceMainScaffold(
             liveWork = work,
             liveWorkAction = workAction,
             activeSearchMatch = activeSearchMatch,
+            searchQuery = if (searchOpen) searchQuery else "",
+            searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
             runningAgents = if (headerCompactLandscape) 0 else (headerAgentCount ?: 0),
             onOpenAgentActivity = onOpenAgents,
@@ -1287,27 +1320,34 @@ private fun WorkspaceMainScaffold(
                 sessionCapabilities.planMode && modeActionEnabled
             },
             modeNeedsCollapsedSurface = if (isEmptyChat) {
-                emptyChatCapabilities.planMode && ui.emptyChatPlanMode
+                false
             } else when {
-                showAgyModeControl -> {
-                    val cur = agyMode?.current.orEmpty()
-                    (cur.isNotBlank() && cur != "default") || runtime.agyModeChanging || agyModeNeedsAttention
-                }
-                usesNamedModes && selected.isNotBlank() -> {
-                    val cur = runtime.sessionStatus?.mode.orEmpty()
-                    (cur.isNotBlank() && cur != "default") || runtime.modeChanging || runtime.modeUncertain
-                }
-                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> {
-                    val cur = runtime.sessionStatus?.mode.orEmpty()
-                    cur == "plan" || runtime.modeChanging || runtime.modeUncertain
-                }
+                showAgyModeControl -> agyModeNeedsAttention
+                usesNamedModes && selected.isNotBlank() -> runtime.modeUncertain
+                !usesSessionOptions && !usesNamedModes && sessionCapabilities.planMode -> runtime.modeUncertain
                 else -> false
             },
+            pickerOpen = ui.showAgyMode || ui.showOpenCodeMode || ui.showModel,
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
-                    AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
-                        keyboard?.hide(); ui.showAgyMode = true
+                    Box {
+                        AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
+                            onPrepareComposerPicker(); ui.showAgyMode = true
+                        }
+                        AntigravityModePopover(
+                            expanded = ui.showAgyMode && agyModesSupported,
+                            mode = agyMode,
+                            loading = runtime.agyOptionsLoading,
+                            error = runtime.agyOptionsError,
+                            uncertain = runtime.agyOptionsUncertain,
+                            recovery = runtime.agyModeRestoreRequired,
+                            canChange = agyOptionsCanChange,
+                            canRefresh = connected,
+                            onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
+                            onRefresh = runtime.onRefreshAgyOptions,
+                            onClose = { ui.showAgyMode = false },
+                        )
                     }
                 })
                 usesNamedModes && selected.isNotBlank() -> ({ isActive ->
@@ -1328,6 +1368,7 @@ private fun WorkspaceMainScaffold(
                         else -> tr("Primary agent unavailable", "Tác nhân chính không khả dụng")
                     }
                     val isPlanNamed = activeModeId == "plan"
+                    val isAutoNamed = activeModeId.equals("auto", ignoreCase = true)
                     val chipBg = when {
                         runtime.modeUncertain -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
                         isPlanNamed -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
@@ -1338,48 +1379,106 @@ private fun WorkspaceMainScaffold(
                         isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
                         else -> softHairline(palette)
                     }
-                    Box(
-                        Modifier
-                            .widthIn(min = 48.dp, max = 96.dp)
-                            .heightIn(min = 48.dp)
-                            .clickable(
-                                interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
-                                onClick = {
-                                    if (runtime.modeUncertain) runtime.onSessionStatus()
-                                    else {
-                                        keyboard?.hide()
-                                        if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
-                                        ui.showOpenCodeMode = true
-                                    }
-                                },
-                            )
-                            .semantics { stateDescription = modeStateDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
-                            border = BorderStroke(0.5.dp, chipBorder),
-                            modifier = Modifier.heightIn(min = 38.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (runtime.modeChanging) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = when {
-                                        !available -> palette.subtext.copy(alpha = 0.65f)
-                                        runtime.modeUncertain -> palette.danger
-                                        isPlanNamed -> palette.planAccent
-                                        else -> palette.text
+                    val iconColor = when {
+                        !available -> palette.subtext.copy(alpha = 0.65f)
+                        runtime.modeUncertain -> palette.danger
+                        isPlanNamed -> palette.planAccent
+                        isAutoNamed -> palette.accent
+                        else -> palette.text
+                    }
+                    Box {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clickable(
+                                    interactionSource = modeInteraction, indication = null, enabled = available, role = Role.Button,
+                                    onClick = {
+                                        if (runtime.modeUncertain) runtime.onSessionStatus()
+                                        else {
+                                            onPrepareComposerPicker()
+                                            if (runtime.sessionStatus == null || runtime.sessionStatus.availableModes.isEmpty()) runtime.onSessionStatus()
+                                            ui.showOpenCodeMode = true
+                                        }
                                     },
+                                )
+                                .semantics {
+                                    contentDescription = label
+                                    stateDescription = modeStateDesc
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
+                                border = BorderStroke(0.5.dp, chipBorder),
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    when {
+                                        runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                                        runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                                        else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
+                                    }
+                                }
+                            }
+                        }
+                        ModexFloatingMenu(
+                            expanded = ui.showOpenCodeMode && usesNamedModes,
+                            onDismissRequest = { ui.showOpenCodeMode = false },
+                            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
+                            modifier = Modifier.widthIn(min = 240.dp, max = 300.dp),
+                        ) {
+                            val namedModes = runtime.sessionStatus?.availableModes.orEmpty()
+                            ModexPopoverHeader(
+                                title = tr("Primary agent", "Tác nhân chính"),
+                                loading = runtime.sessionStatusLoading,
+                            )
+                            if (runtime.sessionStatusError.isNotBlank()) {
+                                Text(
+                                    runtime.sessionStatusError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.danger,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (namedModes.isEmpty() && !runtime.sessionStatusLoading) {
+                                Text(
+                                    tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            }
+                            if (namedModes.isNotEmpty()) {
+                                ModexPopoverDivider()
+                                namedModes.forEach { option ->
+                                    val isSelected = activeModeId == option.id
+                                    val accent = if (option.id == "plan") palette.planAccent else palette.accent
+                                    ModexPopoverActionRow(
+                                        icon = executionModeIcon(option.id),
+                                        title = option.label,
+                                        subtitle = option.subtitleText(),
+                                        enabled = modeActionEnabled,
+                                        selected = isSelected,
+                                        accentColor = accent,
+                                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
+                                        onClick = {
+                                            if (isSelected) ui.showOpenCodeMode = false
+                                            else {
+                                                runtime.onSessionMode(option.id)
+                                                ui.showOpenCodeMode = false
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            if (namedModes.isEmpty() || runtime.sessionStatusError.isNotBlank() || runtime.modeUncertain) {
+                                ModexPopoverDivider()
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Refresh,
+                                    title = tr("Refresh agents", "Làm mới tác nhân"),
+                                    enabled = connected && !runtime.sessionStatusLoading,
+                                    onClick = runtime.onRefreshSessionStatus,
                                 )
                             }
                         }
@@ -1422,9 +1521,10 @@ private fun WorkspaceMainScaffold(
                 TurnActivitySheet(
                     bundle = bundle,
                     initialStepKey = target.focusStepKey,
+                    autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
                     onOpenFile = { path ->
                         ui.openTurnActivityTarget = null
-                        openRemoteFile(resolveMarkdownFileTarget(path, activeWorkspace) ?: path)
+                        openRemoteFile(resolveMarkdownFileOpenSpec(path, activeWorkspace) ?: path)
                     },
                     onDismiss = { ui.openTurnActivityTarget = null },
                 )

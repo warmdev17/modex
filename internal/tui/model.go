@@ -113,7 +113,6 @@ type Model struct {
 
 	messages            []ChatMessage
 	subagents           []SubagentItem
-	clearedSubagentIDs  map[string]bool
 	subagentFilter      SubagentFilter
 	subagentShowAll     bool
 	streamed            map[string]*strings.Builder
@@ -211,6 +210,7 @@ type Model struct {
 	renameTargetWS           string
 	renameInput              string
 	renameReturnToSessions   bool
+	forking                  bool
 	localDeletingThreads     map[string]bool
 	hostUpdate               *HostUpdateInfo
 	confirmAction            *PendingConfirmAction
@@ -470,7 +470,6 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		linkHitRows:          make(map[int][]transcriptLinkHit),
 		orchExpandedSteps:    make(map[string]bool),
 		localDeletingThreads: make(map[string]bool),
-		clearedSubagentIDs:   make(map[string]bool),
 	}
 	if reqHost := strings.TrimSpace(opts.HostID); reqHost != "" && !strings.EqualFold(reqHost, remotehub.LocalProfileID) {
 		prof, isRemote, rerr := ResolveHostProfile(hostStore, reqHost)
@@ -884,6 +883,7 @@ func (m *Model) isActiveOverlayLoading() bool {
 }
 
 func (m *Model) beginThreadLoading(agentID, threadID, title string) {
+	m.forking = false
 	m.loadingAgent = agentID
 	m.loadingThread = threadID
 	m.loadingTitle = title
@@ -1348,11 +1348,11 @@ func (m *Model) resetTransientChatState() {
 	m.jumpedAnchor = nil
 	m.jumpedNextCursor = ""
 	m.subagents = nil
-	clear(m.clearedSubagentIDs)
 	m.subagentFilter = SubagentFilterAll
 	m.subagentShowAll = false
 	m.stashesLoading = false
 	m.permissionsLoading = false
+	m.forking = false
 }
 
 func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
@@ -1373,6 +1373,7 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	}
 	m.clearStreamPacer()
 	m.openGen++
+	m.forking = false
 	m.modeReqGen++
 	m.optionReqGen++
 	m.clearThreadLoading()

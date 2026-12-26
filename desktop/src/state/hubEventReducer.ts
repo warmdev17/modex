@@ -106,6 +106,8 @@ export interface HubEventDeps {
   dismissNotificationsForTarget: (threadId?: string, orchRunId?: string, decisionId?: string) => void;
   evaluateAndEmitHubNotification: (ev: HubEventMsg) => void;
   onMarkUnread?: (threadId: string) => void;
+  onPrunePinnedThreads?: (threadIds: string[]) => void;
+  onRemoveExpandedProject?: (projectId: string) => void;
   applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
   remoteArchivedToast: string;
   remoteDeletedToast: string;
@@ -157,6 +159,8 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     dismissNotificationsForTarget,
     evaluateAndEmitHubNotification,
     onMarkUnread,
+    onPrunePinnedThreads,
+    onRemoveExpandedProject,
     applyParsedOptions,
     remoteArchivedToast,
     remoteDeletedToast,
@@ -173,11 +177,20 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     if ((upd.action === 'deleted' || upd.action === 'archived') && upd.threadId) {
       threadTurnEpochRef && bumpThreadTurnEpoch(threadTurnEpochRef.current, upd.threadId);
       setRunningThreadIds((prev) => removeThreadId(prev, upd.threadId));
-    } else if (upd.action === 'project_deleted' && upd.deletedThreads.length > 0) {
-      if (threadTurnEpochRef) {
-        for (const tid of upd.deletedThreads) bumpThreadTurnEpoch(threadTurnEpochRef.current, tid);
+      if (upd.action === 'deleted') {
+        onPrunePinnedThreads?.([upd.threadId]);
       }
-      setRunningThreadIds((prev) => removeThreadIds(prev, upd.deletedThreads));
+    } else if (upd.action === 'project_deleted') {
+      if (upd.deletedThreads.length > 0) {
+        if (threadTurnEpochRef) {
+          for (const tid of upd.deletedThreads) bumpThreadTurnEpoch(threadTurnEpochRef.current, tid);
+        }
+        setRunningThreadIds((prev) => removeThreadIds(prev, upd.deletedThreads));
+        onPrunePinnedThreads?.(upd.deletedThreads);
+      }
+      if (upd.projectId) {
+        onRemoveExpandedProject?.(upd.projectId);
+      }
     }
     const curActive = activeThreadRef.current;
     const curLoading = loadingThreadRef.current;

@@ -29,7 +29,7 @@ internal suspend fun LazyListState.returnToLatest() {
         val travel = layout.viewportSize.height / 2
         val firstVisible = layout.visibleItemsInfo.firstOrNull()
         if (firstVisible == null || firstVisible.index > 2 || firstVisible.offset > travel) {
-            scrollToItem(1, 0)
+            if (layout.totalItemsCount > 1) scrollToItem(1, 0)
         }
         if (ValueAnimator.areAnimatorsEnabled()) animateScrollToItem(0) else scrollToItem(0)
         if (canScrollBackward) scrollToItem(0)

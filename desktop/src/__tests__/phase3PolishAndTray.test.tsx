@@ -5,24 +5,17 @@ import { ActivitySteps } from '../components/ActivitySteps';
 import { ChatTranscript } from '../components/ChatTranscript';
 import { Composer } from '../components/Composer';
 import { MessageBubble } from '../components/MessageBubble';
-import { SessionInspector } from '../components/SessionInspector';
 import { TopBar } from '../components/TopBar';
 import { stringsFor } from '../i18n/strings';
-import { isClearableTerminalSubagentStatus } from '../lib/parsers';
 import { dispatchHubEvent, type HubEventDeps } from '../state/hubEventReducer';
 import { bundleToPrefs, defaultDesktopPrefsSlice } from '../state/prefs';
 import {
-  DISMISSED_SUBAGENTS_STORAGE_KEY,
   RECENT_CHATS_STORAGE_KEY,
-  dismissedSubagentKey,
-  loadDismissedSubagents,
   loadStoredRecentChats,
   mergeRecentChatsCache,
-  partitionClearableSubagents,
-  saveDismissedSubagents,
   saveStoredRecentChats,
 } from '../state/useModexStore';
-import type { ChatMessage, ClientConfigBundle, SessionItem, SubagentItem, ToolEvent } from '../lib/types';
+import type { ChatMessage, ClientConfigBundle, SessionItem, ToolEvent } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
@@ -287,85 +280,7 @@ describe('Phase 3 Full-Pill tokens, single activity UX, and default showTopbarUs
   });
 });
 
-describe('Phase 3 clearCompletedSubagents, unreadThreadIds, recentChats MRU, and smooth Load older', () => {
-  it('clears ONLY explicit terminal statuses and persists dismissed IDs keyed by hostId:threadId', () => {
-    expect(isClearableTerminalSubagentStatus('completed')).toBe(true);
-    expect(isClearableTerminalSubagentStatus('failed')).toBe(true);
-    expect(isClearableTerminalSubagentStatus('interrupted')).toBe(true);
-    expect(isClearableTerminalSubagentStatus('cancelled')).toBe(true);
-    expect(isClearableTerminalSubagentStatus('unknown')).toBe(false);
-    expect(isClearableTerminalSubagentStatus('running')).toBe(false);
-    expect(isClearableTerminalSubagentStatus('pendingInit')).toBe(false);
-
-    const items: SubagentItem[] = [
-      { id: 's-run', label: 'Run', status: 'running', live: true },
-      { id: 's-unk', label: 'Offline', status: 'unknown' },
-      { id: 's-ok', label: 'Done', status: 'completed' },
-      { id: 's-fail', label: 'Fail', status: 'failed' },
-      { id: 's-int', label: 'Int', status: 'interrupted' },
-      { id: 's-can', label: 'Can', status: 'cancelled' },
-    ];
-    const { kept, clearedIds } = partitionClearableSubagents(items);
-    expect(kept.map((x) => x.id)).toEqual(['s-run', 's-unk']);
-    expect(clearedIds).toEqual(['s-ok', 's-fail', 's-int', 's-can']);
-
-    const key = dismissedSubagentKey('vps-1', 'thr-9');
-    saveDismissedSubagents({ [key]: clearedIds });
-    expect(window.localStorage.getItem(DISMISSED_SUBAGENTS_STORAGE_KEY)).toBeTruthy();
-    expect(loadDismissedSubagents()[key]).toEqual(clearedIds);
-
-    const onClear = vi.fn();
-    const { rerender } = render(
-      <SessionInspector
-        t={t}
-        client={null}
-        connected
-        activeThreadId="thr-9"
-        activeAgent="codex"
-        activeWorkspace="/repo"
-        activeModel="m"
-        activeEffort=""
-        activeMode="default"
-        permissionState={null}
-        agents={[]}
-        subagents={items}
-        onClearCompletedSubagents={onClear}
-        usage={null}
-        goal={null}
-        onGoalChanged={vi.fn()}
-        onToast={vi.fn()}
-      />,
-    );
-    const clearBtn = screen.getByRole('button', { name: t.clearCompletedSubagents }) as HTMLButtonElement;
-    expect(clearBtn.disabled).toBe(false);
-    fireEvent.click(clearBtn);
-    expect(onClear).toHaveBeenCalledTimes(1);
-
-    // Offline-only unknown items keep the button disabled (never cleared)
-    rerender(
-      <SessionInspector
-        t={t}
-        client={null}
-        connected={false}
-        activeThreadId="thr-9"
-        activeAgent="codex"
-        activeWorkspace="/repo"
-        activeModel="m"
-        activeEffort=""
-        activeMode="default"
-        permissionState={null}
-        agents={[]}
-        subagents={[{ id: 's-unk', label: 'Offline', status: 'unknown' }]}
-        onClearCompletedSubagents={onClear}
-        usage={null}
-        goal={null}
-        onGoalChanged={vi.fn()}
-        onToast={vi.fn()}
-      />,
-    );
-    expect((screen.getByRole('button', { name: t.clearCompletedSubagents }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
+describe('Phase 3 unreadThreadIds, recentChats MRU, and smooth Load older', () => {
   it('triggers onMarkUnread on background turn/completed, turn/failed, and decision/required and caps MRU recentChats at 8', () => {
     const marked: string[] = [];
     const deps: HubEventDeps = {
@@ -523,5 +438,100 @@ describe('Phase 3 clearCompletedSubagents, unreadThreadIds, recentChats MRU, and
 
     // prevScrollTop (250) + (1800 - 1200) = 850
     expect(st).toBe(850);
+  });
+
+  it('preserves live scrollTop mid-fetch and restores scroll when older tools merge into head message', () => {
+    const onLoadOlder = vi.fn();
+    const initial: ChatMessage[] = [
+      {
+        id: 'm-head',
+        role: 'assistant',
+        text: 'Head answer',
+        attachments: [],
+        tools: [{ id: 't-2', kind: 'command', title: 'cmd 2', status: 'completed' }],
+        createdAt: 2,
+      },
+    ];
+    const { container, rerender } = render(
+      <ChatTranscript
+        t={t}
+        threadId="thr-merge"
+        messages={initial}
+        loadingThread={false}
+        loadingOlder={false}
+        historyCursor="cur-1"
+        client={null}
+        onLoadOlder={onLoadOlder}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    const scroller = container.querySelector('.mx-transcript-scroll') as HTMLDivElement;
+    let sh = 1000;
+    let st = 240;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => sh });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 500 });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => st,
+      set: (v: number) => {
+        st = v;
+      },
+    });
+
+    // Trigger load at scrollTop=240, then user scrolls further up to 120 mid-fetch
+    fireEvent.scroll(scroller);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    st = 120;
+    fireEvent.scroll(scroller);
+
+    // Prepending older message adds +400px -> live scrollTop (120) + 400 = 520 (no snap to 240)
+    sh = 1400;
+    const prepended: ChatMessage[] = [
+      { id: 'u-0', role: 'user', text: 'Prompt', attachments: [], tools: [], createdAt: 1 },
+      ...initial,
+    ];
+    act(() => {
+      rerender(
+        <ChatTranscript
+          t={t}
+          threadId="thr-merge"
+          messages={prepended}
+          loadingThread={false}
+          loadingOlder={false}
+          historyCursor="cur-2"
+          client={null}
+          onLoadOlder={onLoadOlder}
+          onPreviewImage={vi.fn()}
+        />,
+      );
+    });
+    expect(st).toBe(520);
+
+    // Now older tools merge into the existing head message (same id, tools.length 0 -> 1) adding +300px
+    sh = 1700;
+    const mergedHead: ChatMessage[] = [
+      {
+        ...prepended[0],
+        tools: [{ id: 't-1', kind: 'command', title: 'cmd 1', status: 'completed' }],
+      },
+      prepended[1],
+    ];
+    act(() => {
+      rerender(
+        <ChatTranscript
+          t={t}
+          threadId="thr-merge"
+          messages={mergedHead}
+          loadingThread={false}
+          loadingOlder={false}
+          historyCursor="cur-3"
+          client={null}
+          onLoadOlder={onLoadOlder}
+          onPreviewImage={vi.fn()}
+        />,
+      );
+    });
+    expect(st).toBe(820);
   });
 });

@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.os.Build
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +24,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import java.time.Instant
 import org.json.JSONObject
 
 @Stable
@@ -69,6 +72,7 @@ internal class WorkspaceUiState(
     val showOpenCodeModeState: MutableState<Boolean>,
     val openTurnActivityTargetState: MutableState<TurnActivityTarget?>,
     val previewGalleryState: MutableState<List<Attachment>>,
+    val restoreComposerKeyboardState: MutableState<Boolean>,
 ) {
     var deletingProject by deletingProjectState
     var deleting by deletingThreadState
@@ -77,6 +81,7 @@ internal class WorkspaceUiState(
     var showTakeover by showTakeoverState
     var preview by previewAttachmentState
     var previewGallery by previewGalleryState
+    var restoreComposerKeyboard by restoreComposerKeyboardState
     var sessionsOpen by sessionsOpenState
     var showSessionSheet by showSessionSheetState
     var expandSessionStatusOnOpen by expandSessionStatusOnOpenState
@@ -142,7 +147,7 @@ internal fun rememberWorkspaceUiState(
     val deletingThreadState = remember(host, archived) { mutableStateOf("") }
     val renameInputState = remember(renamingState.value) { mutableStateOf(sessions.titles[renamingState.value].orEmpty()) }
     val showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) }
-    val previewAttachmentState = rememberSaveable(host, selected, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
+    val previewAttachmentState = rememberSaveable(host, activeDraftThread, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
     val sessionsOpenState = rememberSaveable { mutableStateOf(false) }
     val showSessionSheetState = remember(selected) { mutableStateOf(false) }
     val expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) }
@@ -177,7 +182,8 @@ internal fun rememberWorkspaceUiState(
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
     val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
-    val previewGalleryState = remember(host, selected) { mutableStateOf<List<Attachment>>(emptyList()) }
+    val previewGalleryState = remember(host, activeDraftThread) { mutableStateOf<List<Attachment>>(emptyList()) }
+    val restoreComposerKeyboardState = remember(host, selected) { mutableStateOf(false) }
 
     return remember(
         host,
@@ -233,6 +239,7 @@ internal fun rememberWorkspaceUiState(
             showOpenCodeModeState = showOpenCodeModeState,
             openTurnActivityTargetState = openTurnActivityTargetState,
             previewGalleryState = previewGalleryState,
+            restoreComposerKeyboardState = restoreComposerKeyboardState,
         )
     }
 }
@@ -360,7 +367,6 @@ internal fun WorkspaceAgentActivityOverlay(
             onLoadOlder = chat.onOlderHistory,
             onOpenAgent = chat.onOpenAgent.takeIf { chat.agentConversation != null },
             canOpenAgent = { canOpenAgentConversation(runtime.sessionAgent, it) },
-            onClearCompleted = { chat.onClearCompletedSubagents(sessions.selected, agents) },
         ) { ui.showAgentActivity = false }
     }
 }
@@ -492,6 +498,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     orchestratorWorkspace: OrchestratorWorkspaceState,
     agents: List<AgentTimeline> = emptyList(),
     agentLabel: String,
+    activeWorkspace: String = "",
     usesOptionsModel: Boolean,
     usesSessionOptions: Boolean,
     usesNamedModes: Boolean,
@@ -510,6 +517,11 @@ internal fun WorkspaceSessionDrawerOverlay(
     }
     if (!sessionDrawerRendered) return
     val appLang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val hasExportableTranscript = remember(chat.messages, sessions.selected) {
+        sessions.selected.isNotBlank() && hasExportableTranscriptEntries(chat.messages)
+    }
+    val transcriptTitle = sessions.titles[sessions.selected].orEmpty().ifBlank { sessions.selected }
     val defaultModelShortLabel = tr("Default", "Mặc định")
     val activeRunForThread = remember(orchestratorWorkspace.runs, sessions.selected) {
         activeOrchestratorRunForThread(orchestratorWorkspace.runs, sessions.selected)
@@ -603,6 +615,34 @@ internal fun WorkspaceSessionDrawerOverlay(
             showHandoffOrchestrator = connection.connected && runtime.backendCapabilities.orchestratorRuns && sessions.selected.isNotBlank(),
             handoffEnabled = handoffEnabled,
             handoffActiveRun = activeRunForThread,
+            showExportTranscript = hasExportableTranscript,
+            exportTranscriptFilename = { buildTranscriptFilename(transcriptTitle) },
+            onShareTranscript = if (hasExportableTranscript) {
+                {
+                    val nowIso = Instant.now().toString()
+                    val content = formatTranscriptMarkdown(
+                        title = transcriptTitle,
+                        agent = runtime.sessionAgent,
+                        workspace = activeWorkspace,
+                        exportedAt = nowIso,
+                        entries = chat.messages,
+                    )
+                    shareTranscriptMarkdown(context, buildTranscriptFilename(transcriptTitle, nowIso), content)
+                }
+            } else null,
+            onSaveTranscript = if (hasExportableTranscript && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                {
+                    val nowIso = Instant.now().toString()
+                    val content = formatTranscriptMarkdown(
+                        title = transcriptTitle,
+                        agent = runtime.sessionAgent,
+                        workspace = activeWorkspace,
+                        exportedAt = nowIso,
+                        entries = chat.messages,
+                    )
+                    saveTranscriptMarkdownToDownloads(context, buildTranscriptFilename(transcriptTitle, nowIso), content)
+                }
+            } else null,
             onOpenHandoffOrchestrator = {
                 onDismissFocus()
                 if (activeRunForThread != null) {
@@ -1088,25 +1128,6 @@ private fun WorkspaceSessionSettingsDialogs(
         pendingModel = runtime.agyPendingModel,
         canChangeOrchestratorRoles = agyOptionsCanChange && !runtime.agyModeRestoreRequired,
     )
-    if (ui.showAgyMode && agyModesSupported) AntigravityModeDialog(
-        agyMode, runtime.agyOptionsLoading, runtime.agyOptionsError, runtime.agyOptionsUncertain, runtime.agyModeRestoreRequired,
-        canChange = agyOptionsCanChange, canRefresh = connection.connected,
-        onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
-        onRefresh = runtime.onRefreshAgyOptions, onClose = { ui.showAgyMode = false },
-    )
-    if (ui.showOpenCodeMode && usesNamedModes) {
-        NamedModesSheet(
-            sessionStatus = runtime.sessionStatus,
-            sessionStatusLoading = runtime.sessionStatusLoading,
-            sessionStatusError = runtime.sessionStatusError,
-            modeActionEnabled = modeActionEnabled,
-            modeUncertain = runtime.modeUncertain,
-            connected = connection.connected,
-            onSelectMode = runtime.onSessionMode,
-            onRefreshStatus = runtime.onRefreshSessionStatus,
-            onDismiss = { ui.showOpenCodeMode = false },
-        )
-    }
     if (ui.showModel && (selected.isBlank() || !usesOptionsModel)) {
         val isEmpty = selected.isBlank()
         val targetAgent = if (isEmpty) emptyChatAgent else runtime.sessionAgent

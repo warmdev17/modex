@@ -156,6 +156,9 @@ describe('Unified Antigravity Turn Activity', () => {
     // Single clickable live bar inside transcript expands inline Turn activity region
     const liveBar = screen.getByRole('button', { name: /Turn activity: git status/i });
     expect(container.querySelector('.mx-transcript-inner')?.contains(liveBar)).toBe(true);
+    expect(liveBar.querySelectorAll('.mx-live-thinking-dots span')).toHaveLength(4);
+    expect(liveBar.querySelector('.mx-live-activity-title')?.textContent).toBe('git status…');
+    expect(liveBar.querySelector('.mx-live-activity-count')).toBeNull();
     expect(liveBar.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(liveBar);
     expect(liveBar.getAttribute('aria-expanded')).toBe('true');

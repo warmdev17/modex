@@ -9,7 +9,6 @@ import {
   applySubagentConnectionState,
   formatEffortLabel,
   isActiveSubagentStatus,
-  isClearableTerminalSubagentStatus,
   partitionSubagents,
   permissionProfileLabel,
 } from '../lib/parsers';
@@ -57,7 +56,6 @@ interface SessionInspectorProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
-  onClearCompletedSubagents?: () => void;
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -78,7 +76,6 @@ export function SessionInspector({
   permissionState,
   agents,
   subagents = [],
-  onClearCompletedSubagents,
   usage,
   loadingUsage = false,
   goal,
@@ -106,10 +103,6 @@ export function SessionInspector({
   const subagentPartition = useMemo(
     () => partitionSubagents(effectiveSubagents, subagentFilter, showAllFinishedSubagents, DEFAULT_VISIBLE_FINISHED_SUBAGENTS),
     [effectiveSubagents, subagentFilter, showAllFinishedSubagents],
-  );
-  const clearableSubagentsCount = useMemo(
-    () => effectiveSubagents.filter((s) => isClearableTerminalSubagentStatus(s.status)).length,
-    [effectiveSubagents],
   );
 
   const agInfo = agents.find((a) => a.id === activeAgent);
@@ -203,24 +196,9 @@ export function SessionInspector({
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
               {t.subagentActivity}
             </span>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
-                {subagentPartition.totalCount}
-              </span>
-              {onClearCompletedSubagents && subagentPartition.doneCount > 0 && (
-                <button
-                  type="button"
-                  className="mx-btn mx-btn-icon"
-                  style={{ width: 24, height: 24 }}
-                  disabled={clearableSubagentsCount === 0}
-                  onClick={onClearCompletedSubagents}
-                  title={t.clearCompletedSubagents}
-                  aria-label={t.clearCompletedSubagents}
-                >
-                  <Trash2 size={12} />
-                </button>
-              )}
-            </div>
+            <span className="tabular" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
+              {subagentPartition.totalCount}
+            </span>
           </div>
 
           <div className="mx-seg" role="tablist" aria-label={t.subagentActivity}>

@@ -299,6 +299,7 @@ func (m *Model) switchHostInternal(targetID string, forceReconnect bool) tea.Cmd
 	m.hostGen++
 	m.dialGen++
 	m.openGen++
+	m.forking = false
 	m.bootstrapGen++
 	m.modeReqGen++
 	m.optionReqGen++

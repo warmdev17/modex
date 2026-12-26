@@ -1,5 +1,7 @@
 package dev.modex
 
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -22,7 +24,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -961,6 +966,10 @@ internal fun SessionConfigDrawer(
     handoffEnabled: Boolean = false,
     handoffActiveRun: OrchestratorRun? = null,
     onOpenHandoffOrchestrator: () -> Unit = {},
+    showExportTranscript: Boolean = false,
+    exportTranscriptFilename: () -> String = { "conversation.md" },
+    onShareTranscript: (suspend () -> String)? = null,
+    onSaveTranscript: (suspend () -> Pair<String, AttachmentDownloadResult>)? = null,
     showSessionStatus: Boolean,
     status: SessionStatus?,
     statusLoading: Boolean,
@@ -984,9 +993,60 @@ internal fun SessionConfigDrawer(
     val palette = LocalModexPalette.current
     val context = LocalContext.current
     val appLang = LocalAppLanguage.current
+    val exportScope = rememberCoroutineScope()
     val hairline = softHairline(palette)
     var crashLog by remember { mutableStateOf(CrashLog.read(context)) }
     var showCrashLog by remember { mutableStateOf(false) }
+    var showExportDialog by remember(selected) { mutableStateOf(false) }
+    var exportBusy by remember(selected) { mutableStateOf(false) }
+    val supportsDownloadExport = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && onSaveTranscript != null
+    fun launchShareExport() {
+        val action = onShareTranscript ?: return
+        if (exportBusy) return
+        exportBusy = true
+        showExportDialog = false
+        exportScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(
+                    context,
+                    trNow("Could not share transcript.", "Không thể chia sẻ hội thoại."),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                exportBusy = false
+            }
+        }
+    }
+    fun launchDownloadExport() {
+        val action = onSaveTranscript ?: return
+        if (exportBusy) return
+        exportBusy = true
+        showExportDialog = false
+        exportScope.launch {
+            try {
+                val (savedName, result) = action()
+                val msg = when (result.status) {
+                    AttachmentDownloadStatus.SAVED -> trNow("Saved to Downloads: $savedName", "Đã lưu vào Tải xuống: $savedName")
+                    AttachmentDownloadStatus.ALREADY_SAVED -> trNow("Already in Downloads: $savedName", "Đã có trong Tải xuống: $savedName")
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(
+                    context,
+                    trNow("Could not save transcript to Downloads.", "Không thể lưu hội thoại vào Tải xuống."),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } finally {
+                exportBusy = false
+            }
+        }
+    }
     var statusExpanded by remember(selected, openNonce) { mutableStateOf(initialExpandStatus) }
     val unavailableLabel = tr("Unavailable", "Không khả dụng")
     val sessionMenuDesc = tr("Session menu", "Menu phiên")
@@ -1108,6 +1168,23 @@ internal fun SessionConfigDrawer(
                                 enabled = selected.isNotBlank(),
                                 showChevron = true,
                                 onClick = { onDismiss(); onOpenPreview() },
+                            )
+                        }
+                        if (showExportTranscript && selected.isNotBlank() && onShareTranscript != null) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                            SheetActionRow(
+                                icon = ChatIcon.File,
+                                title = tr("Export Markdown", "Xuất Markdown"),
+                                subtitle = if (supportsDownloadExport) {
+                                    tr("Share or save conversation as .md", "Chia sẻ hoặc lưu hội thoại dạng .md")
+                                } else {
+                                    tr("Share conversation as .md", "Chia sẻ hội thoại dạng .md")
+                                },
+                                enabled = !exportBusy,
+                                showChevron = true,
+                                onClick = {
+                                    if (supportsDownloadExport) showExportDialog = true else launchShareExport()
+                                },
                             )
                         }
                         if (showHandoffOrchestrator) {
@@ -1498,6 +1575,38 @@ internal fun SessionConfigDrawer(
                 }
             }
         }
+    }
+    if (showExportDialog && supportsDownloadExport) {
+        val previewName = remember(showExportDialog, selected) { exportTranscriptFilename() }
+        ModexAlertDialog(
+            onDismissRequest = { if (!exportBusy) showExportDialog = false },
+            title = { Text(tr("Export Markdown", "Xuất Markdown")) },
+            text = {
+                Text(
+                    previewName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.subtext,
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !exportBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { launchShareExport() },
+                ) {
+                    Text(tr("Share", "Chia sẻ"))
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    enabled = !exportBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { launchDownloadExport() },
+                ) {
+                    Text(tr("Save to Downloads", "Lưu vào Tải xuống"))
+                }
+            },
+        )
     }
     val savedCrashLog = crashLog
     if (showCrashLog && savedCrashLog != null) {

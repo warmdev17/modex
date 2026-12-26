@@ -52,8 +52,24 @@ export interface PersistedPrefs {
   showComposerHints: boolean;
   closeToTray: boolean;
   expandedProjects: string[];
+  pinnedThreads: string[];
   notifications: NotificationClientConfig;
   keybindings: DesktopKeybindings;
+}
+
+export function normalizePinnedThreads(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of val) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 50) break;
+  }
+  return out;
 }
 
 export function normalizePositiveClamp(val: unknown, min: number, max: number, fallback: number): number {
@@ -210,6 +226,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
     closeToTray: typeof d.close_to_tray === 'boolean' ? d.close_to_tray : true,
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
+    pinnedThreads: normalizePinnedThreads(d.pinned_threads),
     notifications: normalizeNotificationPrefs(s.notifications),
     keybindings: normalizeDesktopKeybindings(d.keybindings),
   };
@@ -250,6 +267,7 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       show_composer_hints: prefs.showComposerHints,
       close_to_tray: Boolean(prefs.closeToTray),
       expanded_projects: prefs.expandedProjects,
+      pinned_threads: normalizePinnedThreads(prefs.pinnedThreads),
       keybindings: normalizeDesktopKeybindings(prefs.keybindings),
     },
   };
@@ -316,6 +334,7 @@ export function defaultDesktopPrefsSlice(): Omit<
     showComposerHints: true,
     closeToTray: true,
     expandedProjects: [],
+    pinnedThreads: [],
     keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
   };
 }
@@ -359,6 +378,7 @@ export function loadPrefs(): PersistedPrefs {
         showComposerHints: typeof p.showComposerHints === 'boolean' ? p.showComposerHints : defDesktop.showComposerHints,
         closeToTray: typeof p.closeToTray === 'boolean' ? p.closeToTray : defDesktop.closeToTray,
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
+        pinnedThreads: normalizePinnedThreads(p.pinnedThreads),
         notifications: normalizeNotificationPrefs(p.notifications),
         keybindings: normalizeDesktopKeybindings(p.keybindings),
       };

@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.120] - 2026-12-26
+
+### Added
+- **Go TUI `/export` & `/fork` parity:** Added Desktop-parity Markdown transcript export with safe filename sanitization (including Windows reserved names) and atomic `0600` writes (`/export [path]`), plus guarded `/fork` (`threads/fork`) with slash, help, and command-palette registration.
+- **Android Markdown transcript export & native share:** Added `TranscriptExport.kt` with **Export Markdown** via atomic `FileProvider` Share or MediaStore Downloads save (API 29+).
+- **Desktop sidebar pinning, filters & tray `New Chat`:** Added `PINNED` threads persisted via `pinned_threads` in `internal/clientconfig` and `desktop.json`, sidebar status/agent filter chips, and tray `New Chat` (`modex://new-chat`) routing straight to the New Chat home while closing open modals/search.
+- **Smarter transcript search & inline keyword highlighting:** Added shared Vietnamese NFC/NFD and tone-order normalization (`searchNormalize.ts`, `TranscriptSearch.kt`), inline amber match highlights across Desktop (`PromptJumpModal`, `ChatTranscript`, `MessageBubble`, `MarkdownView`, `CodeBlock`, `ActivitySteps`) and Android (`LocalTranscriptSearchHighlight`), raised initial Desktop `threads/read` limit `25 → 50`, and added bounded older-history search/paging (`Search older` / `Load older`).
+- **Antigravity-Remote-style code viewer & line-range jumps:** Upgraded Android `AttachmentViewer` (`<`, filename + `size · Lstart–end`, Copy / Wrap ON by default / Share, `LazyColumn` gutter, `3.dp` accent stripe + soft tint, auto-scroll with 3 lines above), added `#L`/`#C` and trailing `:line`/`:line-end`/`:line:col` parsing across Android (`MarkdownMessage.kt`) and Desktop (`fileLinks.ts`), and made inline-code file references clickable on Desktop (`MarkdownView.tsx`, `controls.css`).
+- **Signature Modex notification & in-chat completion sound:** Added original synthesized ascending pop (`modex_notify.wav`, `B5 → E6`, 270 ms) and softer in-chat chime (`modex_chime.wav`, `G5 → B5`, 190 ms) with `400 ms` cooldown via `ModexSound.kt` (Android channels `modex_action_required_v2` / `modex_turn_updates_v3` using `DEFAULT_VIBRATE | DEFAULT_LIGHTS`, Settings toggle) and `notificationSound.ts` (Desktop Web Audio API, skipping OS fallback `canberra-gtk-play` when custom sound played), defaulting `sound: true` across Android, Desktop, and `internal/clientconfig`.
+
+### Changed
+- **Desktop UI polish & bundle cleanup:** Added a 2-column `SettingsModal` left rail (`188px`, single-row on `<=640px`), lazy-loaded `InspectorPane`/`PromptJumpModal`/`TranscriptSearchBar` (**0 Vite warnings**), circular icon-only bottom-right `Jump to latest`, top-center `Previous prompt` pill, user bubble Edit/Copy actions moved outside into a hover/focus pill, `min-width: 112px` Mode selector, and enabled cascade delete for all project sources (keeping files on disk).
+- **Android floating popovers, icon-circle Mode buttons & composer polish:** Upgraded long-press, Filter, `+ Add`, Mode, Model, and Project pickers to `20.dp` flat-tonal touch-anchored `ModexFloatingMenu` popovers; converted all 3 Mode controls to fixed `40.dp` icon circles (`ModeShield`, `ModeBolt`, `ModePlan`, `Edit`, `Terminal`) inside `48.dp` touch targets to reclaim Model pill width; kept selected popover rows bright with dismiss-on-tap; added opt-in `autoExpandTurnActivity` (default OFF); removed the collapsed idle `Auto` pill and tinted collapsed Plan mode pink; equalized expanded composer action bar spacing.
+- **Removed fake append-only subagent delete buttons:** Removed subagent delete actions and `dismissedSubagents` persistence across Android, Desktop, and Go TUI while keeping `All / Running / Done` filters and running-first ordering.
+- **Cloud Relay deploy guard & release `versionCode` bump:** Added `ExecStartPre` `MODEX_CLOUD_DOMAIN` guard and Caddy `force-recreate` callout in `deploy/cloud-relay/`, and raised `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1008 → +1019` (`versionCode 1049 > 1048`).
+
+### Fixed
+- **Android IME lag, collapse sync & stale-focus guard:** Moved `ModexInsets.kt` to Layout-phase `WindowInsets` with balanced landscape cutouts, kept `LiveThinkingDots` in draw phase, synced prompt collapse on frame 0 via `computeComposerExpanded` / `sawImeTarget`, tightened exit animation (`160ms`/`110ms`), and always cleared focus when opening composer popovers (restoring IME only if previously open) without breaking tap-outside collapse.
+- **Android direct Markdown link hit-testing:** Bypassed Compose 1.9.0's `TextLinkScope` nested click handling via `stripLinkAnnotationsForDirectHitTest` and `findNearestLinkHitIndex` (`6.dp`/`10.dp` thumb slop, draw-phase press highlight).
+- **Desktop `Load older` duplicate keys & scroll jump:** Replaced index-based `hist-tools-0` IDs with deterministic `hist-tools:<toolId>`, merged seam messages cleanly, preserved live scroll offsets, and guarded whitespace retriggering and stale toast/cursor loops.
+- **Same-chat notification suppression:** Suppressed redundant in-app banners inside the active open chat on Desktop (even when unfocused) and Android — including cross-profile Direct SSH/Cloud Relay aliases (`isSameOrAliasForegroundHost`, `isGloballyUniqueThreadId`) and 5G `threads/resume` transitions (`pendingSelectedThread`).
+- **Upload epochs & TUI `/fork` state:** Guarded Android `clearThread` against in-flight upload re-appends and cleared Go TUI `m.forking` on disconnect/session changes.
+
 ## [v0.1.0-dev.119] - 2026-12-25
 
 ### Added

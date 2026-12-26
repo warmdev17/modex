@@ -278,8 +278,8 @@ func TestTUIOSCNotificationsFallbackAndSettingsPersistence(t *testing.T) {
 	}
 
 	reloaded := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
-	if !reloaded.sharedCfg.Notifications.Sound {
-		t.Fatal("expected Notifications.Sound persisted to config.json")
+	if reloaded.sharedCfg.Notifications.Sound {
+		t.Fatal("expected Notifications.Sound=false persisted to config.json after toggling off default true")
 	}
 	if reloaded.cfg.OSCNotifications {
 		t.Fatal("expected OSCNotifications=false persisted to tui.json")
