@@ -439,6 +439,13 @@ private fun ModexViewModel.applyResponseSuccess(
                 threads = threads - target
             }
             if (operation.first != "threads/unarchive" && target == selected) leaveSessionImpl()
+            if (operation.first != "threads/unarchive") {
+                val prunedPins = prunePinnedThreads(pinnedThreads, setOf(target))
+                if (prunedPins != pinnedThreads) {
+                    pinnedThreads = prunedPins
+                    schedulePersistImpl(urgent = false)
+                }
+            }
             if (operation.first == "threads/delete") {
                 historyCache.remove(target); sessions.remove(target)
                 promptDrafts.update(target, PromptDraft())

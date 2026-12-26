@@ -54,6 +54,7 @@ internal data class WorkspaceSessionListBindings(
     val projectStatus: String = "",
     val actionProjects: Set<String> = emptySet(),
     val expandedProjects: List<String>? = null,
+    val pinnedThreads: List<String> = emptyList(),
     val openNewChatProject: Pair<Long, RemoteProject>? = null,
     val hasMore: Boolean = false,
     val onSelect: (String) -> Unit = {},
@@ -66,6 +67,7 @@ internal data class WorkspaceSessionListBindings(
     val onNewProject: () -> Unit = {},
     val onDeleteProject: (String) -> Unit = {},
     val onToggleProjectExpanded: ((String) -> Unit)? = null,
+    val onTogglePinThread: (String) -> Unit = {},
     val onConsumeOpenNewChatProject: (Long) -> Unit = {},
 )
 

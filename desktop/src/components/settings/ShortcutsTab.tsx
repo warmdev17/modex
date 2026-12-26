@@ -3,7 +3,7 @@ import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
 import {
   DEFAULT_DESKTOP_KEYBINDINGS,
-  DESKTOP_KEYBINDING_KEYS,
+  VISIBLE_DESKTOP_KEYBINDING_KEYS,
   type DesktopKeybindingAction,
   formatKeySpecLabel,
 } from '../../lib/keybindings';
@@ -31,10 +31,11 @@ export function ShortcutsTab({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.shortcutsSubtitle}</span>
+        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)', flex: '1 1 260px', minWidth: 0 }}>{t.shortcutsSubtitle}</span>
         <button
           type="button"
           className="mx-btn mx-btn-sm mx-btn-outlined"
+          style={{ flexShrink: 0 }}
           onClick={onResetAll}
         >
           <ChatGlyph name="undo" size={12} />
@@ -43,7 +44,7 @@ export function ShortcutsTab({
       </div>
 
       <div className="mx-sheet-group">
-        {DESKTOP_KEYBINDING_KEYS.map((action) => {
+        {VISIBLE_DESKTOP_KEYBINDING_KEYS.map((action) => {
           const curSpec = keybindings[action] || DEFAULT_DESKTOP_KEYBINDINGS[action];
           const defSpec = DEFAULT_DESKTOP_KEYBINDINGS[action];
           const isCapturing = capturingAction === action;

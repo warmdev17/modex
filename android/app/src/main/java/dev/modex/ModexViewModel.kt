@@ -91,6 +91,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     var defaultProjectsDir by mutableStateOf(""); internal set
     var lastProjectParent by mutableStateOf(""); internal set
     var expandedProjects by mutableStateOf<List<String>>(emptyList()); internal set
+    var pinnedThreads by mutableStateOf<List<String>>(emptyList()); internal set
     internal var createdProjectEvent by mutableStateOf<CreatedProjectEvent?>(null); internal set
     internal val projectCreateRequests = mutableMapOf<Long, ProjectCreateMeta>()
     internal var createdProjectNonce = 0L
@@ -524,6 +525,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
         rememberParent: String = "",
     ) = createProjectImpl(name, workspace, createDir, initGit, openNewChat, idempotencyKey, rememberParent)
     fun toggleProjectExpanded(projectId: String) = toggleProjectExpandedImpl(projectId)
+    fun togglePinThread(threadId: String) = togglePinThreadImpl(threadId)
     fun deleteProject(projectId: String, confirmed: Boolean = false) = deleteProjectImpl(projectId, confirmed)
     fun select(id: String) = selectImpl(id)
     fun takeOver() = takeOverImpl()

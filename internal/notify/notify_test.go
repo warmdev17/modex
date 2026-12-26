@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -270,6 +272,31 @@ func TestSanitizeActivationURI(t *testing.T) {
 	} {
 		if got := SanitizeActivationURI(bad); got != "" {
 			t.Fatalf("expected malicious/invalid URI rejected (%q), got %q", bad, got)
+		}
+	}
+}
+
+func TestValidateCustomSoundFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "noti.wav")
+	if err := os.WriteFile(good, []byte("RIFFmock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ValidateCustomSoundFile(good); !ok || got != good {
+		t.Fatalf("expected valid wav accepted, got %q ok=%v", got, ok)
+	}
+
+	empty := filepath.Join(dir, "empty.wav")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	txt := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(txt, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "relative.wav", dir, empty, txt, filepath.Join(dir, "missing.wav"), good + "\x00"} {
+		if got, ok := ValidateCustomSoundFile(bad); ok {
+			t.Fatalf("expected invalid sound path rejected (%q), got %q", bad, got)
 		}
 	}
 }

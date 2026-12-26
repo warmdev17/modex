@@ -302,6 +302,7 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
         antigravityTitleEventRequests.remove(tid)
     }
     threads = threads.filterNot { it in deletedThreads }
+    pinnedThreads = prunePinnedThreads(pinnedThreads, deletedThreads)
     if (lastThread in deletedThreads) lastThread = ""
     if (reconnectThread in deletedThreads) reconnectThread = ""
     if (pendingSelectedThread in deletedThreads) pendingSelectedThread = ""

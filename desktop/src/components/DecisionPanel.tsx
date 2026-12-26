@@ -125,11 +125,11 @@ export function DecisionPanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ShieldAlert size={16} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
             <strong style={{ fontSize: 13.5, flex: 1 }}>
-              {visibleDecision.questions.length > 0 ? 'Question from Agent' : 'Permission Required'}
+              {visibleDecision.questions.length > 0 ? t.decisionQuestionTitle : t.decisionPermissionTitle}
             </strong>
             {decisions.length > 1 && (
               <span className="mx-pill tabular" style={{ height: 22, fontSize: 11 }}>
-                +{decisions.length - 1} queued
+                {t.decisionQueuedCount.replace('{count}', String(decisions.length - 1))}
               </span>
             )}
           </div>
@@ -189,7 +189,7 @@ export function DecisionPanel({
                         type="text"
                         className="mx-input"
                         style={{ height: 32, fontSize: 12.5 }}
-                        placeholder={q.options.length > 0 ? 'Custom note / Other…' : 'Type your answer…'}
+                        placeholder={q.options.length > 0 ? t.decisionOtherPlaceholder : t.decisionAnswerPlaceholder}
                         value={customMap[q.id] ?? ''}
                         onChange={(e) => {
                           const nextVal = e.target.value;
@@ -299,7 +299,7 @@ export function DecisionPanel({
         <div className="mx-decision-card plan">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ListChecks size={16} style={{ color: 'var(--mx-plan)' }} />
-            <strong style={{ fontSize: 13.5, flex: 1 }}>Proposed Plan Ready</strong>
+            <strong style={{ fontSize: 13.5, flex: 1 }}>{t.decisionPlanReadyTitle}</strong>
           </div>
           <div style={{ maxHeight: 220, overflowY: 'auto', fontSize: 13 }}>
             <MarkdownText

@@ -157,4 +157,42 @@ class TranscriptExportTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun pruneTranscriptExportsEnforcesCountAndByteCapsWhilePreservingKeepFile() {
+        val dir = Files.createTempDirectory("modex-tx-export-caps").toFile()
+        try {
+            val f1 = dir.resolve("a.md").apply { writeText("1234567890"); setLastModified(10_000L) }
+            val f2 = dir.resolve("b.md").apply { writeText("1234567890"); setLastModified(20_000L) }
+            val f3 = dir.resolve("c.md").apply { writeText("1234567890"); setLastModified(30_000L) }
+            val kept = dir.resolve("keep.md").apply { writeText("12345"); setLastModified(5_000L) }
+            pruneTranscriptExports(
+                dir = dir,
+                keepFile = kept,
+                maxAgeMs = 1_000_000L,
+                maxFiles = 2,
+                maxTotalBytes = 100L,
+                nowMs = 50_000L,
+            )
+            assertFalse(f1.exists())
+            assertFalse(f2.exists())
+            assertTrue(f3.exists())
+            assertTrue(kept.exists())
+
+            // Byte cap trims oldest unkept survivor while keeping keepFile.
+            val f4 = dir.resolve("d.md").apply { writeText("1234567890"); setLastModified(40_000L) }
+            pruneTranscriptExports(
+                dir = dir,
+                keepFile = kept,
+                maxAgeMs = 1_000_000L,
+                maxFiles = 20,
+                maxTotalBytes = 16L,
+                nowMs = 50_000L,
+            )
+            assertFalse(f3.exists())
+            assertTrue(f4.exists())
+            assertTrue(kept.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -190,7 +190,7 @@ export function OrchestratorView({
             </div>
           ) : (
             <div className="mx-card" style={{ color: 'var(--mx-subtext)', fontSize: 13 }}>
-              Select an Orchestrator run from the sidebar.
+              {t.orchSelectRunHint}
             </div>
           )}
         </div>
@@ -576,7 +576,7 @@ export function OrchestratorView({
           {run.steps.length === 0 ? (
             <div className="mx-card" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, fontSize: 13, color: 'var(--mx-subtext)' }}>
               <ChatGlyph name="refresh" size={14} className={isActive ? 'mx-spin' : ''} style={{ color: 'var(--mx-accent)' }} />
-              <span>Starting multi-agent pipeline…</span>
+              <span>{t.orchStartingHint}</span>
             </div>
           ) : (
             <div className="mx-orch-timeline">

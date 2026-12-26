@@ -9,10 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,7 +22,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -59,7 +63,16 @@ internal data class NotificationPrefs(
     val hideTitlesOnLockScreen: Boolean = false,
     val inAppBanners: Boolean = true,
     val sound: Boolean = true,
+    val customSoundPath: String = "",
+    val customSoundName: String = "",
+    val soundChannelVersion: Int = 0,
 )
+
+internal fun actionChannelIdForVersion(version: Int): String =
+    if (version <= 0) ACTION_REQUIRED_CHANNEL_ID else "${ACTION_REQUIRED_CHANNEL_ID}_c$version"
+
+internal fun turnChannelIdForVersion(version: Int): String =
+    if (version <= 0) TURN_UPDATES_CHANNEL_ID else "${TURN_UPDATES_CHANNEL_ID}_c$version"
 
 internal enum class NotificationDelivery {
     SUPPRESS,
@@ -640,6 +653,9 @@ internal class ModexNotifier(private val app: ModexApplication) {
         hideTitlesOnLockScreen = store.getBoolean("hide_titles_lock", false),
         inAppBanners = store.getBoolean("in_app_banners", true),
         sound = store.getBoolean("sound", true),
+        customSoundPath = store.getString("custom_sound_path", "").orEmpty(),
+        customSoundName = store.getString("custom_sound_name", "").orEmpty(),
+        soundChannelVersion = store.getInt("sound_channel_version", 0).coerceAtLeast(0),
     )
 
     fun updatePrefs(next: NotificationPrefs) {
@@ -650,7 +666,162 @@ internal class ModexNotifier(private val app: ModexApplication) {
             .putBoolean("hide_titles_lock", next.hideTitlesOnLockScreen)
             .putBoolean("in_app_banners", next.inAppBanners)
             .putBoolean("sound", next.sound)
+            .putString("custom_sound_path", next.customSoundPath)
+            .putString("custom_sound_name", next.customSoundName)
+            .putInt("sound_channel_version", next.soundChannelVersion.coerceAtLeast(0))
             .apply()
+    }
+
+    private fun notificationSoundsDir(): File = File(app.filesDir, "notification-sounds")
+
+    internal fun activeActionChannelId(): String = actionChannelIdForVersion(prefs.soundChannelVersion)
+
+    internal fun activeTurnChannelId(): String = turnChannelIdForVersion(prefs.soundChannelVersion)
+
+    internal fun activeCustomSoundFile(): File? {
+        val rawPath = prefs.customSoundPath.trim()
+        if (rawPath.isBlank()) return null
+        val soundsDir = notificationSoundsDir()
+        val candidate = File(rawPath)
+        return runCatching {
+            val dirCanon = soundsDir.canonicalFile
+            val fileCanon = candidate.canonicalFile
+            val insideDir = fileCanon.parentFile == dirCanon
+            if (insideDir && fileCanon.isFile && fileCanon.canRead() && fileCanon.length() in 1..MAX_CUSTOM_SOUND_BYTES) {
+                fileCanon
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun previewAlertSound() {
+        soundPlayer.previewSound(activeCustomSoundFile())
+    }
+
+    internal data class PreparedCustomSound(
+        val tempFile: File,
+        val ext: String,
+        val displayName: String,
+    )
+
+    fun prepareCustomSound(uri: Uri): Result<PreparedCustomSound> = runCatching {
+        val resolver = app.contentResolver
+        var displayName: String? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = cursor.getString(idx)
+                }
+            }
+        }
+        val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+        val ext = extractCustomSoundExtension(displayName, mimeType)
+            ?: error("Unsupported audio format")
+        val cleanName = sanitizeCustomSoundName(displayName, ext)
+
+        val soundsDir = notificationSoundsDir()
+        if (!soundsDir.exists() && !soundsDir.mkdirs()) {
+            error("Could not create notification sounds directory")
+        }
+        val tmpFile = File(soundsDir, "import-${System.currentTimeMillis()}.tmp")
+        try {
+            val input = resolver.openInputStream(uri) ?: error("Unable to open selected audio file")
+            var totalBytes = 0L
+            input.use { src ->
+                tmpFile.outputStream().use { dst ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = src.read(buf)
+                        if (read <= 0) break
+                        totalBytes += read
+                        if (totalBytes > MAX_CUSTOM_SOUND_BYTES) {
+                            error("Audio file exceeds 10 MB limit")
+                        }
+                        dst.write(buf, 0, read)
+                    }
+                }
+            }
+            if (totalBytes <= 0L) {
+                error("Selected audio file is empty")
+            }
+
+            // Verify Android MediaPlayer can actually decode this audio before committing.
+            val probe = MediaPlayer()
+            try {
+                probe.setDataSource(tmpFile.absolutePath)
+                probe.prepare()
+            } finally {
+                runCatching { probe.release() }
+            }
+            PreparedCustomSound(tempFile = tmpFile, ext = ext, displayName = cleanName)
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
+        }
+    }
+
+    /** Commits a prepared custom sound on the main thread so Compose state stays main-thread confined. */
+    fun commitCustomSound(prepared: PreparedCustomSound): Result<String> = runCatching {
+        val soundsDir = notificationSoundsDir()
+        val prevActionChannel = activeActionChannelId()
+        val prevTurnChannel = activeTurnChannelId()
+        val nextVersion = prefs.soundChannelVersion.coerceAtLeast(0) + 1
+        val finalFile = File(soundsDir, "custom_${nextVersion}.${prepared.ext}")
+        try {
+            if (!prepared.tempFile.renameTo(finalFile)) {
+                prepared.tempFile.copyTo(finalFile, overwrite = true)
+                prepared.tempFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { prepared.tempFile.delete() }
+            throw t
+        }
+        soundsDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("custom_") && f.canonicalPath != finalFile.canonicalPath) {
+                runCatching { f.delete() }
+            }
+        }
+
+        val sys = app.getSystemService(NotificationManager::class.java)
+        if (sys != null) {
+            runCatching { sys.deleteNotificationChannel(prevActionChannel) }
+            runCatching { sys.deleteNotificationChannel(prevTurnChannel) }
+        }
+        updatePrefs(
+            prefs.copy(
+                customSoundPath = finalFile.absolutePath,
+                customSoundName = prepared.displayName,
+                soundChannelVersion = nextVersion,
+            ),
+        )
+        ensureChannels()
+        prepared.displayName
+    }
+
+    fun resetCustomSound() {
+        val prevActionChannel = activeActionChannelId()
+        val prevTurnChannel = activeTurnChannelId()
+        val nextVersion = prefs.soundChannelVersion.coerceAtLeast(0) + 1
+        notificationSoundsDir().listFiles()?.forEach { f ->
+            if (f.name.startsWith("custom_")) {
+                runCatching { f.delete() }
+            }
+        }
+        val sys = app.getSystemService(NotificationManager::class.java)
+        if (sys != null) {
+            runCatching { sys.deleteNotificationChannel(prevActionChannel) }
+            runCatching { sys.deleteNotificationChannel(prevTurnChannel) }
+        }
+        updatePrefs(
+            prefs.copy(
+                customSoundPath = "",
+                customSoundName = "",
+                soundChannelVersion = nextVersion,
+            ),
+        )
+        ensureChannels()
     }
 
     fun dismissInAppBanner(id: Long) {
@@ -680,7 +851,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         synchronized(activeLock) { bannerQueue.enqueue(item) }
         publishCurrentBanner()
-        if (prefs.sound) soundPlayer.playNotify()
+        if (prefs.sound) soundPlayer.playNotify(activeCustomSoundFile())
     }
 
     fun sendTestSystemNotification(): Boolean {
@@ -704,7 +875,8 @@ internal class ModexNotifier(private val app: ModexApplication) {
             "Bấm thử nút chọn nhanh hoặc ô Trả lời ngay bên dưới để kiểm tra thao tác OS.",
             lang,
         )
-        val builder = NotificationCompat.Builder(app, TURN_UPDATES_CHANNEL_ID)
+        val turnChannelId = activeTurnChannelId()
+        val builder = NotificationCompat.Builder(app, turnChannelId)
             .setSmallIcon(R.drawable.ic_stat_modex)
             .setColor(activeNotificationAccentArgb())
             .setContentTitle(heading)
@@ -737,7 +909,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             actions = testActions,
             tag = tag,
             notifyId = notifyId,
-            channel = TURN_UPDATES_CHANNEL_ID,
+            channel = turnChannelId,
             openIntent = openIntent,
             heading = heading,
             profileId = "",
@@ -892,18 +1064,31 @@ internal class ModexNotifier(private val app: ModexApplication) {
     fun ensureChannels() {
         val sys = app.getSystemService(NotificationManager::class.java) ?: return
         val lang = ModexI18n.current()
-        // Remove legacy channels so existing installs migrate cleanly to the custom Modex sound channels.
+        // Remove legacy channels so existing installs migrate cleanly to the active sound channels.
         runCatching { sys.deleteNotificationChannel(LEGACY_ACTION_REQUIRED_CHANNEL_ID) }
         runCatching { sys.deleteNotificationChannel(LEGACY_TURN_UPDATES_CHANNEL_ID) }
         runCatching { sys.deleteNotificationChannel(LEGACY_TURN_UPDATES_V2_CHANNEL_ID) }
-        val soundUri = Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+        val customSound = activeCustomSoundFile()
+        val soundUri = if (customSound != null) {
+            runCatching {
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.attachments", customSound)
+                for (pkg in listOf("com.android.systemui", "android")) {
+                    runCatching { app.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+                uri
+            }.getOrElse {
+                Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+            }
+        } else {
+            Uri.parse("android.resource://${app.packageName}/${R.raw.modex_notify}")
+        }
         val soundAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         sys.createNotificationChannel(
             NotificationChannel(
-                ACTION_REQUIRED_CHANNEL_ID,
+                activeActionChannelId(),
                 trNow("Action required", "Cần phản hồi", lang),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
@@ -919,7 +1104,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         sys.createNotificationChannel(
             NotificationChannel(
-                TURN_UPDATES_CHANNEL_ID,
+                activeTurnChannelId(),
                 trNow("Turn updates", "Cập nhật lượt chạy", lang),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
@@ -1213,7 +1398,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
         if (delivery == NotificationDelivery.SUPPRESS) {
             if (!suppressIfForeground && app.foregroundActivityResumed && currentPrefs.sound) {
-                soundPlayer.playInChatChime()
+                soundPlayer.playInChatChime(activeCustomSoundFile())
             }
             return
         }
@@ -1254,7 +1439,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 manager.cancel(staleTurnTagPair.first, staleTurnTagPair.second)
             }
             publishCurrentBanner()
-            if (currentPrefs.sound) soundPlayer.playNotify()
+            if (currentPrefs.sound) soundPlayer.playNotify(activeCustomSoundFile())
             return
         }
 
@@ -1279,9 +1464,9 @@ internal class ModexNotifier(private val app: ModexApplication) {
         )
 
         val channel = if (isDecision || (isActionTurn && currentPrefs.actionRequired)) {
-            ACTION_REQUIRED_CHANNEL_ID
+            activeActionChannelId()
         } else {
-            TURN_UPDATES_CHANNEL_ID
+            activeTurnChannelId()
         }
         val builder = NotificationCompat.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_stat_modex)
@@ -1403,7 +1588,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
         if (viewingRun && app.foregroundActivityResumed &&
             app.connections.isSameOrAliasForegroundHost(app.currentForegroundHostId, profileId, hostKey)
         ) {
-            if (currentPrefs.sound) soundPlayer.playInChatChime()
+            if (currentPrefs.sound) soundPlayer.playInChatChime(activeCustomSoundFile())
             return
         }
 
@@ -1429,7 +1614,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
             )
             synchronized(activeLock) { bannerQueue.enqueue(banner) }
             publishCurrentBanner()
-            if (currentPrefs.sound) soundPlayer.playNotify()
+            if (currentPrefs.sound) soundPlayer.playNotify(activeCustomSoundFile())
             return
         }
 
@@ -1451,7 +1636,7 @@ internal class ModexNotifier(private val app: ModexApplication) {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val channel = if (isAction) ACTION_REQUIRED_CHANNEL_ID else TURN_UPDATES_CHANNEL_ID
+            val channel = if (isAction) activeActionChannelId() else activeTurnChannelId()
             val builder = NotificationCompat.Builder(app, channel)
                 .setSmallIcon(R.drawable.ic_stat_modex)
                 .setColor(activeNotificationAccentArgb())

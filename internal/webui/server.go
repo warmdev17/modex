@@ -406,6 +406,8 @@ func NewServer(parent context.Context, cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
 	mux.HandleFunc("PUT /api/config", s.requireAuth(s.handlePutConfig))
 	mux.HandleFunc("POST /api/config/reset", s.requireAuth(s.handleResetConfig))
+	mux.HandleFunc("GET /api/config/notification-sound", s.requireAuth(s.handleGetNotificationSound))
+	mux.HandleFunc("POST /api/config/notification-sound", s.requireAuth(s.handleUploadNotificationSound))
 	mux.HandleFunc("GET /api/snippets", s.requireAuth(s.handleListSnippets))
 	mux.HandleFunc("POST /api/snippets", s.requireAuth(s.handleUpsertSnippet))
 	mux.HandleFunc("DELETE /api/snippets/{name}", s.requireAuth(s.handleDeleteSnippet))
@@ -651,7 +653,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", normOrigin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Modex-Filename")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

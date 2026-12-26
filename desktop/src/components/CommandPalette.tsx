@@ -74,19 +74,19 @@ export function CommandPalette({
 
   const actions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = [
-      { id: 'act-new', label: t.newChat, subtitle: 'Start fresh launchpad', icon: 'chat', run: () => onNewChat() },
-      { id: 'act-proj', label: t.newProject, subtitle: 'Add workspace folder', icon: 'project', run: onNewProject },
+      { id: 'act-new', label: t.newChat, subtitle: t.paletteNewChatHint, icon: 'chat', run: () => onNewChat() },
+      { id: 'act-proj', label: t.newProject, subtitle: t.paletteNewProjectHint, icon: 'project', run: onNewProject },
       ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
-      ...(onCycleMode ? [{ id: 'act-mode', label: `Switch ${t.modeLabel.toLowerCase()}`, subtitle: formatKeySpecLabel(keybindings.toggle_mode), icon: 'mode' as const, run: onCycleMode }] : []),
+      ...(onCycleMode ? [{ id: 'act-mode', label: t.paletteSwitchMode, subtitle: formatKeySpecLabel(keybindings.toggle_mode), icon: 'mode' as const, run: onCycleMode }] : []),
       ...(onTogglePreview ? [{ id: 'act-preview', label: t.previewStudioTitle, subtitle: formatKeySpecLabel(keybindings.toggle_preview), icon: 'preview' as const, run: onTogglePreview }] : []),
       ...(onOpenFiles ? [{ id: 'act-files', label: `${t.inspector}: ${t.tabFiles}`, subtitle: t.filesSearchPlaceholder, icon: 'snippets' as const, run: onOpenFiles }] : []),
-      { id: 'act-term', label: `Toggle ${t.terminal}`, subtitle: formatKeySpecLabel(keybindings.toggle_terminal), icon: 'term', run: onToggleTerminal },
-      { id: 'act-theme', label: `Toggle ${t.modeDark} / ${t.modeLight}`, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
+      { id: 'act-term', label: `${t.kbToggleTerminal}`, subtitle: formatKeySpecLabel(keybindings.toggle_terminal), icon: 'term', run: onToggleTerminal },
+      { id: 'act-theme', label: t.paletteToggleTheme, subtitle: t.themeMode, icon: 'theme', run: onToggleThemeMode },
       { id: 'act-accounts', label: t.accountsTab, subtitle: t.accountsSubtitle, icon: 'accounts', run: () => onOpenSettings('accounts') },
       { id: 'act-hosts', label: t.hostsTab, subtitle: t.hostsSubtitle, icon: 'host', run: () => onOpenSettings('hosts') },
       { id: 'act-snippets', label: t.snippetsTab, subtitle: t.snippetsSubtitle, icon: 'snippets', run: () => onOpenSettings('snippets') },
-      { id: 'act-host', label: `${t.hostDiagnostics} & Updates`, subtitle: 'Doctor, storage, host updates', icon: 'host', run: () => onOpenSettings('host') },
-      { id: 'act-settings', label: t.settings, subtitle: 'Themes, layout, shortcuts, host diagnostics', icon: 'settings', run: () => onOpenSettings('appearance') },
+      { id: 'act-host', label: t.paletteHostTitle, subtitle: t.paletteHostHint, icon: 'host', run: () => onOpenSettings('host') },
+      { id: 'act-settings', label: t.settings, subtitle: t.paletteSettingsHint, icon: 'settings', run: () => onOpenSettings('appearance') },
     ];
     for (const ag of agents) {
       if (ag.ready) {
@@ -173,7 +173,7 @@ export function CommandPalette({
               }
             }}
           />
-          <button type="button" className="mx-btn mx-btn-icon" onClick={onClose}>
+          <button type="button" className="mx-btn mx-btn-icon" onClick={onClose} title={t.close} aria-label={t.close}>
             <ChatGlyph name="close" size={15} />
           </button>
         </div>
@@ -228,7 +228,7 @@ export function CommandPalette({
           ))}
           {list.length === 0 && (
             <div style={{ padding: 18, textAlign: 'center', color: 'var(--mx-subtext)', fontSize: 13 }}>
-              No matching commands or sessions.
+              {t.paletteEmpty}
             </div>
           )}
         </div>

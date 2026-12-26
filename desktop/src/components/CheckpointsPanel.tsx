@@ -7,6 +7,13 @@ import { parseCheckpointPreview, parseCheckpointsList } from '../lib/parsers';
 import type { CheckpointItem, CheckpointPreview } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
+export function formatCheckpointShortId(id: string): string {
+  if (!id) return '';
+  if (id.length <= 12) return id;
+  if (id.startsWith('chk_')) return `chk_…${id.slice(-6)}`;
+  return `…${id.slice(-8)}`;
+}
+
 interface CheckpointsPanelProps {
   t: Dict;
   client: ModexWSClient | null;
@@ -130,7 +137,7 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
   };
 
   if (!activeThreadId) {
-    return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>Open a conversation to inspect safety checkpoints.</div>;
+    return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.checkpointsNoSession}</div>;
   }
 
   return (
@@ -163,7 +170,7 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
         </div>
       ) : preview && (
         <div className="mx-card" style={{ borderColor: 'var(--mx-accent)' }}>
-          <div style={{ fontSize: 12, fontWeight: 600 }}>Restore Preview</div>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>{t.restorePreviewTitle}</div>
           <div className="mono tabular" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
             +{preview.filesAdded} · ~{preview.filesModified} · -{preview.filesDeleted}
           </div>
@@ -195,10 +202,14 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
       ) : (
         items.map((cp) => (
           <div key={cp.id} className="mx-card" style={{ borderColor: cp.id === currentId ? 'var(--mx-accent)' : undefined }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <strong style={{ fontSize: 12.5 }}>{cp.summary || cp.kind || 'Checkpoint'}</strong>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
-                {cp.id.slice(0, 8)}
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}>{cp.summary || cp.kind || 'Checkpoint'}</strong>
+              <span
+                className="mono"
+                style={{ fontSize: 11, color: 'var(--mx-subtext)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                title={cp.id}
+              >
+                {formatCheckpointShortId(cp.id)}
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
@@ -227,8 +238,8 @@ export function CheckpointsPanel({ t, client, activeThreadId, workspace, onToast
 
       <ConfirmDialog
         open={Boolean(restoreTarget)}
-        title="Restore checkpoint"
-        message={`Restore workspace to checkpoint "${restoreTarget?.summary || restoreTarget?.id || ''}"? Modex saves a safety snapshot first.`}
+        title={t.restoreConfirmTitle}
+        message={t.restoreConfirmMsg.replace('{name}', restoreTarget?.summary || restoreTarget?.id || '')}
         confirmLabel={t.restoreBtn}
         cancelLabel={t.cancel}
         busy={busy}

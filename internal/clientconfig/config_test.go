@@ -255,3 +255,55 @@ func TestPinnedThreadsNormalizePreserveReplaceAndReload(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomSoundPathNormalizeSaveAndExplicitClear(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	wavPath := filepath.Join(t.TempDir(), "noti.wav")
+	mp3Path := filepath.Join(t.TempDir(), "alert.MP3")
+
+	cfg := DefaultSharedConfig()
+	cfg.Notifications.CustomSoundPath = wavPath
+	saved, err := store.SaveShared(cfg)
+	if err != nil {
+		t.Fatalf("SaveShared valid wav: %v", err)
+	}
+	if saved.Notifications.CustomSoundPath != wavPath {
+		t.Fatalf("expected custom sound path %q preserved, got %q", wavPath, saved.Notifications.CustomSoundPath)
+	}
+	if reloaded := store.LoadShared(); reloaded.Notifications.CustomSoundPath != wavPath {
+		t.Fatalf("expected custom sound path reloaded as %q, got %q", wavPath, reloaded.Notifications.CustomSoundPath)
+	}
+
+	// Reject relative paths, unsupported extensions, and control chars.
+	for _, bad := range []string{"", "../evil.wav", "relative/noti.wav", "/etc/passwd", "/tmp/script.sh", wavPath + "\n"} {
+		if got := NormalizeCustomSoundPath(bad); got != "" {
+			t.Fatalf("expected invalid custom sound path %q normalized to empty, got %q", bad, got)
+		}
+	}
+	if got := NormalizeCustomSoundPath(mp3Path); got != mp3Path {
+		t.Fatalf("expected uppercase .MP3 accepted, got %q", got)
+	}
+
+	// Unrelated patch must preserve custom_sound_path.
+	bundle, err := store.ApplyPatchJSON(json.RawMessage(`{"accent":"cyan"}`), nil)
+	if err != nil {
+		t.Fatalf("ApplyPatchJSON unrelated: %v", err)
+	}
+	if bundle.Shared.Notifications.CustomSoundPath != wavPath {
+		t.Fatalf("expected custom_sound_path preserved on unrelated patch, got %q", bundle.Shared.Notifications.CustomSoundPath)
+	}
+
+	// Explicit empty string clears persisted custom_sound_path back to "".
+	cleared, err := store.ApplyPatchJSON(json.RawMessage(`{"notifications":{"custom_sound_path":""}}`), nil)
+	if err != nil {
+		t.Fatalf("ApplyPatchJSON clear custom_sound_path: %v", err)
+	}
+	if cleared.Shared.Notifications.CustomSoundPath != "" {
+		t.Fatalf("expected custom_sound_path cleared, got %q", cleared.Shared.Notifications.CustomSoundPath)
+	}
+	if reloaded := store.LoadShared(); reloaded.Notifications.CustomSoundPath != "" {
+		t.Fatalf("expected cleared custom_sound_path persisted on reload, got %q", reloaded.Notifications.CustomSoundPath)
+	}
+}

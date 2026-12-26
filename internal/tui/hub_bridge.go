@@ -42,6 +42,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "hosts", Description: "Switch between Local & saved SSH / Cloud Relay hosts (/hosts)", Kind: "builtin", Builtin: true},
 		{Name: "cloud", Description: "Sign in to Modex Cloud, list computers & link this host (/cloud)", Kind: "builtin", Builtin: true},
 		{Name: "snip", Description: "Insert, search, or manage synced prompt snippets (/snip [add|save|edit|rm|name])", Kind: "builtin", Builtin: true},
+		{Name: "sound", Description: "Set or reset custom alert sound (/sound [<path>|reset])", Kind: "builtin", Builtin: true},
 		{Name: "workspace", Description: "Switch active workspace or remote project (/workspace [path])", Kind: "builtin", Builtin: true},
 		{Name: "files", Description: "Browse workspace files, view highlighted code, or open in $EDITOR", Kind: "builtin", Builtin: true},
 		{Name: "agents", Description: "Filter & inspect subagent activity (/agents [all|running|done])", Kind: "builtin", Builtin: true},

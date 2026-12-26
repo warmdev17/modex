@@ -8,15 +8,19 @@ import {
   type InAppNotificationItem,
   type NotificationClickPayload,
 } from '../lib/notifications';
-import { playModexSound } from '../lib/notificationSound';
+import { configureCustomModexSound, playModexSound, playModexSoundAsync } from '../lib/notificationSound';
 import type { OrchestratorRun, SessionItem } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 import type { PersistedPrefs } from './prefs';
 
 export interface UseNotificationsControllerDeps {
   t: Dict;
+  client: ModexWSClient | null;
   clientRef: React.MutableRefObject<ModexWSClient | null>;
   prefsRef: React.MutableRefObject<PersistedPrefs>;
+  customSoundPath: string;
+  onUpdatePrefs: React.Dispatch<React.SetStateAction<PersistedPrefs>>;
+  pushToast: (text: string, isError?: boolean) => void;
   activeHostRef: React.MutableRefObject<string>;
   activeHostNameRef: React.MutableRefObject<string>;
   activeThreadRef: React.MutableRefObject<string>;
@@ -34,8 +38,12 @@ export interface UseNotificationsControllerDeps {
 
 export function useNotificationsController({
   t,
+  client,
   clientRef,
   prefsRef,
+  customSoundPath,
+  onUpdatePrefs,
+  pushToast,
   activeHostRef,
   activeHostNameRef,
   activeThreadRef,
@@ -51,6 +59,7 @@ export function useNotificationsController({
   openThreadRef,
 }: UseNotificationsControllerDeps) {
   const [inAppNotifications, setInAppNotifications] = useState<InAppNotificationItem[]>([]);
+  const [customSoundRev, setCustomSoundRev] = useState<number>(0);
   const notifSeqRef = useRef(1);
   const notifDedupRef = useRef<NotificationDeduplicator>(new NotificationDeduplicator(256));
   const knownDecisionThreadsRef = useRef<Map<string, string>>(new Map());
@@ -365,6 +374,109 @@ export function useNotificationsController({
     );
   };
 
+  useEffect(() => {
+    const cleanPath = customSoundPath.trim();
+    if (!cleanPath || !client) {
+      configureCustomModexSound(null);
+      return;
+    }
+    configureCustomModexSound({
+      key: `${cleanPath}|${customSoundRev}`,
+      loadBytes: () => client.fetchNotificationSound(),
+    });
+  }, [client, customSoundPath, customSoundRev]);
+
+  const previewNotificationSound = useCallback(async () => {
+    const res = await playModexSoundAsync('notify', { ignoreCooldown: true });
+    if (res.usedFallback) {
+      pushToast(`${t.notifSoundLoadError}${res.error ? ` (${res.error})` : ''}`, true);
+    }
+  }, [pushToast, t.notifSoundLoadError]);
+
+  const uploadNotificationSound = useCallback(
+    async (file: File) => {
+      const c = clientRef.current;
+      if (!c) {
+        pushToast(t.notifSoundUploadError, true);
+        return;
+      }
+      try {
+        const bundle = await c.uploadNotificationSound(file);
+        const nextCustomPath = bundle.shared.notifications.custom_sound_path?.trim() ?? '';
+        onUpdatePrefs((prev) => ({
+          ...prev,
+          notifications: {
+            ...prev.notifications,
+            custom_sound_path: nextCustomPath || undefined,
+          },
+        }));
+        setCustomSoundRev((r) => r + 1);
+        configureCustomModexSound(
+          nextCustomPath
+            ? {
+                key: `${nextCustomPath}|${customSoundRev + 1}`,
+                loadBytes: () => c.fetchNotificationSound(),
+              }
+            : null,
+        );
+        const res = await playModexSoundAsync('notify', { ignoreCooldown: true });
+        if (res.usedFallback) {
+          pushToast(`${t.notifSoundLoadError}${res.error ? ` (${res.error})` : ''}`, true);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : t.notifSoundUploadError;
+        pushToast(`${t.notifSoundUploadError}: ${msg}`, true);
+      }
+    },
+    [clientRef, customSoundRev, onUpdatePrefs, pushToast, t.notifSoundLoadError, t.notifSoundUploadError],
+  );
+
+  const selectCustomSoundPath = useCallback(
+    async (rawPath: string) => {
+      const cleanPath = rawPath.trim();
+      if (!cleanPath) return;
+      const nextNotif = {
+        ...prefsRef.current.notifications,
+        custom_sound_path: cleanPath,
+      };
+      onUpdatePrefs((prev) => ({
+        ...prev,
+        notifications: {
+          ...prev.notifications,
+          custom_sound_path: cleanPath,
+        },
+      }));
+      const c = clientRef.current;
+      if (c) {
+        try {
+          await c.saveConfig({
+            shared: {
+              notifications: {
+                ...nextNotif,
+                custom_sound_path: cleanPath,
+              },
+            },
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : t.notifSoundUploadError;
+          pushToast(`${t.notifSoundUploadError}: ${msg}`, true);
+          return;
+        }
+        const nextRev = customSoundRev + 1;
+        setCustomSoundRev(nextRev);
+        configureCustomModexSound({
+          key: `${cleanPath}|${nextRev}`,
+          loadBytes: () => c.fetchNotificationSound(),
+        });
+      }
+      const res = await playModexSoundAsync('notify', { ignoreCooldown: true });
+      if (res.usedFallback) {
+        pushToast(`${t.notifSoundLoadError}${res.error ? ` (${res.error})` : ''}`, true);
+      }
+    },
+    [clientRef, customSoundRev, onUpdatePrefs, prefsRef, pushToast, t.notifSoundLoadError, t.notifSoundUploadError],
+  );
+
   const openNotificationTarget = useCallback(
     (payload: NotificationClickPayload) => handleNotificationClickRef.current(payload),
     [],
@@ -384,5 +496,8 @@ export function useNotificationsController({
     openNotificationTarget,
     openInAppNotification,
     sendTestNotification,
+    previewNotificationSound,
+    selectCustomSoundPath,
+    uploadNotificationSound,
   };
 }

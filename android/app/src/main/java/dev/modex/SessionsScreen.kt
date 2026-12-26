@@ -76,6 +76,8 @@ internal fun SessionsScreen(
     onAgentFilter: (String) -> Unit,
     expandedProjects: List<String>,
     onToggleProject: (String) -> Unit,
+    pinnedThreads: List<String> = emptyList(),
+    onTogglePinThread: (String) -> Unit = {},
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
     onMore: () -> Unit,
@@ -102,6 +104,11 @@ internal fun SessionsScreen(
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
+    var runningOnly by rememberSaveable(host) { mutableStateOf(false) }
+    val effectiveRunningOnly = runningOnly && !archived
+    LaunchedEffect(archived) {
+        if (archived) runningOnly = false
+    }
     val canCreateProject = backendCapabilities.projects && backendCapabilities.projectCreation
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
     var confirmDisconnect by remember(host) { mutableStateOf(false) }
@@ -123,7 +130,7 @@ internal fun SessionsScreen(
     val candidateThreads = remember(threads, orchestratorRuns, hiddenThreadIds) {
         filterSidebarThreads(threads, orchestratorRuns, hiddenThreadIds)
     }
-    val visible = visibleThreads(
+    val rawVisible = visibleThreads(
         candidateThreads,
         if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS,
         search,
@@ -131,8 +138,13 @@ internal fun SessionsScreen(
         titles,
         threadWorkspaces,
     )
+    val visible = if (effectiveRunningOnly) rawVisible.filter { it in runningThreads } else rawVisible
+    val pinnedSet = if (archived) emptySet() else pinnedThreads.toSet()
+    val visibleSet = visible.toSet()
+    val pinnedVisible = if (archived) emptyList() else pinnedThreads.filter { it in visibleSet }
+    val unpinnedVisible = if (pinnedSet.isEmpty()) visible else visible.filterNot(pinnedSet::contains)
     val projects = if (!backendCapabilities.projects || archived) emptyMap()
-        else projectSessions(registeredProjects, visible, projectMembership, threadWorkspaces)
+        else projectSessions(registeredProjects, unpinnedVisible, projectMembership, threadWorkspaces)
     val projectThreads = projects.values.flatten().toSet()
 
     val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
@@ -378,6 +390,39 @@ internal fun SessionsScreen(
                         }
                     }
                 }
+                if (pinnedVisible.isNotEmpty()) {
+                    item(key = "section:pinned") {
+                        Text(
+                            tr("PINNED", "ĐÃ GHIM"),
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            color = palette.accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    items(pinnedVisible, key = { "pinned:$it" }) { id ->
+                        val runtime = threadAgents[id] ?: connectionThreadAgent(backendCapabilities, JSONObject().put("id", id))
+                        val rowCaps = runtimeCapabilities(backendCapabilities, chatAgents, runtime)
+                        FullSessionRow(
+                            id = id,
+                            title = titles[id],
+                            agentId = runtime,
+                            agentLabel = chatAgents.firstOrNull { it.id == runtime }?.label ?: rowCaps.label,
+                            selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
+                            enabled = canSwitch || (!connected && id in cachedThreadIds),
+                            running = id in runningThreads,
+                            pinned = true,
+                            onTogglePin = { onTogglePinThread(id) },
+                            archived = false,
+                            working = id in actionThreads,
+                            canFork = decisions.none { it.optString("thread_id") == id },
+                            actionsEnabled = rowCaps.sessionLifecycle,
+                            renameEnabled = rowCaps.sessionRename,
+                            onAction = onSessionAction,
+                            onClick = { onSelect(id); onClose() },
+                        )
+                    }
+                }
                 (if (!backendCapabilities.projects || archived) emptyList() else registeredProjects)
                     .filter { search.isBlank() || projects[it.id].orEmpty().isNotEmpty() || it.name.contains(search, true) || it.roots.any { root -> root.contains(search, true) } }
                     .forEach { project ->
@@ -499,6 +544,8 @@ internal fun SessionsScreen(
                                     selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
                                     enabled = canSwitch || (!connected && id in cachedThreadIds),
                                     running = id in runningThreads,
+                                    pinned = id in pinnedSet,
+                                    onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                                     modifier = Modifier.padding(start = 16.dp),
                                     archived = archived,
                                     working = id in actionThreads,
@@ -512,7 +559,7 @@ internal fun SessionsScreen(
                         }
                     }
 
-                val recents = visible.filterNot(projectThreads::contains)
+                val recents = unpinnedVisible.filterNot(projectThreads::contains)
                 if (visible.isEmpty()) {
                     if (threadListLoading) {
                         item(key = "sessions-skeleton") {
@@ -556,6 +603,8 @@ internal fun SessionsScreen(
                             selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
+                            pinned = id in pinnedSet,
+                            onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                             archived = archived,
                             working = id in actionThreads,
                             canFork = decisions.none { it.optString("thread_id") == id },
@@ -720,7 +769,7 @@ internal fun SessionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived
+                    val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly
                     Box {
                         Surface(
                             onClick = { filterOpen = !filterOpen },
@@ -735,7 +784,9 @@ internal fun SessionsScreen(
                             ) {
                                 ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
                                 Text(
-                                    if (archived) tr("Archived", "Đã lưu trữ") else if (agentFilter != ALL_AGENTS) {
+                                    if (archived) tr("Archived", "Đã lưu trữ")
+                                    else if (effectiveRunningOnly && agentFilter == ALL_AGENTS) tr("Running", "Đang chạy")
+                                    else if (agentFilter != ALL_AGENTS) {
                                         chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
                                     } else tr("Filter", "Lọc"),
                                     style = MaterialTheme.typography.labelMedium,
@@ -778,6 +829,19 @@ internal fun SessionsScreen(
                                     }
                                 }
                                 ModexPopoverDivider()
+                            }
+                            if (!archived) {
+                                val runningCount = rawVisible.count { it in runningThreads }
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Activity,
+                                    title = tr("Running only ($runningCount)", "Chỉ đang chạy ($runningCount)"),
+                                    selected = effectiveRunningOnly,
+                                    trailing = if (effectiveRunningOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                    onClick = {
+                                        filterOpen = false
+                                        runningOnly = !runningOnly
+                                    },
+                                )
                             }
                             if (backendCapabilities.sessionLifecycle) {
                                 ModexPopoverActionRow(
@@ -957,6 +1021,8 @@ private fun FullSessionRow(
     enabled: Boolean,
     running: Boolean,
     modifier: Modifier = Modifier,
+    pinned: Boolean = false,
+    onTogglePin: (() -> Unit)? = null,
     archived: Boolean = false,
     working: Boolean = false,
     canFork: Boolean = true,
@@ -969,7 +1035,7 @@ private fun FullSessionRow(
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
     val haptic = LocalHapticFeedback.current
-    val hasMenu = actionsEnabled || renameEnabled
+    val hasMenu = actionsEnabled || renameEnabled || (!archived && onTogglePin != null)
     val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
     val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
@@ -1020,13 +1086,26 @@ private fun FullSessionRow(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
-                    Text(
-                        agentLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) palette.accent else palette.subtext,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (pinned && !archived) {
+                            ChatGlyph(
+                                ChatIcon.Pin,
+                                tr("Pinned", "Đã ghim"),
+                                color = palette.accent,
+                                glyphSize = 12.dp,
+                            )
+                        }
+                        Text(
+                            agentLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) palette.accent else palette.subtext,
+                        )
+                    }
                 }
                 if (running || working) {
                     val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
@@ -1040,15 +1119,23 @@ private fun FullSessionRow(
         }
         ModexTouchAnchoredFloatingMenu(
             expanded = menu && hasMenu,
-            onDismissRequest = { menu = false },
+            onDismissRequest = { menu = false; touchOffset = null },
             touchOffset = touchOffset,
         ) {
+            if (!archived && onTogglePin != null) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.Pin,
+                    title = if (pinned) tr("Unpin", "Bỏ ghim") else tr("Pin to top", "Ghim lên đầu"),
+                    enabled = !working,
+                    onClick = { menu = false; touchOffset = null; onTogglePin() },
+                )
+            }
             if (renameEnabled) {
                 ModexPopoverActionRow(
                     icon = ChatIcon.Edit,
                     title = tr("Rename", "Đổi tên"),
                     enabled = enabled && !working,
-                    onClick = { menu = false; onAction("rename", id) },
+                    onClick = { menu = false; touchOffset = null; onAction("rename", id) },
                 )
             }
             if (actionsEnabled) {
@@ -1056,14 +1143,14 @@ private fun FullSessionRow(
                     icon = if (archived) ChatIcon.Restore else ChatIcon.Archive,
                     title = if (archived) tr("Restore", "Khôi phục") else tr("Archive", "Lưu trữ"),
                     enabled = enabled && !working,
-                    onClick = { menu = false; onAction(if (archived) "unarchive" else "archive", id) },
+                    onClick = { menu = false; touchOffset = null; onAction(if (archived) "unarchive" else "archive", id) },
                 )
                 if (!archived) {
                     ModexPopoverActionRow(
                         icon = ChatIcon.Fork,
                         title = tr("Fork", "Tạo nhánh"),
                         enabled = enabled && !working && !running && canFork,
-                        onClick = { menu = false; onAction("fork", id) },
+                        onClick = { menu = false; touchOffset = null; onAction("fork", id) },
                     )
                 }
                 ModexPopoverDivider()
@@ -1072,7 +1159,7 @@ private fun FullSessionRow(
                     title = tr("Delete", "Xóa"),
                     destructive = true,
                     enabled = enabled && !working,
-                    onClick = { menu = false; onAction("delete", id) },
+                    onClick = { menu = false; touchOffset = null; onAction("delete", id) },
                 )
             }
         }

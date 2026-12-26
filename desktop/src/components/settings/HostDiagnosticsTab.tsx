@@ -69,7 +69,7 @@ export function HostDiagnosticsTab({
       {activeHostId === 'local' && (
         <div className="mx-card" style={{ gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, minWidth: 0 }}>
               <Laptop size={15} style={{ color: 'var(--mx-accent)' }} />
               <span>{t.localHostControlTitle}</span>
               {localHostStatus && (
@@ -89,7 +89,7 @@ export function HostDiagnosticsTab({
                 </span>
               )}
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginLeft: 'auto' }}>
               <button
                 type="button"
                 className="mx-btn mx-btn-icon"
@@ -272,7 +272,7 @@ export function HostDiagnosticsTab({
           </div>
         ) : (
           <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
-            Run diagnostics to inspect CLI, host, and agent readiness.
+            {t.hostDoctorEmpty}
           </div>
         )}
       </div>
@@ -308,15 +308,15 @@ export function HostDiagnosticsTab({
         {storage ? (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, fontSize: 12, minHeight: 40 }}>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>Total State</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageTotal}</div>
               <strong className="mono tabular">{fmtBytes(storage.total_bytes)}</strong>
             </div>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>Attachments ({storage.attachments.count})</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageAttachments} ({storage.attachments.count})</div>
               <strong className="mono tabular">{fmtBytes(storage.attachments.bytes)}</strong>
             </div>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>Checkpoints ({storage.checkpoints.checkpoint_count})</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageCheckpoints} ({storage.checkpoints.checkpoint_count})</div>
               <strong className="mono tabular">{fmtBytes(storage.checkpoints.bytes)}</strong>
             </div>
             <div>
@@ -340,7 +340,7 @@ export function HostDiagnosticsTab({
           </div>
         ) : (
           <div style={{ fontSize: 12, color: 'var(--mx-subtext)', minHeight: 40, display: 'flex', alignItems: 'center' }}>
-            Connect to host to inspect storage usage.
+            {t.hostStorageOffline}
           </div>
         )}
 
@@ -365,16 +365,16 @@ export function HostDiagnosticsTab({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
             <Download size={15} style={{ color: 'var(--mx-accent)' }} />
-            <span>Modex Release Check</span>
+            <span>{t.hostReleaseCheckTitle}</span>
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-outlined"
               disabled={checkingUpdate || applyingUpdate || !client}
               onClick={() => void checkUpdates()}
             >
-              {checkingUpdate ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : 'Check updates'}
+              {checkingUpdate ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : t.hostReleaseCheckBtn}
             </button>
             {updateInfo?.updateAvailable && (
               <button
@@ -394,8 +394,8 @@ export function HostDiagnosticsTab({
           <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span>
-                Current: {updateInfo.currentVersion} · Latest: {updateInfo.latestVersion} ·{' '}
-                {updateInfo.updateAvailable ? 'Update available' : 'Up to date'}
+                {t.updateCurrentLabel}: {updateInfo.currentVersion} · {t.updateLatestLabel}: {updateInfo.latestVersion} ·{' '}
+                {updateInfo.updateAvailable ? t.updateAvailableLabel : t.updateUpToDateLabel}
               </span>
               {updateInfo.prerelease && (
                 <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>prerelease</span>

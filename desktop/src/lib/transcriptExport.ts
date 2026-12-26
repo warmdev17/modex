@@ -117,9 +117,10 @@ export function sanitizeMarkdownFilename(rawName: string): string {
     .replace(/-+/g, '-')
     .replace(/^[.\-_]+|[.\-_]+$/g, '');
   const withoutExt = base.replace(/\.md$/i, '').replace(/^[.\-_]+|[.\-_]+$/g, '');
-  const clamped = (withoutExt || 'conversation').slice(0, 80).replace(/[.\-_]+$/g, '') || 'conversation';
-  const guarded = WINDOWS_RESERVED_NAME_RE.test(clamped) ? `chat-${clamped}` : clamped;
-  return `${guarded}.md`;
+  const stem = withoutExt && withoutExt.replace(/\./g, '') !== '' ? withoutExt : 'conversation';
+  const guarded = WINDOWS_RESERVED_NAME_RE.test(stem) ? `chat-${stem}` : stem;
+  const clamped = guarded.slice(0, 80).replace(/[.\-_]+$/g, '') || 'conversation';
+  return `${clamped}.md`;
 }
 
 export function buildTranscriptFilename(title?: string, exportedAt?: Date | string | number): string {

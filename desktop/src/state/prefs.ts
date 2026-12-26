@@ -243,7 +243,10 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       detail_mode: prefs.detail,
       default_agent: normalizeDefaultAgent(prefs.defaultAgent),
       default_models: normalizeDefaultModels(prefs.defaultModels),
-      notifications: normalizeNotificationPrefs(prefs.notifications),
+      notifications: {
+        ...normalizeNotificationPrefs(prefs.notifications),
+        custom_sound_path: prefs.notifications.custom_sound_path?.trim() ?? '',
+      },
     },
     desktop: {
       zoom: normalizePositiveClamp(prefs.zoom, 80, 150, 100),

@@ -359,10 +359,12 @@ export function HostsSection({
       {editing ? (
         <form onSubmit={(e) => void handleSave(e)} className="mx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>{editing.id ? `Edit host: ${editing.name}` : t.addHost}</strong>
+            <strong style={{ fontSize: 13 }}>
+              {editing.id ? t.hostEditTitle.replace('{name}', editing.name) : t.addHost}
+            </strong>
             <button
               type="button"
-              className="mx-btn mx-btn-sm"
+              className="mx-btn mx-btn-sm mx-btn-outlined"
               onClick={() => {
                 setEditing(null);
                 setPairUriInput('');
@@ -396,7 +398,7 @@ export function HostsSection({
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Display name</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostDisplayName}</span>
               <input
                 type="text"
                 className="mx-input"
@@ -406,8 +408,8 @@ export function HostsSection({
               />
             </label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Platform</span>
-              <div className="mx-seg" role="group" aria-label="Host platform">
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostPlatform}</span>
+              <div className="mx-seg" role="group" aria-label={t.hostPlatform}>
                 {(
                   [
                     ['posix', 'Linux / macOS'],
@@ -428,8 +430,8 @@ export function HostsSection({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Transport mode</span>
-            <div className="mx-seg" role="group" aria-label="Transport mode">
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostTransportMode}</span>
+            <div className="mx-seg" role="group" aria-label={t.hostTransportMode} style={{ alignSelf: 'flex-start' }}>
               {(
                 [
                   ['direct', t.hostModeDirect],
@@ -468,7 +470,7 @@ export function HostsSection({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay URL</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayUrl}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -477,7 +479,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay Host ID</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayHostId}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -490,7 +492,7 @@ export function HostsSection({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                    Relay token {editing.has_relay_token ? '(leave blank to keep saved)' : ''}
+                    {t.hostRelayToken} {editing.has_relay_token ? t.hostRelayTokenKeepHint : ''}
                   </span>
                   <input
                     type="password"
@@ -501,7 +503,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Relay TLS pin (optional)</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayTlsPin}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -555,7 +557,7 @@ export function HostsSection({
             {editing.mode !== 'relay' && (
               <>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>SSH host / Tailscale IP</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshHost}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -565,7 +567,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Port</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshPort}</span>
                   <input
                     type="number"
                     className="mx-input mono"
@@ -576,7 +578,7 @@ export function HostsSection({
               </>
             )}
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>SSH username</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshUser}</span>
               <input
                 type="text"
                 className="mx-input mono"
@@ -588,7 +590,7 @@ export function HostsSection({
           </div>
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Pinned SSH host fingerprint</span>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostFingerprint}</span>
             <input
               type="text"
               className="mx-input mono"
@@ -599,16 +601,16 @@ export function HostsSection({
           </label>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--mx-subtext)' }}>
                 <KeyRound size={12} />
-                <span>Unencrypted SSH private key (stored 0600 locally)</span>
+                <span>{t.hostPrivateKeyLabel}</span>
               </span>
-              <div className="mx-seg" role="group" aria-label="SSH key input mode">
+              <div className="mx-seg" role="group" aria-label={t.hostPrivateKeyLabel}>
                 {(
                   [
-                    ['path', 'Key file path'],
-                    ['paste', 'Paste key'],
+                    ['path', t.hostKeyModePath],
+                    ['paste', t.hostKeyModePaste],
                   ] as Array<['path' | 'paste', string]>
                 ).map(([val, label]) => (
                   <button
@@ -672,7 +674,7 @@ export function HostsSection({
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Remote modex-host path (optional)</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRemoteBin}</span>
               <input
                 type="text"
                 className="mx-input mono"
@@ -682,7 +684,7 @@ export function HostsSection({
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>Remote state dir (optional)</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRemoteStateDir}</span>
               <input
                 type="text"
                 className="mx-input mono"

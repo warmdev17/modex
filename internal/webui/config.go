@@ -60,10 +60,14 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		desktopPatch = desktopTrim
 	}
 
+	prevSoundPath := s.cfgStore.LoadShared().Notifications.CustomSoundPath
 	bundle, err := s.cfgStore.ApplyPatchJSON(sharedPatch, desktopPatch)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid config patch: " + err.Error()})
 		return
+	}
+	if len(sharedPatch) > 0 {
+		cleanupManagedNotificationSoundIfChanged(s.cfgStore.Dir(), prevSoundPath, bundle.Shared.Notifications.CustomSoundPath)
 	}
 
 	writeJSON(w, http.StatusOK, bundle)
@@ -101,10 +105,14 @@ func (s *Server) handleResetConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	prevSoundPath := s.cfgStore.LoadShared().Notifications.CustomSoundPath
 	bundle, err := s.cfgStore.Reset(scope)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed resetting config: " + err.Error()})
 		return
+	}
+	if scope == "shared" || scope == "all" {
+		cleanupManagedNotificationSoundIfChanged(s.cfgStore.Dir(), prevSoundPath, bundle.Shared.Notifications.CustomSoundPath)
 	}
 	writeJSON(w, http.StatusOK, bundle)
 }

@@ -114,11 +114,12 @@ func (m *Model) dispatchOSOrOSCNotification(title, body, tag, urgency string) {
 		send := m.sendMsg
 		ctx := m.ctx
 		req := notify.Request{
-			Title:   title,
-			Body:    body,
-			Tag:     tag,
-			Urgency: urgency,
-			Sound:   m.sharedCfg.Notifications.Sound,
+			Title:     title,
+			Body:      body,
+			Tag:       tag,
+			Urgency:   urgency,
+			Sound:     m.sharedCfg.Notifications.Sound,
+			SoundPath: m.sharedCfg.Notifications.CustomSoundPath,
 		}
 		accepted := m.notifDisp.SendAsync(ctx, req, func(err error) {
 			if err != nil && send != nil && (ctx == nil || ctx.Err() == nil) {

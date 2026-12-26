@@ -747,7 +747,7 @@ export function OrchestratorPanel({
               rows={2}
               className="mx-input"
               style={{ height: 'auto', padding: '7px 10px', resize: 'vertical' }}
-              placeholder="Multi-agent pipeline goal…"
+              placeholder={t.orchGoalPlaceholder}
               value={goalText}
               onChange={(e) => setGoalText(e.target.value)}
             />
@@ -870,11 +870,11 @@ export function OrchestratorPanel({
                       <>
                         <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={busy} onClick={() => void approveRun(r.id, 'approve')}>
                           <Check size={12} />
-                          <span>Approve</span>
+                          <span>{t.orchApprove}</span>
                         </button>
                         <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" disabled={busy} onClick={() => void approveRun(r.id, 'reject')}>
                           <X size={12} />
-                          <span>Reject</span>
+                          <span>{t.orchReject}</span>
                         </button>
                       </>
                     )}

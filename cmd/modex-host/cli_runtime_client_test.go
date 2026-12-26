@@ -40,6 +40,7 @@ func TestLocalCLIConcurrentEventsAndCalls(t *testing.T) {
 			_ = enc.Encode(map[string]any{"event": "notice", "params": map[string]any{}})
 		}
 		_ = enc.Encode(map[string]any{"id": req["id"], "result": map[string]any{"ok": true}})
+		_, _ = io.Copy(io.Discard, c)
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

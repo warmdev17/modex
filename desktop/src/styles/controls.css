@@ -490,8 +490,8 @@
   height: 18px;
   border-radius: 999px;
   border: 1px solid var(--mx-outline);
-  background: rgba(17, 17, 27, 0.85);
-  color: var(--mx-text);
+  background: rgba(17, 17, 27, 0.78);
+  color: #f5f7fa;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -502,7 +502,7 @@
 .mx-att-tile-remove:hover {
   background: var(--mx-danger);
   border-color: var(--mx-danger);
-  color: #11111b;
+  color: var(--mx-on-danger, #11111b);
 }
 
 .mx-msg-img-grid {

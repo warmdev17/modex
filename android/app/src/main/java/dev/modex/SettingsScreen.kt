@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,8 +39,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,13 +153,35 @@ internal fun SettingsContent(
     val notifPrefs = notifier.prefs
     val pushStatus = app.pushManager.pushStatus
     val palette = LocalModexPalette.current
+    val scope = rememberCoroutineScope()
     var testNoticeKind by remember { mutableStateOf("") }
+    var customSoundNotice by remember { mutableStateOf("") }
+    var customSoundError by remember { mutableStateOf(false) }
+    var snippetsSheetOpen by remember { mutableStateOf(false) }
+    var snippetsNotice by remember { mutableStateOf("") }
+
+    val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val prepared = withContext(Dispatchers.IO) { notifier.prepareCustomSound(uri) }
+            val result = prepared.mapCatching { notifier.commitCustomSound(it).getOrThrow() }
+            result.onSuccess { name ->
+                customSoundError = false
+                customSoundNotice = trNow("Using $name", "Đang dùng $name", ModexI18n.current())
+                notifier.previewAlertSound()
+            }.onFailure { err ->
+                customSoundError = true
+                customSoundNotice = err.message?.takeIf { it.isNotBlank() }
+                    ?: trNow("Could not load selected audio", "Không tải được file âm thanh", ModexI18n.current())
+            }
+        }
+    }
 
     fun openHeadsUpChannelSettings() {
         notifier.ensureChannels()
         val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            putExtra(Settings.EXTRA_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID)
+            putExtra(Settings.EXTRA_CHANNEL_ID, notifier.activeTurnChannelId())
         }
         runCatching { context.startActivity(intent) }.onFailure { onOpenNotificationSettings() }
     }
@@ -519,14 +547,92 @@ internal fun SettingsContent(
                 SettingsToggleRow(
                     title = tr("Notification & chat sound", "Âm thanh thông báo & chat"),
                     subtitle = tr(
-                        "Play the Modex alert pop or soft in-chat completion chime",
-                        "Phát tiếng Modex đặc trưng khi có thông báo hoặc khi lượt chat đang mở hoàn tất",
+                        "Play your custom sound or Modex chime for alerts and active chat completion",
+                        "Phát âm báo tùy chỉnh hoặc tiếng Modex khi có thông báo hoặc hoàn tất lượt chat",
                     ),
                     checked = notifPrefs.sound,
                     onCheckedChange = { checked ->
                         notifier.updatePrefs(notifPrefs.copy(sound = checked))
                     },
                 )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                tr("Alert sound", "Âm báo"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.text,
+                            )
+                            Text(
+                                if (notifPrefs.customSoundName.isNotBlank()) {
+                                    tr("Custom · ${notifPrefs.customSoundName}", "Tùy chỉnh · ${notifPrefs.customSoundName}")
+                                } else {
+                                    tr("Modex default", "Mặc định Modex")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { notifier.previewAlertSound() },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Volume, glyphSize = 15.dp)
+                            Spacer(Modifier.size(6.dp))
+                            Text(tr("Preview", "Nghe thử"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { soundPicker.launch(arrayOf("audio/*")) }
+                                    .onFailure {
+                                        customSoundError = true
+                                        customSoundNotice = trNow("No audio picker available", "Không mở được trình chọn file", ModexI18n.current())
+                                    }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Choose…", "Chọn file…"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (notifPrefs.customSoundPath.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    notifier.resetCustomSound()
+                                    customSoundError = false
+                                    customSoundNotice = trNow("Reset to Modex default", "Đã đặt lại về mặc định Modex", ModexI18n.current())
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Reset", "Đặt lại"), maxLines = 1)
+                            }
+                        }
+                    }
+                    if (customSoundNotice.isNotBlank()) {
+                        Text(
+                            customSoundNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (customSoundError) palette.danger else palette.subtext,
+                        )
+                    }
+                }
                 SettingsToggleRow(
                     title = tr("Action required", "Cần phản hồi"),
                     subtitle = tr(
@@ -697,6 +803,61 @@ internal fun SettingsContent(
                     onCheckedChange = appPrefs::updateSendOriginalMedia,
                 )
             }
+        }
+
+        // 3b. Prompt snippets card
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            tr("Prompt snippets", "Mẫu prompt"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
+                        Text(
+                            tr(
+                                "${app.promptSnippets.snippets.size} saved on this device",
+                                "Đã lưu ${app.promptSnippets.snippets.size} mẫu trên thiết bị này",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { snippetsNotice = ""; snippetsSheetOpen = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Manage", "Quản lý"))
+                    }
+                }
+                if (snippetsNotice.isNotBlank()) {
+                    Text(snippetsNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                }
+            }
+        }
+        if (snippetsSheetOpen) {
+            PromptSnippetsSheet(
+                snippets = app.promptSnippets.snippets,
+                onCopy = { item ->
+                    val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clip?.setPrimaryClip(android.content.ClipData.newPlainText(item.name, item.body))
+                    snippetsNotice = trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current())
+                    snippetsSheetOpen = false
+                },
+                onSave = { name, title, body, tags -> app.promptSnippets.upsert(name, title, body, tags) },
+                onDelete = { name -> app.promptSnippets.delete(name) },
+                onDismiss = { snippetsSheetOpen = false },
+            )
         }
 
         // 4. App update card

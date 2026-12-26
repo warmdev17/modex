@@ -341,5 +341,47 @@ describe('Desktop Notification Routing & UI', () => {
     const testBtn = screen.getByRole('button', { name: t.notifSendTest });
     fireEvent.click(testBtn);
     expect(onSendTestNotification).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(t.notifCustomSoundDefault)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t.notifResetSound })).toBeNull();
+  });
+
+  it('displays custom sound filename, previews, and clears custom_sound_path on Reset', () => {
+    const t = stringsFor('en');
+    const onChangeNotifications = vi.fn();
+    const onPreviewNotificationSound = vi.fn();
+    const prefs: NotificationClientConfig = {
+      ...DEFAULT_NOTIFICATION_PREFS,
+      custom_sound_path: '/home/tester/Music/notfication/noti.wav',
+    };
+
+    render(
+      <SettingsModal
+        t={t}
+        open={true}
+        initialTab="notifications"
+        client={null}
+        themeMode="dark"
+        darkThemeId="catppuccin-mocha"
+        lightThemeId="catppuccin-latte"
+        accentId="theme"
+        lang="en"
+        notifications={prefs}
+        onChangeThemeMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onSelectAccent={vi.fn()}
+        onChangeLang={vi.fn()}
+        onChangeNotifications={onChangeNotifications}
+        onPreviewNotificationSound={onPreviewNotificationSound}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('noti.wav')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: t.notifPreviewSound }));
+    expect(onPreviewNotificationSound).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: t.notifResetSound }));
+    expect(onChangeNotifications).toHaveBeenCalledWith({ ...prefs, custom_sound_path: '' });
   });
 });

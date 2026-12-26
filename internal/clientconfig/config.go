@@ -3,12 +3,45 @@
 package clientconfig
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/warmdev/modex/internal/editor"
 	"github.com/warmdev/modex/internal/theme"
 )
+
+// SupportedNotificationSoundExtensions lists audio file extensions allowed for custom alerts.
+var SupportedNotificationSoundExtensions = []string{".wav", ".mp3", ".ogg", ".oga", ".m4a", ".flac", ".opus", ".aac", ".webm"}
+
+// IsSupportedNotificationSoundExt reports whether ext (with leading dot) is an allowed audio format.
+func IsSupportedNotificationSoundExt(ext string) bool {
+	return slices.Contains(SupportedNotificationSoundExtensions, strings.ToLower(strings.TrimSpace(ext)))
+}
+
+// NormalizeCustomSoundPath trims, expands leading ~/, cleans, and validates an absolute custom sound path.
+func NormalizeCustomSoundPath(raw string) string {
+	if strings.ContainsAny(raw, "\r\n\x00") {
+		return ""
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 1024 {
+		return ""
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			s = filepath.Join(home, s[2:])
+		} else {
+			return ""
+		}
+	}
+	clean := filepath.Clean(s)
+	if !filepath.IsAbs(clean) || !IsSupportedNotificationSoundExt(filepath.Ext(clean)) {
+		return ""
+	}
+	return clean
+}
 
 const (
 	SharedFileName  = "config.json"
@@ -18,13 +51,14 @@ const (
 
 // NotificationConfig holds shared cross-client alert preferences.
 type NotificationConfig struct {
-	InApp              bool `json:"in_app"`
-	OS                 bool `json:"os"`
-	OnTurnCompleted    bool `json:"on_turn_completed"`
-	OnTurnFailed       bool `json:"on_turn_failed"`
-	OnDecisionRequired bool `json:"on_decision_required"`
-	Sound              bool `json:"sound"`
-	WhenUnfocusedOnly  bool `json:"when_unfocused_only"`
+	InApp              bool   `json:"in_app"`
+	OS                 bool   `json:"os"`
+	OnTurnCompleted    bool   `json:"on_turn_completed"`
+	OnTurnFailed       bool   `json:"on_turn_failed"`
+	OnDecisionRequired bool   `json:"on_decision_required"`
+	Sound              bool   `json:"sound"`
+	CustomSoundPath    string `json:"custom_sound_path,omitempty"`
+	WhenUnfocusedOnly  bool   `json:"when_unfocused_only"`
 }
 
 // DefaultModelChoice stores a user's preferred default model and optional reasoning/thinking effort for an agent runtime.
@@ -267,6 +301,7 @@ func (c SharedConfig) Normalize() SharedConfig {
 	}
 	c.DefaultAgent = normalizeRuntimeKey(c.DefaultAgent)
 	c.DefaultModels = normalizeDefaultModels(c.DefaultModels)
+	c.Notifications.CustomSoundPath = NormalizeCustomSoundPath(c.Notifications.CustomSoundPath)
 	return c
 }
 

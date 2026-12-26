@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { buildHighlightedSnippet } from '../lib/highlightMatches';
 import { ChatTranscript } from '../components/ChatTranscript';
 import { MessageBubble } from '../components/MessageBubble';
 import { PromptJumpModal } from '../components/PromptJumpModal';
@@ -240,6 +241,18 @@ describe('PromptJumpModal', () => {
     const textSpan = container.querySelector('.mx-prompt-jump-text');
     expect(textSpan?.textContent?.startsWith('…')).toBe(true);
     expect(textSpan?.textContent).toContain('DeepKeyword');
+  });
+
+  it('keeps emoji surrogate pairs and NFD Vietnamese marks intact near the 160-char snippet boundary', () => {
+    const nfdCluster = 'hoa\u0300';
+    const text = `${'🚀'.repeat(45)} ${nfdCluster.repeat(18)} target ${'✨'.repeat(20)} end`;
+    const snippet = buildHighlightedSnippet(text, 'target', 160);
+    // Must not contain lone UTF-16 surrogates.
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(snippet)).toBe(false);
+    // Must not start with a stray combining mark right after ellipsis.
+    const bodyAfterEllipsis = snippet.startsWith('…') ? snippet.slice(1) : snippet;
+    expect(/^\p{M}/u.test(bodyAfterEllipsis)).toBe(false);
+    expect(snippet).toContain('target');
   });
 
   it('highlights keywords inline in matching ChatTranscript messages and omits marks when empty', () => {

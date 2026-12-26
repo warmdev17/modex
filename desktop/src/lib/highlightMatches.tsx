@@ -64,20 +64,64 @@ export function highlightReactChildren(children: ReactNode, query: string, activ
   });
 }
 
+const COMBINING_MARK_RE = /^\p{M}/u;
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function snapClusterStart(text: string, idx: number): number {
+  let i = Math.max(0, Math.min(text.length, idx));
+  while (i > 0 && isLowSurrogate(text.charCodeAt(i)) && isHighSurrogate(text.charCodeAt(i - 1))) {
+    i -= 1;
+  }
+  while (i > 0 && COMBINING_MARK_RE.test(text.slice(i, i + 2))) {
+    i -= 1;
+    while (i > 0 && isLowSurrogate(text.charCodeAt(i)) && isHighSurrogate(text.charCodeAt(i - 1))) {
+      i -= 1;
+    }
+  }
+  return i;
+}
+
+function snapClusterEnd(text: string, idx: number): number {
+  let i = Math.max(0, Math.min(text.length, idx));
+  if (i > 0 && i < text.length && isHighSurrogate(text.charCodeAt(i - 1)) && isLowSurrogate(text.charCodeAt(i))) {
+    i += 1;
+  }
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (isHighSurrogate(ch) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) {
+      const pair = text.slice(i, i + 2);
+      if (!COMBINING_MARK_RE.test(pair)) break;
+      i += 2;
+      continue;
+    }
+    if (!COMBINING_MARK_RE.test(text[i])) break;
+    i += 1;
+  }
+  return i;
+}
+
 export function buildHighlightedSnippet(text: string, query: string, maxLen = 160): string {
   const collapsed = text.replace(/\s+/g, ' ').trim();
   if (!collapsed) return '';
   if (collapsed.length <= maxLen) return collapsed;
   const needle = query.trim();
-  if (!needle) return `${collapsed.slice(0, maxLen)}…`;
+  if (!needle) return `${collapsed.slice(0, snapClusterEnd(collapsed, maxLen))}…`;
   const firstMatch = findNormalizedMatchRanges(collapsed, needle)[0];
   if (!firstMatch || firstMatch.start <= maxLen - 40) {
-    return `${collapsed.slice(0, maxLen)}…`;
+    return `${collapsed.slice(0, snapClusterEnd(collapsed, maxLen))}…`;
   }
   const matchLen = firstMatch.end - firstMatch.start;
   const half = Math.max(0, Math.floor((maxLen - matchLen) / 2));
-  const start = Math.max(0, Math.min(collapsed.length - maxLen, firstMatch.start - half));
-  const end = Math.min(collapsed.length, start + maxLen);
+  const rawStart = Math.max(0, Math.min(collapsed.length - maxLen, firstMatch.start - half));
+  const start = snapClusterStart(collapsed, rawStart);
+  const end = snapClusterEnd(collapsed, Math.min(collapsed.length, start + maxLen));
   const prefix = start > 0 ? '…' : '';
   const suffix = end < collapsed.length ? '…' : '';
   return `${prefix}${collapsed.slice(start, end)}${suffix}`;

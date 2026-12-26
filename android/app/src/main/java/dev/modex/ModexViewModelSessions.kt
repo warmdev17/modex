@@ -403,6 +403,13 @@ internal fun ModexViewModel.toggleProjectExpandedImpl(projectId: String) {
     schedulePersistImpl(urgent = false)
 }
 
+internal fun ModexViewModel.togglePinThreadImpl(threadId: String) {
+    val next = togglePinnedThread(pinnedThreads, threadId)
+    if (next == pinnedThreads) return
+    pinnedThreads = next
+    schedulePersistImpl(urgent = false)
+}
+
 internal fun ModexViewModel.deleteProjectImpl(projectId: String, confirmed: Boolean = false) {
     if (!backendCapabilities.projectDeletion || !connected || !confirmed || projectId.isBlank() || projectId in actionProjects) return
     if (projects.none { it.id == projectId }) return

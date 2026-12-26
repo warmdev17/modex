@@ -85,7 +85,8 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationClientConfig = {
 
 export function normalizeNotificationPrefs(raw?: Partial<NotificationClientConfig> | null): NotificationClientConfig {
   const n = raw && typeof raw === 'object' ? raw : {};
-  return {
+  const customSoundPath = typeof n.custom_sound_path === 'string' ? n.custom_sound_path.trim() : '';
+  const out: NotificationClientConfig = {
     in_app: typeof n.in_app === 'boolean' ? n.in_app : DEFAULT_NOTIFICATION_PREFS.in_app,
     os: typeof n.os === 'boolean' ? n.os : DEFAULT_NOTIFICATION_PREFS.os,
     on_turn_completed:
@@ -98,6 +99,10 @@ export function normalizeNotificationPrefs(raw?: Partial<NotificationClientConfi
     when_unfocused_only:
       typeof n.when_unfocused_only === 'boolean' ? n.when_unfocused_only : DEFAULT_NOTIFICATION_PREFS.when_unfocused_only,
   };
+  if (customSoundPath) {
+    out.custom_sound_path = customSoundPath;
+  }
+  return out;
 }
 
 export function inAppBannerAutoDismissMs(kind: NotificationKind): number {

@@ -85,7 +85,14 @@ export function ProjectModal({
             <FolderPlus size={16} style={{ color: 'var(--mx-accent)' }} />
             <span>{t.newProject}</span>
           </h3>
-          <button type="button" className="mx-btn mx-btn-icon" onClick={onClose} disabled={busy}>
+          <button
+            type="button"
+            className="mx-btn mx-btn-icon"
+            onClick={onClose}
+            disabled={busy}
+            title={t.close}
+            aria-label={t.close}
+          >
             <X size={16} />
           </button>
         </div>

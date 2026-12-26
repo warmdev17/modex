@@ -792,7 +792,7 @@ export function App() {
                     </button>
                     <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
                       <ChatGlyph name="refresh" size={12} />
-                      <span>Retry</span>
+                      <span>{store.t.retry}</span>
                     </button>
                   </div>
                 </div>
@@ -1405,6 +1405,9 @@ export function App() {
             onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
             onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
             onSendTestNotification={() => void store.sendTestNotification()}
+            onPreviewNotificationSound={() => void store.previewNotificationSound()}
+            onSelectCustomSoundPath={(path) => store.selectCustomSoundPath(path)}
+            onUploadNotificationSound={(file) => store.uploadNotificationSound(file)}
             onAccountsChanged={() => void store.refreshAll()}
             snippets={store.snippets}
             loadingSnippets={store.loadingSnippets}

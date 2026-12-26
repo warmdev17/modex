@@ -15,11 +15,64 @@ interface FilesPanelProps {
   onOpenInEditor?: (relPath: string) => void;
 }
 
-function classifyFile(filePath: string): { icon: 'image' | 'video' | 'code' | 'file'; badge: string } {
+const FILE_BADGE_MAP: Record<string, string> = {
+  markdown: 'MD',
+  md: 'MD',
+  kotlin: 'KT',
+  kt: 'KT',
+  typescript: 'TS',
+  ts: 'TS',
+  tsx: 'TS',
+  javascript: 'JS',
+  js: 'JS',
+  jsx: 'JS',
+  python: 'PY',
+  py: 'PY',
+  rust: 'RS',
+  rs: 'RS',
+  go: 'GO',
+  golang: 'GO',
+  bash: 'SH',
+  sh: 'SH',
+  shell: 'SH',
+  zsh: 'SH',
+  yaml: 'YML',
+  yml: 'YML',
+  gitignore: 'GIT',
+  gitattributes: 'GIT',
+  gitmodules: 'GIT',
+  dockerfile: 'DOCK',
+  makefile: 'MAKE',
+  powershell: 'PS1',
+  ruby: 'RB',
+  csharp: 'C#',
+  cpp: 'C++',
+  c: 'C',
+  java: 'JAVA',
+  swift: 'SWFT',
+  dart: 'DART',
+  json: 'JSON',
+  toml: 'TOML',
+  html: 'HTML',
+  css: 'CSS',
+  scss: 'CSS',
+  xml: 'XML',
+  sql: 'SQL',
+  cmake: 'CMAK',
+};
+
+export function classifyFile(filePath: string): { icon: 'image' | 'video' | 'code' | 'file'; badge: string } {
+  const norm = filePath.replace(/\\/g, '/');
+  const base = norm.slice(norm.lastIndexOf('/') + 1).toLowerCase();
+  if (base === '.gitignore' || base === '.gitattributes' || base === '.gitmodules') {
+    return { icon: 'code', badge: 'GIT' };
+  }
   if (isImageExtension(filePath)) return { icon: 'image', badge: 'IMG' };
   if (isVideoExtension(filePath)) return { icon: 'video', badge: 'VID' };
   const lang = detectLanguageFromPath(filePath);
-  if (lang && lang !== 'text') return { icon: 'code', badge: lang.toUpperCase().slice(0, 4) };
+  if (lang && lang !== 'text') {
+    return { icon: 'code', badge: FILE_BADGE_MAP[lang] ?? lang.toUpperCase().slice(0, 4) };
+  }
   return { icon: 'file', badge: '' };
 }
 
