@@ -825,6 +825,24 @@ internal fun projectSessions(projects: List<RemoteProject>, threads: List<String
     return projects.associate { project -> project.id to threads.filter { assignments[it] == project.id } }
 }
 
+internal fun filterSidebarProjects(
+    projects: List<RemoteProject>,
+    sessionsByProject: Map<String, List<String>>,
+    search: String,
+    hasFacetFilter: Boolean,
+): List<RemoteProject> {
+    val q = search.trim()
+    return when {
+        hasFacetFilter -> projects.filter { sessionsByProject[it.id].orEmpty().isNotEmpty() }
+        q.isNotBlank() -> projects.filter {
+            sessionsByProject[it.id].orEmpty().isNotEmpty() ||
+                it.name.contains(q, ignoreCase = true) ||
+                it.roots.any { root -> root.contains(q, ignoreCase = true) }
+        }
+        else -> projects
+    }
+}
+
 internal const val MAX_EXPANDED_PROJECTS = 16
 
 internal fun toggleExpandedProject(

@@ -37,4 +37,53 @@ class PinnedSessionsTest {
         assertEquals(listOf("x", "y"), readPinnedThreads(json, maxEntries = 2))
         assertTrue(readPinnedThreads(null).isEmpty())
     }
+
+    @Test fun filterSidebarProjectsHidesEmptyProjectsUnderFacetFiltersAndMatchesSearch() {
+        val projects = listOf(
+            RemoteProject(id = "p-modex", name = "Modex", roots = listOf("/work/modex")),
+            RemoteProject(id = "p-idle", name = "IdleApp", roots = listOf("/work/idle")),
+            RemoteProject(id = "p-empty", name = "EmptyProj", roots = listOf("/work/empty")),
+        )
+        val byProject = mapOf(
+            "p-modex" to listOf("s1"),
+            "p-idle" to emptyList(),
+            "p-empty" to emptyList(),
+        )
+
+        // No filter keeps every project including empty ones.
+        assertEquals(
+            listOf("p-modex", "p-idle", "p-empty"),
+            filterSidebarProjects(projects, byProject, search = "", hasFacetFilter = false).map { it.id },
+        )
+
+        // Facet filter (runningOnly or agentFilter) keeps only projects with matching sessions.
+        assertEquals(
+            listOf("p-modex"),
+            filterSidebarProjects(projects, byProject, search = "", hasFacetFilter = true).map { it.id },
+        )
+
+        // Search-only matches by project name, root path, or matching session.
+        val noMatchingSessions = mapOf(
+            "p-modex" to emptyList<String>(),
+            "p-idle" to emptyList<String>(),
+            "p-empty" to emptyList<String>(),
+        )
+        assertEquals(
+            listOf("p-idle"),
+            filterSidebarProjects(projects, noMatchingSessions, search = "idle", hasFacetFilter = false).map { it.id },
+        )
+        assertEquals(
+            listOf("p-empty"),
+            filterSidebarProjects(projects, noMatchingSessions, search = "/work/empty", hasFacetFilter = false).map { it.id },
+        )
+        assertEquals(
+            listOf("p-modex", "p-idle"),
+            filterSidebarProjects(projects, byProject, search = "idle", hasFacetFilter = false).map { it.id },
+        )
+
+        // Combined facet + search still hides projects with zero matching sessions even if name matches.
+        assertTrue(
+            filterSidebarProjects(projects, noMatchingSessions, search = "idle", hasFacetFilter = true).isEmpty(),
+        )
+    }
 }

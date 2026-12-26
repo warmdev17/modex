@@ -130,9 +130,12 @@ internal fun SessionsScreen(
     val candidateThreads = remember(threads, orchestratorRuns, hiddenThreadIds) {
         filterSidebarThreads(threads, orchestratorRuns, hiddenThreadIds)
     }
+    val effectiveAgentFilter = if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS
+    val hasFacetFilter = !archived && (effectiveRunningOnly || effectiveAgentFilter != ALL_AGENTS)
+    val hasActiveFilter = search.isNotBlank() || hasFacetFilter
     val rawVisible = visibleThreads(
         candidateThreads,
-        if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS,
+        effectiveAgentFilter,
         search,
         threadAgents,
         titles,
@@ -145,6 +148,8 @@ internal fun SessionsScreen(
     val unpinnedVisible = if (pinnedSet.isEmpty()) visible else visible.filterNot(pinnedSet::contains)
     val projects = if (!backendCapabilities.projects || archived) emptyMap()
         else projectSessions(registeredProjects, unpinnedVisible, projectMembership, threadWorkspaces)
+    val visibleProjects = if (!backendCapabilities.projects || archived) emptyList()
+        else filterSidebarProjects(registeredProjects, projects, search, hasFacetFilter)
     val projectThreads = projects.values.flatten().toSet()
 
     val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
@@ -202,7 +207,8 @@ internal fun SessionsScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val filteredRuns = if (archived) emptyList() else orchestratorRuns.filter { run ->
+                val filteredRuns = if (archived || effectiveAgentFilter != ALL_AGENTS) emptyList() else orchestratorRuns.filter { run ->
+                    if (effectiveRunningOnly && !run.isActive) return@filter false
                     val q = search.trim()
                     q.isBlank() ||
                         run.title.contains(q, ignoreCase = true) ||
@@ -330,7 +336,7 @@ internal fun SessionsScreen(
                         }
                     }
                 }
-                if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
+                if (backendCapabilities.projects && !archived && (visibleProjects.isNotEmpty() || (!hasActiveFilter && backendCapabilities.projectCreation))) {
                     item(key = "projects-header") {
                         Text(
                             tr("PROJECTS", "DỰ ÁN"),
@@ -344,7 +350,7 @@ internal fun SessionsScreen(
                 if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
                     item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
                 }
-                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && search.isBlank()) {
+                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-skeleton") {
                         Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             repeat(2) {
@@ -352,7 +358,7 @@ internal fun SessionsScreen(
                             }
                         }
                     }
-                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && search.isBlank()) {
+                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-empty") {
                         val createEnabled = canSwitch && !attachmentWorking
                         Surface(
@@ -423,12 +429,11 @@ internal fun SessionsScreen(
                         )
                     }
                 }
-                (if (!backendCapabilities.projects || archived) emptyList() else registeredProjects)
-                    .filter { search.isBlank() || projects[it.id].orEmpty().isNotEmpty() || it.name.contains(search, true) || it.roots.any { root -> root.contains(search, true) } }
+                visibleProjects
                     .forEach { project ->
                         val path = project.id
                         val ids = projects[path].orEmpty()
-                        val expanded = path in expandedProjects || search.isNotEmpty() || (agentFilter != ALL_AGENTS && ids.isNotEmpty())
+                        val expanded = path in expandedProjects || (hasActiveFilter && ids.isNotEmpty())
                         val projectBusy = project.id in actionProjects
                         val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
                         item(key = "folder:$path") {
@@ -573,7 +578,7 @@ internal fun SessionsScreen(
                     } else {
                         item(key = "sessions-empty") {
                             Text(
-                                if (search.isBlank()) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
+                                if (!hasActiveFilter) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
                                 else tr("No matching conversations", "Không tìm thấy cuộc trò chuyện phù hợp"),
                                 Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                 color = palette.subtext,

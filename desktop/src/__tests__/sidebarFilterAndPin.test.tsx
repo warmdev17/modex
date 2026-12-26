@@ -309,4 +309,118 @@ describe('Sidebar power-filter chips and pin favorite chats', () => {
     expect(onPrunePinnedThreads).toHaveBeenCalledWith(['s2', 's3']);
     expect(onRemoveExpandedProject).toHaveBeenCalledWith('p-agy');
   });
+
+  it('filters out empty projects, recents, and orchestrator under active status, agent, search, and pinned filters', () => {
+    const projects: ProjectItem[] = [
+      { id: 'p-modex', name: 'Modex', root: '/work/modex', roots: ['/work/modex'], source: 'modex' },
+      { id: 'p-idle', name: 'IdleApp', root: '/work/idle', roots: ['/work/idle'], source: 'modex' },
+      { id: 'p-empty', name: 'EmptyProj', root: '/work/empty', roots: ['/work/empty'], source: 'modex' },
+    ];
+    const sessions: SessionItem[] = [
+      { id: 's1', agent: 'codex', title: 'Live turn', workspace: '/work/modex', projectId: 'p-modex', updatedAt: Date.now() - 1000 },
+      { id: 's4', agent: 'codex', title: 'Quiet turn', workspace: '/work/idle', projectId: 'p-idle', updatedAt: Date.now() - 2000 },
+      { id: 's2', agent: 'claude', title: 'Claude standalone', workspace: '/work/relay', projectId: '', updatedAt: Date.now() - 3000 },
+    ];
+
+    const { container, rerender } = render(
+      <Sidebar
+        t={t}
+        client={null}
+        agents={AGENTS}
+        projects={projects}
+        sessions={sessions}
+        runningThreadIds={new Set(['s1'])}
+        unreadThreadIds={new Set()}
+        pinnedThreadIds={[]}
+        orchestratorSupported
+        orchestratorRuns={[
+          {
+            id: 'orch-1',
+            title: 'Idle pipeline',
+            goal: 'Old run',
+            workspace: '/work/modex',
+            status: 'completed',
+            steps: [],
+          },
+        ]}
+        activeThreadId=""
+        showArchived={false}
+        expandedProjects={[]}
+        hostname="devbox"
+        versionStr="0.1.0-dev.121"
+        onSetShowArchived={vi.fn()}
+        onToggleProject={vi.fn()}
+        onNewChat={vi.fn()}
+        onNewProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onRefresh={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(3);
+
+    // Filter Running -> hides IdleApp, EmptyProj, empty RECENTS 0, and completed Orchestrator run; auto-expands Modex.
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${t.filterRunning}`) }));
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(1);
+    expect(screen.getByText('Modex')).toBeTruthy();
+    expect(screen.queryByText('IdleApp')).toBeNull();
+    expect(screen.queryByText('EmptyProj')).toBeNull();
+    expect(screen.getByText('Live turn')).toBeTruthy();
+    expect(screen.queryByText(t.recentsSection)).toBeNull();
+    expect(screen.queryByText(t.orchestratorSection)).toBeNull();
+    const projectsHeader = screen.getByText(t.projectsSection).closest('.mx-section-label') as HTMLElement;
+    expect(within(projectsHeader).getByText('1')).toBeTruthy();
+
+    // Composing Running + search "IdleApp" hides IdleApp (no running session) and shows noFilteredSessions.
+    const searchInput = screen.getByPlaceholderText(t.searchSessions);
+    fireEvent.change(searchInput, { target: { value: 'IdleApp' } });
+    expect(screen.queryByText(t.projectsSection)).toBeNull();
+    expect(screen.getByText(t.noFilteredSessions)).toBeTruthy();
+
+    // Clear Running (All), keep search "IdleApp" -> project name matches IdleApp only.
+    fireEvent.click(screen.getByRole('button', { name: t.filterAll }));
+    expect(container.querySelectorAll('.mx-project-group')).toHaveLength(1);
+    expect(screen.getByText('IdleApp')).toBeTruthy();
+    expect(screen.queryByText('Modex')).toBeNull();
+    expect(screen.queryByText('EmptyProj')).toBeNull();
+
+    // Clear search, filter Claude Code -> 0 matching projects so PROJECTS section hides while Recents shows Claude standalone.
+    fireEvent.change(searchInput, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    expect(screen.queryByText(t.projectsSection)).toBeNull();
+    expect(screen.getByText('Claude standalone')).toBeTruthy();
+
+    // Reset to All, then pin Modex's sole running chat and filter Running -> Modex MUST NOT render as an empty 0-count folder.
+    fireEvent.click(screen.getByRole('button', { name: t.filterAll }));
+    rerender(
+      <Sidebar
+        t={t}
+        client={null}
+        agents={AGENTS}
+        projects={projects}
+        sessions={sessions}
+        runningThreadIds={new Set(['s1'])}
+        unreadThreadIds={new Set()}
+        pinnedThreadIds={['s1']}
+        activeThreadId=""
+        showArchived={false}
+        expandedProjects={[]}
+        hostname="devbox"
+        versionStr="0.1.0-dev.121"
+        onSetShowArchived={vi.fn()}
+        onToggleProject={vi.fn()}
+        onNewChat={vi.fn()}
+        onNewProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onRefresh={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${t.filterRunning}`) }));
+    expect(screen.getByText(t.pinnedSection)).toBeTruthy();
+    expect(screen.getByText('Live turn')).toBeTruthy();
+    expect(screen.queryByText(t.projectsSection)).toBeNull();
+    expect(screen.queryByText(t.recentsSection)).toBeNull();
+  });
 });
