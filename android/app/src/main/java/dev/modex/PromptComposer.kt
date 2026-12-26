@@ -238,6 +238,7 @@ internal fun PromptComposer(
     agyModeControl: (@Composable (Boolean) -> Unit)?,
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
+    onSnippets: (() -> Unit)? = null,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -1018,6 +1019,7 @@ internal fun PromptComposer(
                                         }
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onSnippets = onSnippets,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1107,6 +1109,7 @@ internal fun PromptComposer(
                                         }
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
+                                    onSnippets = onSnippets,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1249,6 +1252,7 @@ private fun AddToMessagePopover(
     onWorkspaceFile: () -> Unit,
     onSkills: () -> Unit,
     onCommands: () -> Unit,
+    onSnippets: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -1319,6 +1323,22 @@ private fun AddToMessagePopover(
                     onClick = { onDismiss(); onCommands() },
                 )
             }
+            if (onSnippets != null) {
+                ModexPopoverActionRow(
+                    icon = ChatIcon.File,
+                    title = tr("Snippets", "Mẫu prompt"),
+                    enabled = true,
+                    onClick = { onDismiss(); onSnippets() },
+                )
+            }
+        } else if (onSnippets != null) {
+            ModexPopoverDivider()
+            ModexPopoverActionRow(
+                icon = ChatIcon.File,
+                title = tr("Snippets", "Mẫu prompt"),
+                enabled = true,
+                onClick = { onDismiss(); onSnippets() },
+            )
         }
     }
 }

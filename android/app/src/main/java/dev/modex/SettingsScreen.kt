@@ -157,6 +157,8 @@ internal fun SettingsContent(
     var testNoticeKind by remember { mutableStateOf("") }
     var customSoundNotice by remember { mutableStateOf("") }
     var customSoundError by remember { mutableStateOf(false) }
+    var snippetsSheetOpen by remember { mutableStateOf(false) }
+    var snippetsNotice by remember { mutableStateOf("") }
 
     val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -801,6 +803,61 @@ internal fun SettingsContent(
                     onCheckedChange = appPrefs::updateSendOriginalMedia,
                 )
             }
+        }
+
+        // 3b. Prompt snippets card
+        Surface(
+            color = palette.mantle,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(0.5.dp, softHairline(palette)),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            tr("Prompt snippets", "Mẫu prompt"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
+                        Text(
+                            tr(
+                                "${app.promptSnippets.snippets.size} saved on this device",
+                                "Đã lưu ${app.promptSnippets.snippets.size} mẫu trên thiết bị này",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { snippetsNotice = ""; snippetsSheetOpen = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Manage", "Quản lý"))
+                    }
+                }
+                if (snippetsNotice.isNotBlank()) {
+                    Text(snippetsNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                }
+            }
+        }
+        if (snippetsSheetOpen) {
+            PromptSnippetsSheet(
+                snippets = app.promptSnippets.snippets,
+                onCopy = { item ->
+                    val clip = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clip?.setPrimaryClip(android.content.ClipData.newPlainText(item.name, item.body))
+                    snippetsNotice = trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current())
+                    snippetsSheetOpen = false
+                },
+                onSave = { name, title, body, tags -> app.promptSnippets.upsert(name, title, body, tags) },
+                onDelete = { name -> app.promptSnippets.delete(name) },
+                onDismiss = { snippetsSheetOpen = false },
+            )
         }
 
         // 4. App update card

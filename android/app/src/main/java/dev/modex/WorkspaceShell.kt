@@ -1229,6 +1229,8 @@ private fun WorkspaceMainScaffold(
         val agySecondaryLabel = antigravitySecondaryModelLabel(runtime.agyOptions, agyDisplayedModelId, appLang)
         val defaultModelLabel = tr("Default model", "Mô hình mặc định")
         val modelFallbackLabel = tr("Model", "Mô hình")
+        var snippetsSheetOpen by remember { mutableStateOf(false) }
+        val snippetStore = (LocalContext.current.applicationContext as? ModexApplication)?.promptSnippets
 
         PromptComposer(
             prompt = prompt,
@@ -1494,6 +1496,7 @@ private fun WorkspaceMainScaffold(
             agentCount = headerAgentCount,
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
+            onSnippets = if (snippetStore != null) ({ snippetsSheetOpen = true }) else null,
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(
@@ -1513,6 +1516,18 @@ private fun WorkspaceMainScaffold(
                     activeRefs,
                 )
             }
+        }
+        if (snippetsSheetOpen && snippetStore != null) {
+            PromptSnippetsSheet(
+                snippets = snippetStore.snippets,
+                onInsert = { item ->
+                    onUpdatePrompt(insertSnippetIntoDraft(prompt, item.body), null)
+                    snippetsSheetOpen = false
+                },
+                onSave = { name, title, body, tags -> snippetStore.upsert(name, title, body, tags) },
+                onDelete = { name -> snippetStore.delete(name) },
+                onDismiss = { snippetsSheetOpen = false },
+            )
         }
         ui.openTurnActivityTarget?.let { target ->
             val bundle = activeTurnActivities.byKey[target.turnKey]
