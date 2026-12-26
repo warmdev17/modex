@@ -891,6 +891,7 @@ func (r *Router) finishLocked(c *chat, turn string, outcome turnOutcome) func() 
 		}
 	}
 	c.calls = nil
+	r.finishDeferredSubagentsLocked(c, turn, outcome.status)
 	for id, p := range r.pending {
 		if p.thread != c.ID {
 			continue

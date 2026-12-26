@@ -1034,3 +1034,695 @@ func TestParentTranscriptScanCacheReusesUnchangedFile(t *testing.T) {
 		t.Fatalf("expected cache invalidation after append with ParentReplied=true, got hit=%v subs=%+v", hit3, subs3)
 	}
 }
+
+func TestScanParentSubagentsParsesPluralCreatedSubagentsAndFormats(t *testing.T) {
+	brain := t.TempDir()
+	parentID := "88888888-8888-4888-8888-888888888888"
+	childA := "10101010-1010-4010-8010-101010101010"
+	childB := "20202020-2020-4020-8020-202020202020"
+	childC := "30303030-3030-4030-8030-303030303030"
+	childD := "40404040-4040-4040-8040-404040404040"
+	childIgnored := "50505050-5050-4050-8050-505050505050"
+
+	writeTranscriptFixture(t, brain, childA, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentID + ` content=Task A\n</SYSTEM_MESSAGE>"}`,
+	})
+	writeTranscriptFixture(t, brain, childB, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentID + ` content=Task B\n</SYSTEM_MESSAGE>"}`,
+	})
+	writeTranscriptFixture(t, brain, parentID, []string{
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Alpha\"","Prompt":"\"Task A\""}},{"name":"invoke_subagent","args":{"Role":"\"Beta\"","Prompt":"\"Task B\""}}]}`,
+		// Plural header with back-to-back JSON objects (reversed order) plus trailing prose containing an unrelated JSON object.
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagents:\n{\n  \"conversationId\": \"` + childB + `\"\n}\n{\n  \"conversationId\": \"` + childA + `\"\n}\nNote: {\"conversationId\": \"` + childIgnored + `\"}"}`,
+		// Plural header with JSON array format.
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Gamma\"","Prompt":"\"Task C\""}},{"name":"invoke_subagent","args":{"Role":"\"Delta\"","Prompt":"\"Task D\""}}]}`,
+		`{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagents:\n[{\"conversationId\": \"` + childC + `\"}, {\"conversationId\": \"` + childD + `\"}]"}`,
+		// Malformed JSON after plural header must be safely skipped without panic.
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagents:\n{not valid json"}`,
+	})
+
+	subs, _ := scanParentSubagents([]string{brain}, parentID)
+	if len(subs) != 4 {
+		t.Fatalf("got %d subagents (%+v), want 4 (childIgnored must not be parsed)", len(subs), subs)
+	}
+	if subs[0].Native != childB || subs[0].Role != "Beta" || subs[1].Native != childA || subs[1].Role != "Alpha" {
+		t.Fatalf("multi-object plural batch lost metadata matching: %+v", subs[:2])
+	}
+	if subs[2].Native != childC || subs[2].Role != "Gamma" || subs[3].Native != childD || subs[3].Role != "Delta" {
+		t.Fatalf("array plural batch lost metadata matching: %+v", subs[2:4])
+	}
+}
+
+func TestLiveSubagentDefersBeforeParentTranscriptExists(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "91919191-9191-4191-8191-919191919191"
+	childNative := "92929292-9292-4292-8292-929292929292"
+	subID := subagentPrefix + childNative
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(15 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:turn1-missing", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	// Parent transcript does NOT exist on disk yet when invoke_subagent starts.
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-t1", TurnID: "turn-1", Status: "in_progress", Subagent: true, Role: "Turn1 Helper",
+	})
+	r.mu.Unlock()
+
+	// agy flushes parent transcript right before completing invoke_subagent.
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Turn1 Helper\"","Prompt":"\"Help\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Help\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Working"}`,
+	})
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-t1", TurnID: "turn-1", Status: "completed",
+	})
+	r.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		joined := strings.Join(events, "\n")
+		mu.Unlock()
+		if strings.Contains(joined, `"id":"`+subID+`"`) && strings.Contains(joined, `"status":"running"`) {
+			if strings.Contains(joined, "invocationCompleted") {
+				t.Fatalf("unexpected agy-call invocationCompleted fallback: %s", joined)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("timed out waiting for live %s; events=%v", subID, events)
+}
+
+func TestLiveSubagentImmediateCompletedAndDelayedParentTranscript(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "93939393-9393-4393-8393-939393939393"
+	childNative := "94949494-9494-4494-8494-949494949494"
+	subID := subagentPrefix + childNative
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(15 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:immediate", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	// ACP emits tool_call already completed (and duplicate retry) before parent transcript exists.
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-imm", TurnID: "turn-1", Status: "completed", Subagent: true, Role: "Slow Flush Helper",
+	})
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-imm", TurnID: "turn-1", Status: "completed", Subagent: true, Role: "Slow Flush Helper",
+	})
+	r.mu.Unlock()
+
+	// Write parent transcript after 650ms (past the old 450ms resolveLiveSubagent timeout).
+	go func() {
+		time.Sleep(650 * time.Millisecond)
+		writeTranscriptFixture(t, brain, childNative, []string{
+			`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Slow\n</SYSTEM_MESSAGE>"}`,
+			`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Still going"}`,
+		})
+		writeTranscriptFixture(t, brain, parentNative, []string{
+			`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Slow Flush Helper\"","Prompt":"\"Slow\""}}]}`,
+			`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+		})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		joined := strings.Join(events, "\n")
+		mu.Unlock()
+		if strings.Contains(joined, `"id":"`+subID+`"`) && strings.Contains(joined, `"status":"running"`) {
+			if strings.Contains(joined, "invocationCompleted") || strings.Contains(joined, "agy-call:") {
+				t.Fatalf("unexpected fallback event before delayed transcript flush: %s", joined)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("timed out waiting for delayed live %s; events=%v", subID, events)
+}
+
+func TestResolveLiveSubagentSkipsFallbackWhenReconcileAlreadyClaimedChild(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "95959595-9595-4595-8595-959595959595"
+	childNative := "96969696-9696-4696-8696-969696969696"
+	oldChild := "97979797-9797-4797-8797-979797979797"
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(20 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:race", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-2",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	// Seed an older already-claimed subagent from Turn 1.
+	r.mu.Lock()
+	r.registerSubagentLocked(c, discoveredSubagent{Native: oldChild, Role: "Old Helper", BrainDir: brain}, "turn-1")
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-r", TurnID: "turn-2", Status: "in_progress", Subagent: true, Role: "Race Helper",
+	})
+	r.mu.Unlock()
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Old Helper\"","Prompt":"\"Old\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + oldChild + `\"}"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Race Helper\"","Prompt":"\"New\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=New\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Running"}`,
+	})
+
+	// Simulate concurrent threads/read claiming childNative before resolveLiveSubagent runs.
+	r.reconcileParentSubagents(c)
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-r", TurnID: "turn-2", Status: "completed",
+	})
+	r.mu.Unlock()
+
+	// Wait briefly for resolveLiveSubagent goroutine to finish cleanly (without hanging 3s).
+	done := make(chan struct{})
+	go func() {
+		r.subagentWG.Wait()
+		close(done)
+	}()
+	// Wait past the old 450ms fallback window so a regression emits agy-call before Close cancels r.ctx.
+	time.Sleep(600 * time.Millisecond)
+	r.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("subagentWG did not drain after Close")
+	}
+
+	mu.Lock()
+	joined := strings.Join(events, "\n")
+	mu.Unlock()
+	if strings.Contains(joined, "agy-call:") || strings.Contains(joined, "invocationCompleted") {
+		t.Fatalf("resolveLiveSubagent emitted duplicate agy-call fallback despite reconcile claiming child: %s", joined)
+	}
+	r.mu.Lock()
+	ref := r.subagents[subagentPrefix+childNative]
+	r.mu.Unlock()
+	if ref.ID != subagentPrefix+childNative {
+		t.Fatalf("expected child registered in r.subagents, got %+v", ref)
+	}
+}
+
+func TestDeferredSubagentResolvesLateUpdateAfterFinishLocked(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "98989898-9898-4898-8898-989898989898"
+	childNative := "99999999-9999-4999-8999-999999999999"
+	subID := subagentPrefix + childNative
+
+	var mu sync.Mutex
+	var events []string
+	emit := func(method string, payload json.RawMessage) {
+		mu.Lock()
+		events = append(events, method+":"+string(payload))
+		mu.Unlock()
+	}
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(15 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:late", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-1",
+		emit:   emit,
+	}
+	r.chats[c.ID] = c
+
+	// Defer invoke_subagent in turn-1, then turn-1 finishes BEFORE tool_call_update arrives.
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-late", TurnID: "turn-1", Status: "in_progress", Subagent: true, Role: "Late Helper",
+	})
+	_ = r.finishLocked(c, "turn-1", turnOutcome{status: "completed"})
+	// Even starting turn-2 must not drop or cross-wire turn-1's late update.
+	c.active = "turn-2"
+	r.mu.Unlock()
+
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Late Helper\"","Prompt":"\"Late\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + childNative + `\"}"}`,
+	})
+	writeTranscriptFixture(t, brain, childNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Late\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Still running"}`,
+	})
+
+	// A mismatched turn-2 update for call-late must NOT consume turn-1's deferred entry.
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-late", TurnID: "turn-2", Status: "failed",
+	})
+	// Now the real late turn-1 update arrives.
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-late", TurnID: "turn-1", Status: "completed",
+	})
+	// Interrupted turn-2 deferred entry must be flushed cleanly on finishLocked.
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-int", TurnID: "turn-2", Status: "in_progress", Subagent: true, Role: "Cancelled Helper",
+	})
+	_ = r.finishLocked(c, "turn-2", turnOutcome{status: "interrupted"})
+	r.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		joined := strings.Join(events, "\n")
+		mu.Unlock()
+		if strings.Contains(joined, `"turnId":"turn-1"`) && strings.Contains(joined, `"id":"`+subID+`"`) && strings.Contains(joined, `"status":"running"`) {
+			if !strings.Contains(joined, `"turnId":"turn-2"`) || !strings.Contains(joined, `"status":"interrupted"`) {
+				t.Fatalf("expected interrupted flush for turn-2 deferred subagent, got: %s", joined)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("timed out waiting for late turn-1 subagent %s; events=%v", subID, events)
+}
+
+func TestExtractCreatedSubagentIDsFormatsAndBoundaries(t *testing.T) {
+	idA := "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1"
+	idB := "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2"
+
+	cases := []struct {
+		name    string
+		content string
+		want    []string
+	}{
+		{
+			name:    "numbered bullets",
+			content: "Created the following subagents:\n1. {\"conversationId\":\"" + idA + "\"}\n2. {\"conversationId\":\"" + idB + "\"}",
+			want:    []string{idA, idB},
+		},
+		{
+			name:    "numbered bullets with comma",
+			content: "Created the following subagents:\n1. {\"conversationId\":\"" + idA + "\"},\n2. {\"conversationId\":\"" + idB + "\"}",
+			want:    []string{idA, idB},
+		},
+		{
+			name:    "markdown bullets",
+			content: "Created the following subagents:\n- {\"conversationId\":\"" + idA + "\"}\n* {\"conversationId\":\"" + idB + "\"}",
+			want:    []string{idA, idB},
+		},
+		{
+			name:    "double markdown bullet rejected",
+			content: "Created the following subagents:\n- - {\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "numbered then markdown bullet rejected",
+			content: "Created the following subagents:\n1. - {\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "single short intro line before object",
+			content: "Created the following subagents:\nSpawned in parallel:\n{\"conversationId\":\"" + idA + "\"}",
+			want:    []string{idA},
+		},
+		{
+			name:    "single short intro line before array",
+			content: "Created the following subagents:\nBatch:\n[{\"conversationId\":\"" + idA + "\"},{\"conversationId\":\"" + idB + "\"}]",
+			want:    []string{idA, idB},
+		},
+		{
+			name:    "single short intro line before numbered bullets",
+			content: "Created the following subagents:\nDetails:\n1. {\"conversationId\":\"" + idA + "\"}\n2. {\"conversationId\":\"" + idB + "\"}",
+			want:    []string{idA, idB},
+		},
+		{
+			name:    "trailing prose note after parsed entry ignored",
+			content: "Created the following subagents:\n1. {\"conversationId\":\"" + idA + "\"}\nNote: {\"conversationId\":\"" + idB + "\"}",
+			want:    []string{idA},
+		},
+		{
+			name:    "blank line before intro line rejected",
+			content: "Created the following subagents:\n\nNote:\n{\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "blank line after intro line rejected",
+			content: "Created the following subagents:\nIntro:\n\n{\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "two intro lines rejected",
+			content: "Created the following subagents:\nLine one:\nLine two:\n{\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "intro line containing braces rejected",
+			content: "Created the following subagents:\nNote: {\"conversationId\":\"" + idA + "\"}\n{\"conversationId\":\"" + idB + "\"}",
+			want:    nil,
+		},
+		{
+			name:    "overly long intro line rejected",
+			content: "Created the following subagents:\n" + strings.Repeat("a", 121) + "\n{\"conversationId\":\"" + idA + "\"}",
+			want:    nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractCreatedSubagentIDs(tc.content)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveLiveSubagentParallelOutOfOrderNoCrossWire(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "a0a0a0a0-a0a0-40a0-80a0-a0a0a0a0a0a0"
+	revNative := "b1b1b1b1-b1b1-41b1-81b1-b1b1b1b1b1b1"
+	testNative := "c2c2c2c2-c2c2-42c2-82c2-c2c2c2c2c2c2"
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(15 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:parallel", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-2",
+		emit:   func(string, json.RawMessage) {},
+	}
+	r.chats[c.ID] = c
+
+	// Only Tester's transcript entry is flushed when Reviewer completes first.
+	writeTranscriptFixture(t, brain, testNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Run tests\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Testing"}`,
+	})
+	writeTranscriptFixture(t, brain, revNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Review diff\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Reviewing"}`,
+	})
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Tester\"","Prompt":"\"Run tests\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + testNative + `\"}"}`,
+	})
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-rev", TurnID: "turn-2", Status: "completed", Subagent: true, Role: "Reviewer",
+	})
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-test", TurnID: "turn-2", Status: "in_progress", Subagent: true, Role: "Tester",
+	})
+	r.mu.Unlock()
+
+	// Give call-rev several polls to verify it does NOT steal Tester via firstUnclaimed.
+	time.Sleep(180 * time.Millisecond)
+	r.mu.Lock()
+	if got, ok := r.subagents[subagentPrefix+testNative]; ok {
+		r.mu.Unlock()
+		t.Fatalf("call-rev cross-wired Tester before Reviewer flushed: %+v", got)
+	}
+	r.mu.Unlock()
+
+	// Now flush Reviewer and complete Tester.
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Tester\"","Prompt":"\"Run tests\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + testNative + `\"}"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Reviewer\"","Prompt":"\"Review diff\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + revNative + `\"}"}`,
+	})
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-test", TurnID: "turn-2", Status: "completed",
+	})
+	r.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		revRef := r.subagents[subagentPrefix+revNative]
+		testRef := r.subagents[subagentPrefix+testNative]
+		r.mu.Unlock()
+		if revRef.ToolCallID != "" && testRef.ToolCallID != "" {
+			if revRef.ToolCallID != "call-rev" || revRef.Role != "Reviewer" {
+				t.Fatalf("reviewer ref = %+v, want ToolCallID=call-rev Role=Reviewer", revRef)
+			}
+			if testRef.ToolCallID != "call-test" || testRef.Role != "Tester" {
+				t.Fatalf("tester ref = %+v, want ToolCallID=call-test Role=Tester", testRef)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.Fatalf("timed out waiting for parallel subagent resolution: rev=%+v test=%+v",
+		r.subagents[subagentPrefix+revNative], r.subagents[subagentPrefix+testNative])
+}
+
+func TestLiveSubagentGenericDoesNotStealReconciledSiblingAwaitedByDeferredCall(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "d3d3d3d3-d3d3-43d3-83d3-d3d3d3d3d3d3"
+	testNative := "e4e4e4e4-e4e4-44e4-84e4-e4e4e4e4e4e4"
+	genNative := "f5f5f5f5-f5f5-45f5-85f5-f5f5f5f5f5f5"
+
+	r := New(context.Background(), "agy", root, state)
+	defer r.Close()
+	r.SetBrainDirs(brain)
+	r.SetSubagentPollInterval(15 * time.Millisecond)
+
+	c := &chat{
+		record: record{ID: "agy:deferred-steal", Native: parentNative, Workspace: root},
+		loaded: true,
+		active: "turn-2",
+		emit:   func(string, json.RawMessage) {},
+	}
+	r.chats[c.ID] = c
+
+	writeTranscriptFixture(t, brain, testNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Run tests\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Testing"}`,
+	})
+	writeTranscriptFixture(t, brain, genNative, []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=` + parentNative + ` content=Helper task\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Helping"}`,
+	})
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Tester\"","Prompt":"\"Run tests\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + testNative + `\"}"}`,
+	})
+
+	// Defer both Tester and a generic call at t=0.
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-test", TurnID: "turn-2", Status: "in_progress", Subagent: true, Role: "Tester",
+	})
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call", ToolCallID: "call-gen", TurnID: "turn-2", Status: "in_progress", Subagent: true, Role: "",
+	})
+	r.mu.Unlock()
+
+	// Reconcile claims Tester between t=0 and t=1 with ToolCallID="".
+	r.reconcileParentSubagents(c)
+
+	// Generic call completes first while Tester is still awaiting its own tool_call_update.
+	// Even with allowGeneric=true, neither a generic call nor a mismatched role may steal Tester.
+	r.mu.Lock()
+	if ref, ok := r.matchClaimedByReconcileLocked(c, "turn-2", "call-gen", "", nil, true); ok {
+		r.mu.Unlock()
+		t.Fatalf("allowGeneric matched reconciled Tester awaited by call-test: %+v", ref)
+	}
+	if ref, ok := r.matchClaimedByReconcileLocked(c, "turn-2", "call-rev", "Reviewer", nil, true); ok {
+		r.mu.Unlock()
+		t.Fatalf("mismatched role matched reconciled Tester: %+v", ref)
+	}
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-gen", TurnID: "turn-2", Status: "completed",
+	})
+	r.mu.Unlock()
+
+	time.Sleep(180 * time.Millisecond)
+	r.mu.Lock()
+	if got := r.subagents[subagentPrefix+testNative]; got.ToolCallID != "" {
+		r.mu.Unlock()
+		t.Fatalf("generic call stole reconciled Tester sibling: %+v", got)
+	}
+	r.mu.Unlock()
+
+	// Now generic's own transcript entry flushes and Tester completes.
+	writeTranscriptFixture(t, brain, parentNative, []string{
+		`{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Tester\"","Prompt":"\"Run tests\""}}]}`,
+		`{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + testNative + `\"}"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":"\"Helper task\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created the following subagent:\n{\"conversationId\":\"` + genNative + `\"}"}`,
+	})
+
+	r.mu.Lock()
+	r.updateInvocationLocked(c, acp.Update{
+		Kind: "tool_call_update", ToolCallID: "call-test", TurnID: "turn-2", Status: "completed",
+	})
+	r.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r.mu.Lock()
+		testRef := r.subagents[subagentPrefix+testNative]
+		genRef := r.subagents[subagentPrefix+genNative]
+		r.mu.Unlock()
+		if testRef.ToolCallID != "" && genRef.ToolCallID != "" {
+			if testRef.ToolCallID != "call-test" {
+				t.Fatalf("tester ref = %+v, want ToolCallID=call-test", testRef)
+			}
+			if genRef.ToolCallID != "call-gen" {
+				t.Fatalf("generic ref = %+v, want ToolCallID=call-gen", genRef)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.Fatalf("timed out waiting for deferred generic and Tester resolution: test=%+v gen=%+v",
+		r.subagents[subagentPrefix+testNative], r.subagents[subagentPrefix+genNative])
+}
+
+func TestApplyReconciledSubagentsDoesNotRetagAcrossTurnSwitch(t *testing.T) {
+	root, brain, state := canonicalTestDir(t), t.TempDir(), t.TempDir()
+	parentNative := "12121212-1212-4212-8212-121212121212"
+
+	cases := []struct {
+		name         string
+		snapshotTurn string
+		currentTurn  string
+		childNative  string
+		wantTurn     string
+	}{
+		{
+			name:         "turn switched mid-scan leaves turn empty",
+			snapshotTurn: "turn-1",
+			currentTurn:  "turn-2",
+			childNative:  "23232323-2323-4323-8323-232323232323",
+			wantTurn:     "",
+		},
+		{
+			name:         "turn ended mid-scan leaves turn empty",
+			snapshotTurn: "turn-1",
+			currentTurn:  "",
+			childNative:  "34343434-3434-4434-8434-343434343434",
+			wantTurn:     "",
+		},
+		{
+			name:         "unchanged turn tags snapshot turn",
+			snapshotTurn: "turn-1",
+			currentTurn:  "turn-1",
+			childNative:  "45454545-4545-4545-8545-454545454545",
+			wantTurn:     "turn-1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(context.Background(), "agy", root, state)
+			defer r.Close()
+			c := &chat{
+				record: record{ID: "agy:" + tc.childNative, Native: parentNative, Workspace: root},
+				loaded: true,
+				active: tc.currentTurn,
+				emit:   func(string, json.RawMessage) {},
+			}
+			r.chats[c.ID] = c
+
+			state := reconciledSubagentState{
+				sub:    discoveredSubagent{Native: tc.childNative, Role: "Helper", BrainDir: brain},
+				status: "completed",
+				active: false,
+			}
+			r.mu.Lock()
+			r.applyReconciledSubagentsLocked(c, tc.snapshotTurn, []reconciledSubagentState{state})
+			ref := r.subagents[subagentPrefix+tc.childNative]
+			var msgTurn string
+			if len(c.messages) == 1 {
+				msgTurn = c.messages[0].Turn
+			}
+			r.mu.Unlock()
+
+			if ref.ParentTurn != tc.wantTurn {
+				t.Fatalf("ParentTurn = %q, want %q", ref.ParentTurn, tc.wantTurn)
+			}
+			if msgTurn != tc.wantTurn {
+				t.Fatalf("message Turn = %q, want %q", msgTurn, tc.wantTurn)
+			}
+		})
+	}
+}

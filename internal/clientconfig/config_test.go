@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDefaultsPermsAndModexConfigDirEnv(t *testing.T) {
@@ -305,5 +307,206 @@ func TestCustomSoundPathNormalizeSaveAndExplicitClear(t *testing.T) {
 	}
 	if reloaded := store.LoadShared(); reloaded.Notifications.CustomSoundPath != "" {
 		t.Fatalf("expected cleared custom_sound_path persisted on reload, got %q", reloaded.Notifications.CustomSoundPath)
+	}
+}
+
+func TestDesktopUIStyleEffectsOnboardingFreshDefaults(t *testing.T) {
+	def := DefaultDesktopConfig()
+	if def.UIStyle != "glassy" || !def.EnhancedEffects || def.OnboardingCompleted || len(def.UserGoals) != 0 {
+		t.Fatalf("unexpected DefaultDesktopConfig visual/onboarding defaults: %+v", def)
+	}
+
+	emptyBundle := NewStore("").LoadBundle().Desktop
+	if emptyBundle.UIStyle != "glassy" || !emptyBundle.EnhancedEffects || emptyBundle.OnboardingCompleted || len(emptyBundle.UserGoals) != 0 {
+		t.Fatalf("unexpected empty store defaults: %+v", emptyBundle)
+	}
+
+	dir := t.TempDir()
+	missing := NewStore(dir).LoadDesktop()
+	if missing.UIStyle != "glassy" || !missing.EnhancedEffects || missing.OnboardingCompleted || len(missing.UserGoals) != 0 {
+		t.Fatalf("missing desktop.json must use fresh defaults, got %+v", missing)
+	}
+
+	nullPath := filepath.Join(dir, DesktopFileName)
+	if err := os.WriteFile(nullPath, []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nullLoaded := LoadDesktopFile(nullPath)
+	if nullLoaded.UIStyle != "glassy" || !nullLoaded.EnhancedEffects || nullLoaded.OnboardingCompleted {
+		t.Fatalf("JSON null desktop.json must use fresh defaults, got %+v", nullLoaded)
+	}
+}
+
+func TestDesktopLegacyJSONUpgradeDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, DesktopFileName)
+	if err := os.WriteFile(path, []byte(`{"zoom": 115}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewStore(dir)
+	legacy := store.LoadDesktop()
+	if legacy.Zoom != 115 || legacy.UIStyle != "glassy" || !legacy.EnhancedEffects || !legacy.OnboardingCompleted {
+		t.Fatalf("legacy desktop.json missing new keys must default enhanced_effects=true, onboarding_completed=true, ui_style=glassy, got %+v", legacy)
+	}
+
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyObj := store.LoadDesktop()
+	if emptyObj.UIStyle != "glassy" || !emptyObj.EnhancedEffects || !emptyObj.OnboardingCompleted {
+		t.Fatalf("empty object desktop.json must default enhanced_effects=true, onboarding_completed=true, ui_style=glassy, got %+v", emptyObj)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"enhanced_effects": null, "onboarding_completed": null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nullFields := store.LoadDesktop()
+	if !nullFields.EnhancedEffects || !nullFields.OnboardingCompleted {
+		t.Fatalf("explicit null booleans must resolve to legacy/default true, got %+v", nullFields)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"ENHANCED_EFFECTS": false, "ONBOARDING_COMPLETED": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caseFolded := store.LoadDesktop()
+	if caseFolded.EnhancedEffects || caseFolded.OnboardingCompleted {
+		t.Fatalf("case-insensitive explicit false must be preserved, got %+v", caseFolded)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"zoom": 115}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := store.MergeDesktopJSON(json.RawMessage(`{"zoom": 120}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON on legacy file: %v", err)
+	}
+	if merged.Zoom != 120 || merged.UIStyle != "glassy" || !merged.EnhancedEffects || !merged.OnboardingCompleted {
+		t.Fatalf("expected legacy defaults persisted across patch, got %+v", merged)
+	}
+
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := store.LoadDesktop()
+	if corrupt.UIStyle != "glassy" || !corrupt.EnhancedEffects || corrupt.OnboardingCompleted {
+		t.Fatalf("corrupt desktop.json must recover to fresh defaults, got %+v", corrupt)
+	}
+}
+
+func TestDesktopExplicitFalseBasicAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	patch := json.RawMessage(`{
+		"ui_style": " BASIC ",
+		"enhanced_effects": false,
+		"onboarding_completed": false,
+		"user_goals": ["ship faster", "review diffs"]
+	}`)
+	merged, err := store.MergeDesktopJSON(patch)
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON: %v", err)
+	}
+	if merged.UIStyle != "basic" || merged.EnhancedEffects || merged.OnboardingCompleted {
+		t.Fatalf("expected explicit basic/false/false preserved, got %+v", merged)
+	}
+
+	reloaded := store.LoadDesktop()
+	if reloaded.UIStyle != "basic" || reloaded.EnhancedEffects || reloaded.OnboardingCompleted || len(reloaded.UserGoals) != 2 {
+		t.Fatalf("expected explicit values persisted across reload, got %+v", reloaded)
+	}
+
+	afterUnrelated, err := store.MergeDesktopJSON(json.RawMessage(`{"zoom": 110}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON unrelated: %v", err)
+	}
+	if afterUnrelated.UIStyle != "basic" || afterUnrelated.EnhancedEffects || afterUnrelated.OnboardingCompleted || len(afterUnrelated.UserGoals) != 2 {
+		t.Fatalf("unrelated patch must preserve explicit values, got %+v", afterUnrelated)
+	}
+
+	for _, badStyle := range []string{"", "   ", "neumorphic", "GLASSY"} {
+		norm := DesktopConfig{UIStyle: badStyle}.Normalize()
+		if norm.UIStyle != "glassy" {
+			t.Fatalf("expected ui_style %q normalized to glassy, got %q", badStyle, norm.UIStyle)
+		}
+	}
+
+	saveCfg := DefaultDesktopConfig()
+	saveCfg.UIStyle = "basic"
+	saveCfg.EnhancedEffects = false
+	saveCfg.OnboardingCompleted = true
+	if _, err := store.SaveDesktop(saveCfg); err != nil {
+		t.Fatalf("SaveDesktop: %v", err)
+	}
+	roundTrip := store.LoadDesktop()
+	if roundTrip.UIStyle != "basic" || roundTrip.EnhancedEffects || !roundTrip.OnboardingCompleted {
+		t.Fatalf("SaveDesktop round-trip mismatch: %+v", roundTrip)
+	}
+}
+
+func TestDesktopUserGoalsNormalizeAndOmitEmpty(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	longASCII := strings.Repeat("b", 64)
+	longVN := strings.Repeat("ế", 70)
+	spacedCutoff := strings.Repeat("a", 63) + "   z"
+
+	raw := []string{
+		"  ship faster  ",
+		"",
+		"   ",
+		"ship faster",
+		longASCII + "1",
+		longASCII + "2",
+		longVN,
+		spacedCutoff,
+		"g5", "g6", "g7", "g8", "g9", "g10", "g11", "g12", "g13", "g14",
+	}
+	patchBytes, err := json.Marshal(map[string]any{"user_goals": raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, err := store.MergeDesktopJSON(patchBytes)
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON user_goals: %v", err)
+	}
+	if len(merged.UserGoals) != 12 {
+		t.Fatalf("expected user_goals capped at 12, got %d (%v)", len(merged.UserGoals), merged.UserGoals)
+	}
+	if merged.UserGoals[0] != "ship faster" {
+		t.Fatalf("expected trimmed first goal, got %q", merged.UserGoals[0])
+	}
+	if merged.UserGoals[1] != longASCII {
+		t.Fatalf("expected 64-char collisions deduped after truncation, got %v", merged.UserGoals[:4])
+	}
+	if !utf8.ValidString(merged.UserGoals[2]) || utf8.RuneCountInString(merged.UserGoals[2]) != 64 {
+		t.Fatalf("expected valid UTF-8 64-rune truncation for Vietnamese text, got valid=%v runes=%d", utf8.ValidString(merged.UserGoals[2]), utf8.RuneCountInString(merged.UserGoals[2]))
+	}
+	if merged.UserGoals[3] != strings.Repeat("a", 63) {
+		t.Fatalf("expected trailing space after 64-rune cutoff trimmed, got %q", merged.UserGoals[3])
+	}
+	if merged.UserGoals[11] != "g12" {
+		t.Fatalf("expected 12th item to be g12, got %q", merged.UserGoals[11])
+	}
+
+	cleared, err := store.MergeDesktopJSON(json.RawMessage(`{"user_goals": []}`))
+	if err != nil {
+		t.Fatalf("MergeDesktopJSON clear user_goals: %v", err)
+	}
+	if len(cleared.UserGoals) != 0 {
+		t.Fatalf("expected user_goals cleared, got %v", cleared.UserGoals)
+	}
+	rawDisk, err := os.ReadFile(filepath.Join(dir, DesktopFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(rawDisk, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := m["user_goals"]; exists {
+		t.Fatalf("expected empty user_goals omitted from desktop.json, got %s", string(rawDisk))
 	}
 }

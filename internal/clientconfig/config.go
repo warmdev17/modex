@@ -147,6 +147,10 @@ type DesktopConfig struct {
 	CloseToTray         bool               `json:"close_to_tray"`
 	ExpandedProjects    []string           `json:"expanded_projects"`
 	PinnedThreads       []string           `json:"pinned_threads,omitempty"`
+	UIStyle             string             `json:"ui_style"`
+	EnhancedEffects     bool               `json:"enhanced_effects"`
+	OnboardingCompleted bool               `json:"onboarding_completed"`
+	UserGoals           []string           `json:"user_goals,omitempty"`
 	Keybindings         DesktopKeybindings `json:"keybindings"`
 }
 
@@ -260,6 +264,10 @@ func DefaultDesktopConfig() DesktopConfig {
 		ShowComposerHints:   true,
 		CloseToTray:         true,
 		ExpandedProjects:    []string{},
+		UIStyle:             "glassy",
+		EnhancedEffects:     true,
+		OnboardingCompleted: false,
+		UserGoals:           []string{},
 		Keybindings:         DefaultDesktopKeybindings(),
 	}
 }
@@ -402,6 +410,12 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 	}
 	c.ExpandedProjects = cleanStringSlice(c.ExpandedProjects, 200)
 	c.PinnedThreads = cleanStringSlice(c.PinnedThreads, 50)
+	if strings.EqualFold(strings.TrimSpace(c.UIStyle), "basic") {
+		c.UIStyle = "basic"
+	} else {
+		c.UIStyle = "glassy"
+	}
+	c.UserGoals = cleanUserGoals(c.UserGoals, 12, 64)
 	c.Keybindings = c.Keybindings.Normalize()
 	return c
 }
@@ -568,6 +582,35 @@ func cleanStringSlice(in []string, maxLen int) []string {
 		}
 	}
 	return out
+}
+
+func cleanUserGoals(in []string, maxLen, maxRunes int) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	bounded := make([]string, len(in))
+	for i, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if maxRunes > 0 {
+			trimmed = strings.TrimSpace(truncateRunes(trimmed, maxRunes))
+		}
+		bounded[i] = trimmed
+	}
+	return cleanStringSlice(bounded, maxLen)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 const maxDefaultModels = 16

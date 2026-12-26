@@ -1,6 +1,7 @@
 package clientconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -299,6 +300,8 @@ func SaveTUIFile(path string, cfg TUIConfig) error {
 }
 
 // LoadDesktopFile reads a DesktopConfig JSON file onto defaults.
+// For existing valid JSON objects that omit enhanced_effects or onboarding_completed
+// (or set them to null), both default to true so upgrades preserve effects and skip onboarding.
 func LoadDesktopFile(path string) DesktopConfig {
 	cfg := DefaultDesktopConfig()
 	clean := strings.TrimSpace(path)
@@ -309,8 +312,24 @@ func LoadDesktopFile(path string) DesktopConfig {
 	if err != nil {
 		return cfg
 	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return DefaultDesktopConfig()
+	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return DefaultDesktopConfig()
+	}
+	var presence struct {
+		EnhancedEffects     *bool `json:"enhanced_effects"`
+		OnboardingCompleted *bool `json:"onboarding_completed"`
+	}
+	if err := json.Unmarshal(raw, &presence); err != nil {
+		return DefaultDesktopConfig()
+	}
+	if presence.EnhancedEffects == nil {
+		cfg.EnhancedEffects = true
+	}
+	if presence.OnboardingCompleted == nil {
+		cfg.OnboardingCompleted = true
 	}
 	return cfg.Normalize()
 }
