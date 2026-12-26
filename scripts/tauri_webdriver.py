@@ -8,7 +8,9 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +22,8 @@ from urllib import request as urlrequest
 
 DEFAULT_PORT = 4444
 DEFAULT_NATIVE_PORT = 4445
+WAYLAND_SOCKET_RE = re.compile(r"^wayland-[0-9]+$")
+X11_SOCKET_RE = re.compile(r"^X([0-9]+)$")
 DEFAULT_APP_CANDIDATES = (
     Path("desktop/src-tauri/target/debug/modex-desktop"),
     Path("desktop/src-tauri/target/release/modex-desktop"),
@@ -44,23 +48,81 @@ def read_os_release() -> dict[str, str]:
     return info
 
 
-def webkit_webdriver_install_hint(os_info: dict[str, str] | None = None) -> str:
+def webkit_webdriver_install_hint(
+    os_info: dict[str, str] | None = None,
+    has_brew: bool | None = None,
+) -> str:
     info = os_info if os_info is not None else read_os_release()
+    brew_available = shutil.which("brew") is not None if has_brew is None else has_brew
+    brew_suffix = " (or no-sudo via Linuxbrew: brew install webkitgtk)" if brew_available else ""
     distro_tokens = " ".join([info.get("ID", ""), info.get("ID_LIKE", "")]).lower()
     if "arch" in distro_tokens or "manjaro" in distro_tokens or "endeavouros" in distro_tokens:
         return (
             "Arch Linux strips /usr/bin from webkit2gtk-4.1; install webkitgtk-6.0 for "
-            "/usr/bin/WebKitWebDriver: sudo pacman -S webkitgtk-6.0"
+            f"/usr/bin/WebKitWebDriver: sudo pacman -S webkitgtk-6.0{brew_suffix}"
         )
     if "debian" in distro_tokens or "ubuntu" in distro_tokens or "pop" in distro_tokens:
-        return "Debian/Ubuntu: sudo apt install webkit2gtk-driver"
+        return f"Debian/Ubuntu: sudo apt install webkit2gtk-driver{brew_suffix}"
     if "fedora" in distro_tokens or "rhel" in distro_tokens or "centos" in distro_tokens:
-        return "Fedora: sudo dnf install webkit2gtk4.1-devel"
+        return f"Fedora: sudo dnf install webkit2gtk4.1-devel{brew_suffix}"
     return (
         "Install your distribution's WebKitWebDriver package "
         "(Arch: sudo pacman -S webkitgtk-6.0; Debian/Ubuntu: sudo apt install webkit2gtk-driver; "
-        "Fedora: sudo dnf install webkit2gtk4.1-devel)."
+        f"Fedora: sudo dnf install webkit2gtk4.1-devel){brew_suffix}."
     )
+
+
+def detect_display_env(
+    env: dict[str, str],
+    runtime_dir: Path | None = None,
+    x11_dir: Path = Path("/tmp/.X11-unix"),
+) -> dict[str, str]:
+    out = dict(env)
+    if out.get("WAYLAND_DISPLAY") or out.get("DISPLAY"):
+        return out
+
+    rt = runtime_dir
+    if rt is None:
+        raw_rt = out.get("XDG_RUNTIME_DIR", "").strip()
+        rt = Path(raw_rt) if raw_rt else Path(f"/run/user/{os.getuid()}")
+
+    if rt.is_dir():
+        try:
+            wayland_sockets = sorted(
+                entry.name for entry in rt.iterdir() if WAYLAND_SOCKET_RE.match(entry.name)
+            )
+            if wayland_sockets:
+                out.setdefault("XDG_RUNTIME_DIR", str(rt))
+                out["WAYLAND_DISPLAY"] = wayland_sockets[0]
+        except OSError:
+            pass
+
+    if x11_dir.is_dir():
+        try:
+            x_nums = []
+            for entry in x11_dir.iterdir():
+                m = X11_SOCKET_RE.match(entry.name)
+                if m:
+                    x_nums.append(int(m.group(1)))
+            if x_nums:
+                out["DISPLAY"] = f":{min(x_nums)}"
+        except OSError:
+            pass
+
+    return out
+
+
+def build_driver_command(
+    tauri_driver: str,
+    port: int,
+    native_port: int,
+    isolated_dbus: bool = True,
+    dbus_run_session: str | None = None,
+) -> list[str]:
+    base = [tauri_driver, "--port", str(port), "--native-port", str(native_port)]
+    if isolated_dbus and dbus_run_session:
+        return [dbus_run_session, "--", *base]
+    return base
 
 
 def resolve_app_binary(explicit: str | None) -> Path | None:
@@ -116,6 +178,7 @@ def check_environment(app_override: str | None = None) -> dict[str, Any]:
         "tauri_driver": tauri_driver,
         "webkit_webdriver": webkit_driver,
         "app_binary": str(app_path) if app_path else None,
+        "dbus_run_session": shutil.which("dbus-run-session"),
         "hints": hints,
     }
 
@@ -226,20 +289,54 @@ def start_tauri_driver(
     port: int,
     native_port: int,
     disable_dmabuf: bool = False,
+    isolated_dbus: bool | None = None,
 ) -> subprocess.Popen[str]:
     tauri_driver = shutil.which("tauri-driver")
     if not tauri_driver:
         raise RuntimeError("tauri-driver not found in PATH")
-    env = os.environ.copy()
+    dbus_bin = shutil.which("dbus-run-session")
+    use_isolated = (dbus_bin is not None) if isolated_dbus is None else isolated_dbus
+    cmd = build_driver_command(
+        tauri_driver,
+        port,
+        native_port,
+        isolated_dbus=use_isolated,
+        dbus_run_session=dbus_bin,
+    )
+    env = detect_display_env(os.environ.copy())
     if disable_dmabuf:
         env["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
     return subprocess.Popen(
-        [tauri_driver, "--port", str(port), "--native-port", str(native_port)],
+        cmd,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
+
+
+def terminate_process_group(proc: subprocess.Popen[str], timeout: float = 5.0) -> str:
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=timeout)
+    stderr_out = ""
+    if proc.stderr is not None:
+        try:
+            stderr_out = proc.stderr.read()
+        except Exception:
+            pass
+    return stderr_out.strip()
 
 
 def run_smoke(args: argparse.Namespace) -> int:
@@ -250,8 +347,15 @@ def run_smoke(args: argparse.Namespace) -> int:
 
     app_path = Path(status["app_binary"])
     base_url = f"http://127.0.0.1:{args.port}"
-    proc = start_tauri_driver(args.port, args.native_port, disable_dmabuf=args.disable_dmabuf)
+    isolated_dbus = None if args.isolated_dbus is None else args.isolated_dbus
+    proc = start_tauri_driver(
+        args.port,
+        args.native_port,
+        disable_dmabuf=args.disable_dmabuf,
+        isolated_dbus=isolated_dbus,
+    )
     session: WebDriverSession | None = None
+    failed = False
     try:
         wait_for_port("127.0.0.1", args.port, timeout=min(args.timeout, 10.0))
         session = WebDriverSession.create(base_url, app_path, timeout=args.timeout)
@@ -273,15 +377,16 @@ def run_smoke(args: argparse.Namespace) -> int:
             out_shot = str(session.screenshot_png(Path(args.screenshot).expanduser().resolve()))
         print(json.dumps({"ok": True, "title": title, "root_html_len": root_len, "screenshot": out_shot}, indent=2))
         return 0
+    except Exception:
+        failed = True
+        raise
     finally:
         if session is not None:
             session.close()
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        stderr_tail = terminate_process_group(proc)
+        if failed and stderr_tail:
+            lines = stderr_tail.splitlines()[-20:]
+            print("tauri-driver stderr:\n" + "\n".join(lines), file=sys.stderr)
 
 
 def run_eval(args: argparse.Namespace) -> int:
@@ -312,6 +417,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_smoke.add_argument("--screenshot", help="Optional PNG output path")
     p_smoke.add_argument("--timeout", type=float, default=20.0)
     p_smoke.add_argument("--disable-dmabuf", action="store_true", help="Set WEBKIT_DISABLE_DMABUF_RENDERER=1")
+    dbus_grp = p_smoke.add_mutually_exclusive_group()
+    dbus_grp.add_argument("--isolated-dbus", dest="isolated_dbus", action="store_true", default=None, help="Force dbus-run-session isolation")
+    dbus_grp.add_argument("--no-isolated-dbus", dest="isolated_dbus", action="store_false", help="Share current session D-Bus")
 
     p_eval = sub.add_parser("eval", help="Execute JS inside an active WebDriver session")
     p_eval.add_argument("--url", default=f"http://127.0.0.1:{DEFAULT_PORT}")
