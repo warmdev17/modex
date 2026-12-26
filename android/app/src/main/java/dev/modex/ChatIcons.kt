@@ -24,7 +24,7 @@ internal enum class ChatIcon {
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
-    ModeShield, ModeBolt, ModePlan, Volume, Pin,
+    ModeShield, ModeBolt, ModePlan, Volume, Pin, Queue,
 }
 
 @Composable
@@ -318,6 +318,13 @@ internal fun ChatGlyph(
                     close()
                 }
                 drawPath(pinHead, color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            ChatIcon.Queue -> {
+                line(4f, 7f, 15f, 7f)
+                line(4f, 12f, 13f, 12f)
+                line(4f, 17f, 11f, 17f)
+                line(18f, 12f, 18f, 20f)
+                line(14f, 16f, 22f, 16f)
             }
         }
     }

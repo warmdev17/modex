@@ -1231,6 +1231,86 @@ private fun WorkspaceMainScaffold(
         val modelFallbackLabel = tr("Model", "Mô hình")
         var snippetsSheetOpen by remember { mutableStateOf(false) }
         val snippetStore = (LocalContext.current.applicationContext as? ModexApplication)?.promptSnippets
+        var followUpQueues by remember(connection.host) { mutableStateOf<Map<String, ThreadFollowUpQueue>>(emptyMap()) }
+        var lastBusySnapshot by remember(connection.host) { mutableStateOf("" to false) }
+        val activeFollowUpQueue = if (selected.isNotBlank()) followUpQueues[selected] ?: ThreadFollowUpQueue() else ThreadFollowUpQueue()
+        val optionsBlockedNow = usesSessionOptions && (runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading))
+        val followUpQueueStatus = FollowUpQueueStatus(
+            busy = chat.busy,
+            stopping = chat.stopping,
+            error = connection.error,
+            hasPendingDecision = selectedDecisions.isNotEmpty(),
+            hasActivePlan = activePlan != null,
+            connected = connected,
+            historyLoading = chat.historyLoading,
+            steerSending = chat.steerSending,
+            modeChanging = runtime.modeChanging,
+            permissionsWorking = runtime.permissionsWorking,
+            planResponding = chat.planResponding,
+            optionsBlocked = optionsBlockedNow,
+        )
+        val queueAllowedOnThread = !isEmptyChat &&
+            connected &&
+            selected.isNotBlank() &&
+            !chat.historyLoading &&
+            !chat.steerSending &&
+            !composer.attachmentWorking &&
+            agyAttachmentWarning.isEmpty()
+        val queueEnabledNow = queueAllowedOnThread &&
+            activeFollowUpQueue.items.size < MAX_FOLLOW_UP_QUEUE &&
+            (!attachmentsVisible || composer.attachments.isEmpty())
+        val queueCanDispatchNow = selected.isNotBlank() &&
+            activeFollowUpQueue.items.isNotEmpty() &&
+            connected &&
+            !chat.busy &&
+            !chat.stopping &&
+            !chat.historyLoading &&
+            !chat.steerSending &&
+            !runtime.modeChanging &&
+            !runtime.permissionsWorking &&
+            !chat.planResponding &&
+            selectedDecisions.isEmpty() &&
+            activePlan == null &&
+            !followUpQueueStatus.optionsBlocked
+        val dispatchQueueHead: () -> Unit = {
+            if (selected.isNotBlank()) {
+                val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
+                val (head, nextQueue) = dequeueFollowUp(cur)
+                if (head != null) {
+                    val dispatchedQueue = if (nextQueue.items.isEmpty()) nextQueue else nextQueue.copy(paused = false)
+                    followUpQueues = if (dispatchedQueue.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to dispatchedQueue)
+                    val accepted = composer.onSend(
+                        head.text,
+                        if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionModel,
+                        if (!sessionCapabilities.turnModelOverride) "" else runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) },
+                        emptyList(),
+                    )
+                    if (!accepted) {
+                        followUpQueues = followUpQueues + (selected to cur.copy(paused = true))
+                    }
+                }
+            }
+        }
+        val latestFollowUpStatus by rememberUpdatedState(followUpQueueStatus)
+        val latestActiveFollowUpQueue by rememberUpdatedState(activeFollowUpQueue)
+        val latestDispatchQueueHead by rememberUpdatedState(dispatchQueueHead)
+        LaunchedEffect(selected, followUpQueueStatus, activeFollowUpQueue.items.size, activeFollowUpQueue.paused) {
+            if (selected.isBlank()) return@LaunchedEffect
+            if (activeFollowUpQueue.items.isNotEmpty() && !activeFollowUpQueue.paused && shouldPauseFollowUpQueueOnStatus(followUpQueueStatus)) {
+                followUpQueues = followUpQueues + (selected to setQueuePaused(activeFollowUpQueue, true))
+            }
+        }
+        LaunchedEffect(selected, chat.busy) {
+            val (prevThread, prevBusy) = lastBusySnapshot
+            lastBusySnapshot = selected to chat.busy
+            if (selected.isBlank()) return@LaunchedEffect
+            if (prevThread == selected && prevBusy && !chat.busy) {
+                delay(120)
+                if (canAutoDispatchFollowUp(latestActiveFollowUpQueue, latestFollowUpStatus)) {
+                    latestDispatchQueueHead()
+                }
+            }
+        }
 
         PromptComposer(
             prompt = prompt,
@@ -1497,6 +1577,47 @@ private fun WorkspaceMainScaffold(
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
             onSnippets = if (snippetStore != null) ({ snippetsSheetOpen = true }) else null,
+            queuedFollowUps = activeFollowUpQueue.items,
+            followUpQueuePaused = activeFollowUpQueue.paused,
+            canQueueFollowUp = queueAllowedOnThread,
+            queueEnabled = queueEnabledNow,
+            queueCanDispatchNow = queueCanDispatchNow,
+            onEnqueueFollowUp = { liveText ->
+                if (selected.isBlank()) false
+                else {
+                    val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
+                    val next = enqueueFollowUp(cur, liveText)
+                    if (next == null) false
+                    else {
+                        followUpQueues = followUpQueues + (selected to next)
+                        true
+                    }
+                }
+            },
+            onRemoveQueuedFollowUp = { id ->
+                if (selected.isNotBlank()) {
+                    val next = removeFollowUp(followUpQueues[selected] ?: ThreadFollowUpQueue(), id)
+                    followUpQueues = if (next.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to next)
+                }
+            },
+            onEditQueuedFollowUp = { id ->
+                if (selected.isNotBlank()) {
+                    val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
+                    val item = cur.items.firstOrNull { it.id == id }
+                    if (item != null) {
+                        val next = removeFollowUp(cur, id)
+                        followUpQueues = if (next.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to next)
+                        val merged = if (prompt.isNotBlank() && prompt != item.text) "$prompt\n${item.text}" else item.text
+                        onApplyEdit(merged)
+                    }
+                }
+            },
+            onClearQueuedFollowUps = {
+                if (selected.isNotBlank()) {
+                    followUpQueues = followUpQueues - selected
+                }
+            },
+            onDispatchNextFollowUp = dispatchQueueHead,
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(

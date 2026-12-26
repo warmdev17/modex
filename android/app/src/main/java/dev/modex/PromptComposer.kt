@@ -31,6 +31,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -117,6 +118,8 @@ private class ComposerCallbacks(
     var attachmentWorking: Boolean,
     var onPasteImages: (List<Uri>, String?, Any?) -> Unit,
     var onSend: (String) -> Boolean,
+    var queueMode: Boolean = false,
+    var onEnqueueFollowUp: ((String) -> Boolean)? = null,
 )
 
 internal fun isCompactLandscapeHeight(screenHeightDp: Int, screenWidthDp: Int): Boolean =
@@ -239,6 +242,16 @@ internal fun PromptComposer(
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
     onSnippets: (() -> Unit)? = null,
+    queuedFollowUps: List<QueuedFollowUp> = emptyList(),
+    followUpQueuePaused: Boolean = false,
+    canQueueFollowUp: Boolean = false,
+    queueEnabled: Boolean = false,
+    queueCanDispatchNow: Boolean = false,
+    onEnqueueFollowUp: ((String) -> Boolean)? = null,
+    onRemoveQueuedFollowUp: ((String) -> Unit)? = null,
+    onEditQueuedFollowUp: ((String) -> Unit)? = null,
+    onClearQueuedFollowUps: (() -> Unit)? = null,
+    onDispatchNextFollowUp: (() -> Unit)? = null,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -259,6 +272,7 @@ internal fun PromptComposer(
         this.attachmentWorking = attachmentWorking
         this.onPasteImages = onPasteImages
         this.onSend = onSend
+        this.onEnqueueFollowUp = onEnqueueFollowUp
     }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedAt by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -315,7 +329,22 @@ internal fun PromptComposer(
             textSync.recordLocalEmit(liveText, textState.selection)
             callbacks.onChange(liveText, null)
         }
-        if (callbacks.onSend(liveText)) {
+        val accepted = if (callbacks.queueMode && callbacks.onEnqueueFollowUp != null) {
+            callbacks.onEnqueueFollowUp!!.invoke(liveText)
+        } else {
+            callbacks.onSend(liveText)
+        }
+        if (accepted) {
+            updateEditor("", TextRange(0))
+        }
+    }
+    val triggerQueueFromPopover: () -> Unit = {
+        val liveText = textState.text.toString()
+        if (liveText != textSync.lastText) {
+            textSync.recordLocalEmit(liveText, textState.selection)
+            callbacks.onChange(liveText, null)
+        }
+        if (callbacks.onEnqueueFollowUp?.invoke(liveText) == true) {
             updateEditor("", TextRange(0))
         }
     }
@@ -433,7 +462,11 @@ internal fun PromptComposer(
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val sendEnabled = enabled && hasContent
+    val hasQueueableText = currentText.trim().isNotEmpty() && attachments.isEmpty()
+    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    callbacks.queueMode = queueMode
+    val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
+    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val imeTargetInsets = WindowInsets.imeAnimationTarget
@@ -724,6 +757,20 @@ internal fun PromptComposer(
                     },
                 )
             }
+        }
+
+        // Follow-up prompt queue strip (flat tonal DESIGN.md container above composer pill)
+        if (queuedFollowUps.isNotEmpty()) {
+            FollowUpQueueStrip(
+                items = queuedFollowUps,
+                paused = followUpQueuePaused,
+                canDispatchNow = queueCanDispatchNow,
+                onDispatchNext = { onDispatchNextFollowUp?.invoke() },
+                onEdit = { id -> onEditQueuedFollowUp?.invoke(id) },
+                onRemove = { id -> onRemoveQueuedFollowUp?.invoke(id) },
+                onClear = { onClearQueuedFollowUps?.invoke() },
+            )
+            Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
         }
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
@@ -1020,6 +1067,9 @@ internal fun PromptComposer(
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
                                     onSnippets = onSnippets,
+                                    queueActionAvailable = showQueueInPopover,
+                                    queueActionEnabled = queueEnabled,
+                                    onQueueAfterTurn = triggerQueueFromPopover,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1028,6 +1078,7 @@ internal fun PromptComposer(
                             ComposerPrimaryCircleButton(
                                 hasContent = hasContent,
                                 busy = busy,
+                                queueMode = queueMode,
                                 sendEnabled = sendEnabled,
                                 steerSending = steerSending,
                                 stopping = stopping,
@@ -1110,6 +1161,9 @@ internal fun PromptComposer(
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
                                     onSnippets = onSnippets,
+                                    queueActionAvailable = showQueueInPopover,
+                                    queueActionEnabled = queueEnabled,
+                                    onQueueAfterTurn = triggerQueueFromPopover,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1216,6 +1270,7 @@ internal fun PromptComposer(
                             ComposerPrimaryCircleButton(
                                 hasContent = hasContent,
                                 busy = busy,
+                                queueMode = queueMode,
                                 sendEnabled = expanded && sendEnabled,
                                 steerSending = steerSending,
                                 stopping = stopping,
@@ -1253,6 +1308,9 @@ private fun AddToMessagePopover(
     onSkills: () -> Unit,
     onCommands: () -> Unit,
     onSnippets: (() -> Unit)? = null,
+    queueActionAvailable: Boolean = false,
+    queueActionEnabled: Boolean = false,
+    onQueueAfterTurn: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -1340,6 +1398,15 @@ private fun AddToMessagePopover(
                 onClick = { onDismiss(); onSnippets() },
             )
         }
+        if (queueActionAvailable && onQueueAfterTurn != null) {
+            ModexPopoverDivider()
+            ModexPopoverActionRow(
+                icon = ChatIcon.Queue,
+                title = tr("Queue after turn", "Xếp hàng sau lượt này"),
+                enabled = queueActionEnabled,
+                onClick = { onDismiss(); onQueueAfterTurn() },
+            )
+        }
     }
 }
 
@@ -1350,9 +1417,132 @@ private fun AddToMessagePopover(
  * - Idle with empty prompt -> Voice mic
  */
 @Composable
+private fun FollowUpQueueStrip(
+    items: List<QueuedFollowUp>,
+    paused: Boolean,
+    canDispatchNow: Boolean,
+    onDispatchNext: () -> Unit,
+    onEdit: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.mantle,
+        border = BorderStroke(0.5.dp, softHairline(palette)),
+        modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ChatGlyph(ChatIcon.Queue, color = palette.accent, glyphSize = 15.dp)
+                Text(
+                    tr("Queued (${items.size})", "Hàng đợi (${items.size})"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.text,
+                )
+                if (paused) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.warning.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+                        border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            tr("Paused", "Tạm dừng"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (canDispatchNow) {
+                    Button(
+                        onClick = onDispatchNext,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = contrastInkFor(palette.accent),
+                        ),
+                        elevation = null,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
+                    ) {
+                        Text(
+                            tr("Send", "Gửi ngay"),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onClear,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 36.dp),
+                ) {
+                    Text(
+                        tr("Clear", "Xoá hết"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.subtext,
+                    )
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 152.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items.forEachIndexed { idx, item ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.surface.copy(alpha = 0.55f))
+                            .padding(start = 8.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "#${idx + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                        )
+                        Text(
+                            item.text.replace('\n', ' '),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { onEdit(item.id) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Edit, tr("Edit queued prompt", "Sửa prompt trong hàng đợi"), color = palette.subtext, glyphSize = 15.dp)
+                        }
+                        IconButton(
+                            onClick = { onRemove(item.id) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Close, tr("Remove queued prompt", "Gỡ prompt khỏi hàng đợi"), color = palette.subtext, glyphSize = 15.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ComposerPrimaryCircleButton(
     hasContent: Boolean,
     busy: Boolean,
+    queueMode: Boolean = false,
     sendEnabled: Boolean,
     steerSending: Boolean,
     stopping: Boolean,
@@ -1366,6 +1556,13 @@ private fun ComposerPrimaryCircleButton(
     val activeSendFg = contrastInkFor(modeColor)
     val stopFg = contrastInkFor(palette.danger)
     val (description, containerColor, contentColor, enabled, onClick) = when {
+        queueMode -> arrayOf(
+            tr("Queue after turn", "Xếp hàng sau lượt này"),
+            if (sendEnabled) modeColor else palette.surface,
+            if (sendEnabled) activeSendFg else palette.subtext,
+            sendEnabled,
+            onSend,
+        )
         hasContent -> arrayOf(
             if (busy) tr("Send follow-up", "Gửi tin nhắn bổ sung") else tr("Send message", "Gửi tin nhắn"),
             if (sendEnabled) modeColor else palette.surface,
@@ -1422,6 +1619,7 @@ private fun ComposerPrimaryCircleButton(
                             color = activeSendFg,
                         )
                     }
+                    hasContent && queueMode -> ChatGlyph(ChatIcon.Queue)
                     hasContent -> ChatGlyph(ChatIcon.Send)
                     busy && stopping -> {
                         val stoppingDesc = tr("Stopping", "Đang dừng")
