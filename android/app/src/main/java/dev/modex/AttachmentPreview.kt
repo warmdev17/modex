@@ -433,7 +433,8 @@ internal fun AttachmentViewer(
             color = if (glassy) Color.Transparent else palette.base,
             contentColor = palette.text,
         ) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+        Column(Modifier.fillMaxSize()) {
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -444,7 +445,7 @@ internal fun AttachmentViewer(
                         onClick = onDismiss,
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.text)
                         val resolvedSize = if (activeFile.size > 0L) activeFile.size else local?.takeIf(File::isFile)?.length() ?: 0L
                         val sizeLabel = formatViewerFileSize(resolvedSize)
                         val lineBadge = activeFile.lineStart?.takeIf { it > 0 }?.let { ls ->
@@ -513,8 +514,8 @@ internal fun AttachmentViewer(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            }
+                Box(Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding(), contentAlignment = Alignment.Center) {
                     if (isGallery) {
                         HorizontalPager(
                             state = pagerState,

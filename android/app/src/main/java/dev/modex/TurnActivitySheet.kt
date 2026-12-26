@@ -730,42 +730,48 @@ internal fun TurnActivityFullscreenDialog(
         SyncDialogSystemBars(palette, clearDimBehind = true)
         Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(
-                            target.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = palette.text,
-                        )
-                        if (target.langLabel.isNotBlank()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+            ) {
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                target.langLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = palette.subtext,
+                                target.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = palette.text,
                             )
+                            if (target.langLabel.isNotBlank()) {
+                                Text(
+                                    target.langLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.subtext,
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
+                        }) {
+                            Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
                         }
                     }
-                    TextButton(onClick = {
-                        if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
-                    }) {
-                        Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
-                    }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SelectionContainer {
                     Column(
                         Modifier.fillMaxSize()
+                            .modexSymmetricCutoutHorizontalPadding()
                             .verticalScroll(vScroll)
                             .then(if (target.isCode) Modifier.horizontalScroll(hScroll) else Modifier)
                             .padding(16.dp),

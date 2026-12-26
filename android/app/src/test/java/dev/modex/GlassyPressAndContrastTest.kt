@@ -628,4 +628,82 @@ class GlassyPressAndContrastTest {
         assertEquals(listOf(boundaryExact), customEmoji)
         assertFalse(hasLoneSurrogate(customEmoji[0]))
     }
+
+    @Test
+    fun modexThemeProvidesLocalContentColorAndRootTransparentContainersSpecifyContentColor() {
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val themeSource = java.io.File(srcDir, "ModexTheme.kt").readText()
+        assertTrue(
+            "ModexTheme must provide LocalContentColor provides palette.text",
+            themeSource.contains("LocalContentColor provides palette.text"),
+        )
+        assertTrue(
+            "ModexGlassTopBar must exist and set contentColor = palette.text",
+            themeSource.contains("internal fun ModexGlassTopBar(") &&
+                themeSource.substringAfter("internal fun ModexGlassTopBar(").contains("contentColor = palette.text"),
+        )
+
+        for (fileName in listOf("MainActivity.kt", "ConnectionHome.kt", "SessionsScreen.kt")) {
+            val text = java.io.File(srcDir, fileName).readText()
+            val matches = Regex("""\b(Surface|Scaffold)\s*\(""").findAll(text)
+            for (m in matches) {
+                var depth = 0
+                var i = m.range.last
+                while (i < text.length) {
+                    when (text[i]) {
+                        '(' -> depth++
+                        ')' -> {
+                            depth--
+                            if (depth == 0) break
+                        }
+                    }
+                    i++
+                }
+                val args = text.substring(m.range.last, (i + 1).coerceAtMost(text.length))
+                if (args.contains("Color.Transparent")) {
+                    val line = text.substring(0, m.range.first).count { it == '\n' } + 1
+                    assertTrue(
+                        "$fileName:$line uses Color.Transparent on ${m.groupValues[1]} without contentColor =",
+                        args.contains("contentColor"),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun glassyTopBarMeetsContrastAcrossAll19Themes() {
+        val failures = mutableListOf<String>()
+        for (spec in MODEX_THEMES) {
+            val p = spec.palette
+            val syn = spec.syntax
+            for (enhanced in listOf(true, false)) {
+                val fill = modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = enhanced)
+                val ambientPeak = ambientBackdropPeakColor(p.base, p, syn, enhancedEffects = enhanced)
+                for ((underName, under) in listOf(
+                    "base" to p.base,
+                    "surface" to p.surface,
+                    "ambientPeak" to ambientPeak,
+                )) {
+                    val effective = fill.compositeOver(under)
+                    val textRatio = contrastRatio(p.text, effective)
+                    val subRatio = contrastRatio(p.subtext, effective)
+                    if (textRatio < 4.5f) {
+                        failures += "${spec.id} (enh=$enhanced) over $underName text=%.2f".format(textRatio)
+                    }
+                    if (subRatio < 4.5f) {
+                        failures += "${spec.id} (enh=$enhanced) over $underName subtext=%.2f".format(subRatio)
+                    }
+                }
+            }
+        }
+        assertTrue("Glassy top bar contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+    }
 }

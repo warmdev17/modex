@@ -30,9 +30,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -295,55 +295,54 @@ internal fun OnboardingScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .modexAmbientGlassBackdrop()
-            .systemBarsPadding()
-            .imePadding()
-            .modexSymmetricCutoutHorizontalPadding(),
+            .modexAmbientGlassBackdrop(),
     ) {
         Column(Modifier.fillMaxSize()) {
             // Compact 56dp header matching DESIGN.md
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        tr("Welcome to Modex", "Chào mừng đến Modex"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        tr(
-                            "Step ${step + 1} of $ONBOARDING_TOTAL_STEPS",
-                            "Bước ${step + 1} / $ONBOARDING_TOTAL_STEPS",
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.subtext,
-                        maxLines = 1,
-                    )
-                }
-                TextButton(
-                    onClick = onSkip,
-                    modifier = Modifier.heightIn(min = 48.dp),
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(tr("Skip", "Bỏ qua"), color = palette.subtext)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            tr("Welcome to Modex", "Chào mừng đến Modex"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            tr(
+                                "Step ${step + 1} of $ONBOARDING_TOTAL_STEPS",
+                                "Bước ${step + 1} / $ONBOARDING_TOTAL_STEPS",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                            maxLines = 1,
+                        )
+                    }
+                    TextButton(
+                        onClick = onSkip,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Skip", "Bỏ qua"), color = palette.subtext)
+                    }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
 
             // Scrollable step body
             Box(
                 Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .modexSymmetricCutoutHorizontalPadding(),
             ) {
                 AnimatedContent(
                     targetState = step,
@@ -411,11 +410,14 @@ internal fun OnboardingScreen(
 
             // Bottom navigation chrome
             val footerBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
-            Surface(color = footerBg, tonalElevation = 0.dp) {
+            Surface(color = footerBg, contentColor = palette.text, tonalElevation = 0.dp) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false),
+                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .modexSymmetricCutoutHorizontalPadding(),
                 ) {
                     if (glassy && enhanced) {
                         val edgeAlpha = if (palette.isDark) 0.10f else 0.45f

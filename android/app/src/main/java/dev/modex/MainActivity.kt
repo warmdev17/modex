@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
                         Surface(
                             Modifier.fillMaxSize(),
                             color = if (glassy) Color.Transparent else activePalette.base,
+                            contentColor = activePalette.text,
                         ) {
                             if (!app.appPrefs.onboardingCompleted || replayOnboarding) {
                                 OnboardingScreen(

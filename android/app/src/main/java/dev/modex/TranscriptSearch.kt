@@ -286,6 +286,7 @@ internal fun TranscriptSearchBar(
 
     Surface(
         color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+        contentColor = palette.text,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(

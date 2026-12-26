@@ -205,6 +205,7 @@ internal fun ChatPane(
     searchQuery: String = "",
     searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
+    topClearance: Dp = 0.dp,
     composerBottomClearance: Dp = 0.dp,
 ) {
     val palette = LocalModexPalette.current
@@ -397,7 +398,7 @@ internal fun ChatPane(
 
     Column(modifier) {
         if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(top = topClearance, bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
                 SkeletonBubbleList()
             }
         } else if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
@@ -409,10 +410,15 @@ internal fun ChatPane(
                         .fillMaxWidth()
                         .heightIn(min = maxHeight)
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 20.dp + overlayBottomClearance),
+                        .padding(start = 28.dp, end = 28.dp, top = 20.dp + topClearance, bottom = 20.dp + overlayBottomClearance),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text,
+                    )
                     Text(
                         if (selected.isBlank()) {
                             tr(
@@ -510,7 +516,7 @@ internal fun ChatPane(
                 contentPadding = PaddingValues(
                     start = 18.dp,
                     end = 18.dp,
-                    top = 16.dp,
+                    top = 16.dp + topClearance,
                     bottom = overlayBottomClearance + if (bottomIsLiveTurn) 0.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
@@ -756,10 +762,11 @@ internal fun ChatPane(
                     val prevShape = RoundedCornerShape(14.dp)
                     Surface(
                         color = prevContainerBg,
+                        contentColor = palette.text,
                         shape = prevShape,
                         border = modexGlassBorder(palette),
                         shadowElevation = 0.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = topClearance + 6.dp, bottom = 6.dp),
                     ) {
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)

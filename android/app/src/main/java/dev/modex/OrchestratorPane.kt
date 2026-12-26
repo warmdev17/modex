@@ -135,64 +135,72 @@ internal fun OrchestratorPane(
             .semantics { contentDescription = "Orchestrator workflow timeline" },
     ) {
         // Compact 56dp top app bar matching DESIGN.md
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = openSessionsDesc,
-                onClick = onOpenSessions,
-            )
-            Column(
+        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+            Row(
                 Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    run?.title?.ifBlank { run.goal }.orEmpty().ifBlank { tr("Orchestrator", "Điều phối") },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                val openSessionsDesc = tr("Open sessions", "Mở danh sách phiên")
+                ModexHeaderCircleButton(
+                    icon = ChatIcon.Back,
+                    description = openSessionsDesc,
+                    onClick = onOpenSessions,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
                 ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(runStatusColor))
                     Text(
-                        run?.let { orchestratorRunStatusLabel(it.status) } ?: tr("Loading workflow…", "Đang tải luồng…"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = runStatusColor,
+                        run?.title?.ifBlank { run.goal }.orEmpty().ifBlank { tr("Orchestrator", "Điều phối") },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(runStatusColor))
+                        Text(
+                            run?.let { orchestratorRunStatusLabel(it.status) } ?: tr("Loading workflow…", "Đang tải luồng…"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = runStatusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = connected && !loading,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                    else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
+                }
+                IconButton(
+                    onClick = onOpenConfig,
+                    enabled = connected,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    ChatGlyph(ChatIcon.Settings, tr("Roles & accounts", "Vai & tài khoản"), color = palette.subtext)
                 }
             }
-            IconButton(
-                onClick = onRefresh,
-                enabled = connected && !loading,
-                modifier = Modifier.size(48.dp),
-            ) {
-                if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
-            }
-            IconButton(
-                onClick = onOpenConfig,
-                enabled = connected,
-                modifier = Modifier.size(48.dp),
-            ) {
-                ChatGlyph(ChatIcon.Settings, tr("Roles & accounts", "Vai & tài khoản"), color = palette.subtext)
-            }
         }
-        HorizontalDivider(color = palette.hairline)
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
+        ) {
 
         if (run == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1055,6 +1063,7 @@ internal fun OrchestratorPane(
                     }
                 }
             }
+        }
         }
     }
 

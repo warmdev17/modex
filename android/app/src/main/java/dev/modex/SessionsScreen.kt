@@ -173,6 +173,7 @@ internal fun SessionsScreen(
 
     Surface(
         color = if (glassy) Color.Transparent else palette.base,
+        contentColor = palette.text,
         modifier = Modifier
             .fillMaxSize()
             .modexAmbientGlassBackdrop()
@@ -202,57 +203,63 @@ internal fun SessionsScreen(
             }
             .semantics { contentDescription = sessionsScreenDesc },
     ) {
-        Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)),
+        ) {
             // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
-            Row(
-                Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                IconButton(onClick = onClose) { ChatGlyph(ChatIcon.Close, tr("Close sessions", "Đóng danh sách phiên")) }
-                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                    Text(
-                        if (archived) tr("Archived", "Đã lưu trữ") else tr("Sessions", "Phiên trò chuyện"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        listOf(host.ifBlank { hostFallback }, status).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) palette.accent else palette.subtext,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!archived && unreadThreads.isNotEmpty()) {
-                    val markReadDesc = tr("Mark all read", "Đánh dấu đã đọc hết")
-                    IconButton(onClick = onMarkAllRead, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Check, markReadDesc, color = palette.accent)
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                Row(
+                    Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(onClick = onClose) { ChatGlyph(ChatIcon.Close, tr("Close sessions", "Đóng danh sách phiên")) }
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                        Text(
+                            if (archived) tr("Archived", "Đã lưu trữ") else tr("Sessions", "Phiên trò chuyện"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            listOf(host.ifBlank { hostFallback }, status).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (connected) palette.accent else palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                }
-                if (onAppSettings != null) {
-                    IconButton(onClick = { onClose(); onAppSettings() }) {
-                        ChatGlyph(ChatIcon.Settings, tr("App settings", "Cài đặt ứng dụng"), color = palette.subtext)
+                    if (!archived && unreadThreads.isNotEmpty()) {
+                        val markReadDesc = tr("Mark all read", "Đánh dấu đã đọc hết")
+                        IconButton(onClick = onMarkAllRead, modifier = Modifier.size(48.dp)) {
+                            ChatGlyph(ChatIcon.Check, markReadDesc, color = palette.accent)
+                        }
                     }
-                }
-                IconButton(onClick = onRefresh, enabled = connected && !threadListLoading) {
-                    if (threadListLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
+                    if (onAppSettings != null) {
+                        IconButton(onClick = { onClose(); onAppSettings() }) {
+                            ChatGlyph(ChatIcon.Settings, tr("App settings", "Cài đặt ứng dụng"), color = palette.subtext)
+                        }
+                    }
+                    IconButton(onClick = onRefresh, enabled = connected && !threadListLoading) {
+                        if (threadListLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                        else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
+                    }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = if (glassy) softHairline(palette) else palette.hairline)
 
             if (error.isNotBlank()) {
-                Text(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                Text(error, Modifier.modexSymmetricCutoutHorizontalPadding().padding(horizontal = 16.dp, vertical = 8.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
             }
             if (threadListStatus.isNotBlank()) {
-                Text(threadListStatus, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                Text(threadListStatus, Modifier.modexSymmetricCutoutHorizontalPadding().padding(horizontal = 16.dp, vertical = 6.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
             }
 
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -935,12 +942,14 @@ internal fun SessionsScreen(
             }
             Surface(
                 color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                contentColor = palette.text,
                 tonalElevation = 0.dp,
             ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
+                        .modexSymmetricCutoutHorizontalPadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

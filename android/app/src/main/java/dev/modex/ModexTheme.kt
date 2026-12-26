@@ -12,6 +12,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -24,6 +29,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
@@ -571,6 +577,72 @@ internal fun ModexGlassCard(
     }
 }
 
+@Composable
+internal fun ModexGlassTopBarDivider(
+    palette: ModexPalette = LocalModexPalette.current,
+    uiStyle: ModexUiStyle = LocalModexUiStyle.current,
+    enhanced: Boolean = LocalModexEnhancedEffects.current,
+) {
+    if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
+        val edge = softHairline(palette)
+        val peak = if (palette.isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.85f)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(Brush.horizontalGradient(listOf(edge, peak, edge))),
+        )
+    } else {
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = if (uiStyle == ModexUiStyle.GLASSY) softHairline(palette) else palette.hairline,
+        )
+    }
+}
+
+@Composable
+internal fun ModexGlassTopBar(
+    modifier: Modifier = Modifier,
+    applyStatusBarPadding: Boolean = true,
+    applyHorizontalCutoutPadding: Boolean = true,
+    showDivider: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val fill = if (glassy) {
+        modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced)
+    } else {
+        palette.base
+    }
+    Surface(
+        color = fill,
+        contentColor = palette.text,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(RectangleShape, palette, uiStyle, enhancedEffects = enhanced, strong = true),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .let { if (applyStatusBarPadding) it.statusBarsPadding() else it }
+                    .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
+                content = content,
+            )
+            if (showDivider) {
+                ModexGlassTopBarDivider(palette, uiStyle, enhanced)
+            }
+        }
+    }
+}
+
 internal data class ModexPressIndication(private val overlayColor: Color) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
         PressOverlayNode(interactionSource, overlayColor)
@@ -683,6 +755,7 @@ internal fun ModexTheme(
             ),
         ) {
             CompositionLocalProvider(
+                LocalContentColor provides palette.text,
                 LocalRippleConfiguration provides null,
                 LocalIndication provides pressIndication,
                 content = content,

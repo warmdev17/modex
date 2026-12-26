@@ -906,7 +906,7 @@ private fun WorkspaceMainScaffold(
     val agyModeNeedsAttention = runtime.agyModeRestoreRequired || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()
     val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
 
-    Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
+    Box(Modifier.fillMaxSize()) {
         val inOrchPreview = ui.previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
         val inChatPreview = sessionCapabilities.previewTunnel && selected.isNotBlank()
         if (ui.currentPane == WorkspacePane.PREVIEW && (inOrchPreview || inChatPreview)) {
@@ -919,24 +919,26 @@ private fun WorkspaceMainScaffold(
                     !chat.historyLoading && selectedDecisions.isEmpty() &&
                     (!usesSessionOptions || !(runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (sessionCapabilities.sessionModes && runtime.agyOptionsLoading)))
             }
-            PreviewStudioPane(
-                connected = connected, targets = previewBindings.targets, targetsLoading = previewBindings.targetsLoading,
-                targetsError = previewBindings.targetsError, activeTunnel = previewBindings.activeTunnel,
-                tunnelConnecting = previewBindings.tunnelConnecting, tunnelError = previewBindings.tunnelError,
-                annotationSending = previewBindings.annotationSending, annotationError = previewBindings.annotationError,
-                codeUpdated = previewBindings.codeUpdated, workspace = previewWorkspace, canAskAgentToStart = canAskStartInPreview,
-                onRefreshTargets = previewBindings.onRefreshTargets, onSelectTarget = previewBindings.onOpenTarget,
-                onRegisterPort = previewBindings.onRegisterPort, onUnregisterTarget = previewBindings.onUnregisterTarget,
-                onCloseTunnel = previewBindings.onCloseTunnel, onMarkReloaded = previewBindings.onMarkReloaded,
-                onAskAgentToStartApp = {
-                    val sent = previewBindings.onAskAgentToStartApp()
-                    if (sent) ui.currentPane = ui.previewOriginPane
-                    sent
-                },
-                sessionError = connection.error, onClearAnnotationError = previewBindings.onClearAnnotationError,
-                onSendAnnotation = previewBindings.onSendAnnotation, onBackToChat = { ui.currentPane = ui.previewOriginPane },
-            )
-            return@Column
+            Box(Modifier.fillMaxSize().modexScreenContentInsets()) {
+                PreviewStudioPane(
+                    connected = connected, targets = previewBindings.targets, targetsLoading = previewBindings.targetsLoading,
+                    targetsError = previewBindings.targetsError, activeTunnel = previewBindings.activeTunnel,
+                    tunnelConnecting = previewBindings.tunnelConnecting, tunnelError = previewBindings.tunnelError,
+                    annotationSending = previewBindings.annotationSending, annotationError = previewBindings.annotationError,
+                    codeUpdated = previewBindings.codeUpdated, workspace = previewWorkspace, canAskAgentToStart = canAskStartInPreview,
+                    onRefreshTargets = previewBindings.onRefreshTargets, onSelectTarget = previewBindings.onOpenTarget,
+                    onRegisterPort = previewBindings.onRegisterPort, onUnregisterTarget = previewBindings.onUnregisterTarget,
+                    onCloseTunnel = previewBindings.onCloseTunnel, onMarkReloaded = previewBindings.onMarkReloaded,
+                    onAskAgentToStartApp = {
+                        val sent = previewBindings.onAskAgentToStartApp()
+                        if (sent) ui.currentPane = ui.previewOriginPane
+                        sent
+                    },
+                    sessionError = connection.error, onClearAnnotationError = previewBindings.onClearAnnotationError,
+                    onSendAnnotation = previewBindings.onSendAnnotation, onBackToChat = { ui.currentPane = ui.previewOriginPane },
+                )
+            }
+            return@Box
         }
         if (ui.currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
             WorkspaceOrchestratorPaneHost(
@@ -974,7 +976,7 @@ private fun WorkspaceMainScaffold(
                 onUndoRestore = { safetyId -> ui.previewingCheckpointId = safetyId; checkpoints.onPreviewCheckpoint(safetyId) },
                 onDismissRestoredBanner = checkpoints.onDismissRestoredBanner,
             )
-            return@Column
+            return@Box
         }
 
         val palette = LocalModexPalette.current
@@ -989,27 +991,6 @@ private fun WorkspaceMainScaffold(
         var searchQuery by remember(selected) { mutableStateOf("") }
         var activeSearchMatchIndex by remember(selected) { mutableIntStateOf(0) }
         var searchScrollGeneration by remember(selected) { mutableIntStateOf(0) }
-        WorkspaceChatHeaderAndBanners(
-            ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
-            hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
-            activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
-            agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
-            showHeaderUsage = showHeaderUsage,
-            onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
-            runningAgents = headerAgentCount ?: 0,
-            onOpenAgentActivity = onOpenAgents,
-            showSearchToggle = selected.isNotBlank(),
-            onToggleSearch = {
-                if (searchOpen) {
-                    searchOpen = false
-                    searchQuery = ""
-                    activeSearchMatchIndex = 0
-                } else {
-                    onDismissFocus()
-                    searchOpen = true
-                }
-            },
-        )
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
         val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
@@ -1045,31 +1026,6 @@ private fun WorkspaceMainScaffold(
                 activeSearchMatchIndex = 0
                 searchScrollGeneration++
             }
-        }
-        if (searchOpen && selected.isNotBlank()) {
-            TranscriptSearchBar(
-                query = searchQuery,
-                matchCount = searchMatches.size,
-                activeMatchIndex = safeSearchMatchIndex,
-                onQueryChange = { next -> searchQuery = next },
-                onPrevMatch = {
-                    if (searchMatches.isNotEmpty()) {
-                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, +1)
-                        searchScrollGeneration++
-                    }
-                },
-                onNextMatch = {
-                    if (searchMatches.isNotEmpty()) {
-                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, -1)
-                        searchScrollGeneration++
-                    }
-                },
-                onClose = {
-                    searchOpen = false
-                    searchQuery = ""
-                    activeSearchMatchIndex = 0
-                },
-            )
         }
         val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (chat.activeTurnId.isNotBlank() && it.turnId == chat.activeTurnId)) }
         val work = if (running) {
@@ -1195,13 +1151,18 @@ private fun WorkspaceMainScaffold(
             onApplyEdit = onApplyEdit,
         )
         val composerDensity = LocalDensity.current
+        var topOverlayHeightPx by remember { mutableIntStateOf(0) }
+        val topOverlayClearance = if (topOverlayHeightPx > 0) with(composerDensity) { topOverlayHeightPx.toDp() } else 56.dp
         var composerHeightPx by remember { mutableIntStateOf(0) }
         val composerBottomClearance = if (composerHeightPx > 0) with(composerDensity) { composerHeightPx.toDp() } else 68.dp
         val uiStyle = LocalModexUiStyle.current
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.fillMaxSize()) {
         ChatPane(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
             selected = selected, activeDraftThread = activeDraftThread, connected = connected,
             canSwitch = canOperateSession, historyLoading = chat.historyLoading,
             olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
@@ -1255,11 +1216,71 @@ private fun WorkspaceMainScaffold(
             searchQuery = if (searchOpen) searchQuery else "",
             searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
+            topClearance = topOverlayClearance,
             composerBottomClearance = composerBottomClearance,
         )
 
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { topOverlayHeightPx = it.height },
+        ) {
+            WorkspaceChatHeaderAndBanners(
+                ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
+                hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
+                activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
+                agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
+                showHeaderUsage = showHeaderUsage,
+                onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
+                runningAgents = headerAgentCount ?: 0,
+                onOpenAgentActivity = onOpenAgents,
+                showSearchToggle = selected.isNotBlank(),
+                onToggleSearch = {
+                    if (searchOpen) {
+                        searchOpen = false
+                        searchQuery = ""
+                        activeSearchMatchIndex = 0
+                    } else {
+                        onDismissFocus()
+                        searchOpen = true
+                    }
+                },
+            )
+            if (searchOpen && selected.isNotBlank()) {
+                Box(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
+                    TranscriptSearchBar(
+                        query = searchQuery,
+                        matchCount = searchMatches.size,
+                        activeMatchIndex = safeSearchMatchIndex,
+                        onQueryChange = { next -> searchQuery = next },
+                        onPrevMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, +1)
+                                searchScrollGeneration++
+                            }
+                        },
+                        onNextMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, -1)
+                                searchScrollGeneration++
+                            }
+                        },
+                        onClose = {
+                            searchOpen = false
+                            searchQuery = ""
+                            activeSearchMatchIndex = 0
+                        },
+                    )
+                }
+            }
+        }
+
         PromptComposer(
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
             onDockedHeightChanged = { composerHeightPx = it },
             dockedBannerSlot = effectiveCheckpointSlot,
             prompt = prompt,
@@ -1607,159 +1628,93 @@ private fun WorkspaceChatHeaderAndBanners(
         (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
     if (compactLandscape) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = openSessionsDesc,
-                onClick = onOpenSessions,
-                buttonSize = 48.dp,
-                circleSize = 34.dp,
-                glyphSize = 18.dp,
-            )
+        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = false) {
             Row(
-                Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                    .padding(horizontal = 4.dp)
-                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
-                Text(
-                    headerTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 260.dp),
-                )
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        "· $subtitle",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-            if (hasStatusSummary) {
-                val summaryInteraction = remember { MutableInteractionSource() }
-                val summaryPressed by summaryInteraction.collectModexPressedAsState()
-                val summaryBaseBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
-                val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
-                Box(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clickable(
-                            interactionSource = summaryInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = { onOpenSessionSheet(true) },
-                        )
-                        .padding(horizontal = 2.dp)
-                        .semantics { contentDescription = openSessionStatusDesc },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = summaryBg,
-                        border = modexGlassBorder(palette),
-                    ) {
-                        Text(
-                            headerStatusSummary(runtime.sessionStatus),
-                            maxLines = 1,
-                            softWrap = false,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                            modifier = Modifier
-                                .modexGlassSheen(CircleShape, palette, strong = false)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-            if (runningAgents > 0) {
-                TopBarAgentActivityPill(
-                    running = runningAgents,
-                    onClick = onOpenAgentActivity,
-                    pillHeight = 34.dp,
-                )
-            }
-            if (showSearchToggle) {
                 ModexHeaderCircleButton(
-                    icon = ChatIcon.Search,
-                    description = searchTranscriptDesc,
-                    onClick = onToggleSearch,
+                    icon = ChatIcon.Back,
+                    description = openSessionsDesc,
+                    onClick = onOpenSessions,
                     buttonSize = 48.dp,
                     circleSize = 34.dp,
                     glyphSize = 18.dp,
                 )
-            }
-            ModexHeaderCircleButton(
-                icon = ChatIcon.More,
-                description = connectionMenuDesc,
-                onClick = { onOpenSessionSheet(false) },
-                buttonSize = 48.dp,
-                circleSize = 34.dp,
-                glyphSize = 18.dp,
-            )
-        }
-    } else {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
-            Column(
-                Modifier.weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                Row(
+                    Modifier.weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                        .padding(horizontal = 4.dp)
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
                     Text(
                         headerTitle,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 260.dp),
                     )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            "· $subtitle",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                 }
-                Text(
-                    subtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = subtitleColor,
-                )
                 if (hasStatusSummary) {
-                    Text(
-                        headerStatusSummary(runtime.sessionStatus),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
-                    )
+                    val summaryInteraction = remember { MutableInteractionSource() }
+                    val summaryPressed by summaryInteraction.collectModexPressedAsState()
+                    val summaryBaseBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                    val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                interactionSource = summaryInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { onOpenSessionSheet(true) },
+                            )
+                            .padding(horizontal = 2.dp)
+                            .semantics { contentDescription = openSessionStatusDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = summaryBg,
+                            contentColor = palette.accent,
+                            border = modexGlassBorder(palette),
+                        ) {
+                            Text(
+                                headerStatusSummary(runtime.sessionStatus),
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (runningAgents > 0) {
                     TopBarAgentActivityPill(
                         running = runningAgents,
                         onClick = onOpenAgentActivity,
-                        pillHeight = 36.dp,
+                        pillHeight = 34.dp,
                     )
                 }
                 if (showSearchToggle) {
@@ -1768,7 +1723,7 @@ private fun WorkspaceChatHeaderAndBanners(
                         description = searchTranscriptDesc,
                         onClick = onToggleSearch,
                         buttonSize = 48.dp,
-                        circleSize = 36.dp,
+                        circleSize = 34.dp,
                         glyphSize = 18.dp,
                     )
                 }
@@ -1777,14 +1732,87 @@ private fun WorkspaceChatHeaderAndBanners(
                     description = connectionMenuDesc,
                     onClick = { onOpenSessionSheet(false) },
                     buttonSize = 48.dp,
-                    circleSize = if (showSearchToggle) 36.dp else 40.dp,
-                    glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                    circleSize = 34.dp,
+                    glyphSize = 18.dp,
                 )
+            }
+        }
+    } else {
+        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = false) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
+                Column(
+                    Modifier.weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                        Text(
+                            headerTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subtitleColor,
+                    )
+                    if (hasStatusSummary) {
+                        Text(
+                            headerStatusSummary(runtime.sessionStatus),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (runningAgents > 0) {
+                        TopBarAgentActivityPill(
+                            running = runningAgents,
+                            onClick = onOpenAgentActivity,
+                            pillHeight = 36.dp,
+                        )
+                    }
+                    if (showSearchToggle) {
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.Search,
+                            description = searchTranscriptDesc,
+                            onClick = onToggleSearch,
+                            buttonSize = 48.dp,
+                            circleSize = 36.dp,
+                            glyphSize = 18.dp,
+                        )
+                    }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.More,
+                        description = connectionMenuDesc,
+                        onClick = { onOpenSessionSheet(false) },
+                        buttonSize = 48.dp,
+                        circleSize = if (showSearchToggle) 36.dp else 40.dp,
+                        glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                    )
+                }
             }
         }
     }
     Box(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = palette.hairline)
+        ModexGlassTopBarDivider()
         if (chat.historyLoading || connection.connecting || connection.reconnecting) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
@@ -1793,10 +1821,12 @@ private fun WorkspaceChatHeaderAndBanners(
             )
         }
     }
+    Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
     if (connection.error.isNotBlank()) {
         val errorBannerShape = RoundedCornerShape(14.dp)
         Surface(
             color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette, strong = true),
+            contentColor = palette.text,
             shape = errorBannerShape,
             border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1841,6 +1871,7 @@ private fun WorkspaceChatHeaderAndBanners(
         val reconnectShape = RoundedCornerShape(14.dp)
         Surface(
             color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            contentColor = palette.text,
             shape = reconnectShape,
             border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1877,6 +1908,7 @@ private fun WorkspaceChatHeaderAndBanners(
         Surface(
             onClick = { onOpenSessionSheet(true) },
             color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            contentColor = palette.text,
             shape = usageShape,
             border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1893,5 +1925,6 @@ private fun WorkspaceChatHeaderAndBanners(
     }
     if (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true) {
         HostReloadBanner(state = hostReloadBindings.state, onManage = connection.onConnection, onCancelReload = hostReloadBindings.onCancel)
+    }
     }
 }

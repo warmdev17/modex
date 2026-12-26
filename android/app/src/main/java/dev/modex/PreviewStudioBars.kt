@@ -98,7 +98,7 @@ internal fun PreviewStudioModeBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
             .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
@@ -112,7 +112,7 @@ internal fun PreviewStudioModeBar(
             compact = true,
         )
     }
-    HorizontalDivider(color = palette.hairline)
+    ModexGlassTopBarDivider()
 }
 
 @Composable
@@ -143,7 +143,7 @@ internal fun PreviewStudioHeaderBar(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
             .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -270,7 +270,7 @@ internal fun PreviewStudioHeaderBar(
             )
         }
     }
-    HorizontalDivider(color = palette.hairline)
+    ModexGlassTopBarDivider()
 }
 
 @Composable

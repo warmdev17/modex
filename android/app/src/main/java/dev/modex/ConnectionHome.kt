@@ -471,10 +471,11 @@ internal fun ConnectionHome(
         val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
         Scaffold(
             containerColor = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 val dockBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
-                Surface(color = dockBg, tonalElevation = 0.dp, shadowElevation = 0.dp) {
+                Surface(color = dockBg, contentColor = palette.text, tonalElevation = 0.dp, shadowElevation = 0.dp) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -538,9 +539,7 @@ internal fun ConnectionHome(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    .statusBarsPadding()
-                    .modexSymmetricCutoutHorizontalPadding(16.dp),
+                    .padding(bottom = padding.calculateBottomPadding()),
             ) {
                 val pageTitle = when (page) {
                     "Hosts" -> tr("Hosts", "Máy chủ")
@@ -549,13 +548,35 @@ internal fun ConnectionHome(
                     "Settings" -> tr("Settings", "Cài đặt")
                     else -> page
                 }
-                Row(Modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = "Navigation toolbar" }, verticalAlignment = Alignment.CenterVertically) {
-                    Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (page == "Hosts") FilledTonalButton(onClick = { create = true },
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
-                        ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .padding(horizontal = 16.dp)
+                            .semantics { contentDescription = "Navigation toolbar" },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            pageTitle,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
+                        if (page == "Hosts") FilledTonalButton(onClick = { create = true },
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
+                            ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
+                        }
                     }
                 }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .modexSymmetricCutoutHorizontalPadding(16.dp)
+                        .padding(top = 8.dp),
+                ) {
                 if (manager.error.isNotBlank()) Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
             when (page) {
                 "Account" -> AccountScreen(
@@ -966,6 +987,7 @@ internal fun ConnectionHome(
                         }
                     }
                 }
+            }
             }
         }
     }
