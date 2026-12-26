@@ -60,6 +60,22 @@ export function removeFollowUp(
   return rest.length > 0 ? { items: rest, paused: queue.paused } : undefined;
 }
 
+export function moveFollowUp(
+  queue: ThreadFollowUpQueue | undefined,
+  id: string,
+  direction: 'up' | 'down',
+): ThreadFollowUpQueue | undefined {
+  if (!queue || queue.items.length < 2) return queue;
+  const idx = queue.items.findIndex((item) => item.id === id);
+  if (idx < 0) return queue;
+  const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (nextIdx < 0 || nextIdx >= queue.items.length) return queue;
+  const items = [...queue.items];
+  const [moved] = items.splice(idx, 1);
+  items.splice(nextIdx, 0, moved);
+  return { items, paused: queue.paused };
+}
+
 export function clearFollowUpQueue(): undefined {
   return undefined;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ListPlus, Loader2, Pencil, Shield, ShieldAlert, X } from 'lucide-react';
+import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
+import { FollowUpQueueStrip } from './FollowUpQueueStrip';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
@@ -78,6 +79,7 @@ interface ComposerProps {
   followUpQueuePaused?: boolean;
   onEnqueueFollowUp?: (text: string) => boolean | void;
   onRemoveQueuedFollowUp?: (id: string) => void;
+  onMoveQueuedFollowUp?: (id: string, direction: 'up' | 'down') => void;
   onEditQueuedFollowUp?: (id: string) => void;
   onClearQueuedFollowUps?: () => void;
   onDispatchNextFollowUp?: () => void;
@@ -224,6 +226,7 @@ export function Composer({
   followUpQueuePaused = false,
   onEnqueueFollowUp,
   onRemoveQueuedFollowUp,
+  onMoveQueuedFollowUp,
   onEditQueuedFollowUp,
   onClearQueuedFollowUps,
   onDispatchNextFollowUp,
@@ -989,79 +992,17 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
-        {queuedFollowUps.length > 0 && (
-          <div className="mx-followup-strip" role="region" aria-label={t.followUpQueueTitle}>
-            <div className="mx-followup-head">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                <ListPlus size={13} style={{ color: 'var(--mx-accent)' }} aria-hidden="true" />
-                <span>{`${t.followUpQueueTitle} (${queuedFollowUps.length})`}</span>
-                {followUpQueuePaused && (
-                  <span className="mx-pill" style={{ height: 18, fontSize: 10, color: 'var(--mx-warning)', borderColor: 'var(--mx-warning)' }}>
-                    {t.followUpPaused}
-                  </span>
-                )}
-              </span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                {!isBusy && onDispatchNextFollowUp && (
-                  <button
-                    type="button"
-                    className="mx-btn mx-btn-sm mx-btn-primary"
-                    style={{ height: 22, padding: '0 9px', fontSize: 11 }}
-                    onClick={onDispatchNextFollowUp}
-                  >
-                    {t.followUpSendNext}
-                  </button>
-                )}
-                {onClearQueuedFollowUps && (
-                  <button
-                    type="button"
-                    className="mx-btn mx-btn-sm mx-btn-outlined"
-                    style={{ height: 22, padding: '0 9px', fontSize: 11 }}
-                    onClick={onClearQueuedFollowUps}
-                  >
-                    {t.followUpClear}
-                  </button>
-                )}
-              </span>
-            </div>
-            <div className="mx-followup-list">
-              {queuedFollowUps.map((item, idx) => (
-                <div key={item.id} className="mx-followup-row">
-                  <span className="mono tabular" style={{ fontSize: 10.5, color: 'var(--mx-subtext)', flexShrink: 0 }}>
-                    {idx + 1}.
-                  </span>
-                  <span className="mx-followup-text" title={item.text}>
-                    {item.text}
-                  </span>
-                  {onEditQueuedFollowUp && (
-                    <button
-                      type="button"
-                      className="mx-btn mx-btn-icon"
-                      style={{ width: 22, height: 22, flexShrink: 0 }}
-                      aria-label={t.followUpEdit}
-                      title={t.followUpEdit}
-                      onClick={() => onEditQueuedFollowUp(item.id)}
-                    >
-                      <Pencil size={11} />
-                    </button>
-                  )}
-                  {onRemoveQueuedFollowUp && (
-                    <button
-                      type="button"
-                      className="mx-btn mx-btn-icon"
-                      style={{ width: 22, height: 22, flexShrink: 0 }}
-                      aria-label={t.followUpRemove}
-                      title={t.followUpRemove}
-                      onClick={() => onRemoveQueuedFollowUp(item.id)}
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        <FollowUpQueueStrip
+          t={t}
+          items={queuedFollowUps}
+          paused={followUpQueuePaused}
+          isBusy={isBusy}
+          onDispatchNext={onDispatchNextFollowUp}
+          onClear={onClearQueuedFollowUps}
+          onMove={onMoveQueuedFollowUp}
+          onEdit={onEditQueuedFollowUp}
+          onRemove={onRemoveQueuedFollowUp}
+        />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
           {uploadProgress.uploading && (
             <div className="mx-upload-queue-row">
@@ -1247,7 +1188,13 @@ export function Composer({
               }
 
               if (e.key === 'Enter' && !composing) {
-                if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && isBusy && activeThreadId && onEnqueueFollowUp) {
+                if (
+                  ((e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) ||
+                    ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey)) &&
+                  isBusy &&
+                  activeThreadId &&
+                  onEnqueueFollowUp
+                ) {
                   e.preventDefault();
                   enqueueCurrentDraft();
                   return;

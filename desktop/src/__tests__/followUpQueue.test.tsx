@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
 import { Composer } from '../components/Composer';
 import { Sidebar } from '../components/Sidebar';
@@ -9,13 +9,15 @@ import {
   dequeueFollowUp,
   enqueueFollowUp,
   MAX_FOLLOW_UP_QUEUE,
+  moveFollowUp,
   pruneFollowUpQueues,
   removeFollowUp,
   setFollowUpQueuePaused,
   shouldAutoDispatchFollowUp,
 } from '../lib/followUpQueue';
 import { DEFAULT_DESKTOP_KEYBINDINGS } from '../lib/keybindings';
-import type { AgentInfo, SessionItem } from '../lib/types';
+import { useFollowUpQueue } from '../state/useFollowUpQueue';
+import type { AgentInfo, DecisionItem, PendingPlanItem, SessionItem } from '../lib/types';
 
 const t = stringsFor('en');
 
@@ -302,5 +304,155 @@ describe('Mark all read and MRU quick-switch shortcuts', () => {
 
     fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
     expect(onNav).toHaveBeenCalledWith(1);
+  });
+});
+
+describe('useFollowUpQueue real hook integration', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('enqueues synchronously, reorders, caps at 10 without false full toast, pauses on failure, and auto-dispatches', async () => {
+    vi.useFakeTimers();
+    const activeThreadRef = { current: 's1' };
+    const activeTurnIdRef = { current: 'turn-1' };
+    const pendingTurnRef = { current: false };
+    const hubConnectedRef = { current: true };
+    const decisionsRef = { current: [] as DecisionItem[] };
+    const pendingPlanRef = { current: null as PendingPlanItem | null };
+    const sendPrompt = vi.fn(async () => undefined);
+    const sendPromptRef = { current: sendPrompt };
+    const pushToast = vi.fn();
+    const pushToastRef = { current: pushToast };
+    const onRestoreDraft = vi.fn();
+
+    const { result, rerender } = renderHook(
+      ({ decisions, pendingPlan }: { decisions: DecisionItem[]; pendingPlan: PendingPlanItem | null }) =>
+        useFollowUpQueue({
+          activeThreadId: 's1',
+          activeThreadRef,
+          activeTurnIdRef,
+          pendingTurnRef,
+          hubConnectedRef,
+          decisions,
+          decisionsRef,
+          pendingPlan,
+          pendingPlanRef,
+          sendPromptRef,
+          pushToastRef,
+          onRestoreDraft,
+          queuedToast: t.followUpQueuedToast,
+          queueFullToast: t.followUpQueueFullToast,
+          settleDelayMs: 60,
+        }),
+      { initialProps: { decisions: [] as DecisionItem[], pendingPlan: null as PendingPlanItem | null } },
+    );
+
+    // Regression guard: item #1 returns true synchronously & NEVER emits full toast
+    let added = false;
+    act(() => {
+      added = result.current.enqueueFollowUp('first');
+    });
+    expect(added).toBe(true);
+    expect(pushToast).toHaveBeenLastCalledWith(t.followUpQueuedToast);
+    expect(result.current.activeFollowUpQueue.items.map((x) => x.text)).toEqual(['first']);
+
+    // Enqueue 2nd & reorder synchronously
+    act(() => {
+      result.current.enqueueFollowUp('second');
+    });
+    const secondId = result.current.activeFollowUpQueue.items[1].id;
+    act(() => {
+      result.current.moveQueuedFollowUp(secondId, 'up');
+    });
+    expect(result.current.activeFollowUpQueue.items.map((x) => x.text)).toEqual(['second', 'first']);
+
+    // Pure moveFollowUp boundary guards
+    const moved = moveFollowUp(result.current.activeFollowUpQueue, result.current.activeFollowUpQueue.items[0].id, 'up');
+    expect(moved).toBe(result.current.activeFollowUpQueue);
+
+    // Edit restores draft & removes item synchronously
+    act(() => {
+      result.current.editQueuedFollowUp(result.current.activeFollowUpQueue.items[0].id);
+    });
+    expect(onRestoreDraft).toHaveBeenCalledWith('s1', 'second');
+    expect(result.current.activeFollowUpQueue.items.map((x) => x.text)).toEqual(['first']);
+
+    // Fill to MAX_FOLLOW_UP_QUEUE (10) -> only item #11 triggers full toast
+    act(() => {
+      for (let i = 2; i <= MAX_FOLLOW_UP_QUEUE; i++) {
+        expect(result.current.enqueueFollowUp(`msg-${i}`)).toBe(true);
+      }
+      expect(result.current.enqueueFollowUp('overflow')).toBe(false);
+    });
+    expect(result.current.activeFollowUpQueue.items).toHaveLength(MAX_FOLLOW_UP_QUEUE);
+    expect(pushToast).toHaveBeenLastCalledWith(t.followUpQueueFullToast, true);
+
+    // Clear and re-enqueue for failure pause + completed auto-dispatch check
+    act(() => {
+      result.current.clearQueuedFollowUps();
+    });
+    expect(result.current.activeFollowUpQueue.items).toHaveLength(0);
+    act(() => {
+      result.current.enqueueFollowUp('run-me-next');
+      result.current.handleTurnSettled('s1', 'failed');
+    });
+    expect(result.current.activeFollowUpQueue.paused).toBe(true);
+
+    // Unpause via new clear+enqueue & simulate decision block pause
+    act(() => {
+      result.current.clearQueuedFollowUps();
+      result.current.enqueueFollowUp('after-decision');
+    });
+    decisionsRef.current = [{ id: 'd1', threadId: 's1', method: 'approval', reason: 'Approve', command: '', choices: [], questions: [] }];
+    rerender({ decisions: decisionsRef.current, pendingPlan: null });
+    expect(result.current.activeFollowUpQueue.paused).toBe(true);
+
+    // Clear block & verify auto-dispatch after settleDelayMs
+    decisionsRef.current = [];
+    rerender({ decisions: [], pendingPlan: null });
+    act(() => {
+      result.current.clearQueuedFollowUps();
+      result.current.enqueueFollowUp('auto-go');
+      activeTurnIdRef.current = '';
+      result.current.handleTurnSettled('s1', 'completed');
+    });
+    expect(sendPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(65);
+    });
+    expect(sendPrompt).toHaveBeenCalledWith('auto-go');
+    expect(result.current.activeFollowUpQueue.items).toHaveLength(0);
+  });
+
+  it('supports Ctrl+Shift+Enter queue shortcut on steer-capable runtime and Move Up/Down buttons', () => {
+    const onEnqueue = vi.fn(() => true);
+    const onMove = vi.fn();
+    render(
+      <Composer
+        {...baseComposerProps()}
+        activeAgent="codex"
+        activeTurnId="turn-9"
+        draftText="queued via shortcut"
+        queuedFollowUps={[
+          { id: 'q1', text: 'First queued', createdAt: 1 },
+          { id: 'q2', text: 'Second queued', createdAt: 2 },
+        ]}
+        onEnqueueFollowUp={onEnqueue}
+        onMoveQueuedFollowUp={onMove}
+      />,
+    );
+    const textarea = screen.getByRole('textbox');
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    expect(onEnqueue).toHaveBeenCalledWith('queued via shortcut');
+
+    const upBtns = screen.getAllByRole('button', { name: t.followUpMoveUp });
+    const downBtns = screen.getAllByRole('button', { name: t.followUpMoveDown });
+    expect((upBtns[0] as HTMLButtonElement).disabled).toBe(true);
+    expect((downBtns[1] as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(upBtns[1]);
+    expect(onMove).toHaveBeenCalledWith('q2', 'up');
+    fireEvent.click(downBtns[0]);
+    expect(onMove).toHaveBeenCalledWith('q1', 'down');
   });
 });
