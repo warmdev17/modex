@@ -17,6 +17,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -50,6 +52,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -247,6 +250,7 @@ internal fun AttachmentViewer(
     load: suspend (Attachment) -> File,
     host: String = "",
     gallery: List<Attachment> = emptyList(),
+    onQuoteToComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val pages = remember(file, gallery) {
@@ -273,6 +277,7 @@ internal fun AttachmentViewer(
     var text by remember(activeFile.path) { mutableStateOf<AnnotatedString?>(null) }
     var copied by remember(activeFile.path) { mutableStateOf(false) }
     var wrapLines by rememberSaveable { mutableStateOf(true) }
+    var quoteRange by remember(activeFile.path) { mutableStateOf<Pair<Int, Int>?>(null) }
     val codeListState = rememberLazyListState()
     var loadError by remember(activeFile.path) { mutableStateOf("") }
     var previewError by remember(activeFile.path) { mutableStateOf("") }
@@ -660,6 +665,7 @@ internal fun AttachmentViewer(
                             val hlStart = activeFile.lineStart?.takeIf { it > 0 } ?: 0
                             val hlEnd = if (hlStart > 0) (activeFile.lineEnd?.takeIf { it >= hlStart } ?: hlStart) else 0
                             val hlBg = palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.14f)
+                            val selBg = palette.accent.copy(alpha = if (palette.isDark) 0.25f else 0.20f)
                             val hlStripe = palette.accent
                             LaunchedEffect(activeFile.path, hlStart, codeLines.size) {
                                 if (hlStart in 1..codeLines.size) {
@@ -672,17 +678,27 @@ internal fun AttachmentViewer(
                                     LazyColumn(
                                         state = codeListState,
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(vertical = 12.dp),
+                                        contentPadding = PaddingValues(
+                                            top = 12.dp,
+                                            bottom = if (onQuoteToComposer != null && quoteRange != null) 76.dp else 12.dp,
+                                        ),
                                     ) {
                                         itemsIndexed(codeLines, key = { idx, _ -> idx }) { idx, lineText ->
                                             val lineNo = idx + 1
+                                            val isSelected = quoteRange?.let { lineNo in it.first..it.second } == true
                                             val isHighlighted = hlStart > 0 && lineNo in hlStart..hlEnd
+                                            val lineBg = if (isSelected) selBg else if (isHighlighted) hlBg else Color.Transparent
+                                            val gutterDesc = if (isSelected) {
+                                                tr("Line $lineNo selected. Tap to adjust quote range.", "Đã chọn dòng $lineNo. Chạm để chỉnh đoạn trích dẫn.")
+                                            } else {
+                                                tr("Quote from line $lineNo", "Trích dẫn từ dòng $lineNo")
+                                            }
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .drawBehind {
-                                                        if (isHighlighted) {
-                                                            drawRect(color = hlBg)
+                                                        if (lineBg != Color.Transparent) {
+                                                            drawRect(color = lineBg)
                                                             drawRect(
                                                                 color = hlStripe,
                                                                 topLeft = Offset.Zero,
@@ -695,13 +711,25 @@ internal fun AttachmentViewer(
                                             ) {
                                                 Text(
                                                     text = lineNo.toString(),
-                                                    color = if (isHighlighted) palette.accent else palette.subtext.copy(alpha = 0.6f),
+                                                    color = if (isSelected || isHighlighted) palette.accent else palette.subtext.copy(alpha = 0.6f),
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontFamily = FontFamily.Monospace,
                                                     textAlign = TextAlign.End,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    modifier = Modifier.width(gutterWidth).padding(end = 10.dp),
+                                                    modifier = Modifier
+                                                        .width(gutterWidth)
+                                                        .let { base ->
+                                                            if (onQuoteToComposer != null) {
+                                                                base
+                                                                    .clip(RoundedCornerShape(4.dp))
+                                                                    .clickable(role = Role.Button) {
+                                                                        quoteRange = toggleQuoteSelection(quoteRange, lineNo)
+                                                                    }
+                                                                    .semantics { contentDescription = gutterDesc }
+                                                            } else base
+                                                        }
+                                                        .padding(end = 10.dp),
                                                 )
                                                 Text(
                                                     text = lineText,
@@ -749,6 +777,72 @@ internal fun AttachmentViewer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val activeQuoteRange = quoteRange
+                        val activeRawText = rawText
+                        if (onQuoteToComposer != null && activeQuoteRange != null && activeRawText != null) {
+                            val rangeText = if (activeQuoteRange.first == activeQuoteRange.second) {
+                                "L${activeQuoteRange.first}"
+                            } else {
+                                "L${activeQuoteRange.first}–L${activeQuoteRange.second}"
+                            }
+                            Surface(
+                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                shape = CircleShape,
+                                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                            ) {
+                                Row(
+                                    Modifier
+                                        .modexGlassSheen(CircleShape, palette, strong = true)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val formatted = formatCodeQuote(
+                                                path = activeFile.path,
+                                                startLine = activeQuoteRange.first,
+                                                endLine = activeQuoteRange.second,
+                                                text = activeRawText,
+                                            )
+                                            if (formatted.isNotBlank()) {
+                                                quoteRange = null
+                                                onQuoteToComposer(formatted)
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = contrastInkFor(palette.accent),
+                                        ),
+                                        elevation = null,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            tr("Ask about $rangeText", "Hỏi về $rangeText"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { quoteRange = null },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            tr("Clear", "Bỏ chọn"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.subtext,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (actionError.isNotBlank()) {
                             val errShape = RoundedCornerShape(12.dp)
                             Surface(

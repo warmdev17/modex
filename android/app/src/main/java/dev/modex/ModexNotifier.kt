@@ -715,6 +715,7 @@ internal fun notificationTargetFromIntent(intent: Intent?): NotificationTarget? 
 }
 
 internal fun resolveSystemNotificationAccentArgb(systemDark: Boolean, accentId: String): Int {
+    parseHexColor(accentId)?.let { return it.toArgb() }
     val preset = accentPresetById(accentId)
     return (if (systemDark) preset.darkColor else preset.lightColor).toArgb()
 }

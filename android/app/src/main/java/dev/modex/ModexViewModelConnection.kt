@@ -1,6 +1,7 @@
 package dev.modex
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.util.Base64
 import androidx.compose.runtime.snapshotFlow
@@ -636,6 +637,14 @@ internal fun ModexViewModel.forgetImpl() {
     cancelAutoReconnectImpl()
     clientId = generateClientId()
     promptDrafts.clear()
+    if (followUpQueues.isNotEmpty()) clearFollowUpsFor(followUpQueues.keys.toSet())
+    runCatching {
+        getApplication<Application>()
+            .getSharedPreferences(followUpQueuesPrefsName(storageName), Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
     pendingAutoSend = null
     attachments.clear(); sentAttachmentPaths.clear(); steeringDrafts.clear(); modelChoices = emptyMap(); hostChoice = ModelChoice()
     disconnectImpl(); transport = null; connected = false; connecting = false; projectCreating = false; reconnectAllowed = false; saveDirty = false; saveUrgent = false; saveJobUrgent = false; saveWriting = false; saveJobSeq++; saveJob?.cancel()

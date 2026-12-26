@@ -91,6 +91,9 @@ internal fun resolveInitialThemePrefs(
 
 internal const val UI_STYLE_GLASSY = "glassy"
 internal const val UI_STYLE_BASIC = "basic"
+internal const val BACKDROP_INTENSITY_OFF = "off"
+internal const val BACKDROP_INTENSITY_SUBTLE = "subtle"
+internal const val BACKDROP_INTENSITY_VIVID = "vivid"
 internal const val MAX_USER_GOALS = 12
 internal const val MAX_USER_GOAL_CHARS = 64
 
@@ -99,6 +102,19 @@ internal fun normalizeUiStyle(raw: String?): String =
 
 internal fun uiStyleToEnum(raw: String?): ModexUiStyle =
     if (normalizeUiStyle(raw) == UI_STYLE_BASIC) ModexUiStyle.BASIC else ModexUiStyle.GLASSY
+
+internal fun normalizeBackdropIntensity(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+    BACKDROP_INTENSITY_OFF -> BACKDROP_INTENSITY_OFF
+    BACKDROP_INTENSITY_SUBTLE -> BACKDROP_INTENSITY_SUBTLE
+    BACKDROP_INTENSITY_VIVID -> BACKDROP_INTENSITY_VIVID
+    else -> BACKDROP_INTENSITY_VIVID
+}
+
+internal fun backdropIntensityToEnum(raw: String?): ModexBackdropIntensity = when (normalizeBackdropIntensity(raw)) {
+    BACKDROP_INTENSITY_OFF -> ModexBackdropIntensity.OFF
+    BACKDROP_INTENSITY_SUBTLE -> ModexBackdropIntensity.SUBTLE
+    else -> ModexBackdropIntensity.VIVID
+}
 
 internal fun truncateCodePoints(value: String, maxCodePoints: Int): String {
     if (maxCodePoints <= 0 || value.isEmpty()) return ""
@@ -148,6 +164,7 @@ internal fun resolveInitialOnboardingCompleted(
 ): Boolean = if (hasOnboardingKey) storedValue else (hasExistingPrefs || hasExistingHosts)
 
 internal class AppPreferences(app: Context) {
+    private val modexApp = app.applicationContext as? ModexApplication
     private val store = app.getSharedPreferences("modex-app-prefs", Context.MODE_PRIVATE)
     var language by mutableStateOf(AppLanguage.fromCode(store.getString("language", AppLanguage.SYSTEM.code)))
         private set
@@ -166,6 +183,10 @@ internal class AppPreferences(app: Context) {
     var uiStyle by mutableStateOf(normalizeUiStyle(store.getString("ui_style", UI_STYLE_GLASSY)))
         private set
     var enhancedEffects by mutableStateOf(store.getBoolean("enhanced_effects", true))
+        private set
+    var backdropIntensity by mutableStateOf(
+        normalizeBackdropIntensity(store.getString("backdrop_intensity", BACKDROP_INTENSITY_VIVID)),
+    )
         private set
 
     private val hasExistingAppPrefs = store.all.keys.any { it != "onboarding_completed" }
@@ -214,7 +235,7 @@ internal class AppPreferences(app: Context) {
             ThemeMode.LIGHT -> lightThemeId
             ThemeMode.SYSTEM -> darkThemeId
         }
-    var accentId by mutableStateOf(accentPresetById(store.getString("accent_id", "theme").orEmpty()).id)
+    var accentId by mutableStateOf(normalizeAccentId(store.getString("accent_id", "theme")))
         private set
 
     var defaultAgent by mutableStateOf(
@@ -238,6 +259,7 @@ internal class AppPreferences(app: Context) {
         ModexI18n.setPreference(next)
         language = next
         store.edit().putString("language", next.code).apply()
+        modexApp?.refreshConnectionNotification()
     }
 
     fun updateVoiceLanguage(next: VoiceLanguage) {
@@ -279,6 +301,12 @@ internal class AppPreferences(app: Context) {
     fun updateEnhancedEffects(enabled: Boolean) {
         enhancedEffects = enabled
         store.edit().putBoolean("enhanced_effects", enabled).apply()
+    }
+
+    fun updateBackdropIntensity(next: String) {
+        val resolved = normalizeBackdropIntensity(next)
+        backdropIntensity = resolved
+        store.edit().putString("backdrop_intensity", resolved).apply()
     }
 
     fun updateOnboardingCompleted(completed: Boolean) {
@@ -332,9 +360,10 @@ internal class AppPreferences(app: Context) {
     }
 
     fun updateAccentId(next: String) {
-        val resolved = accentPresetById(next).id
+        val resolved = normalizeAccentId(next)
         accentId = resolved
         store.edit().putString("accent_id", resolved).apply()
+        modexApp?.refreshConnectionNotification()
     }
 
     fun defaultModelFor(agent: String): ModelChoice? =
@@ -377,7 +406,7 @@ internal class AppPreferences(app: Context) {
         val resolvedDark = darkThemeSpecById(darkThemeId).id
         val resolvedLight = lightThemeSpecById(lightThemeId).id
         val resolvedTheme = resolveActiveThemeId(themeMode, resolvedDark, resolvedLight, systemIsDark = true)
-        val resolvedAccent = accentPresetById(accentId).id
+        val resolvedAccent = normalizeAccentId(accentId)
         this.themeMode = themeMode
         this.darkThemeId = resolvedDark
         this.lightThemeId = resolvedLight

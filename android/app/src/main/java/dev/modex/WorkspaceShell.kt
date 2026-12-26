@@ -63,6 +63,7 @@ internal fun ChatWorkspace(
     agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
     hostReloadBindings: HostReloadBindings = HostReloadBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
+    activeHostVm: ModexViewModel? = null,
 ) {
     val host = connection.host
     val connected = connection.connected
@@ -76,7 +77,14 @@ internal fun ChatWorkspace(
     val usesNamedModes = !usesSessionOptions && sessionCapabilities.planMode &&
         (sessionCapabilities.sessionModes || runtime.sessionStatus?.availableModes.orEmpty().isNotEmpty())
     val agyModel = runtime.agyOptions.firstOrNull { it.id == "model" }
-    val appPrefsEarly = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
+    val appContext = LocalContext.current.applicationContext as? ModexApplication
+    val appPrefsEarly = appContext?.appPrefs
+    val queuedCountsByThread = remember(activeHostVm?.followUpQueues) {
+        activeHostVm?.followUpQueues
+            ?.mapValues { it.value.items.size }
+            ?.filterValues { it > 0 }
+            .orEmpty()
+    }
     val agyDisplayedModelId = when {
         runtime.agyOptionsLoading && runtime.agyOptionsError.isBlank() && runtime.agyPendingModel.isNotBlank() ->
             runtime.agyPendingModel
@@ -187,6 +195,18 @@ internal fun ChatWorkspace(
         updatePrompt(text)
         scope.launch { focus.requestFocus(); keyboard?.show() }
     }
+    fun quoteToComposer(quote: String) {
+        if (quote.isBlank()) return
+        val currentText = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.text.orEmpty()
+        updatePrompt(appendQuoteToDraft(currentText, quote))
+        ui.restoreComposerKeyboard = false
+        scope.launch {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     WorkspaceInlineDialogsOverlay(
         ui = ui,
@@ -196,6 +216,7 @@ internal fun ChatWorkspace(
         runtime = runtime,
         targetCapabilities = ::targetCapabilities,
         onApplyEdit = ::applyEdit,
+        onQuoteToComposer = ::quoteToComposer,
     )
 
     val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
@@ -426,9 +447,34 @@ internal fun ChatWorkspace(
     val latestCloseSessionMenu by rememberUpdatedState { dismissComposerFocus(); ui.showSessionSheet = false }
     val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
 
+    val activeTitle = sessions.titles[selected]
+    LaunchedEffect(
+        appContext,
+        connected,
+        selected,
+        activeTitle,
+        chat.busy,
+        chat.stopping,
+        chat.executionPhase,
+        chat.activeSubagentsCount,
+        chat.historyLoading,
+    ) {
+        appContext?.refreshConnectionNotification()
+    }
+    val activeIsPlanMode = when {
+        selected.isBlank() -> emptyChatCapabilities.planMode && ui.emptyChatPlanMode
+        usesSessionOptions -> agyModesSupported && agyMode?.current.equals("plan", ignoreCase = true)
+        else -> runtime.sessionStatus?.mode.equals("plan", ignoreCase = true)
+    }
+
     CompositionLocalProvider(LocalSidebarSwipeGuard provides swipeGuard) {
         Box(
             Modifier.fillMaxSize()
+                .modexAmbientGlassBackdrop(
+                    sessionKey = selected,
+                    isPlanMode = activeIsPlanMode,
+                    isWorking = chat.busy,
+                )
                 .onSizeChanged { containerWidthPx = it.width.toFloat() }
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
@@ -583,6 +629,7 @@ internal fun ChatWorkspace(
                 emptyChatUsesStartModels = emptyChatUsesStartModels,
                 emptyChatModels = emptyChatModels,
                 emptyChatChoice = emptyChatChoice,
+                activeHostVm = activeHostVm,
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
             WorkspaceSidebarDrawerOverlay(
@@ -598,6 +645,7 @@ internal fun ChatWorkspace(
                 runtime = runtime,
                 orchestratorWorkspace = orchestratorWorkspace,
                 activeExpandedProjects = activeExpandedProjects,
+                queuedCountsByThread = queuedCountsByThread,
                 onDismissFocus = ::dismissComposerFocus,
                 onOpenNewChat = ::openNewChat,
                 onSessionAction = ::sessionAction,
@@ -653,6 +701,7 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         selectedDecisions = selectedDecisions,
         git = git,
+        onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ::quoteToComposer else null,
     )
     WorkspaceCheckpointsAndNewChatOverlay(
         ui = ui,
@@ -889,6 +938,7 @@ private fun WorkspaceMainScaffold(
     emptyChatUsesStartModels: Boolean,
     emptyChatModels: List<ModelOption>,
     emptyChatChoice: ModelChoice,
+    activeHostVm: ModexViewModel? = null,
 ) {
     LaunchedEffect(checkpoints.restoredBanner) {
         val banner = checkpoints.restoredBanner
@@ -1163,6 +1213,7 @@ private fun WorkspaceMainScaffold(
             defaultEffort = defaultEffort,
             prompt = prompt,
             onApplyEdit = onApplyEdit,
+            viewModel = activeHostVm,
         )
         val composerDensity = LocalDensity.current
         var topOverlayHeightPx by remember { mutableIntStateOf(0) }
@@ -1535,6 +1586,7 @@ private fun WorkspaceMainScaffold(
             onEnqueueFollowUp = followUpCtrl.onEnqueue,
             onMoveQueuedFollowUp = followUpCtrl.onMove,
             onRemoveQueuedFollowUp = followUpCtrl.onRemove,
+            onToggleFollowUpQueuePaused = followUpCtrl.onTogglePause,
             onEditQueuedFollowUp = followUpCtrl.onEdit,
             onClearQueuedFollowUps = followUpCtrl.onClear,
             onDispatchNextFollowUp = followUpCtrl.onDispatchNext,

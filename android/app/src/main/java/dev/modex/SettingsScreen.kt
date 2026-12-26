@@ -357,7 +357,13 @@ internal fun SettingsContent(
         val activeTheme = themeSpecById(appPrefs.activeThemeId(systemDark))
         val darkSpec = darkThemeSpecById(appPrefs.darkThemeId)
         val lightSpec = lightThemeSpecById(appPrefs.lightThemeId)
-        val activeAccent = accentPresetById(appPrefs.accentId)
+        val customAccentHex = normalizeCustomAccentHex(appPrefs.accentId)
+        val activeAccentLabel = if (customAccentHex != null) {
+            customAccentHex
+        } else {
+            val activeAccent = accentPresetById(appPrefs.accentId)
+            trNow(activeAccent.nameEn, activeAccent.nameVi, lang)
+        }
         ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
             baseColor = cardBase,
@@ -395,7 +401,7 @@ internal fun SettingsContent(
                                     .padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
-                                    trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
+                                    activeAccentLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.subtext,
                                     maxLines = 1,
@@ -442,7 +448,7 @@ internal fun SettingsContent(
                         )
                     }
                 } else {
-                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
+                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · $activeAccentLabel"
                     ModexPickerButton(
                         text = themeSummaryLabel,
                         leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
@@ -484,6 +490,40 @@ internal fun SettingsContent(
                         enabled = appPrefs.uiStyle == UI_STYLE_GLASSY,
                         onCheckedChange = appPrefs::updateEnhancedEffects,
                     )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                val isGlassyStyle = appPrefs.uiStyle == UI_STYLE_GLASSY
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("Backdrop wash", "Nền loang"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isGlassyStyle) palette.text else palette.subtext,
+                    )
+                    ModexSegmentedControl(
+                        options = listOf(
+                            BACKDROP_INTENSITY_OFF to tr("Off", "Tắt"),
+                            BACKDROP_INTENSITY_SUBTLE to tr("Subtle", "Tinh tế"),
+                            BACKDROP_INTENSITY_VIVID to tr("Vivid", "Sống động"),
+                        ),
+                        selected = appPrefs.backdropIntensity,
+                        enabled = isGlassyStyle,
+                        compact = true,
+                        onSelect = appPrefs::updateBackdropIntensity,
+                    )
+                    if (!isGlassyStyle) {
+                        Text(
+                            tr(
+                                "Available when UI style is set to Glassy.",
+                                "Chỉ khả dụng khi chọn phong cách Kính mờ.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.subtext,
+                        )
+                    }
                 }
             }
         }

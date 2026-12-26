@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -318,6 +319,8 @@ internal fun DiffRowsBox(
     rows: List<DiffRow>,
     modifier: Modifier = Modifier,
     filePath: String = "",
+    diffStaged: Boolean = false,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -331,6 +334,7 @@ internal fun DiffRowsBox(
     var visibleCount by remember(rows, filePath) {
         mutableIntStateOf(minOf(rows.size, INITIAL_DIFF_VISIBLE_ROWS))
     }
+    var quoteRange by remember(rows, filePath) { mutableStateOf<Pair<Int, Int>?>(null) }
     val effectiveVisible = visibleCount.coerceAtMost(rows.size)
     val styledCache = remember(rows, filePath, syntax, palette.text, palette.subtext) {
         ArrayList<AnnotatedString>(minOf(rows.size, INITIAL_DIFF_VISIBLE_ROWS))
@@ -409,17 +413,29 @@ internal fun DiffRowsBox(
             ) {
                 for (i in 0 until effectiveVisible) {
                     val row = rows[i]
-                    val bg = when (row.kind) {
+                    val isQuoted = quoteRange?.let { i in it.first..it.second } == true
+                    val baseBg = when (row.kind) {
                         DiffRowKind.ADD -> palette.diffAddBg
                         DiffRowKind.DEL -> palette.diffDelBg
                         DiffRowKind.HUNK -> palette.surface.copy(alpha = 0.55f)
                         DiffRowKind.CONTEXT -> palette.mantle
                     }
-                    val accentStripe = when (row.kind) {
-                        DiffRowKind.ADD -> syntax.diffAdd
-                        DiffRowKind.DEL -> syntax.diffDel
-                        DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
-                        DiffRowKind.CONTEXT -> Color.Transparent
+                    val bg = if (isQuoted) {
+                        androidx.compose.ui.graphics.lerp(baseBg, palette.accent, if (palette.isDark) 0.24f else 0.18f)
+                    } else {
+                        baseBg
+                    }
+                    val accentStripe = when {
+                        isQuoted -> palette.accent
+                        row.kind == DiffRowKind.ADD -> syntax.diffAdd
+                        row.kind == DiffRowKind.DEL -> syntax.diffDel
+                        row.kind == DiffRowKind.HUNK -> syntax.diffHunk.copy(alpha = 0.65f)
+                        else -> Color.Transparent
+                    }
+                    val rowDesc = if (isQuoted) {
+                        tr("Diff line ${i + 1} selected for quote", "Đã chọn dòng diff ${i + 1} để trích dẫn")
+                    } else {
+                        tr("Tap to quote diff line ${i + 1}", "Chạm để trích dẫn dòng diff ${i + 1}")
                     }
                     Text(
                         text = styledCache[i],
@@ -429,12 +445,81 @@ internal fun DiffRowsBox(
                         modifier = Modifier
                             .widthIn(min = contentMinWidth)
                             .background(bg)
+                            .let { base ->
+                                if (onQuoteToComposer != null) {
+                                    base
+                                        .clickable(role = Role.Button) {
+                                            quoteRange = toggleQuoteSelection(quoteRange, i)
+                                        }
+                                        .semantics { contentDescription = rowDesc }
+                                } else base
+                            }
                             .drawBehind {
                                 if (accentStripe != Color.Transparent) {
                                     drawRect(accentStripe, size = Size(stripeWidthPx, size.height))
                                 }
                             }
                             .padding(start = 11.dp, end = 12.dp, top = 1.dp, bottom = 1.dp),
+                    )
+                }
+            }
+        }
+        val activeQuote = quoteRange
+        if (onQuoteToComposer != null && activeQuote != null) {
+            val selectedCount = (activeQuote.second - activeQuote.first + 1).coerceAtLeast(1)
+            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+            FlowRow(
+                Modifier
+                    .fillMaxWidth()
+                    .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val formatted = formatDiffQuote(
+                            path = filePath.ifBlank { "diff" },
+                            staged = diffStaged,
+                            lines = rows.map { it.text },
+                            startIdx = activeQuote.first,
+                            endIdx = activeQuote.second,
+                        )
+                        if (formatted.isNotBlank()) {
+                            quoteRange = null
+                            onQuoteToComposer(formatted)
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = contrastInkFor(palette.accent),
+                    ),
+                    elevation = null,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        if (selectedCount == 1) {
+                            tr("Ask about diff", "Hỏi về đoạn diff")
+                        } else {
+                            tr("Ask about diff ($selectedCount)", "Hỏi về đoạn diff ($selectedCount)")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                TextButton(
+                    onClick = { quoteRange = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        tr("Clear", "Bỏ chọn"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.subtext,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -495,6 +580,7 @@ internal fun TurnDiffSummaryCard(
     onOpenFile: ((String) -> Unit)? = null,
     onExpandDiff: () -> Unit = {},
     onOpenTurnActivity: (() -> Unit)? = null,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
@@ -655,7 +741,12 @@ internal fun TurnDiffSummaryCard(
                             }
                             if (fileExpanded && file.rows.isNotEmpty()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                                DiffRowsBox(rows = file.rows, filePath = file.path)
+                                DiffRowsBox(
+                                    rows = file.rows,
+                                    filePath = file.path,
+                                    diffStaged = false,
+                                    onQuoteToComposer = onQuoteToComposer,
+                                )
                             }
                         }
                     }

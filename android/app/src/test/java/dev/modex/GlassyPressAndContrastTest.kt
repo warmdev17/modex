@@ -9,6 +9,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -805,5 +808,144 @@ class GlassyPressAndContrastTest {
             "ChatPane requestingOlder reset LaunchedEffect must include requestingOlder key",
             chatPaneText.contains("LaunchedEffect(requestingOlder, olderHistoryLoading"),
         )
+    }
+
+    @Test
+    fun customAccentHexHarmonyAndBackdropIntensityHelpersWorkCleanly() {
+        // Canonicalization & strict rejection.
+        assertEquals("#FF4D8D", normalizeCustomAccentHex("  #ff4d8d  "))
+        assertEquals("#00E5FF", normalizeCustomAccentHex("#00e5ff"))
+        assertEquals("#1E3A8A", normalizeCustomAccentHex("#1E3a8A"))
+        for (invalid in listOf("", "   ", "FF4D8D", "#FFF", "#FF4D8D80", "#GG4D8D", "#FF4D8D\n", "#FF4D8D\r", "#FF4D8D\u0000", "blue")) {
+            assertNull("Expected null for invalid hex '$invalid'", normalizeCustomAccentHex(invalid))
+        }
+
+        // Parse & round-trip.
+        for (hex in listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A", "#000000", "#FFFFFF")) {
+            val color = parseHexColor(hex)
+            assertNotNull("Expected color for $hex", color)
+            assertEquals(hex, colorToHex(color!!))
+        }
+        assertNull(parseHexColor("bad"))
+        assertEquals("blue", normalizeAccentId("  BLUE "))
+        assertEquals("#A855F7", normalizeAccentId(" #a855f7 "))
+        assertEquals("theme", normalizeAccentId("not-an-accent"))
+
+        // Harmony hue shifts for chromatic accents (analogous ±28–52°, triadic ~120°).
+        for (hex in listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")) {
+            val base = parseHexColor(hex)!!
+            for (isDark in listOf(true, false)) {
+                val (c1, c2, c3) = deriveAccentHarmony(base, isDark)
+                val d1 = hueDeltaDegrees(base, c1)
+                val d2 = hueDeltaDegrees(base, c2)
+                val d3 = hueDeltaDegrees(base, c3)
+                assertTrue("$hex dark=$isDark c1 delta=$d1 outside 28..52", d1 in 28f..52f)
+                assertTrue("$hex dark=$isDark c2 delta=$d2 outside 28..52", d2 in 28f..52f)
+                assertTrue("$hex dark=$isDark c3 triadic delta=$d3 outside 100..140", d3 in 100f..140f)
+                assertNotEquals(c1, c2)
+                assertNotEquals(c1, c3)
+            }
+        }
+        // Achromatic gray produces low-chroma calm slate harmony instead of red spikes.
+        val (g1, g2, g3) = deriveAccentHarmony(parseHexColor("#808080")!!, isDark = true)
+        assertTrue(colorToHsl(g1).saturation <= 0.30f)
+        assertTrue(colorToHsl(g2).saturation <= 0.30f)
+        assertTrue(colorToHsl(g3).saturation <= 0.30f)
+
+        // Backdrop intensity defaults to vivid.
+        assertEquals(BACKDROP_INTENSITY_VIVID, normalizeBackdropIntensity(null))
+        assertEquals(BACKDROP_INTENSITY_VIVID, normalizeBackdropIntensity(""))
+        assertEquals(BACKDROP_INTENSITY_VIVID, normalizeBackdropIntensity("unknown"))
+        assertEquals(BACKDROP_INTENSITY_OFF, normalizeBackdropIntensity(" OFF "))
+        assertEquals(BACKDROP_INTENSITY_SUBTLE, normalizeBackdropIntensity("Subtle"))
+        assertEquals(BACKDROP_INTENSITY_VIVID, normalizeBackdropIntensity("vivid"))
+        assertEquals(ModexBackdropIntensity.OFF, backdropIntensityToEnum("off"))
+        assertEquals(ModexBackdropIntensity.SUBTLE, backdropIntensityToEnum("subtle"))
+        assertEquals(ModexBackdropIntensity.VIVID, backdropIntensityToEnum(null))
+
+        // Session offset determinism & bounds.
+        assertEquals(0f to 0f, sessionAuroraOffset(""))
+        assertEquals(sessionAuroraOffset("chat-42"), sessionAuroraOffset("chat-42"))
+        val (ox, oy) = sessionAuroraOffset("chat-alpha")
+        assertTrue(ox in -0.08f..0.08f && oy in -0.08f..0.08f)
+        assertNotEquals(sessionAuroraOffset("chat-alpha"), sessionAuroraOffset("chat-beta"))
+    }
+
+    @Test
+    fun customHexAccentResolvesThemeAndAvoidsPlanModeCollision() {
+        val pinkHex = "#FF4D8D"
+        for (spec in MODEX_THEMES) {
+            val (resolved, _) = resolveThemeAndSyntax(spec.id, "  #ff4d8d ")
+            assertEquals(parseHexColor(pinkHex), resolved.accent)
+            assertTrue(
+                "${spec.id} pink custom hex must shift planAccent away (>=55°)",
+                hueDeltaDegrees(resolved.accent, resolved.planAccent) >= 55f,
+            )
+            assertTrue(
+                "${spec.id} onAccent contrast must be >= 4.5",
+                contrastRatio(resolved.accent, resolved.onAccent) >= 4.5f,
+            )
+        }
+        val (invalidResolved, _) = resolveThemeAndSyntax("catppuccin-mocha", "#12345")
+        assertEquals(CatppuccinMochaPalette.accent, invalidResolved.accent)
+        assertEquals(CatppuccinMochaPalette.planAccent, invalidResolved.planAccent)
+
+        // accentPresetById remains safe for preset callers.
+        assertEquals("theme", accentPresetById("#FF4D8D").id)
+    }
+
+    @Test
+    fun auroraBackdropPeakMaintainsWcagContrastAcrossAllThemesAccentsAndCustomHexes() {
+        val customHexes = listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")
+        val accentIds = ACCENT_PRESETS.map { it.id } + customHexes
+        val failures = mutableListOf<String>()
+        var worstBackdropText = Float.MAX_VALUE
+        var worstGlassSubtext = Float.MAX_VALUE
+        var worstKey = ""
+
+        for (spec in MODEX_THEMES) {
+            for (accentId in accentIds) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, accentId)
+                for (intensity in ModexBackdropIntensity.entries) {
+                    for (enhanced in listOf(true, false)) {
+                        val peak = ambientBackdropPeakColor(
+                            base = p.base,
+                            palette = p,
+                            syntax = s,
+                            enhancedEffects = enhanced,
+                            intensity = intensity,
+                        )
+                        if (intensity == ModexBackdropIntensity.OFF) {
+                            assertEquals(p.base, peak)
+                        }
+                        val backdropText = contrastRatio(p.text, peak)
+                        if (backdropText < worstBackdropText) {
+                            worstBackdropText = backdropText
+                            worstKey = "${spec.id}/$accentId/$intensity/enh=$enhanced"
+                        }
+                        if (backdropText < 4.5f) {
+                            failures += "${spec.id}/$accentId/$intensity/enh=$enhanced backdrop text=%.2f".format(backdropText)
+                        }
+                        val softSurface = modexGlassSurfaceColor(
+                            base = p.surface,
+                            palette = p,
+                            uiStyle = ModexUiStyle.GLASSY,
+                            strong = false,
+                            enhancedEffects = enhanced,
+                        )
+                        val glassSub = contrastRatio(p.subtext, softSurface.compositeOver(peak))
+                        if (glassSub < worstGlassSubtext) worstGlassSubtext = glassSub
+                        if (glassSub < 4.5f) {
+                            failures += "${spec.id}/$accentId/$intensity/enh=$enhanced soft surface subtext=%.2f".format(glassSub)
+                        }
+                    }
+                }
+            }
+        }
+        println(
+            "AURORA_CONTRAST_SUMMARY worstBackdropText=%.2f(%s) worstSoftSurfaceSubtext=%.2f"
+                .format(worstBackdropText, worstKey, worstGlassSubtext),
+        )
+        assertTrue("Aurora backdrop WCAG contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
     }
 }

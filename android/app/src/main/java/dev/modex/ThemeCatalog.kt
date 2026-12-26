@@ -1,6 +1,7 @@
 package dev.modex
 
 import androidx.compose.ui.graphics.Color
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -454,8 +455,119 @@ internal fun resolveActiveThemeId(
 }
 
 internal fun accentPresetById(accentId: String): AccentPreset {
-    val normalized = accentId.trim().lowercase()
+    val normalized = accentId.trim().lowercase(Locale.ROOT)
     return ACCENT_PRESETS.firstOrNull { it.id == normalized } ?: ACCENT_PRESETS.first()
+}
+
+internal fun normalizeCustomAccentHex(raw: String): String? {
+    if (raw.any { it == '\r' || it == '\n' || it == '\u0000' }) return null
+    val trimmed = raw.trim()
+    if (trimmed.length != 7 || trimmed[0] != '#') return null
+    for (i in 1 until trimmed.length) {
+        val ch = trimmed[i]
+        val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+        if (!isHex) return null
+    }
+    return trimmed.uppercase(Locale.ROOT)
+}
+
+internal fun normalizeAccentId(raw: String?): String {
+    val candidate = raw.orEmpty()
+    val presetMatch = ACCENT_PRESETS.firstOrNull { it.id == candidate.trim().lowercase(Locale.ROOT) }
+    if (presetMatch != null) return presetMatch.id
+    return normalizeCustomAccentHex(candidate) ?: ACCENT_PRESETS.first().id
+}
+
+internal fun parseHexColor(hex: String): Color? {
+    val canonical = normalizeCustomAccentHex(hex) ?: return null
+    val rgb = canonical.substring(1).toLongOrNull(16) ?: return null
+    return Color(0xFF000000L or rgb)
+}
+
+internal fun colorToHex(color: Color): String {
+    val r = (color.red.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val g = (color.green.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val b = (color.blue.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    return String.format(Locale.ROOT, "#%02X%02X%02X", r, g, b)
+}
+
+internal data class HslColor(
+    val hue: Float,
+    val saturation: Float,
+    val lightness: Float,
+)
+
+internal fun colorToHsl(color: Color): HslColor {
+    val r = color.red.coerceIn(0f, 1f)
+    val g = color.green.coerceIn(0f, 1f)
+    val b = color.blue.coerceIn(0f, 1f)
+    val maxC = max(r, max(g, b))
+    val minC = min(r, min(g, b))
+    val delta = maxC - minC
+    val l = (maxC + minC) * 0.5f
+    if (delta < 1e-4f) return HslColor(0f, 0f, l)
+    val s = if (l > 0.5f) delta / (2f - maxC - minC) else delta / (maxC + minC)
+    val rawHue = when (maxC) {
+        r -> ((g - b) / delta) % 6f
+        g -> ((b - r) / delta) + 2f
+        else -> ((r - g) / delta) + 4f
+    } * 60f
+    return HslColor((rawHue + 360f) % 360f, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+internal fun hslToColor(hue: Float, saturation: Float, lightness: Float): Color {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = saturation.coerceIn(0f, 1f)
+    val l = lightness.coerceIn(0f, 1f)
+    if (s < 1e-4f) return Color(l, l, l, 1f)
+    val c = (1f - abs(2f * l - 1f)) * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = l - c * 0.5f
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+/**
+ * Derives a lush 3-color aurora harmony for any accent:
+ * - first: analogous shift (+38°)
+ * - second: opposite analogous shift (-42°)
+ * - third: gentle triadic companion (+122°)
+ */
+internal fun deriveAccentHarmony(accent: Color, isDark: Boolean): Triple<Color, Color, Color> {
+    val hsl = colorToHsl(accent)
+    if (hsl.saturation < 0.08f) {
+        val anchorHue = 218f
+        val sat = if (isDark) 0.22f else 0.18f
+        val light = if (isDark) 0.60f else 0.52f
+        return Triple(
+            hslToColor(anchorHue + 38f, sat, light),
+            hslToColor(anchorHue - 42f, (sat * 0.90f).coerceIn(0.10f, 0.30f), (light + 0.03f).coerceIn(0.40f, 0.72f)),
+            hslToColor(anchorHue + 122f, (sat * 0.78f).coerceIn(0.10f, 0.26f), (light - 0.02f).coerceIn(0.38f, 0.68f)),
+        )
+    }
+    val satA = (hsl.saturation * 1.05f).coerceIn(0.45f, if (isDark) 0.88f else 0.78f)
+    val satB = (hsl.saturation * 0.96f).coerceIn(0.42f, if (isDark) 0.85f else 0.75f)
+    val satT = (hsl.saturation * 0.80f).coerceIn(0.34f, if (isDark) 0.76f else 0.66f)
+    val lightA = if (isDark) hsl.lightness.coerceIn(0.48f, 0.70f) else hsl.lightness.coerceIn(0.38f, 0.56f)
+    val lightB = if (isDark) (hsl.lightness + 0.04f).coerceIn(0.50f, 0.72f) else (hsl.lightness + 0.02f).coerceIn(0.40f, 0.58f)
+    val lightT = if (isDark) hsl.lightness.coerceIn(0.46f, 0.66f) else hsl.lightness.coerceIn(0.40f, 0.58f)
+    return Triple(
+        hslToColor(hsl.hue + 38f, satA, lightA),
+        hslToColor(hsl.hue - 42f, satB, lightB),
+        hslToColor(hsl.hue + 122f, satT, lightT),
+    )
 }
 
 private fun colorRgbDistance(a: Color, b: Color): Float =
@@ -485,21 +597,24 @@ internal fun resolveThemeAndSyntax(
 ): Pair<ModexPalette, SyntaxPalette> {
     val spec = themeSpecById(themeId)
     val basePalette = spec.palette
-    val preset = accentPresetById(accentId)
-    val effectiveAccent = if (preset.id == "theme") {
-        basePalette.accent
-    } else if (basePalette.isDark) {
-        preset.darkColor
-    } else {
-        preset.lightColor
+    val normalizedPreset = ACCENT_PRESETS.firstOrNull { it.id == accentId.trim().lowercase(Locale.ROOT) }
+    val customHex = if (normalizedPreset == null) normalizeCustomAccentHex(accentId) else null
+    val customColor = customHex?.let(::parseHexColor)
+    val resolvedAccentId = normalizedPreset?.id ?: customHex ?: ACCENT_PRESETS.first().id
+    val effectiveAccent = when {
+        normalizedPreset != null && normalizedPreset.id == "theme" -> basePalette.accent
+        normalizedPreset != null && basePalette.isDark -> normalizedPreset.darkColor
+        normalizedPreset != null -> normalizedPreset.lightColor
+        customColor != null -> customColor
+        else -> basePalette.accent
     }
 
     val safePlanAccent = run {
         val accentHue = colorHueDegrees(effectiveAccent)
-        val accentInPinkOrRose = preset.id == "pink" || accentHue >= 275f || accentHue <= 20f
+        val accentInPinkOrRose = resolvedAccentId == "pink" || accentHue >= 275f || accentHue <= 20f
         val basePlanHue = colorHueDegrees(basePalette.planAccent)
         val basePlanInPinkOrRose = basePlanHue >= 275f || basePlanHue <= 20f
-        val keepDefault = preset.id != "pink" &&
+        val keepDefault = resolvedAccentId != "pink" &&
             hueDeltaDegrees(basePalette.planAccent, effectiveAccent) >= 55f &&
             colorRgbDistance(basePalette.planAccent, effectiveAccent) >= 0.45f &&
             !(accentInPinkOrRose && basePlanInPinkOrRose)

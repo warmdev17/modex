@@ -54,8 +54,22 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
     val event = incoming.name
     if (event == "skills/changed") { refreshReferencesImpl(); return }
     val params = incoming.params ?: return
+    val prevBusy = busy
+    val prevStopping = stopping
+    val prevPhase = executionPhase
+    val prevSubagents = activeSubagentsCount
+    val prevSelected = selected
+    val prevTitle = titles[prevSelected]
+    val prevRunning = runningThreads
+    val prevHistoryLoading = historyLoading
     if (event == "threads/updated") {
         handleThreadsUpdatedEventImpl(params)
+        if (busy != prevBusy || stopping != prevStopping || executionPhase != prevPhase ||
+            activeSubagentsCount != prevSubagents || selected != prevSelected ||
+            titles[selected] != prevTitle || runningThreads !== prevRunning || historyLoading != prevHistoryLoading
+        ) {
+            refreshLiveConnectionNotification()
+        }
         return
     }
     val eventThread = extractEventThreadId(params).ifBlank {
@@ -254,6 +268,26 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
         resolvedDecisionThread = resolvedDecisionThread,
         isOrchStep = isOrchStep,
     )
+    if (event in setOf(
+            "turn/started",
+            "turn/completed",
+            "thread/name/updated",
+            "thread/status/changed",
+            "thread/closed",
+            "decision/requested",
+            "decision/resolved",
+        ) ||
+        busy != prevBusy ||
+        stopping != prevStopping ||
+        executionPhase != prevPhase ||
+        activeSubagentsCount != prevSubagents ||
+        selected != prevSelected ||
+        titles[selected] != prevTitle ||
+        runningThreads !== prevRunning ||
+        historyLoading != prevHistoryLoading
+    ) {
+        refreshLiveConnectionNotification()
+    }
     if (!getApplication<ModexApplication>().appInForeground && connected &&
         event in setOf("turn/started", "turn/completed", "decision/requested", "decision/resolved", "orchestrator/run/updated")
     ) {
@@ -319,6 +353,7 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
         attachments.clearThread(tid)
         antigravityTitleEventRequests.remove(tid)
     }
+    clearFollowUpsFor(deletedThreads)
     threads = threads.filterNot { it in deletedThreads }
     pinnedThreads = prunePinnedThreads(pinnedThreads, deletedThreads)
     unreadThreads = pruneUnreadThreads(unreadThreads, deletedThreads)
@@ -334,6 +369,7 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
     titles = titles - deletedThreads
     projectMembership = projectMembership - deletedThreads
     schedulePersistImpl(urgent = false)
+    refreshLiveConnectionNotification()
 }
 
 internal fun ModexViewModel.handleThreadsUpdatedEventImpl(params: JSONObject) {
@@ -345,6 +381,7 @@ internal fun ModexViewModel.handleThreadsUpdatedEventImpl(params: JSONObject) {
                     threadAgents = threadAgents + (ev.threadId to ev.agent)
                 }
                 rememberThreadTitleImpl(ev.threadId, ev.title)
+                if (ev.threadId == selected) refreshLiveConnectionNotification()
             }
             if (ev.threadId.isNotBlank() && ev.threadId !in threads && !archived) {
                 scheduleExternalThreadsRefreshImpl()

@@ -84,6 +84,7 @@ internal fun SessionsScreen(
     onToggleProject: (String) -> Unit,
     pinnedThreads: List<String> = emptyList(),
     unreadThreads: Set<String> = emptySet(),
+    queuedCountsByThread: Map<String, Int> = emptyMap(),
     previousThreadId: String? = null,
     onTogglePinThread: (String) -> Unit = {},
     onMarkAllRead: () -> Unit = {},
@@ -484,6 +485,7 @@ internal fun SessionsScreen(
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
                             unread = !archived && id in unreadThreads,
+                            queuedCount = queuedCountsByThread[id] ?: 0,
                             pinned = true,
                             onTogglePin = { onTogglePinThread(id) },
                             archived = false,
@@ -626,6 +628,7 @@ internal fun SessionsScreen(
                                     enabled = canSwitch || (!connected && id in cachedThreadIds),
                                     running = id in runningThreads,
                                     unread = !archived && id in unreadThreads,
+                                    queuedCount = queuedCountsByThread[id] ?: 0,
                                     pinned = id in pinnedSet,
                                     onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                                     modifier = Modifier.padding(start = 16.dp),
@@ -686,6 +689,7 @@ internal fun SessionsScreen(
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
                             unread = !archived && id in unreadThreads,
+                            queuedCount = queuedCountsByThread[id] ?: 0,
                             pinned = id in pinnedSet,
                             onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                             archived = archived,
@@ -1335,6 +1339,7 @@ private fun FullSessionRow(
     enabled: Boolean,
     running: Boolean,
     unread: Boolean = false,
+    queuedCount: Int = 0,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
@@ -1450,7 +1455,38 @@ private fun FullSessionRow(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selected) palette.accent else palette.subtext,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (queuedCount > 0) {
+                            val queuedLabel = tr("Queued · $queuedCount", "Hàng đợi · $queuedCount")
+                            val queuedShape = CircleShape
+                            Row(
+                                modifier = Modifier
+                                    .clip(queuedShape)
+                                    .background(
+                                        modexGlassInnerControlColor(
+                                            palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f),
+                                            palette,
+                                            accent = palette.accent,
+                                        ),
+                                        queuedShape,
+                                    )
+                                    .modexGlassSheen(queuedShape, palette, strong = false)
+                                    .border(modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)), queuedShape)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Queue, color = palette.accent, glyphSize = 11.dp)
+                                Text(
+                                    queuedLabel,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.text,
+                                )
+                            }
+                        }
                     }
                 }
                 if (unread && !running && !working) {

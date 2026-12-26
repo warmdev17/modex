@@ -70,9 +70,13 @@ class MainActivity : ComponentActivity() {
             val (activePalette, activeSyntax) = resolveThemeAndSyntax(activeThemeId, app.appPrefs.accentId)
             val activeUiStyle = uiStyleToEnum(app.appPrefs.uiStyle)
             val activeEnhancedEffects = app.appPrefs.enhancedEffects
+            val activeBackdropIntensity = backdropIntensityToEnum(app.appPrefs.backdropIntensity)
             var replayOnboarding by rememberSaveable { mutableStateOf(false) }
             SideEffect {
                 applyThemeEdgeToEdge(activePalette, activeUiStyle)
+            }
+            LaunchedEffect(resolvedLanguage, app.appPrefs.accentId) {
+                app.refreshConnectionNotification()
             }
             CompositionLocalProvider(
                 LocalAppLanguage provides resolvedLanguage,
@@ -83,6 +87,7 @@ class MainActivity : ComponentActivity() {
                     syntax = activeSyntax,
                     uiStyle = activeUiStyle,
                     enhancedEffects = activeEnhancedEffects,
+                    backdropIntensity = activeBackdropIntensity,
                 ) {
                     val glassy = activeUiStyle == ModexUiStyle.GLASSY
                     Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
@@ -342,6 +347,7 @@ internal fun HostWorkspace(
     remotePreview?.let { file -> AttachmentViewer(file, vm::attachmentFile) { remotePreview = null } }
     if ((vm.connected || vm.connecting || vm.savedConnection != null) && !connectionSettings) {
         ChatWorkspace(
+            activeHostVm = vm,
             connection = WorkspaceConnectionBindings(
                 host = hostName,
                 connected = vm.connected,

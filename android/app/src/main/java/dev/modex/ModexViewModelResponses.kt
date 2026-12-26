@@ -122,6 +122,7 @@ internal fun ModexViewModel.applyResponseFrame(
                     loadHistoryImpl(older = true, backfillRemaining = MAX_HISTORY_BACKFILL_PAGES - 1)
                 }
             }
+            refreshLiveConnectionNotification()
         }
         if (observationAgain.remove(target)) observeImpl(target)
         return
@@ -206,6 +207,17 @@ internal fun ModexViewModel.applyResponseFrame(
             notifCb = notifCb,
             sendFailure = sendFailure,
         )
+        if (operation.first in setOf(
+                "turn/interrupt",
+                "turn/start",
+                "threads/read",
+                "threads/resume",
+                "threads/start",
+                "threads/takeover",
+            )
+        ) {
+            refreshLiveConnectionNotification()
+        }
         return
     }
     val result = response.result
@@ -213,6 +225,7 @@ internal fun ModexViewModel.applyResponseFrame(
     if (operation.first == "turn/start" && opCapabilities.sessionOptions &&
         (result == null || !validTurnAcknowledgement(result))) {
         sessions.rejectTurn(operation.second)
+        refreshLiveConnectionNotification()
         if (operation.second == selected && notifCb == null) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
         notifCb?.invoke(false, "${opCapabilities.label} did not confirm this turn.")
         return
@@ -235,6 +248,22 @@ internal fun ModexViewModel.applyResponseFrame(
         notifCb = notifCb,
         projListGen = projListGen,
     )
+    if (operation.first in setOf(
+            "threads/rename",
+            "threads/archive",
+            "threads/unarchive",
+            "threads/delete",
+            "threads/start",
+            "threads/resume",
+            "threads/takeover",
+            "threads/fork",
+            "threads/read",
+            "turn/start",
+            "plans/respond",
+        )
+    ) {
+        refreshLiveConnectionNotification()
+    }
     if (applied) notifCb?.invoke(true, "")
 }
 
@@ -451,6 +480,7 @@ private fun ModexViewModel.applyResponseSuccess(
             }
             if (operation.first == "threads/delete") {
                 historyCache.remove(target); sessions.remove(target)
+                clearFollowUpFor(target)
                 promptDrafts.update(target, PromptDraft())
                 decisions = decisions.filterNot { it.optString("thread_id") == target }
                 modelChoices -= target; threadWorkspaces -= target; threadAgents -= target; titles -= target; antigravityTitleEventRequests.remove(target); projectMembership -= target

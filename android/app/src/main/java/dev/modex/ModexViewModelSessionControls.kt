@@ -286,6 +286,7 @@ internal fun ModexViewModel.sendImpl(text: String, model: String, effort: String
 internal fun ModexViewModel.stopImpl() {
     if (!connected || historyLoading || switching()) return
     val target = sessions.requestStop() ?: return
+    refreshLiveConnectionNotification()
     request("turn/interrupt", withWorkspace(target, selectedWorkspace), target.toString())
 }
 

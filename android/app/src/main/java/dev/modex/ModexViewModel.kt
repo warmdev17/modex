@@ -1,6 +1,7 @@
 package dev.modex
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,10 +12,21 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+internal fun followUpQueuesPrefsName(storageName: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest(storageName.toByteArray(Charsets.UTF_8))
+        .take(12)
+        .joinToString("") { "%02x".format(it) }
+    return "modex-followup-queues-$digest"
+}
+
+private const val FOLLOW_UP_QUEUES_KEY = "queues_json"
 
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, internal val storageName: String = "host") : AndroidViewModel(application) {
@@ -25,6 +37,10 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val promptDrafts by draftCache
     internal fun flushDrafts() { if (draftCache.isInitialized()) promptDrafts.flush() }
     internal fun flushDraftsAsync() { if (draftCache.isInitialized()) promptDrafts.flushAsync() }
+    private val followUpPrefs by lazy {
+        getApplication<Application>().getSharedPreferences(followUpQueuesPrefsName(storageName), Context.MODE_PRIVATE)
+    }
+    internal var followUpQueues by mutableStateOf<Map<String, ThreadFollowUpQueue>>(emptyMap()); private set
 
     internal val historyRequests = mutableMapOf<Long, HistoryRequest>()
     internal var listGeneration = 0L
@@ -479,6 +495,106 @@ class ModexViewModel(application: Application, internal val storageName: String 
     init {
         (application as ModexApplication).apply { sessions[storageName] = this@ModexViewModel; if (storageName == "host") session = this@ModexViewModel }
         restoreSavedState()
+        restoreFollowUpQueues()
+    }
+
+    private fun restoreFollowUpQueues() {
+        followUpQueues = runCatching {
+            decodeFollowUpQueuesJson(followUpPrefs.getString(FOLLOW_UP_QUEUES_KEY, null))
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistFollowUpQueues(next: Map<String, ThreadFollowUpQueue>) {
+        followUpQueues = next
+        runCatching {
+            followUpPrefs.edit().putString(FOLLOW_UP_QUEUES_KEY, encodeFollowUpQueuesJson(next)).apply()
+        }
+    }
+
+    internal fun enqueueFollowUpFor(threadId: String, rawText: String): Boolean {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return false
+        val cur = followUpQueues[cleanId] ?: ThreadFollowUpQueue()
+        val next = enqueueFollowUp(cur, rawText) ?: return false
+        persistFollowUpQueues(followUpQueues + (cleanId to next))
+        return true
+    }
+
+    internal fun moveFollowUpFor(threadId: String, id: String, delta: Int) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return
+        val cur = followUpQueues[cleanId] ?: return
+        val next = moveFollowUp(cur, id, delta)
+        if (next != cur) {
+            persistFollowUpQueues(followUpQueues + (cleanId to next))
+        }
+    }
+
+    internal fun removeFollowUpFor(threadId: String, id: String) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return
+        val cur = followUpQueues[cleanId] ?: return
+        val next = removeFollowUp(cur, id)
+        if (next != cur) {
+            persistFollowUpQueues(if (next.items.isEmpty()) followUpQueues - cleanId else followUpQueues + (cleanId to next))
+        }
+    }
+
+    internal fun setFollowUpPausedFor(threadId: String, paused: Boolean) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return
+        val cur = followUpQueues[cleanId] ?: return
+        val next = setQueuePaused(cur, paused)
+        if (next != cur) {
+            persistFollowUpQueues(followUpQueues + (cleanId to next))
+        }
+    }
+
+    internal fun toggleFollowUpPausedFor(threadId: String) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return
+        val cur = followUpQueues[cleanId] ?: return
+        val next = toggleQueuePaused(cur)
+        if (next != cur) {
+            persistFollowUpQueues(followUpQueues + (cleanId to next))
+        }
+    }
+
+    internal fun clearFollowUpFor(threadId: String) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty() || cleanId !in followUpQueues) return
+        persistFollowUpQueues(followUpQueues - cleanId)
+    }
+
+    internal fun clearFollowUpsFor(threadIds: Set<String>) {
+        if (threadIds.isEmpty()) return
+        val next = followUpQueues - threadIds
+        if (next.size != followUpQueues.size) {
+            persistFollowUpQueues(next)
+        }
+    }
+
+    internal fun dequeueFollowUpFor(threadId: String): QueuedFollowUp? {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty()) return null
+        val cur = followUpQueues[cleanId] ?: return null
+        val (head, nextQueue) = dequeueFollowUp(cur)
+        if (head == null) return null
+        val dispatched = if (nextQueue.items.isEmpty()) nextQueue else nextQueue.copy(paused = false)
+        persistFollowUpQueues(if (dispatched.items.isEmpty()) followUpQueues - cleanId else followUpQueues + (cleanId to dispatched))
+        return head
+    }
+
+    internal fun restoreFollowUpQueueFor(threadId: String, queue: ThreadFollowUpQueue) {
+        val cleanId = threadId.trim()
+        if (cleanId.isEmpty() || queue.items.isEmpty()) return
+        persistFollowUpQueues(followUpQueues + (cleanId to queue))
+    }
+
+    internal fun refreshLiveConnectionNotification() {
+        runCatching {
+            (getApplication<Application>() as? ModexApplication)?.refreshConnectionNotification()
+        }
     }
 
     // Keep exact unmangled private JVM method names required by androidTest reflection.
@@ -490,8 +606,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal fun cacheVisibleHistory() = cacheVisibleHistoryImpl()
     internal suspend fun attachmentFile(file: Attachment): File = attachmentFileImpl(file)
     internal fun onNetworkChanged() = onNetworkChangedImpl()
-    internal fun onAppForegrounded() = onAppForegroundedImpl()
-    internal fun onAppBackgrounded() = onAppBackgroundedImpl()
+    internal fun onAppForegrounded() { onAppForegroundedImpl(); refreshLiveConnectionNotification() }
+    internal fun onAppBackgrounded() { onAppBackgroundedImpl(); refreshLiveConnectionNotification() }
     fun foreground() = foregroundImpl()
     fun forget() = forgetImpl()
     fun importKey(bytes: ByteArray) = importKeyImpl(bytes)
@@ -499,7 +615,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun connect(value: Connection) = connectImpl(value)
     fun retryConnectNow(value: Connection? = savedConnection) = retryConnectNowImpl(value)
     fun prepareKeyImport() = prepareKeyImportImpl()
-    fun disconnect() = disconnectImpl()
+    fun disconnect() { disconnectImpl(); refreshLiveConnectionNotification() }
 
     internal fun jumpToPrompt(anchor: PromptAnchor) = jumpToPromptImpl(anchor)
     internal fun returnToLatestHistory() = returnToLatestHistoryImpl()
@@ -511,7 +627,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
         fileWorkspace: String = runWorkspace,
     ) = openOrchestratorStepImpl(step, runWorkspace, fileWorkspace)
     internal fun loadAgentHistory(older: Boolean = false) = loadAgentHistoryImpl(older)
-    internal fun leaveSession() = leaveSessionImpl()
+    internal fun leaveSession() { leaveSessionImpl(); refreshLiveConnectionNotification() }
     fun create(model: String, mode: String, effort: String = "", workspace: String = "", projectId: String = "", agent: String = "") =
         createImpl(model, mode, effort, workspace, projectId, agent)
     fun createAndSend(text: String, agent: String = "", model: String = "", effort: String = "", mode: String = "default", workspace: String = ""): Boolean =
@@ -534,9 +650,10 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun switchToPreviousThread() {
         val prev = previousThreadId ?: return
         selectImpl(prev)
+        refreshLiveConnectionNotification()
     }
     fun deleteProject(projectId: String, confirmed: Boolean = false) = deleteProjectImpl(projectId, confirmed)
-    fun select(id: String) = selectImpl(id)
+    fun select(id: String) { selectImpl(id); refreshLiveConnectionNotification() }
     fun takeOver() = takeOverImpl()
     fun showArchived(value: Boolean) = showArchivedImpl(value)
     internal fun rename(target: String, newName: String) = renameImpl(target, newName)

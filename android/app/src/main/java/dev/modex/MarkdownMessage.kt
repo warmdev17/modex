@@ -378,12 +378,22 @@ private fun MarkdownBlocks(
             inSurfaceBubble = inSurfaceBubble,
             onMantleCard = onMantleCard,
         )
-        is FencedCodeBlock -> CodeBlock(
-            code = node.literal,
-            language = node.info.substringBefore(' ').trim(),
-            inSurfaceBubble = inSurfaceBubble,
-            onMantleCard = onMantleCard,
-        )
+        is FencedCodeBlock -> {
+            val fencedLang = node.info.trim().takeWhile { !it.isWhitespace() }
+            if (fencedLang.equals("mermaid", ignoreCase = true)) {
+                MermaidDiagramCard(
+                    code = node.literal,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                CodeBlock(
+                    code = node.literal,
+                    language = fencedLang,
+                    inSurfaceBubble = inSurfaceBubble,
+                    onMantleCard = onMantleCard,
+                )
+            }
+        }
         is IndentedCodeBlock -> CodeBlock(
             code = node.literal,
             language = "",

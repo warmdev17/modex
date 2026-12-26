@@ -1237,6 +1237,7 @@ internal fun GitFileDiffSheet(
     status: WorkspaceGitStatus?,
     onStageFiles: (List<String>, Boolean, Boolean) -> Unit,
     onDiscardFile: (String, Boolean) -> Unit,
+    onQuoteToComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -1482,6 +1483,17 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
+                    if (onQuoteToComposer != null) {
+                        Text(
+                            tr(
+                                "Tap a diff line (or two lines for a range) to ask about it.",
+                                "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
                     val diffShape = RoundedCornerShape(10.dp)
                     Surface(
                         color = modexGlassSurfaceColor(palette.mantle, palette),
@@ -1490,7 +1502,12 @@ internal fun GitFileDiffSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(Modifier.modexGlassSheen(diffShape, palette)) {
-                            DiffRowsBox(rows = rows, filePath = diff.path)
+                            DiffRowsBox(
+                                rows = rows,
+                                filePath = diff.path,
+                                diffStaged = resolvedStaged,
+                                onQuoteToComposer = onQuoteToComposer,
+                            )
                         }
                     }
                     if (diff.truncated) {

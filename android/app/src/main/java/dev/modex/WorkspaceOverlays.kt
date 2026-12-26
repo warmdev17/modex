@@ -258,6 +258,7 @@ internal fun WorkspaceInlineDialogsOverlay(
     runtime: WorkspaceRuntimeControlsBindings,
     targetCapabilities: (String) -> BackendCapabilities,
     onApplyEdit: (String) -> Unit,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     ui.deletingProject?.let { target ->
         if (runtime.backendCapabilities.projectDeletion) {
@@ -294,6 +295,13 @@ internal fun WorkspaceInlineDialogsOverlay(
             load = composer.loadAttachment,
             host = connection.host,
             gallery = ui.previewGallery,
+            onQuoteToComposer = onQuoteToComposer?.let { quote ->
+                { formatted ->
+                    ui.preview = null
+                    ui.previewGallery = emptyList()
+                    quote(formatted)
+                }
+            },
         ) {
             ui.preview = null
             ui.previewGallery = emptyList()
@@ -390,6 +398,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
     runtime: WorkspaceRuntimeControlsBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
     activeExpandedProjects: List<String>,
+    queuedCountsByThread: Map<String, Int> = emptyMap(),
     onDismissFocus: () -> Unit,
     onOpenNewChat: (String, String) -> Unit,
     onSessionAction: (String, String) -> Unit,
@@ -448,6 +457,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
             expandedProjects = activeExpandedProjects,
             pinnedThreads = sessions.pinnedThreads,
             unreadThreads = sessions.unreadThreads,
+            queuedCountsByThread = queuedCountsByThread,
             previousThreadId = sessions.previousThreadId,
             onTogglePinThread = sessions.onTogglePinThread,
             onMarkAllRead = sessions.onMarkAllRead,
@@ -817,6 +827,7 @@ internal fun WorkspaceGitOverlay(
     orchestratorWorkspace: OrchestratorWorkspaceState,
     selectedDecisions: List<JSONObject>,
     git: WorkspaceGitBindings,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -863,6 +874,14 @@ internal fun WorkspaceGitOverlay(
                 status = git.status,
                 onStageFiles = git.onStageFiles,
                 onDiscardFile = git.onDiscardFile,
+                onQuoteToComposer = if (!inOrchSheetScope && onQuoteToComposer != null) {
+                    { formatted ->
+                        git.onClearActiveDiff()
+                        ui.showGit = false
+                        git.onClearFeedback()
+                        onQuoteToComposer(formatted)
+                    }
+                } else null,
                 onDismiss = git.onClearActiveDiff,
             )
         }
