@@ -1471,59 +1471,57 @@ export function Composer({
         </div>
       </div>
 
-      {(isBusy || supportsPlanOrMode || showComposerHints) && (
-        <div className="mx-composer-pulse">
-          {isBusy ? (
-            <>
-              <span className="mx-composer-pulse-left">
-                {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                  <ModexSelect
-                    quiet
-                    disabled
-                    placement="up"
-                    className="mx-mode-select"
-                    value={activeMode || defaultBuildMode}
-                    options={selectModeOptions}
-                    planAccent={isPlan}
-                    ariaLabel={t.modeLabel}
-                    minMenuWidth={260}
-                    onChange={onChangeMode}
-                  />
-                )}
-              </span>
-              <span className="mx-composer-hint-chip">{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
-            </>
-          ) : (
-            <>
-              <span className="mx-composer-pulse-left">
-                {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                  <ModexSelect
-                    quiet
-                    placement="up"
-                    className="mx-mode-select"
-                    value={activeMode || defaultBuildMode}
-                    options={selectModeOptions}
-                    planAccent={isPlan}
-                    ariaLabel={t.modeLabel}
-                    minMenuWidth={260}
-                    onChange={onChangeMode}
-                  />
-                )}
-                {showComposerHints && (
-                  <span className="mx-composer-hint-chip">
-                    {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
-                  </span>
-                )}
-              </span>
+      <div className="mx-composer-pulse">
+        {isBusy ? (
+          <>
+            <span className="mx-composer-pulse-left">
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  disabled
+                  placement="up"
+                  className="mx-mode-select"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
+            </span>
+            <span className="mx-composer-hint-chip">{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
+          </>
+        ) : (supportsPlanOrMode || showComposerHints) ? (
+          <>
+            <span className="mx-composer-pulse-left">
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  placement="up"
+                  className="mx-mode-select"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
               {showComposerHints && (
                 <span className="mx-composer-hint-chip">
-                  {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
+                  {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
                 </span>
               )}
-            </>
-          )}
-        </div>
-      )}
+            </span>
+            {showComposerHints && (
+              <span className="mx-composer-hint-chip">
+                {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
+              </span>
+            )}
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

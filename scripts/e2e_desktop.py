@@ -101,6 +101,7 @@ def run_suite(
         isolated_dbus=True,
     )
     session: tw.WebDriverSession | None = None
+    sidebar_was_closed = False
     report: dict[str, Any] = {"checks": {}, "errors": []}
     try:
         base_url = f"http://127.0.0.1:{port}"
@@ -126,6 +127,22 @@ def run_suite(
             return true;
             """
         )
+
+        topbar_ready = wait_for(
+            session,
+            "return Boolean(document.querySelector('.mx-topbar'));",
+            timeout=15.0,
+        )
+        if not topbar_ready:
+            raise RuntimeError("Modex Desktop TopBar did not render within 15s")
+        sidebar_was_closed = not bool(
+            session.execute_script("return Boolean(document.querySelector('.mx-sidebar'));")
+        )
+        if sidebar_was_closed:
+            session.execute_script(
+                "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }));"
+            )
+            wait_for(session, "return Boolean(document.querySelector('.mx-sidebar'));", timeout=5.0)
 
         ready = wait_for(
             session,
@@ -234,114 +251,121 @@ def run_suite(
             ta.dispatchEvent(new Event('input', { bubbles: true }));
             return { status: 'typed' };
         """
-        session.execute_script(type_and_queue, ["__e2e_queue_probe__"])
-        time.sleep(0.25)
-        q_btn_state = session.execute_script(
-            """
-            const qBtn = document.querySelector('.mx-composer-outer button[aria-label*="Xếp hàng"], .mx-composer-outer button[aria-label*="Queue after turn"]');
-            if (!qBtn) return { found: false };
-            const r = qBtn.getBoundingClientRect();
-            if (!qBtn.disabled && r.width > 0 && r.height > 0) {
-                qBtn.click();
-                return { found: true, clicked: true };
-            }
-            return { found: true, clicked: false, disabled: qBtn.disabled };
-            """
-        )
-        if not (q_btn_state and q_btn_state.get("clicked")):
-            report["checks"]["queue"] = {"status": "skipped_no_running_turn", "button": q_btn_state}
-        else:
-            time.sleep(0.35)
-            strip_info = session.execute_script(
-                """
-                const strip = document.querySelector('.mx-followup-strip');
-                const ta = document.querySelector('textarea');
-                const toasts = Array.from(document.querySelectorAll('.mx-toast, [role="status"], [role="alert"]')).map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
-                return {
-                    present: Boolean(strip),
-                    text: strip ? (strip.innerText || '').replace(/\\s+/g, ' ').trim() : '',
-                    rows: strip ? strip.querySelectorAll('.mx-followup-row').length : 0,
-                    textareaAfterEnqueue: ta ? ta.value : null,
-                    toasts,
-                };
-                """
-            )
-            # Enqueue 2nd item and verify Move Up swaps order
-            session.execute_script(type_and_queue, ["__e2e_queue_probe_2__"])
+        prev_draft = session.execute_script("return document.querySelector('textarea')?.value ?? '';") or ""
+        restore_draft = "" if ("__e2e_queue_probe__" in prev_draft) else prev_draft
+        try:
+            session.execute_script(type_and_queue, ["__e2e_queue_probe__"])
             time.sleep(0.25)
-            session.execute_script(
+            q_btn_state = session.execute_script(
                 """
                 const qBtn = document.querySelector('.mx-composer-outer button[aria-label*="Xếp hàng"], .mx-composer-outer button[aria-label*="Queue after turn"]');
-                if (qBtn && !qBtn.disabled) qBtn.click();
+                if (!qBtn) return { found: false };
+                const r = qBtn.getBoundingClientRect();
+                if (!qBtn.disabled && r.width > 0 && r.height > 0) {
+                    qBtn.click();
+                    return { found: true, clicked: true };
+                }
+                return { found: true, clicked: false, disabled: qBtn.disabled };
                 """
+            )
+            if not (q_btn_state and q_btn_state.get("clicked")):
+                report["checks"]["queue"] = {"status": "skipped_no_running_turn", "button": q_btn_state}
+            else:
+                time.sleep(0.35)
+                strip_info = session.execute_script(
+                    """
+                    const strip = document.querySelector('.mx-followup-strip');
+                    const ta = document.querySelector('textarea');
+                    const toasts = Array.from(document.querySelectorAll('.mx-toast, [role="status"], [role="alert"]')).map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+                    return {
+                        present: Boolean(strip),
+                        text: strip ? (strip.innerText || '').replace(/\\s+/g, ' ').trim() : '',
+                        rows: strip ? strip.querySelectorAll('.mx-followup-row').length : 0,
+                        textareaAfterEnqueue: ta ? ta.value : null,
+                        toasts,
+                    };
+                    """
+                )
+                # Enqueue 2nd item and verify Move Up swaps order
+                session.execute_script(type_and_queue, ["__e2e_queue_probe_2__"])
+                time.sleep(0.25)
+                session.execute_script(
+                    """
+                    const qBtn = document.querySelector('.mx-composer-outer button[aria-label*="Xếp hàng"], .mx-composer-outer button[aria-label*="Queue after turn"]');
+                    if (qBtn && !qBtn.disabled) qBtn.click();
+                    """
+                )
+                time.sleep(0.3)
+                before_order = session.execute_script(
+                    "return Array.from(document.querySelectorAll('.mx-followup-text')).map(e => (e.textContent || '').trim());"
+                )
+                moved = session.execute_script(
+                    """
+                    const ups = Array.from(document.querySelectorAll('.mx-followup-strip button[aria-label*="Đẩy lên"], .mx-followup-strip button[aria-label*="Move up"]'));
+                    if (ups.length >= 2 && !ups[1].disabled) { ups[1].click(); return true; }
+                    return false;
+                    """
+                )
+                time.sleep(0.25)
+                after_order = session.execute_script(
+                    "return Array.from(document.querySelectorAll('.mx-followup-text')).map(e => (e.textContent || '').trim());"
+                )
+                if out_dir is not None:
+                    session.screenshot_png(out_dir / "02-followup-queue-reorder.png")
+                edit_clicked = session.execute_script(
+                    """
+                    const btn = document.querySelector('.mx-followup-strip button[aria-label*="Sửa"], .mx-followup-strip button[aria-label*="Edit queued prompt"]');
+                    if (btn) { btn.click(); return true; }
+                    return false;
+                    """
+                )
+                reloaded = wait_for(
+                    session,
+                    "return (document.querySelector('textarea')?.value || '').trim();",
+                    timeout=3.0,
+                    interval=0.1,
+                ) or ""
+                clear_clicked = session.execute_script(
+                    """
+                    const btns = Array.from(document.querySelectorAll('.mx-followup-strip button'));
+                    const clr = btns.find(b => /(Xoá hết|Clear)/i.test((b.textContent || '').trim()));
+                    if (clr) { clr.click(); return true; }
+                    return false;
+                    """
+                )
+                time.sleep(0.25)
+                strip_after_clear = bool(session.execute_script("return Boolean(document.querySelector('.mx-followup-strip'));"))
+                report["checks"]["queue"] = {
+                    "status": "ran",
+                    "strip": strip_info,
+                    "reorder": {
+                        "attempted": bool(moved),
+                        "before": before_order,
+                        "after": after_order,
+                        "swapped": bool(moved and before_order != after_order and len(after_order) == 2),
+                    },
+                    "edit_and_clear": {
+                        "edit_clicked": bool(edit_clicked),
+                        "reloaded_text": reloaded,
+                        "clear_clicked": bool(clear_clicked),
+                        "strip_after_clear": strip_after_clear,
+                    },
+                }
+        finally:
+            # Always restore prior non-probe draft (or clear probe text) and allow debounced persistence to flush.
+            session.execute_script(
+                """
+                const restore = arguments[0];
+                const ta = document.querySelector('textarea');
+                if (ta) {
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                    setter.call(ta, restore);
+                    ta.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                """,
+                [restore_draft],
             )
             time.sleep(0.3)
-            before_order = session.execute_script(
-                "return Array.from(document.querySelectorAll('.mx-followup-text')).map(e => (e.textContent || '').trim());"
-            )
-            moved = session.execute_script(
-                """
-                const ups = Array.from(document.querySelectorAll('.mx-followup-strip button[aria-label*="Đẩy lên"], .mx-followup-strip button[aria-label*="Move up"]'));
-                if (ups.length >= 2 && !ups[1].disabled) { ups[1].click(); return true; }
-                return false;
-                """
-            )
-            time.sleep(0.25)
-            after_order = session.execute_script(
-                "return Array.from(document.querySelectorAll('.mx-followup-text')).map(e => (e.textContent || '').trim());"
-            )
-            if out_dir is not None:
-                session.screenshot_png(out_dir / "02-followup-queue-reorder.png")
-            edit_clicked = session.execute_script(
-                """
-                const btn = document.querySelector('.mx-followup-strip button[aria-label*="Sửa"], .mx-followup-strip button[aria-label*="Edit queued prompt"]');
-                if (btn) { btn.click(); return true; }
-                return false;
-                """
-            )
-            reloaded = wait_for(
-                session,
-                "return (document.querySelector('textarea')?.value || '').trim();",
-                timeout=3.0,
-                interval=0.1,
-            ) or ""
-            clear_clicked = session.execute_script(
-                """
-                const btns = Array.from(document.querySelectorAll('.mx-followup-strip button'));
-                const clr = btns.find(b => /(Xoá hết|Clear)/i.test((b.textContent || '').trim()));
-                if (clr) { clr.click(); return true; }
-                return false;
-                """
-            )
-            time.sleep(0.25)
-            strip_after_clear = bool(session.execute_script("return Boolean(document.querySelector('.mx-followup-strip'));"))
-            report["checks"]["queue"] = {
-                "status": "ran",
-                "strip": strip_info,
-                "reorder": {
-                    "attempted": bool(moved),
-                    "before": before_order,
-                    "after": after_order,
-                    "swapped": bool(moved and before_order != after_order and len(after_order) == 2),
-                },
-                "edit_and_clear": {
-                    "edit_clicked": bool(edit_clicked),
-                    "reloaded_text": reloaded,
-                    "clear_clicked": bool(clear_clicked),
-                    "strip_after_clear": strip_after_clear,
-                },
-            }
-        # Always wipe any probe text out of composer textarea.
-        session.execute_script(
-            """
-            const ta = document.querySelector('textarea');
-            if (ta && ta.value.includes('__e2e_queue_probe')) {
-                const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-                setter.call(ta, '');
-                ta.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            """
-        )
 
         # Overlay checks: Transcript search (Ctrl+F), Settings, Inspector
         overlays: dict[str, Any] = {}
@@ -414,6 +438,59 @@ def run_suite(
         report["errors"].append(str(exc))
     finally:
         if session is not None:
+            try:
+                session.execute_script(
+                    """
+                    const ta = document.querySelector('textarea');
+                    if (ta && ta.value.includes('__e2e_queue_probe')) {
+                        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+                        setter.call(ta, '');
+                        ta.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    const scrub = (obj) => {
+                        if (!obj || typeof obj !== 'object') return false;
+                        let changed = false;
+                        if (Array.isArray(obj)) {
+                            for (let i = 0; i < obj.length; i += 1) {
+                                if (typeof obj[i] === 'string' && obj[i].includes('__e2e_queue_probe')) {
+                                    obj[i] = '';
+                                    changed = true;
+                                } else if (scrub(obj[i])) {
+                                    changed = true;
+                                }
+                            }
+                        } else {
+                            for (const k of Object.keys(obj)) {
+                                const v = obj[k];
+                                if (typeof v === 'string' && v.includes('__e2e_queue_probe')) {
+                                    obj[k] = '';
+                                    changed = true;
+                                } else if (scrub(v)) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                        return changed;
+                    };
+                    for (const k of Object.keys(localStorage)) {
+                        const raw = localStorage.getItem(k);
+                        if (!raw || !raw.includes('__e2e_queue_probe')) continue;
+                        try {
+                            const parsed = JSON.parse(raw);
+                            if (scrub(parsed)) localStorage.setItem(k, JSON.stringify(parsed));
+                        } catch {
+                            if (raw.includes('__e2e_queue_probe')) localStorage.removeItem(k);
+                        }
+                    }
+                    """
+                )
+                if sidebar_was_closed:
+                    session.execute_script(
+                        "if (document.querySelector('.mx-sidebar')) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }));"
+                    )
+                time.sleep(0.25)
+            except Exception:
+                pass
             session.close()
         tw.terminate_process_group(proc)
     return report

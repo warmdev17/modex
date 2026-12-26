@@ -252,6 +252,57 @@ describe('Model Brand Logos, Cascading Model/Effort Menu, and Quiet Mode', () =>
     expect(onToast).not.toHaveBeenCalled();
   });
 
+  it('keeps the .mx-composer-pulse slot mounted even before modes/hints arrive (Zero-Layout-Shift)', () => {
+    const { container } = render(
+      <Composer
+        t={t}
+        client={null}
+        activeThreadId=""
+        activeAgent="antigravity"
+        agents={[{ id: 'antigravity', label: 'Antigravity', ready: true, capabilities: [] }]}
+        workspace="/repo"
+        models={[]}
+        activeModel=""
+        activeEffort=""
+        activeMode=""
+        availableModes={[]}
+        modeOptions={[]}
+        thoughtOptions={[]}
+        plannerOption={null}
+        executorOption={null}
+        permissionState={null}
+        activeTurnId=""
+        turnStartedAt={0}
+        pendingTurn={false}
+        stoppingTurn={false}
+        draftText=""
+        attachments={[]}
+        slashCommands={[]}
+        showComposerHints={false}
+        onChangeDraft={vi.fn()}
+        onChangeAttachments={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onChangeModel={vi.fn()}
+        onChangeEffort={vi.fn()}
+        onChangeModelAndEffort={vi.fn()}
+        onChangeMode={vi.fn()}
+        onChangeOption={vi.fn()}
+        onLoadPermissions={vi.fn()}
+        onChangePermissionProfile={vi.fn()}
+        onChangeDetail={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onPreviewImage={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    const pulseRow = container.querySelector('.mx-composer-pulse');
+    expect(pulseRow).not.toBeNull();
+    expect(pulseRow?.children.length).toBe(0);
+  });
+
   it('falls back to inline cascade when narrow/medium viewport cannot fit Col 2/Col 3 flyouts', () => {
     const origInnerWidth = window.innerWidth;
     const origGetRect = HTMLElement.prototype.getBoundingClientRect;
