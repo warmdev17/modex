@@ -130,6 +130,16 @@ const en = {
   updateLatestLabel: 'Latest',
   updateAvailableLabel: 'Update available',
   updateUpToDateLabel: 'Up to date',
+  backdropIntensityLabel: 'Backdrop intensity',
+  backdropIntensityDesc: 'Accent-tinted ambient aurora behind Glassy surfaces.',
+  backdropIntensityOff: 'Off',
+  backdropIntensitySubtle: 'Subtle',
+  backdropIntensityVivid: 'Vivid',
+  customAccentLabel: 'Custom',
+  customAccentAria: 'Custom accent color picker',
+  customAccentPlaceholder: '#RRGGBB',
+  customAccentInvalid: 'Enter a 6-digit hex color like #38BDF8',
+  kbToggleSplitPane: 'Toggle Split Pane',
 };
 
 const vi: typeof en = {
@@ -262,6 +272,16 @@ const vi: typeof en = {
   updateLatestLabel: 'Mới nhất',
   updateAvailableLabel: 'Có bản cập nhật',
   updateUpToDateLabel: 'Đã mới nhất',
+  backdropIntensityLabel: 'Cường độ nền loang',
+  backdropIntensityDesc: 'Ánh nền loang theo màu nhấn phía sau lớp kính mờ.',
+  backdropIntensityOff: 'Tắt',
+  backdropIntensitySubtle: 'Tinh tế',
+  backdropIntensityVivid: 'Loang sống động',
+  customAccentLabel: 'Tự chọn',
+  customAccentAria: 'Chọn màu nhấn tùy chỉnh',
+  customAccentPlaceholder: '#RRGGBB',
+  customAccentInvalid: 'Nhập mã hex 6 ký tự như #38BDF8',
+  kbToggleSplitPane: 'Ẩn / hiện khung chia đôi',
 };
 
 export type SettingsStrings = typeof en;

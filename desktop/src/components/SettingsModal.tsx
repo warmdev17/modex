@@ -23,7 +23,7 @@ import {
 } from '../lib/keybindings';
 import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
 import type { ThemeMode } from '../theme/catalog';
-import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/useModexStore';
+import { DEFAULT_SPLIT_PANE_KEYBINDING, defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/prefs';
 import type { Dict, Lang } from '../i18n/strings';
 import { settingsStringsFor } from '../i18n/settingsStrings';
 import type {
@@ -210,6 +210,8 @@ export function SettingsModal({
           return t.kbToggleTerminal;
         case 'toggle_preview':
           return t.kbTogglePreview;
+        case 'toggle_split_pane':
+          return st.kbToggleSplitPane;
         case 'toggle_mode':
           return t.kbToggleMode;
         case 'toggle_detail':
@@ -222,7 +224,7 @@ export function SettingsModal({
           return t.kbZoomReset;
       }
     },
-    [t],
+    [st, t],
   );
 
   useEffect(() => {
@@ -380,12 +382,14 @@ export function SettingsModal({
           {tab === 'appearance' ? (
             <AppearanceTab
               t={t}
+              st={st}
               themeMode={themeMode}
               darkThemeId={darkThemeId}
               lightThemeId={lightThemeId}
               accentId={accentId}
               lang={lang}
               uiStyle={effectivePrefs.uiStyle}
+              backdropIntensity={effectivePrefs.backdropIntensity}
               enhancedEffects={effectivePrefs.enhancedEffects}
               configDir={configDir}
               hasResetDesktopConfig={Boolean(onResetDesktopConfig)}
@@ -394,6 +398,9 @@ export function SettingsModal({
               onSelectAccent={onSelectAccent}
               onChangeLang={onChangeLang}
               onChangeUiStyle={(uiStyle) => onUpdatePrefs?.((prev) => ({ ...prev, uiStyle }))}
+              onChangeBackdropIntensity={(backdropIntensity) =>
+                onUpdatePrefs?.((prev) => ({ ...prev, backdropIntensity }))
+              }
               onChangeEnhancedEffects={(enhancedEffects) =>
                 onUpdatePrefs?.((prev) => ({ ...prev, enhancedEffects }))
               }
@@ -431,7 +438,10 @@ export function SettingsModal({
                 setCapturingAction(null);
                 onUpdatePrefs?.((prev) => ({
                   ...prev,
-                  keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
+                  keybindings: {
+                    ...DEFAULT_DESKTOP_KEYBINDINGS,
+                    toggle_split_pane: DEFAULT_SPLIT_PANE_KEYBINDING,
+                  },
                 }));
               }}
             />

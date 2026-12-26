@@ -73,8 +73,8 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
   );
 
   useEffect(() => {
-    applyThemeVariables(palette, syntax);
-  }, [palette, syntax]);
+    applyThemeVariables(palette, syntax, prefs.backdropIntensity);
+  }, [palette, syntax, prefs.backdropIntensity]);
 
   useEffect(() => {
     applyDesktopDisplaySettings({

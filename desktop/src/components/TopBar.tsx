@@ -1,4 +1,4 @@
-import { Download, ListOrdered, Loader2, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
+import { Columns2, Download, ListOrdered, Loader2, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -23,6 +23,9 @@ interface TopBarProps {
   onTogglePreview?: () => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
+  splitPaneOpen?: boolean;
+  splitPaneShortcut?: string;
+  onToggleSplitPane?: () => void;
   activeThreadId: string;
   activeOrchRun?: OrchestratorRun | null;
   sessionTitle: string;
@@ -71,6 +74,9 @@ export function TopBar({
   onTogglePreview,
   terminalOpen,
   onToggleTerminal,
+  splitPaneOpen = false,
+  splitPaneShortcut = 'ctrl+\\',
+  onToggleSplitPane,
   activeThreadId,
   activeOrchRun = null,
   sessionTitle,
@@ -151,6 +157,7 @@ export function TopBar({
   const paletteHint = formatKeySpecLabel(paletteShortcut) || 'Ctrl+K';
   const inspectorHint = formatKeySpecLabel(inspectorShortcut) || 'Ctrl+I';
   const terminalHint = formatKeySpecLabel(terminalShortcut) || 'Ctrl+`';
+  const splitHint = formatKeySpecLabel(splitPaneShortcut) || 'Ctrl+\\';
   const previewHint = formatKeySpecLabel(previewShortcut) || 'Ctrl+Shift+L';
   const searchHint = formatKeySpecLabel('ctrl+f') || 'Ctrl+F';
   const promptJumpHint = formatKeySpecLabel('ctrl+g') || 'Ctrl+G';
@@ -290,6 +297,19 @@ export function TopBar({
         >
           <ChatGlyph name="terminal" size={16} />
         </button>
+
+        {onToggleSplitPane && (
+          <button
+            type="button"
+            className={`mx-btn mx-btn-icon ${splitPaneOpen ? 'mx-btn-outlined' : ''}`}
+            onClick={onToggleSplitPane}
+            title={`${t.splitPane} (${splitHint})`}
+            aria-label={t.splitPane}
+            aria-pressed={splitPaneOpen}
+          >
+            <Columns2 size={16} />
+          </button>
+        )}
 
         <button
           type="button"

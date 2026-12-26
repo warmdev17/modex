@@ -17,12 +17,134 @@
 }
 
 /* --- 1. Ambient aura canvas & transparent panes --- */
+:root[data-ui-style='basic'] .mx-ambient-aura,
+:root[data-ui-style='glassy'][data-backdrop-intensity='off'] .mx-ambient-aura {
+  display: none;
+}
+
 :root[data-ui-style='glassy'] .mx-shell {
+  position: relative;
+  isolation: isolate;
   background:
-    radial-gradient(62% 54% at 10% -6%, var(--mx-glass-aura-a) 0%, transparent 66%),
-    radial-gradient(54% 48% at 92% 4%, var(--mx-glass-aura-b) 0%, transparent 68%),
-    radial-gradient(48% 52% at 52% 106%, var(--mx-glass-aura-c) 0%, transparent 70%),
+    radial-gradient(64% 56% at 8% -4%, var(--mx-glass-aura-a) 0%, transparent 66%),
+    radial-gradient(56% 50% at 94% 6%, var(--mx-glass-aura-b) 0%, transparent 68%),
+    radial-gradient(52% 50% at 84% 102%, var(--mx-glass-aura-c) 0%, transparent 68%),
+    radial-gradient(48% 52% at 14% 104%, var(--mx-glass-aura-d) 0%, transparent 70%),
     var(--mx-base);
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell:not(:has(> .mx-ambient-aura)) {
+  background:
+    radial-gradient(64% 56% at 12% -2%, var(--mx-glass-aura-plan) 0%, transparent 66%),
+    radial-gradient(56% 50% at 92% 8%, var(--mx-glass-aura-b) 0%, transparent 68%),
+    radial-gradient(48% 52% at 62% 104%, var(--mx-glass-aura-plan) 0%, transparent 70%),
+    var(--mx-base);
+}
+
+:root[data-ui-style='glassy'][data-backdrop-intensity='off'] .mx-shell,
+:root[data-ui-style='glassy'] .mx-shell:has(> .mx-ambient-aura) {
+  background: var(--mx-base);
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before,
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+  content: '';
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  transition:
+    transform 900ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms ease;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before {
+  background:
+    radial-gradient(58% 50% at 14% 10%, var(--mx-glass-aura-a) 0%, transparent 64%),
+    radial-gradient(52% 46% at 88% 16%, var(--mx-glass-aura-b) 0%, transparent 66%),
+    radial-gradient(48% 46% at 80% 88%, var(--mx-glass-aura-c) 0%, transparent 66%),
+    radial-gradient(46% 48% at 18% 90%, var(--mx-glass-aura-d) 0%, transparent 68%);
+  transform: translate3d(var(--mx-aura-shift-x, 0%), var(--mx-aura-shift-y, 0%), 0) rotate(var(--mx-aura-rot, 0deg));
+  opacity: 1;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+  background:
+    radial-gradient(58% 50% at 18% 12%, var(--mx-glass-aura-plan) 0%, transparent 64%),
+    radial-gradient(52% 46% at 86% 18%, var(--mx-glass-aura-b) 0%, transparent 66%),
+    radial-gradient(48% 48% at 64% 88%, var(--mx-glass-aura-plan) 0%, transparent 68%);
+  transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6), calc(var(--mx-aura-shift-y, 0%) * -0.6), 0)
+    rotate(calc(var(--mx-aura-rot, 0deg) * -0.5));
+  opacity: 0;
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell > .mx-ambient-aura::before {
+  opacity: 0.42;
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell > .mx-ambient-aura::after {
+  opacity: 1;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-workspace-body {
+  position: relative;
+}
+
+@keyframes mx-aura-pulse {
+  from { opacity: 0.88; }
+  to { opacity: 1; }
+}
+
+@keyframes mx-aura-drift {
+  0% {
+    transform: translate3d(var(--mx-aura-shift-x, 0%), var(--mx-aura-shift-y, 0%), 0)
+      rotate(var(--mx-aura-rot, 0deg)) scale(1);
+  }
+  50% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) + 2.5%), calc(var(--mx-aura-shift-y, 0%) - 2%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) + 6deg)) scale(1.045);
+  }
+  100% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) - 2%), calc(var(--mx-aura-shift-y, 0%) + 2.5%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) - 5deg)) scale(1.02);
+  }
+}
+
+@keyframes mx-aura-drift-alt {
+  0% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6), calc(var(--mx-aura-shift-y, 0%) * -0.6), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5)) scale(1);
+  }
+  50% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6 - 2%), calc(var(--mx-aura-shift-y, 0%) * -0.6 + 2.2%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5 - 5deg)) scale(1.04);
+  }
+  100% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6 + 2.2%), calc(var(--mx-aura-shift-y, 0%) * -0.6 - 1.8%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5 + 4deg)) scale(1.015);
+  }
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura {
+  animation: mx-aura-pulse 16s ease-in-out infinite alternate;
+  will-change: opacity;
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura::before {
+  animation: mx-aura-drift 16s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura::after {
+  animation: mx-aura-drift-alt 16s ease-in-out infinite alternate;
+  will-change: transform;
 }
 
 :root[data-ui-style='glassy'] .mx-main-col,
@@ -1079,6 +1201,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura,
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before,
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+    animation: none;
+    transition: none;
+    will-change: auto;
+  }
+
   :root[data-ui-style='glassy'] .mx-skeleton {
     animation: none;
     background: var(--mx-glass-control-bg);

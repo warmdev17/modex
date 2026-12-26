@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
+import { CheckCheck, Columns2, Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -45,6 +45,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
+  onOpenInSplitPane?: (session: SessionItem) => void;
   onSelectOrchestratorRun?: (runId: string) => void;
   onDeleteOrchestratorRun?: (runId: string) => Promise<boolean | void> | void;
   onNewOrchestratorRun?: () => void;
@@ -121,6 +122,7 @@ export function Sidebar({
   onNewChat,
   onNewProject,
   onSelectSession,
+  onOpenInSplitPane,
   onSelectOrchestratorRun,
   onDeleteOrchestratorRun,
   onNewOrchestratorRun,
@@ -876,6 +878,20 @@ export function Sidebar({
             >
               {pinnedSet.has(menuState.session.id) ? <PinOff size={14} /> : <Pin size={14} />}
               <span>{pinnedSet.has(menuState.session.id) ? t.unpinSession : t.pinSession}</span>
+            </button>
+          )}
+          {onOpenInSplitPane && (
+            <button
+              type="button"
+              className="mx-menu-item"
+              onClick={() => {
+                const target = menuState.session;
+                setMenuState(null);
+                onOpenInSplitPane(target);
+              }}
+            >
+              <Columns2 size={14} />
+              <span>{t.openInSplitPane}</span>
             </button>
           )}
           <button

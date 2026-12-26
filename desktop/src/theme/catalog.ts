@@ -521,23 +521,136 @@ export function resolveActiveThemeId(
   return systemIsDark ? darkSpec.id : lightSpec.id;
 }
 
+export interface AccentHarmony {
+  warm: string;
+  cool: string;
+  triadic: string;
+}
+
+export function normalizeCustomAccentHex(raw: string): string | null {
+  if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) return null;
+  const s = raw.trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(s)) return null;
+  return s.toUpperCase();
+}
+
+function rgbToHsl(hex: string): [number, number, number] {
+  const [ri, gi, bi] = hexToRgb(hex);
+  const r = ri / 255;
+  const g = gi / 255;
+  const b = bi / 255;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const l = (maxC + minC) / 2;
+  const delta = maxC - minC;
+  if (delta < 1e-6) return [0, 0, l];
+  const s = delta / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (maxC === r) h = ((g - b) / delta) % 6;
+  else if (maxC === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  return [(h * 60 + 360) % 360, s, l];
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(1, s));
+  const lig = Math.max(0, Math.min(1, l));
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hue < 60) {
+    r = c;
+    g = x;
+  } else if (hue < 120) {
+    r = x;
+    g = c;
+  } else if (hue < 180) {
+    g = c;
+    b = x;
+  } else if (hue < 240) {
+    g = x;
+    b = c;
+  } else if (hue < 300) {
+    r = x;
+    b = c;
+  } else {
+    r = c;
+    b = x;
+  }
+  const toByte = (v: number) => Math.max(0, Math.min(255, Math.round((v + m) * 255)));
+  return `#${((1 << 24) + (toByte(r) << 16) + (toByte(g) << 8) + toByte(b)).toString(16).slice(1).toUpperCase()}`;
+}
+
+function circularHueDistance(a: number, b: number): number {
+  const diff = Math.abs(((a - b) % 360 + 360) % 360);
+  return diff > 180 ? 360 - diff : diff;
+}
+
+function clampAuroraCompanion(hue: number, baseSat: number, baseLig: number, isDark: boolean, soften = 1): string {
+  const normHue = ((hue % 360) + 360) % 360;
+  const isNearNeutral = baseSat < 0.08;
+  const inBrownZone = normHue >= 20 && normHue <= 58;
+  let sat: number;
+  let lig: number;
+  if (isNearNeutral) {
+    sat = isDark ? 0.28 : 0.24;
+    lig = isDark ? 0.64 : 0.54;
+  } else if (isDark) {
+    sat = Math.max(inBrownZone ? 0.56 : 0.42, Math.min(0.78, baseSat * soften));
+    lig = Math.max(inBrownZone ? 0.62 : 0.56, Math.min(0.74, baseLig * 0.96 + 0.04));
+  } else {
+    sat = Math.max(inBrownZone ? 0.50 : 0.38, Math.min(0.72, baseSat * soften));
+    lig = Math.max(inBrownZone ? 0.50 : 0.42, Math.min(0.62, baseLig * 0.92 + 0.06));
+  }
+  return hslToHex(normHue, sat, lig);
+}
+
+/**
+ * Derives three harmonic companion colors for an accent hex:
+ * two analogous shifts (-38° / +44°, ordered into warm & cool neighbors)
+ * plus a softened triadic tint (+136°), clamped so dark/light auroras stay lush
+ * without drifting into muddy browns or harsh neons.
+ */
+export function deriveAccentHarmony(accentHex: string, isDark: boolean): AccentHarmony {
+  const safeHex = normalizeCustomAccentHex(accentHex) ?? (isDark ? '#89B4FA' : '#1E66F5');
+  const [h, s, l] = rgbToHsl(safeHex);
+  const shiftMinus = (h - 38 + 360) % 360;
+  const shiftPlus = (h + 44) % 360;
+  const minusIsWarmer = circularHueDistance(shiftMinus, 20) <= circularHueDistance(shiftPlus, 20);
+  const warmHue = minusIsWarmer ? shiftMinus : shiftPlus;
+  const coolHue = minusIsWarmer ? shiftPlus : shiftMinus;
+  const triadicHue = (h + 136) % 360;
+  return {
+    warm: clampAuroraCompanion(warmHue, s, l, isDark, 0.96),
+    cool: clampAuroraCompanion(coolHue, s, l, isDark, 1.0),
+    triadic: clampAuroraCompanion(triadicHue, s, l, isDark, 0.82),
+  };
+}
+
 export function resolveThemeAndSyntax(themeId: string, accentId = 'theme'): { palette: ModexPalette; syntax: SyntaxPalette } {
   const spec = themeSpecById(themeId);
   const basePalette = spec.palette;
-  const preset = ACCENT_PRESETS.find((a) => a.id === accentId.trim().toLowerCase()) ?? ACCENT_PRESETS[0];
-  const effectiveAccent =
-    preset.id === 'theme'
+  const preset = ACCENT_PRESETS.find((a) => a.id === accentId.trim().toLowerCase());
+  const customHex = preset ? null : normalizeCustomAccentHex(accentId);
+  const resolvedAccentId = preset ? preset.id : customHex ? customHex : ACCENT_PRESETS[0].id;
+  const effectiveAccent = preset
+    ? preset.id === 'theme'
       ? basePalette.accent
       : basePalette.isDark
         ? preset.darkColor
-        : preset.lightColor;
+        : preset.lightColor
+    : customHex ?? basePalette.accent;
 
   const accentHue = colorHueDegrees(effectiveAccent);
-  const accentInPinkOrRose = preset.id === 'pink' || accentHue >= 275 || accentHue <= 20;
+  const accentInPinkOrRose = resolvedAccentId === 'pink' || accentHue >= 275 || accentHue <= 20;
   const basePlanHue = colorHueDegrees(basePalette.planAccent);
   const basePlanInPinkOrRose = basePlanHue >= 275 || basePlanHue <= 20;
   const keepDefault =
-    preset.id !== 'pink' &&
+    resolvedAccentId !== 'pink' &&
     hueDeltaDegrees(basePalette.planAccent, effectiveAccent) >= 55 &&
     colorRgbDistance(basePalette.planAccent, effectiveAccent) >= 0.45 &&
     !(accentInPinkOrRose && basePlanInPinkOrRose);

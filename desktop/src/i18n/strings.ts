@@ -507,6 +507,18 @@ const en = {
   replayOnboardingBtn: 'Replay welcome guide',
   onboardDialogLabel: 'Welcome to Modex',
   onboardPaneLoading: 'Loading panel',
+  splitPane: 'Split pane',
+  splitPaneEmptyTitle: 'Open a second session',
+  splitPaneEmptyDesc: 'Compare or run two conversations side by side.',
+  splitPaneSwap: 'Swap panes',
+  splitPaneSelectSession: 'Select session',
+  splitPanePrimaryBadge: 'Primary',
+  splitPanePlaceholder: 'Message this session…',
+  openInSplitPane: 'Open in split pane',
+  askAboutLines: 'Ask about {range}',
+  askAboutDiff: 'Ask about diff',
+  clearSelection: 'Clear',
+  resizeSplitPane: 'Resize split pane',
 };
 
 const vi: typeof en = {
@@ -1016,6 +1028,18 @@ const vi: typeof en = {
   replayOnboardingBtn: 'Xem lại hướng dẫn',
   onboardDialogLabel: 'Chào mừng đến Modex',
   onboardPaneLoading: 'Đang tải khung',
+  splitPane: 'Chia khung',
+  splitPaneEmptyTitle: 'Mở phiên thứ hai',
+  splitPaneEmptyDesc: 'So sánh hoặc chạy hai cuộc trò chuyện song song.',
+  splitPaneSwap: 'Đổi vị trí',
+  splitPaneSelectSession: 'Chọn phiên',
+  splitPanePrimaryBadge: 'Chính',
+  splitPanePlaceholder: 'Nhắn cho phiên này…',
+  openInSplitPane: 'Mở ở khung bên cạnh',
+  askAboutLines: 'Hỏi về {range}',
+  askAboutDiff: 'Hỏi về đoạn diff',
+  clearSelection: 'Bỏ chọn',
+  resizeSplitPane: 'Kéo đổi cỡ hai khung',
 };
 
 export type Dict = typeof en;

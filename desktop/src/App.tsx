@@ -5,7 +5,6 @@ import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
-import { DecisionPanel } from './components/DecisionPanel';
 import { AppOverlays } from './components/AppOverlays';
 import { Composer } from './components/Composer';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
@@ -15,6 +14,7 @@ import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
+import { matchesKeySpec } from './lib/keybindings';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
 import { findTranscriptMatches } from './lib/transcriptSearch';
 import {
@@ -25,7 +25,19 @@ import {
 import { extractActiveTurnState } from './lib/turnActivity';
 import { isNewChatDeepLink, parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
 import { useModexStore } from './state/useModexStore';
-import { resolveMonoFontStack } from './theme/applyTheme';
+import { applySessionBackdropState, resolveMonoFontStack } from './theme/applyTheme';
+
+type SplitRatioModule = Pick<
+  typeof import('./state/useSecondaryPane'),
+  'SPLIT_RATIO_KEY' | 'clampSplitRatio' | 'loadSplitRatio'
+>;
+
+const appendQuoteInline = (currentDraft: string, quote: string): string => {
+  const cleanQuote = quote.trim();
+  if (!cleanQuote) return currentDraft;
+  const trimmedRight = currentDraft.replace(/\s+$/, '');
+  return trimmedRight ? `${trimmedRight}\n\n${cleanQuote}\n\n` : `${cleanQuote}\n\n`;
+};
 
 const PreviewStudioPane = lazy(() =>
   import('./components/PreviewStudioPane').then((m) => ({ default: m.PreviewStudioPane })),
@@ -44,6 +56,12 @@ const InspectorPane = lazy(() =>
 );
 const TranscriptSearchBar = lazy(() =>
   import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
+);
+const SplitChatPaneHost = lazy(() =>
+  import('./components/SplitChatPane').then((m) => ({ default: m.SplitChatPaneHost })),
+);
+const DecisionPanel = lazy(() =>
+  import('./components/DecisionPanel').then((m) => ({ default: m.DecisionPanel })),
 );
 
 function PaneSuspenseFallback({ label }: { label: string }) {
@@ -180,10 +198,100 @@ export function App() {
   const [fileViewerMaximized, setFileViewerMaximized] = useState(false);
   const [previewModeReq, setPreviewModeReq] = useState<{ mode: PreviewStudioMode; nonce: number } | null>(null);
   const bodyWrapRef = useRef<HTMLDivElement | null>(null);
+  const splitStageRef = useRef<HTMLDivElement | null>(null);
+  const splitterDragCleanupRef = useRef<(() => void) | null>(null);
   const messagesRef = useRef(store.messages);
   messagesRef.current = store.messages;
   const storeRef = useRef(store);
   storeRef.current = store;
+
+  useEffect(() => {
+    return () => {
+      splitterDragCleanupRef.current?.();
+      splitterDragCleanupRef.current = null;
+    };
+  }, []);
+
+  const startSplitterDrag = useCallback(
+    (e: React.PointerEvent, container: HTMLElement | null, onDrag: (ev: PointerEvent, rect: DOMRect) => void) => {
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      splitterDragCleanupRef.current?.();
+      const onMove = (ev: PointerEvent) => {
+        if (rect.width <= 0) return;
+        onDrag(ev, rect);
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        if (splitterDragCleanupRef.current === cleanup) splitterDragCleanupRef.current = null;
+      };
+      splitterDragCleanupRef.current = cleanup;
+      e.preventDefault();
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+    },
+    [],
+  );
+
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitRatio, setSplitRatioState] = useState<number>(0.5);
+  const splitRatioModRef = useRef<SplitRatioModule | null>(null);
+  const userChangedSplitRatioRef = useRef(false);
+  const [splitTarget, setSplitTarget] = useState<{ threadId: string; agent?: string; workspace?: string; nonce: number } | null>(null);
+  const splitNonceRef = useRef(1);
+  const loadSplitRatioMod = useCallback(async (): Promise<SplitRatioModule> => {
+    if (!splitRatioModRef.current) {
+      splitRatioModRef.current = await import('./state/useSecondaryPane');
+    }
+    return splitRatioModRef.current;
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void loadSplitRatioMod().then((mod) => {
+      if (!cancelled && !userChangedSplitRatioRef.current) {
+        setSplitRatioState(mod.loadSplitRatio());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadSplitRatioMod]);
+  const setSplitRatio = useCallback(
+    (next: number) => {
+      userChangedSplitRatioRef.current = true;
+      const applyWith = (mod: SplitRatioModule) => {
+        const clamped = mod.clampSplitRatio(next);
+        setSplitRatioState(clamped);
+        try {
+          localStorage.setItem(mod.SPLIT_RATIO_KEY, clamped.toFixed(4));
+        } catch {
+          // Ignore storage quota/unavailable errors.
+        }
+      };
+      if (splitRatioModRef.current) {
+        applyWith(splitRatioModRef.current);
+      } else {
+        void loadSplitRatioMod().then(applyWith);
+      }
+    },
+    [loadSplitRatioMod],
+  );
+  const closeSplitPane = useCallback(() => {
+    setSplitOpen(false);
+    setSplitTarget(null);
+  }, []);
+  const openSessionInSplitPane = useCallback((threadId: string, opts?: { agent?: string; workspace?: string }) => {
+    setSplitTarget({
+      threadId,
+      agent: opts?.agent,
+      workspace: opts?.workspace,
+      nonce: splitNonceRef.current++,
+    });
+    setSplitOpen(true);
+  }, []);
 
   const openSettingsModal = (tab: SettingsTab = 'appearance') => {
     setSettingsTab(tab);
@@ -300,6 +408,17 @@ export function App() {
     store.pushToast(`Inserted @${relPath}`);
   }, [store.setDraftText, store.pushToast]);
 
+  const handleQuoteToComposer = useCallback((quote: string) => {
+    storeRef.current.setDraftText((cur) => appendQuoteInline(cur, quote));
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLTextAreaElement>('.mx-composer-textarea, .mx-composer textarea');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, []);
+
   const isLocalHost = store.activeHostId === 'local';
 
   const handleOpenInEditor = useCallback((relPath: string, workspaceOverride?: string) => {
@@ -329,7 +448,8 @@ export function App() {
     setFileViewerTabs([]);
     setActiveFileTabIdx(0);
     setFileViewerMaximized(false);
-  }, [store.activeHostId]);
+    closeSplitPane();
+  }, [closeSplitPane, store.activeHostId]);
 
   const loadOlderRef = useRef(store.loadOlderHistory);
   loadOlderRef.current = store.loadOlderHistory;
@@ -572,6 +692,67 @@ export function App() {
     () => store.setPrefs((p) => ({ ...p, inspectorOpen: !p.inspectorOpen })),
     [store.setPrefs],
   );
+  const toggleSplitPane = useCallback(() => {
+    setSplitOpen((prev) => {
+      if (prev) {
+        setSplitTarget(null);
+        return false;
+      }
+      setSplitTarget({ threadId: '', nonce: splitNonceRef.current++ });
+      return true;
+    });
+  }, []);
+  const splitShortcut = store.prefs.keybindings.toggle_split_pane || 'ctrl+\\';
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.body.dataset.mxCapturingShortcut === 'true') return;
+      const inTerminal =
+        typeof document !== 'undefined' &&
+        document.activeElement instanceof Element &&
+        Boolean(document.activeElement.closest('.mx-term-drawer, .xterm'));
+      if (inTerminal) return;
+      const hasDomOverlay = Boolean(
+        document.querySelector(
+          '.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-mermaid-modal-backdrop, .mx-preview-annotate-overlay',
+        ),
+      );
+      if (
+        paletteOpen ||
+        promptJumpOpen ||
+        projectModalOpen ||
+        orchModalOpen ||
+        settingsOpen ||
+        takeoverConfirmOpen ||
+        hasDomOverlay
+      ) {
+        return;
+      }
+      if (matchesKeySpec(e, splitShortcut)) {
+        e.preventDefault();
+        toggleSplitPane();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    orchModalOpen,
+    paletteOpen,
+    projectModalOpen,
+    promptJumpOpen,
+    settingsOpen,
+    splitShortcut,
+    takeoverConfirmOpen,
+    toggleSplitPane,
+  ]);
+
+  useEffect(() => {
+    applySessionBackdropState({
+      sessionKey: store.activeThreadId,
+      isPlanMode: effectiveMode === 'plan',
+      isWorking: Boolean(store.activeTurnId) || store.pendingTurn,
+    });
+  }, [effectiveMode, store.activeThreadId, store.activeTurnId, store.pendingTurn]);
 
   useDesktopShortcuts({
     keybindings: store.prefs.keybindings,
@@ -719,6 +900,7 @@ export function App() {
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+      onOpenInSplitPane={(s) => openSessionInSplitPane(s.id, { agent: s.agent, workspace: s.workspace })}
       onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
       onDeleteOrchestratorRun={(runId) => store.deleteOrchestratorRun(runId)}
       onNewOrchestratorRun={() => setOrchModalOpen(true)}
@@ -750,8 +932,18 @@ export function App() {
     return () => observer.disconnect();
   }, [store.activeOrchRunId]);
 
+  const hideSplitForMaximize =
+    Boolean(previewCtrl.previewOpen && previewCtrl.previewMaximized) ||
+    Boolean(activeFileTarget && fileViewerMaximized);
+
   return (
     <div className="mx-shell">
+      <div className="mx-ambient-aura" aria-hidden="true">
+        <span className="mx-aura-blob mx-aura-a" />
+        <span className="mx-aura-blob mx-aura-b" />
+        <span className="mx-aura-blob mx-aura-c" />
+        <span className="mx-aura-blob mx-aura-d" />
+      </div>
       <TopBar
         t={store.t}
         sidebarOpen={store.prefs.sidebarOpen}
@@ -765,6 +957,9 @@ export function App() {
         onTogglePreview={() => previewCtrl.setPreviewOpen((v) => !v)}
         terminalOpen={store.prefs.terminalOpen}
         onToggleTerminal={toggleTerminal}
+        splitPaneOpen={splitOpen}
+        splitPaneShortcut={splitShortcut}
+        onToggleSplitPane={toggleSplitPane}
         activeThreadId={store.activeThreadId}
         activeOrchRun={activeOrchRun}
         sessionTitle={activeSession?.title ?? ''}
@@ -803,13 +998,14 @@ export function App() {
       <div className="mx-workspace-body" ref={bodyWrapRef}>
         {store.prefs.sidebarPosition === 'left' && sidebarEl}
 
+        <div
+          className="mx-split-stage"
+          ref={splitStageRef}
+          style={hideSplitForMaximize ? { display: 'none' } : undefined}
+        >
         <main
           className="mx-main-col"
-          style={
-            (previewCtrl.previewOpen && previewCtrl.previewMaximized) || (activeFileTarget && fileViewerMaximized)
-              ? { display: 'none' }
-              : undefined
-          }
+          style={splitOpen ? { flex: `${splitRatio} 1 0%` } : undefined}
         >
           <div className="mx-chat-stage" ref={chatStageRef}>
             {showOfflineBanner && (
@@ -1058,38 +1254,42 @@ export function App() {
                   />
                 )}
 
-                <DecisionPanel
-                  t={store.t}
-                  client={store.client}
-                  activeThreadId={store.activeThreadId}
-                  activeWorkspace={effectiveWorkspace}
-                  decisions={store.decisions}
-                  pendingPlan={store.pendingPlan}
-                  orchestratorSupported={store.orchestratorSupported}
-                  onRunPlanWithOrchestrator={(planText) => {
-                    const goalText = store.pendingPlan?.text || planText;
-                    const ws = effectiveRepoWorkspace;
-                    const srcThread = store.activeThreadId;
-                    store.clearPendingPlan();
-                    void store.startOrchestratorRun({
-                      goal: goalText,
-                      workspace: ws,
-                      sourceThreadId: srcThread,
-                      planSummary: planText,
-                      skipPlanner: true,
-                    });
-                  }}
-                  onDecisionResolved={store.dismissDecision}
-                  onPlanResolved={(nextThreadId) => {
-                    store.clearPendingPlan();
-                    if (nextThreadId) {
-                      void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
-                    }
-                  }}
-                  onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
-                  onOpenFileLink={handleOpenFileLink}
-                  onToast={store.pushToast}
-                />
+                {(store.decisions.length > 0 || store.pendingPlan) && (
+                  <Suspense fallback={null}>
+                    <DecisionPanel
+                      t={store.t}
+                      client={store.client}
+                      activeThreadId={store.activeThreadId}
+                      activeWorkspace={effectiveWorkspace}
+                      decisions={store.decisions}
+                      pendingPlan={store.pendingPlan}
+                      orchestratorSupported={store.orchestratorSupported}
+                      onRunPlanWithOrchestrator={(planText) => {
+                        const goalText = store.pendingPlan?.text || planText;
+                        const ws = effectiveRepoWorkspace;
+                        const srcThread = store.activeThreadId;
+                        store.clearPendingPlan();
+                        void store.startOrchestratorRun({
+                          goal: goalText,
+                          workspace: ws,
+                          sourceThreadId: srcThread,
+                          planSummary: planText,
+                          skipPlanner: true,
+                        });
+                      }}
+                      onDecisionResolved={store.dismissDecision}
+                      onPlanResolved={(nextThreadId) => {
+                        store.clearPendingPlan();
+                        if (nextThreadId) {
+                          void store.openThread(nextThreadId, { agent: store.activeAgent, workspace: effectiveWorkspace });
+                        }
+                      }}
+                      onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
+                      onOpenFileLink={handleOpenFileLink}
+                      onToast={store.pushToast}
+                    />
+                  </Suspense>
+                )}
               </>
             )}
 
@@ -1189,30 +1389,75 @@ export function App() {
           )}
         </main>
 
+        {splitOpen && (
+            <>
+              <div
+                className="mx-split-splitter"
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label={store.t.resizeSplitPane}
+                aria-valuemin={30}
+                aria-valuemax={70}
+                aria-valuenow={Math.round(splitRatio * 100)}
+                onDoubleClick={() => setSplitRatio(0.5)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    setSplitRatio(splitRatio - 0.05);
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    setSplitRatio(splitRatio + 0.05);
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    setSplitRatio(0.5);
+                  }
+                }}
+                onPointerDown={(e) =>
+                  startSplitterDrag(e, splitStageRef.current, (ev, rect) =>
+                    setSplitRatio((ev.clientX - rect.left) / rect.width),
+                  )
+                }
+              />
+              <Suspense fallback={<PaneSuspenseFallback label={store.t.splitPane} />}>
+                <SplitChatPaneHost
+                  key={`split:${store.activeHostId}`}
+                  t={store.t}
+                  client={store.client}
+                  connected={store.hubStatus.connected}
+                  detail={store.prefs.detail}
+                  agents={store.agents}
+                  sessions={store.allSessions}
+                  primaryThreadId={store.activeThreadId}
+                  primaryAgent={store.activeAgent}
+                  primaryWorkspace={store.activeWorkspace}
+                  requestedTarget={splitTarget}
+                  sendOnEnter={store.prefs.sendOnEnter}
+                  widthStyle={{ flex: `${1 - splitRatio} 1 0%` }}
+                  onOpenPrimary={(id, opts) => store.openThread(id, opts)}
+                  onClose={closeSplitPane}
+                  onPreviewImage={handlePreviewImage}
+                  onOpenAttachment={handleOpenAttachment}
+                  onOpenPreviewLink={store.previewSupported ? previewCtrl.handleOpenPreviewLink : undefined}
+                  onOpenFileLink={handleOpenFileLink}
+                  onToast={store.pushToast}
+                />
+              </Suspense>
+            </>
+          )}
+        </div>
+
         {activeFileTarget && !fileViewerMaximized && (
           <div
             className="mx-preview-splitter"
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize file viewer panel"
-            onPointerDown={(e) => {
-              const container = bodyWrapRef.current;
-              if (!container) return;
-              const rect = container.getBoundingClientRect();
-              const onMove = (ev: PointerEvent) => {
-                if (rect.width <= 0) return;
-                const rightW = rect.right - ev.clientX;
-                const pct = Math.max(28, Math.min(72, (rightW / rect.width) * 100));
-                setFileViewerSplitPct(pct);
-              };
-              const onUp = () => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-              };
-              e.preventDefault();
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
-            }}
+            onPointerDown={(e) =>
+              startSplitterDrag(e, bodyWrapRef.current, (ev, rect) =>
+                setFileViewerSplitPct(Math.max(28, Math.min(72, ((rect.right - ev.clientX) / rect.width) * 100))),
+              )
+            }
           />
         )}
 
@@ -1237,6 +1482,7 @@ export function App() {
               }}
               onInsertMention={handleInsertMention}
               onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
+              onQuoteToComposer={handleQuoteToComposer}
             />
           </Suspense>
         )}
@@ -1247,24 +1493,13 @@ export function App() {
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize preview panel"
-            onPointerDown={(e) => {
-              const container = bodyWrapRef.current;
-              if (!container) return;
-              const rect = container.getBoundingClientRect();
-              const onMove = (ev: PointerEvent) => {
-                if (rect.width <= 0) return;
-                const rightW = rect.right - ev.clientX;
-                const pct = Math.max(32, Math.min(68, (rightW / rect.width) * 100));
-                previewCtrl.setPreviewSplitPct(pct);
-              };
-              const onUp = () => {
-                window.removeEventListener('pointermove', onMove);
-                window.removeEventListener('pointerup', onUp);
-              };
-              e.preventDefault();
-              window.addEventListener('pointermove', onMove);
-              window.addEventListener('pointerup', onUp);
-            }}
+            onPointerDown={(e) =>
+              startSplitterDrag(e, bodyWrapRef.current, (ev, rect) =>
+                previewCtrl.setPreviewSplitPct(
+                  Math.max(32, Math.min(68, ((rect.right - ev.clientX) / rect.width) * 100)),
+                ),
+              )
+            }
           />
         )}
 
@@ -1358,6 +1593,7 @@ export function App() {
               onOpenFile={handleOpenWorkspaceFile}
               onInsertMention={handleInsertMention}
               onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
+              onQuoteToComposer={handleQuoteToComposer}
               onGoalChanged={store.setGoal}
               onToast={store.pushToast}
             />
