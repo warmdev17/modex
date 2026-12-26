@@ -948,4 +948,77 @@ class GlassyPressAndContrastTest {
         )
         assertTrue("Aurora backdrop WCAG contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
     }
+
+    @Test
+    fun noStaleLocalFunctionRefsInWorkspaceShellAndChromeEdgeFadeWired() {
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val shellText = java.io.File(srcDir, "WorkspaceShell.kt").readText()
+        val forbiddenRefs = listOf(
+            "::openSessionSheet",
+            "::openSessions",
+            "::openModel",
+            "::dismissComposerFocus",
+            "::hideKeyboardForComposerPicker",
+            "::openNewChat",
+            "::sessionAction",
+            "::updatePrompt",
+            "::applyEdit",
+            "::quoteToComposer",
+            "::openRemoteFile",
+        )
+        for (ref in forbiddenRefs) {
+            assertFalse(
+                "WorkspaceShell.kt must not pass local function reference $ref (stale Strong Skipping capture)",
+                shellText.contains(ref),
+            )
+        }
+
+        val overlaysText = java.io.File(srcDir, "WorkspaceOverlays.kt").readText()
+        assertTrue(
+            "showSessionSheetState must be keyed on host rather than selected",
+            overlaysText.contains("val showSessionSheetState = remember(host) { mutableStateOf(false) }"),
+        )
+
+        val chatPaneText = java.io.File(srcDir, "ChatPane.kt").readText()
+        assertTrue(
+            "ChatPane LazyColumn must apply modexChromeEdgeFade",
+            chatPaneText.contains(".modexChromeEdgeFade("),
+        )
+        val sessionsText = java.io.File(srcDir, "SessionsScreen.kt").readText()
+        assertTrue(
+            "SessionsScreen LazyColumn must apply modexChromeEdgeFade",
+            sessionsText.contains(".modexChromeEdgeFade("),
+        )
+    }
+
+    @Test
+    fun floatingGlassOverlayMaintainsHighOpacityAndWcagContrastAcrossAllThemes() {
+        val failures = mutableListOf<String>()
+        for (spec in MODEX_THEMES) {
+            for (accentPreset in ACCENT_PRESETS) {
+                val (p, _) = resolveThemeAndSyntax(spec.id, accentPreset.id)
+                val base = if (p.isDark) p.surface else p.base
+                assertEquals(base, modexFloatingGlassOverlayColor(base, p, ModexUiStyle.BASIC))
+                for (enhanced in listOf(true, false)) {
+                    val overlay = modexFloatingGlassOverlayColor(base, p, ModexUiStyle.GLASSY, enhancedEffects = enhanced)
+                    if (overlay.alpha < 0.95f) {
+                        failures += "${spec.id}/${accentPreset.id} enh=$enhanced alpha=${overlay.alpha} < 0.95"
+                    }
+                    val composited = overlay.compositeOver(p.text)
+                    val textCr = contrastRatio(p.text, composited)
+                    if (textCr < 4.5f) {
+                        failures += "${spec.id}/${accentPreset.id} enh=$enhanced textCr=%.2f".format(textCr)
+                    }
+                }
+            }
+        }
+        assertTrue("Floating glass overlay failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+    }
 }

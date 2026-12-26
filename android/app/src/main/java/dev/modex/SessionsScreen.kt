@@ -215,7 +215,13 @@ internal fun SessionsScreen(
         val bottomClearance = if (bottomDockHeightPx > 0) with(density) { bottomDockHeightPx.toDp() } else 128.dp
         Box(Modifier.fillMaxSize()) {
             LazyColumn(
-                Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding(),
+                Modifier
+                    .fillMaxSize()
+                    .modexSymmetricCutoutHorizontalPadding()
+                    .modexChromeEdgeFade(
+                        topClearance = topClearance,
+                        bottomClearance = bottomClearance,
+                    ),
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,

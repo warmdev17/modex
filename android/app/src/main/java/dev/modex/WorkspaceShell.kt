@@ -214,9 +214,9 @@ internal fun ChatWorkspace(
         sessions = sessions,
         composer = composer,
         runtime = runtime,
-        targetCapabilities = ::targetCapabilities,
-        onApplyEdit = ::applyEdit,
-        onQuoteToComposer = ::quoteToComposer,
+        targetCapabilities = { targetCapabilities(it) },
+        onApplyEdit = { applyEdit(it) },
+        onQuoteToComposer = { quoteToComposer(it) },
     )
 
     val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
@@ -323,7 +323,7 @@ internal fun ChatWorkspace(
         previewBindings = previewBindings,
         orchestratorWorkspace = orchestratorWorkspace,
         activeOrchRunNow = activeOrchRunNow,
-        onDismissFocus = ::dismissComposerFocus,
+        onDismissFocus = { dismissComposerFocus() },
     )
 
     val appLang = LocalAppLanguage.current
@@ -341,7 +341,7 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         agents = agents,
         activeOrchRunNow = activeOrchRunNow,
-        onDismissFocus = ::dismissComposerFocus,
+        onDismissFocus = { dismissComposerFocus() },
     )
 
     val selectedDecisions = chat.decisions.filter { selected.isNotBlank() && it.optString("thread_id") == selected }
@@ -440,12 +440,12 @@ internal fun ChatWorkspace(
     val latestSessionMenuOpen by rememberUpdatedState(ui.showSessionSheet)
     val latestCurrentPane by rememberUpdatedState(ui.currentPane)
     val latestAgentConvOpen by rememberUpdatedState(chat.agentConversation?.agent != null)
-    val latestOpenSessions by rememberUpdatedState(::openSessions)
+    val latestOpenSessions by rememberUpdatedState { openSessions() }
     val latestCloseSessions by rememberUpdatedState { dismissComposerFocus(); ui.sessionsOpen = false }
     val latestStartSessionMenuSwipe by rememberUpdatedState { ui.expandSessionStatusOnOpen = false; ui.sessionDrawerOpenNonce += 1 }
     val latestOpenSessionMenuFromSwipe by rememberUpdatedState { openSessionSheet(expandStatus = false, resetNonce = false) }
     val latestCloseSessionMenu by rememberUpdatedState { dismissComposerFocus(); ui.showSessionSheet = false }
-    val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
+    val latestDismissFocus by rememberUpdatedState { dismissComposerFocus() }
 
     val activeTitle = sessions.titles[selected]
     LaunchedEffect(
@@ -614,14 +614,14 @@ internal fun ChatWorkspace(
                 focus = focus,
                 prompt = prompt,
                 chosenReferences = draft.references,
-                onDismissFocus = ::dismissComposerFocus,
-                onPrepareComposerPicker = ::hideKeyboardForComposerPicker,
-                onOpenSessions = ::openSessions,
-                onOpenSessionSheet = ::openSessionSheet,
+                onDismissFocus = { dismissComposerFocus() },
+                onPrepareComposerPicker = { hideKeyboardForComposerPicker() },
+                onOpenSessions = { openSessions() },
+                onOpenSessionSheet = { expandStatus -> openSessionSheet(expandStatus = expandStatus) },
                 onOpenNewChat = { openNewChat() },
-                onOpenModel = ::openModel,
-                onUpdatePrompt = ::updatePrompt,
-                onApplyEdit = ::applyEdit,
+                onOpenModel = { openModel() },
+                onUpdatePrompt = { text, ref -> updatePrompt(text, ref) },
+                onApplyEdit = { applyEdit(it) },
                 defaultEffort = { id -> defaultEffort(id) },
                 emptyChatAgent = emptyChatAgent,
                 emptyChatCapabilities = emptyChatCapabilities,
@@ -646,9 +646,9 @@ internal fun ChatWorkspace(
                 orchestratorWorkspace = orchestratorWorkspace,
                 activeExpandedProjects = activeExpandedProjects,
                 queuedCountsByThread = queuedCountsByThread,
-                onDismissFocus = ::dismissComposerFocus,
-                onOpenNewChat = ::openNewChat,
-                onSessionAction = ::sessionAction,
+                onDismissFocus = { dismissComposerFocus() },
+                onOpenNewChat = { ws, pid -> openNewChat(ws, pid) },
+                onSessionAction = { act, id -> sessionAction(act, id) },
             )
             WorkspaceSessionDrawerOverlay(
                 ui = ui,
@@ -676,8 +676,8 @@ internal fun ChatWorkspace(
                 agyOptionsCanChange = agyOptionsCanChange,
                 modeActionEnabled = modeActionEnabled,
                 handoffEnabled = handoffEnabled,
-                onDismissFocus = ::dismissComposerFocus,
-                onOpenModel = ::openModel,
+                onDismissFocus = { dismissComposerFocus() },
+                onOpenModel = { openModel() },
                 defaultEffort = { id -> defaultEffort(id) },
             )
         }
@@ -701,7 +701,7 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         selectedDecisions = selectedDecisions,
         git = git,
-        onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ::quoteToComposer else null,
+        onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
     )
     WorkspaceCheckpointsAndNewChatOverlay(
         ui = ui,
@@ -724,7 +724,7 @@ internal fun ChatWorkspace(
         agyModelCanChange = agyModelCanChange,
         agyOptionsCanChange = agyOptionsCanChange,
         modeActionEnabled = modeActionEnabled,
-        defaultEffort = ::defaultEffort,
+        defaultEffort = { id, catalogue -> defaultEffort(id, catalogue) },
         emptyChatAgent = emptyChatAgent,
         emptyChatModels = emptyChatModels,
         emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
@@ -816,7 +816,7 @@ private fun WorkspaceNavigationEffects(
     var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
     LaunchedEffect(selected) {
         val switchedChat = lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav
-        if (switchedChat) { ui.sessionsOpen = false; ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.CHAT }
+        if (switchedChat) { ui.sessionsOpen = false; ui.showSessionSheet = false; ui.showOpenCodeMode = false; ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.CHAT }
         val inOrchScope = !switchedChat && (latestCurrentPane == WorkspacePane.ORCHESTRATOR || (latestCurrentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR))
         if (selected != lastSelectedForNav && !inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
         if (selected.isBlank()) {
@@ -1021,7 +1021,7 @@ private fun WorkspaceMainScaffold(
                         if (selected != sourceId) sessions.onSelect(sourceId)
                     }
                 },
-                onOpenFile = ::openRemoteFile,
+                onOpenFile = { openRemoteFile(it) },
                 onOpenPreviewPane = { onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW },
                 onOpenPreviewRoute = { target, path ->
                     onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
@@ -1239,7 +1239,7 @@ private fun WorkspaceMainScaffold(
             loadAttachment = composer.loadAttachment, onOlderHistory = chat.onOlderHistory,
             onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
             onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
-            onOpenFile = ::openRemoteFile,
+            onOpenFile = { openRemoteFile(it) },
             onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
             onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
             onDismissFocus = onDismissFocus, checkpointSlot = null, promptJump = chat.promptJump,

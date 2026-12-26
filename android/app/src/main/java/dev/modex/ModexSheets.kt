@@ -1413,6 +1413,10 @@ internal fun SessionConfigDrawer(
                     Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
                         .modexSymmetricCutoutHorizontalPadding()
+                        .modexChromeEdgeFade(
+                            topClearance = topClearance,
+                            bottomClearance = 0.dp,
+                        )
                         .verticalScroll(rememberScrollState())
                         .padding(start = 14.dp, end = 14.dp, top = topClearance + 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),

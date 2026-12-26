@@ -706,7 +706,7 @@ internal fun PromptComposer(
                     loading = commandsLoading,
                     status = commandsStatus,
                     onRefresh = onRefreshCommands,
-                    onDismiss = ::closeCommands,
+                    onDismiss = { closeCommands() },
                     onSelect = { command ->
                         val text = insertNativeCommand(textState.text.toString(), command.name)
                         manualSlashMode = SlashPickerMode.NONE
@@ -727,7 +727,7 @@ internal fun PromptComposer(
                     query = activeAt.query,
                     references = if (referencesAvailable) referenceCatalog.entries else emptyList(),
                     onRefresh = { onQueryWorkspaceFiles(activeAt.query) },
-                    onDismiss = ::closeAt,
+                    onDismiss = { closeAt() },
                     onSelectFile = { file ->
                         onAttachWorkspaceFile(file)
                         val (text, cursor) = insertWorkspaceFileMention(textState.text.toString(), activeAt, file.relative)
@@ -747,7 +747,7 @@ internal fun PromptComposer(
             Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
                 ReferencePicker(
                     referenceCatalog, atQuery?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
-                    onDismiss = ::closeAt,
+                    onDismiss = { closeAt() },
                     onSelect = { reference ->
                         val curSel = textState.selection
                         val range = atQuery ?: ReferenceQuery(curSel.min, curSel.max, "")
@@ -766,7 +766,7 @@ internal fun PromptComposer(
             val errorShape = RoundedCornerShape(14.dp)
             Surface(
                 shape = errorShape,
-                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -800,7 +800,7 @@ internal fun PromptComposer(
             val noticeShape = CircleShape
             Surface(
                 shape = noticeShape,
-                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 border = modexGlassBorder(palette),
                 modifier = Modifier
                     .padding(horizontal = 12.dp)
@@ -1334,11 +1334,11 @@ internal fun PromptComposer(
                 clipboardHasImage = hasClipImage,
                 sendOriginalMedia = sendOriginalMedia,
                 onToggleSendOriginalMedia = onToggleSendOriginalMedia,
-                onPasteClipboard = ::pasteImagesFromClipboard,
+                onPasteClipboard = { pasteImagesFromClipboard() },
                 onPhotos = onPhotos,
                 onPhoneFiles = onPhoneFiles,
                 onRemoteFiles = onRemoteFiles,
-                onWorkspaceFile = ::launchAtMention,
+                onWorkspaceFile = { launchAtMention() },
                 onSkills = {
                     if (commandsAvailable) launchSlashPicker(SlashPickerMode.SKILLS_ONLY)
                     else if (referencesAvailable) {

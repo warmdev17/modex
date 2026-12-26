@@ -516,7 +516,12 @@ internal fun ChatPane(
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .modexChromeEdgeFade(
+                        topClearance = topClearance,
+                        bottomClearance = overlayBottomClearance,
+                    ),
                 contentPadding = PaddingValues(
                     start = 18.dp,
                     end = 18.dp,
@@ -699,7 +704,7 @@ internal fun ChatPane(
                                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
                                     Text(tr("Loading earlier messages…", "Đang tải tin nhắn cũ hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                 }
-                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
+                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = { loadEarlier() }) {
                                     Text(tr("Retry loading earlier messages", "Thử tải lại tin nhắn cũ hơn"))
                                 }
                                 else -> TextButton(
@@ -775,52 +780,61 @@ internal fun ChatPane(
                     val prevInteraction = remember { MutableInteractionSource() }
                     val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
                     val prevBaseBg = if (palette.isDark) palette.surface else palette.base
-                    val prevRestBg = modexGlassSurfaceColor(prevBaseBg, palette, strong = true)
+                    val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
                     val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
-                    val prevShape = RoundedCornerShape(14.dp)
-                    Surface(
-                        color = prevContainerBg,
-                        contentColor = palette.text,
-                        shape = prevShape,
-                        border = modexGlassBorder(palette),
-                        shadowElevation = 0.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = topClearance + 6.dp, bottom = 6.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .clip(prevShape)
-                                .modexGlassSheen(prevShape, palette, strong = true)
-                                .semantics { contentDescription = jumpToPreviousPromptDesc }
-                                .clickable(
-                                    interactionSource = prevInteraction,
-                                    indication = null,
-                                    enabled = canTap,
-                                    role = Role.Button,
-                                ) {
-                                    scrollState = scrollState.copy(showPreviousPrompt = false)
-                                    when (target) {
-                                        is PreviousPromptTarget.Local -> scope.launch {
-                                            if (autoScrolling) return@launch
-                                            autoScrolling = true
-                                            try {
-                                                scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
-                                            } finally {
-                                                autoScrolling = false
-                                            }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = topClearance + 2.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = jumpToPreviousPromptDesc }
+                            .clickable(
+                                interactionSource = prevInteraction,
+                                indication = null,
+                                enabled = canTap,
+                                role = Role.Button,
+                            ) {
+                                scrollState = scrollState.copy(showPreviousPrompt = false)
+                                when (target) {
+                                    is PreviousPromptTarget.Local -> scope.launch {
+                                        if (autoScrolling) return@launch
+                                        autoScrolling = true
+                                        try {
+                                            scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
+                                        } finally {
+                                            autoScrolling = false
                                         }
-                                        is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                     }
+                                    is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            color = prevContainerBg,
+                            contentColor = palette.text,
+                            shape = CircleShape,
+                            border = modexGlassBorder(palette),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                         ) {
-                            if (remoteLoading) {
-                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
-                            } else {
-                                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(CircleShape, palette, strong = true)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (remoteLoading) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                                } else {
+                                    Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                                }
+                                Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                             }
-                            Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                         }
                     }
                 }

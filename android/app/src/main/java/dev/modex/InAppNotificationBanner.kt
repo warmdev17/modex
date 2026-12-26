@@ -117,7 +117,7 @@ internal fun InAppNotificationOverlay(
             else -> palette.success
         }
         val baseSurface = inAppBannerBaseSurfaceColor(palette)
-        val containerColor = modexGlassSurfaceColor(baseSurface, palette, strong = true)
+        val containerColor = modexFloatingGlassOverlayColor(baseSurface, palette)
         val borderColor = inAppBannerBorderColor(statusColor, palette)
         var dragAccumulated by remember(item.id) { mutableFloatStateOf(0f) }
         var dismissedThisGesture by remember(item.id) { mutableStateOf(false) }

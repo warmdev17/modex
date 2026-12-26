@@ -152,9 +152,9 @@ internal fun rememberWorkspaceUiState(
     val showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) }
     val previewAttachmentState = rememberSaveable(host, activeDraftThread, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
     val sessionsOpenState = rememberSaveable { mutableStateOf(false) }
-    val showSessionSheetState = remember(selected) { mutableStateOf(false) }
-    val expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) }
-    val sessionDrawerOpenNonceState = remember(selected) { mutableIntStateOf(0) }
+    val showSessionSheetState = remember(host) { mutableStateOf(false) }
+    val expandSessionStatusOnOpenState = remember(host) { mutableStateOf(false) }
+    val sessionDrawerOpenNonceState = remember(host) { mutableIntStateOf(0) }
     val localExpandedProjectsState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val searchState = rememberSaveable { mutableStateOf("") }
     val agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) }

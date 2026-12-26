@@ -37,16 +37,20 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
@@ -59,6 +63,7 @@ import kotlin.math.sin
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -304,6 +309,84 @@ internal fun modexGlassSurfaceColor(
     strong = strong,
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
+
+internal fun modexFloatingGlassOverlayColor(
+    base: Color,
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean = true,
+): Color {
+    if (uiStyle == ModexUiStyle.BASIC || base == Color.Unspecified || base == Color.Transparent) return base
+    val alpha = when {
+        !enhancedEffects && palette.isDark -> 0.98f
+        !enhancedEffects -> 0.99f
+        palette.isDark -> 0.96f
+        else -> 0.97f
+    }
+    val sheen = if (enhancedEffects) {
+        if (palette.isDark) 0.045f else 0.16f
+    } else {
+        if (palette.isDark) 0.02f else 0.06f
+    }
+    return lerp(base.copy(alpha = 1f), Color.White, sheen).copy(alpha = alpha)
+}
+
+@Composable
+internal fun modexFloatingGlassOverlayColor(
+    base: Color,
+    palette: ModexPalette = LocalModexPalette.current,
+): Color = modexFloatingGlassOverlayColor(
+    base = base,
+    palette = palette,
+    uiStyle = LocalModexUiStyle.current,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+)
+
+@Composable
+internal fun Modifier.modexChromeEdgeFade(
+    topClearance: Dp = 0.dp,
+    bottomClearance: Dp = 0.dp,
+    topFadeSpan: Dp = 14.dp,
+    bottomFadeLead: Dp = 4.dp,
+    bottomFadeInset: Dp = 14.dp,
+): Modifier {
+    if (LocalModexUiStyle.current != ModexUiStyle.GLASSY) return this
+    if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
+    return this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val h = size.height
+            if (h <= 1f) return@drawWithContent
+            val topClearPx = topClearance.toPx().coerceIn(0f, h * 0.45f)
+            val bottomClearPx = bottomClearance.toPx().coerceIn(0f, h * 0.45f)
+            val stops = ArrayList<Pair<Float, Color>>(6)
+            val topFull: Float
+            if (topClearPx > 0f) {
+                val topZero = ((topClearPx - 2.dp.toPx()).coerceAtLeast(0f) / h).coerceIn(0f, 0.45f)
+                topFull = ((topClearPx + topFadeSpan.toPx()) / h).coerceIn(topZero, 0.50f)
+                stops.add(0f to Color.Transparent)
+                stops.add(topZero to Color.Transparent)
+                stops.add(topFull to Color.Black)
+            } else {
+                topFull = 0f
+                stops.add(0f to Color.Black)
+            }
+            if (bottomClearPx > 0f) {
+                val botFull = ((h - bottomClearPx - bottomFadeLead.toPx()) / h).coerceIn(topFull, 1f)
+                val botZero = ((h - bottomClearPx + bottomFadeInset.toPx()).coerceAtMost(h) / h).coerceIn(botFull, 1f)
+                stops.add(botFull to Color.Black)
+                stops.add(botZero to Color.Transparent)
+                stops.add(1f to Color.Transparent)
+            } else {
+                stops.add(1f to Color.Black)
+            }
+            drawRect(
+                brush = Brush.verticalGradient(colorStops = stops.toTypedArray(), startY = 0f, endY = h),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+}
 
 internal fun modexGlassInnerControlColor(
     basicFallback: Color,
@@ -971,7 +1054,7 @@ internal fun ModexGlassTopBarDivider(
 ) {
     if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
         val edge = softHairline(palette)
-        val peak = if (palette.isDark) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.85f)
+        val peak = if (palette.isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.55f)
         Box(
             Modifier
                 .fillMaxWidth()

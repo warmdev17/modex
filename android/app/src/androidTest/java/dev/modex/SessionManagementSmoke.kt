@@ -215,9 +215,10 @@ internal fun Instrumentation.sessionManagementSmoke() {
         var error by mutableStateOf("")
         val sessionTitle = "Fixture conversation with a deliberately long title for a narrow sidebar"
         val recentTitle = "Recent fixture conversation outside projects"
+        var activeThread by mutableStateOf("source")
         var notices by mutableStateOf(listOf(ChatEntry("prompt", "You", "Check interruption", status = "interrupted", turnId = "turn", notice = TurnNotice("stream_disconnected", "Stream disconnected before completion.", false))))
         runOnMainSync { activity.setContent { ModexTheme { Surface { ChatWorkspace(
-            host = "Fixture host", connected = true, connecting = false, selected = "source", threads = listOf("source", "recent"), titles = mapOf("source" to sessionTitle, "recent" to recentTitle),
+            host = "Fixture host", connected = true, connecting = false, selected = activeThread, threads = listOf("source", "recent"), titles = mapOf("source" to sessionTitle, "recent" to recentTitle),
             messages = notices, busy = false, historyLoading = false, hasMore = true, error = error, sessionModel = "fixture",
             decisions = emptyList(), answeringDecisionIds = emptySet(), onSelect = { action = "select" }, onRefresh = {}, onMore = { action = "more" }, onCreate = { _, _, _ -> },
             onSend = { _, _, _, _ -> false }, onAnswer = { _, _ -> }, onConnection = {}, onDisconnect = {}, archived = archived, onArchived = { archived = it },
@@ -280,18 +281,29 @@ internal fun Instrumentation.sessionManagementSmoke() {
         longTouchAction(sessionTitle); await("Restore"); await("Rename"); check(node("Fork") == null); touch("Restore"); check(action == "unarchive")
         touch("Load more"); check(action == "more"); screenshot("session-archived.png")
         touch("Back to sessions"); await("Sessions"); touchNode(awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_CLICK))
-        // Regression check: realistic ~80ms finger touch on "..." after selecting a thread must open Session menu.
+        // Regression check: realistic ~80ms finger touch on "..." after selecting AND switching threads must open Session menu.
         run {
-            val bounds = Rect().also(await("Connection menu")::getBoundsInScreen)
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
-            sendPointerSync(down); down.recycle()
-            Thread.sleep(80)
-            val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
-            sendPointerSync(up); up.recycle()
+            fun tapMoreWithRealisticTouch() {
+                val bounds = Rect().also(await("Connection menu")::getBoundsInScreen)
+                val downTime = SystemClock.uptimeMillis()
+                val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                sendPointerSync(down); down.recycle()
+                Thread.sleep(80)
+                val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                sendPointerSync(up); up.recycle()
+                settle()
+                await("Connection settings")
+                back()
+            }
+            tapMoreWithRealisticTouch()
+            runOnMainSync { activeThread = "" }
             settle()
-            await("Connection settings")
-            back()
+            runOnMainSync { activeThread = "recent" }
+            settle()
+            tapMoreWithRealisticTouch()
+            runOnMainSync { activeThread = "source" }
+            settle()
+            tapMoreWithRealisticTouch()
         }
         longTouch("Check interruption"); await("Copy"); screenshot("menu-message-actions.png"); sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         touch("Attach files"); await("From this phone"); screenshot("menu-upload.png"); back()
