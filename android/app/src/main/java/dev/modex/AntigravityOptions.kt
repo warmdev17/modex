@@ -178,6 +178,7 @@ internal fun AntigravityModeButton(
 ) {
     val label = mode?.currentLabel ?: tr("Execution mode", "Chế độ thực thi")
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val buttonEnabled = enabled && !loading
     val pressed by interaction.collectModexPressedAsState(buttonEnabled)
@@ -191,16 +192,22 @@ internal fun AntigravityModeButton(
     val modeId = mode?.current.orEmpty()
     val isPlan = modeId == "plan"
     val isAuto = modeId == "auto"
-    val chipColor = when {
-        needsAttention -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        else -> palette.surface
+    val accentTint = when {
+        needsAttention -> palette.danger
+        isPlan -> palette.planAccent
+        else -> null
     }
-    val chipBorder = when {
-        needsAttention -> palette.danger.copy(alpha = 0.45f)
-        isPlan -> palette.planAccent.copy(alpha = 0.45f)
-        else -> softHairline(palette)
+    val baseChipColor = if (accentTint != null) {
+        if (uiStyle == ModexUiStyle.GLASSY) {
+            androidx.compose.ui.graphics.lerp(palette.mantle, accentTint, if (palette.isDark) 0.16f else 0.12f)
+        } else {
+            accentTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        }
+    } else {
+        palette.surface
     }
+    val chipColor = modexGlassSurfaceColor(baseChipColor, palette, strong = false)
+    val chipBorder = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         needsAttention -> palette.danger
         isPlan -> palette.planAccent
@@ -225,10 +232,13 @@ internal fun AntigravityModeButton(
         Surface(
             shape = CircleShape,
             color = activeChipColor,
-            border = BorderStroke(0.5.dp, chipBorder),
+            border = chipBorder,
             modifier = Modifier.size(40.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                contentAlignment = Alignment.Center,
+            ) {
                 if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
                 else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
                 else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -85,10 +83,8 @@ internal fun HostExtensionsCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -115,13 +111,19 @@ internal fun HostExtensionsCard(
                     Surface(
                         color = badgeColor.copy(alpha = 0.14f),
                         shape = CircleShape,
+                        border = modexGlassBorder(
+                            palette,
+                            accent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) badgeColor.copy(alpha = 0.35f) else null,
+                        ),
                     ) {
                         Text(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(CircleShape, palette)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
                         )
                     }
                 }

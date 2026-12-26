@@ -311,13 +311,18 @@ private fun TurnActivityTimelineRow(
                                 ),
                             )
                         }
+                        val thoughtShape = RoundedCornerShape(14.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                            shape = thoughtShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(thoughtShape, palette, strong = false),
+                            ) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -527,13 +532,18 @@ internal fun TurnCodeBox(
 ) {
     val palette = LocalModexPalette.current
     val vScroll = rememberScrollState()
+    val codeBoxShape = RoundedCornerShape(14.dp)
     Surface(
-        color = palette.crust,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.crust, palette, strong = true),
+        shape = codeBoxShape,
+        border = modexGlassBorder(palette),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(codeBoxShape, palette, strong = true),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -718,7 +728,8 @@ internal fun TurnActivityFullscreenDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -777,6 +788,7 @@ internal fun TurnActivityFullscreenDialog(
                     }
                 }
             }
+        }
         }
     }
 }

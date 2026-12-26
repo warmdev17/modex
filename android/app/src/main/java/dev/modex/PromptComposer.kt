@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -156,18 +157,25 @@ private fun ComposerModePill(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
-    val bg = when {
-        isError -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        else -> palette.surface
+    val accentTint = when {
+        isError -> palette.danger
+        isPlan -> palette.planAccent
+        else -> null
     }
-    val border = when {
-        isError -> palette.danger.copy(alpha = 0.45f)
-        isPlan -> palette.planAccent.copy(alpha = 0.45f)
-        else -> softHairline(palette)
+    val baseFill = if (accentTint != null) {
+        if (uiStyle == ModexUiStyle.GLASSY) {
+            androidx.compose.ui.graphics.lerp(palette.mantle, accentTint, if (palette.isDark) 0.16f else 0.12f)
+        } else {
+            accentTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        }
+    } else {
+        palette.surface
     }
+    val bg = modexGlassSurfaceColor(baseFill, palette, strong = false)
+    val border = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         !enabled -> palette.subtext.copy(alpha = 0.65f)
         isError -> palette.danger
@@ -195,10 +203,13 @@ private fun ComposerModePill(
         Surface(
             shape = CircleShape,
             color = activeBg,
-            border = BorderStroke(0.5.dp, border),
+            border = border,
             modifier = Modifier.size(40.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                contentAlignment = Alignment.Center,
+            ) {
                 when {
                     changing -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
                     isError -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
@@ -257,6 +268,9 @@ internal fun PromptComposer(
     onEditQueuedFollowUp: ((String) -> Unit)? = null,
     onClearQueuedFollowUps: (() -> Unit)? = null,
     onDispatchNextFollowUp: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    onDockedHeightChanged: ((Int) -> Unit)? = null,
+    dockedBannerSlot: (@Composable () -> Unit)? = null,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -675,39 +689,12 @@ internal fun PromptComposer(
         modeNeedsSurface = !expanded && modeNeedsCollapsedSurface && (showMode || agyModeControl != null),
     )
 
-    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = if (compactLandscape) 4.dp else 10.dp)) {
-        // Active status strip: completely hidden (0 dp) when idle in Default mode.
-        // Running subagent pills float over ChatPane's bottom-right corner instead of pushing the transcript up.
-        if (showStatusStrip) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = if (compactLandscape) 4.dp else 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!expanded && modeNeedsCollapsedSurface) {
-                    if (agyModeControl != null) {
-                        agyModeControl(!expanded)
-                    } else if (showMode) {
-                        ComposerModePill(
-                            modeId = mode,
-                            label = modeLabel,
-                            isPlan = mode == "plan",
-                            isError = control.refresh,
-                            changing = modeChanging,
-                            enabled = modeAvailable,
-                            stateDesc = modeStateDesc,
-                            onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Inline popovers right above the composer pill
+    val uiStyle = LocalModexUiStyle.current
+    Column(modifier.fillMaxWidth()) {
+        // Transient inline popovers sit outside the measured docked container so opening / or @
+        // never jumps the transcript clearance upward.
         if (showCommandsPicker) {
-            Box(Modifier.weight(1f, fill = false)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
                 NativeCommandPicker(
                     commands = nativeCommands,
                     mode = activeSlashMode,
@@ -727,7 +714,7 @@ internal fun PromptComposer(
         }
         if (showWorkspacePicker) {
             val activeAt = atQuery
-            Box(Modifier.weight(1f, fill = false)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(horizontal = 12.dp)) {
                 WorkspaceFilePicker(
                     files = workspaceFiles,
                     loading = workspaceFilesLoading,
@@ -752,7 +739,7 @@ internal fun PromptComposer(
             }
         }
         if (showReferencesPicker) {
-            Box(Modifier.weight(1f, fill = false).padding(bottom = 8.dp)) {
+            Box(Modifier.weight(1f, fill = false).heightIn(max = 260.dp).padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
                 ReferencePicker(
                     referenceCatalog, atQuery?.query.orEmpty(), referencesLoading, referenceStatus, chosenReferences, onRefreshReferences,
                     onDismiss = ::closeAt,
@@ -768,20 +755,60 @@ internal fun PromptComposer(
             }
         }
 
-        // Follow-up prompt queue strip (flat tonal DESIGN.md container above composer pill)
-        if (queuedFollowUps.isNotEmpty()) {
-            FollowUpQueueStrip(
-                items = queuedFollowUps,
-                paused = followUpQueuePaused,
-                canDispatchNow = queueCanDispatchNow,
-                onDispatchNext = { onDispatchNextFollowUp?.invoke() },
-                onMove = onMoveQueuedFollowUp,
-                onEdit = { id -> onEditQueuedFollowUp?.invoke(id) },
-                onRemove = { id -> onRemoveQueuedFollowUp?.invoke(id) },
-                onClear = { onClearQueuedFollowUps?.invoke() },
-            )
-            Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
-        }
+        // Measured docked bottom area: transparent in GLASSY so scrolled messages glide beneath the
+        // floating pill; opaque base slab in BASIC so no text peeks through rounded corners/gutters.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .onSizeChanged { onDockedHeightChanged?.invoke(it.height) }
+                .then(if (uiStyle == ModexUiStyle.BASIC) Modifier.background(palette.base) else Modifier)
+                .padding(bottom = if (compactLandscape) 4.dp else 10.dp),
+        ) {
+            dockedBannerSlot?.invoke()
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                // Active status strip: completely hidden (0 dp) when idle in Default mode.
+                // Running subagent pills sit in the top bar instead of pushing the transcript up.
+                if (showStatusStrip) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = if (compactLandscape) 4.dp else 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!expanded && modeNeedsCollapsedSurface) {
+                            if (agyModeControl != null) {
+                                agyModeControl(!expanded)
+                            } else if (showMode) {
+                                ComposerModePill(
+                                    modeId = mode,
+                                    label = modeLabel,
+                                    isPlan = mode == "plan",
+                                    isError = control.refresh,
+                                    changing = modeChanging,
+                                    enabled = modeAvailable,
+                                    stateDesc = modeStateDesc,
+                                    onClick = { if (control.refresh) onModeRefresh() else onMode(control.target) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Follow-up prompt queue strip (flat tonal DESIGN.md container above composer pill)
+                if (queuedFollowUps.isNotEmpty()) {
+                    FollowUpQueueStrip(
+                        items = queuedFollowUps,
+                        paused = followUpQueuePaused,
+                        canDispatchNow = queueCanDispatchNow,
+                        onDispatchNext = { onDispatchNextFollowUp?.invoke() },
+                        onMove = onMoveQueuedFollowUp,
+                        onEdit = { id -> onEditQueuedFollowUp?.invoke(id) },
+                        onRemove = { id -> onRemoveQueuedFollowUp?.invoke(id) },
+                        onClear = { onClearQueuedFollowUps?.invoke() },
+                    )
+                    Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
+                }
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
@@ -815,12 +842,15 @@ internal fun PromptComposer(
             modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(
-                    start = 6.dp,
-                    end = 6.dp,
-                    top = if (expanded) 8.dp else if (compactLandscape) 2.dp else 4.dp,
-                    bottom = if (expanded) 4.dp else if (compactLandscape) 2.dp else 4.dp,
-                ),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(composerShape, palette, strong = true)
+                    .padding(
+                        start = 6.dp,
+                        end = 6.dp,
+                        top = if (expanded) 8.dp else if (compactLandscape) 2.dp else 4.dp,
+                        bottom = if (expanded) 4.dp else if (compactLandscape) 2.dp else 4.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 0.dp),
             ) {
                 val refScroll = rememberScrollState()
@@ -1087,7 +1117,8 @@ internal fun PromptComposer(
                         val attachActionEnabled = expanded && (attachEnabled || commandsEnabled || referenceEnabled)
                         val attachInteraction = remember { MutableInteractionSource() }
                         val attachPressed by attachInteraction.collectModexPressedAsState(attachActionEnabled)
-                        val attachBg = if (attachPressed && attachActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                        val attachRestBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                        val attachBg = if (attachPressed && attachActionEnabled) pressedContainerColor(attachRestBg, palette) else attachRestBg
                         Box(
                             Modifier.size(48.dp)
                                 .clickable(
@@ -1107,9 +1138,13 @@ internal fun PromptComposer(
                             Surface(
                                 color = attachBg,
                                 shape = CircleShape,
+                                border = modexGlassBorder(palette),
                                 modifier = Modifier.size(40.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     ChatGlyph(ChatIcon.Attach, color = palette.text)
                                 }
                             }
@@ -1123,7 +1158,8 @@ internal fun PromptComposer(
                             val modelActionEnabled = expanded && modelEnabled
                             val modelInteraction = remember { MutableInteractionSource() }
                             val modelPressed by modelInteraction.collectModexPressedAsState(modelActionEnabled)
-                            val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(palette.surface, palette) else palette.surface
+                            val modelRestBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                            val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(modelRestBg, palette) else modelRestBg
                             Box(
                                 Modifier.weight(1f, fill = false)
                                     .heightIn(min = 48.dp)
@@ -1140,11 +1176,13 @@ internal fun PromptComposer(
                                 Surface(
                                     color = modelBg,
                                     shape = CircleShape,
-                                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                                    border = modexGlassBorder(palette),
                                     modifier = Modifier.heightIn(min = 40.dp),
                                 ) {
                                     Row(
-                                        Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        Modifier
+                                            .modexGlassSheen(CircleShape, palette, strong = false)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
@@ -1187,7 +1225,8 @@ internal fun PromptComposer(
                             if (hasContent || busy) {
                                 val micInteraction = remember { MutableInteractionSource() }
                                 val micPressed by micInteraction.collectModexPressedAsState(expanded)
-                                val micContainer = if (micPressed && expanded) pressedContainerColor(palette.surface, palette) else palette.surface
+                                val micRestBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                                val micContainer = if (micPressed && expanded) pressedContainerColor(micRestBg, palette) else micRestBg
                                 val voiceInputDesc = tr("Voice input", "Nhập giọng nói")
                                 Box(
                                     Modifier.size(48.dp)
@@ -1205,9 +1244,13 @@ internal fun PromptComposer(
                                         color = micContainer,
                                         contentColor = palette.text,
                                         shape = CircleShape,
+                                        border = modexGlassBorder(palette),
                                         modifier = Modifier.size(40.dp),
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
                                             ChatGlyph(ChatIcon.Mic, color = palette.text)
                                         }
                                     }
@@ -1230,6 +1273,8 @@ internal fun PromptComposer(
                     }
                 }
             }
+        }
+        }
         }
         if (effectiveAddSheetOpen) {
             val hasClipImage = remember(effectiveAddSheetOpen) { clipboardHasImage() }
@@ -1328,7 +1373,14 @@ private fun ComposerPrimaryCircleButton(
     val resolvedEnabled = enabled as Boolean
     val pressed by interaction.collectModexPressedAsState(resolvedEnabled)
     val resolvedContainer = containerColor as Color
-    val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(resolvedContainer, palette) else resolvedContainer
+    val isFilledAction = ((queueMode || hasContent) && sendEnabled) || (!hasContent && busy)
+    val restContainer = if (isFilledAction) resolvedContainer else modexGlassSurfaceColor(resolvedContainer, palette, strong = false)
+    val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(restContainer, palette) else restContainer
+    val circleBorder = if (isFilledAction) {
+        modexGlassActionButtonBorder(restContainer, palette)
+    } else {
+        modexGlassBorder(palette)
+    }
     @Suppress("UNCHECKED_CAST")
     Box(
         Modifier.size(48.dp)
@@ -1346,9 +1398,13 @@ private fun ComposerPrimaryCircleButton(
             color = activeContainer,
             contentColor = contentColor as Color,
             shape = CircleShape,
+            border = circleBorder,
             modifier = Modifier.size(40.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = isFilledAction),
+                contentAlignment = Alignment.Center,
+            ) {
                 when {
                     hasContent && steerSending -> {
                         val sendingFollowUpDesc = tr("Sending follow-up", "Đang gửi tin nhắn bổ sung")

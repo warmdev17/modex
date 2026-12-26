@@ -284,7 +284,7 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         stage = "open agent activity"
         tap("Agents")
         await("Reviewer")
-        await("Invocation completed")
+        await("Call done")
         check(node("Open agent conversation") == null)
         result.putString("result", "PASS: Antigravity acknowledged model and thinking choices, read-only invocation status")
         finish(-1, result)

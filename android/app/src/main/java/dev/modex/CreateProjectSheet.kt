@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -367,13 +366,16 @@ internal fun CreateProjectSheet(
                     Surface(
                         onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },
                         enabled = connected && !creating,
-                        color = palette.mantle,
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
                         shape = CircleShape,
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(CircleShape, palette)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -436,10 +435,9 @@ internal fun NewConversationDialog(
                     }
                 }
                 if (!optionsOnlyNew || model.isNotBlank() || newChatModels.isNotEmpty() || newChatModelsLoading) {
-                    Surface(
-                        color = palette.mantle,
+                    ModexGlassCard(
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        baseColor = palette.mantle,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -428,14 +427,18 @@ internal fun WorkspaceGitSheet(
                 SheetErrorBox(git.actionError)
             }
             if (git.actionSuccess.isNotBlank()) {
+                val successShape = RoundedCornerShape(10.dp)
                 Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.55f)),
+                    color = modexGlassSurfaceColor(palette.mantle, palette),
+                    shape = successShape,
+                    border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(successShape, palette)
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -554,14 +557,18 @@ private fun GitBranchSummaryStrip(
         status.branch.isNotBlank() -> status.branch
         else -> tr("Unborn branch", "Nhánh mới khởi tạo")
     }
+    val stripShape = RoundedCornerShape(10.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = stripShape,
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth(),
     ) {
         FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(stripShape, palette)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -608,13 +615,19 @@ private fun GitNoticeBanner(
     tint: Color,
     palette: ModexPalette,
 ) {
+    val bannerShape = RoundedCornerShape(10.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.5f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = bannerShape,
+        border = modexGlassBorder(palette, accent = tint.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            Modifier
+                .modexGlassSheen(bannerShape, palette)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tint)
             Text(body, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         }
@@ -628,15 +641,18 @@ private fun GitStatusPill(
     palette: ModexPalette,
     modifier: Modifier = Modifier,
 ) {
+    val pillShape = RoundedCornerShape(8.dp)
     Surface(
-        color = palette.surface,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, color.copy(alpha = 0.55f)),
+        color = modexGlassSurfaceColor(palette.surface, palette),
+        shape = pillShape,
+        border = modexGlassBorder(palette, accent = color.copy(alpha = 0.55f)),
         modifier = modifier,
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            Modifier
+                .modexGlassSheen(pillShape, palette)
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
             color = color,
             maxLines = 1,
@@ -855,13 +871,14 @@ private fun GitFileChangeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val badgeShape = RoundedCornerShape(6.dp)
         Surface(
             color = statusTint.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(0.5.dp, statusTint.copy(alpha = 0.55f)),
+            shape = badgeShape,
+            border = modexGlassBorder(palette, accent = statusTint.copy(alpha = 0.55f)),
             modifier = Modifier.size(26.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.modexGlassSheen(badgeShape, palette), contentAlignment = Alignment.Center) {
                 Text(
                     entry.status,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -919,14 +936,15 @@ private fun GitFileChangeRow(
                 .semantics { contentDescription = toggleLabel },
             contentAlignment = Alignment.Center,
         ) {
-            val btnColor = cardControlSurfaceColor(palette)
+            val btnColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette)
+            val toggleShape = RoundedCornerShape(8.dp)
             Surface(
                 color = if (togglePressed && canToggleStage) pressedContainerColor(btnColor, palette) else btnColor,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                shape = toggleShape,
+                border = modexGlassBorder(palette),
                 modifier = Modifier.size(30.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(Modifier.modexGlassSheen(toggleShape, palette), contentAlignment = Alignment.Center) {
                     Text(
                         if (entry.staged) "−" else "+",
                         style = MaterialTheme.typography.titleSmall,
@@ -1390,9 +1408,9 @@ internal fun GitFileDiffSheet(
                     onClick = { confirmDiscard = true },
                     enabled = canWrite,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    border = BorderStroke(
-                        0.5.dp,
-                        if (canWrite) palette.danger.copy(alpha = 0.6f) else softHairline(palette),
+                    border = modexGlassBorder(
+                        palette,
+                        accent = if (canWrite) palette.danger.copy(alpha = 0.6f) else null,
                     ),
                 ) {
                     Text(tr("Discard", "Hủy sửa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
@@ -1413,10 +1431,11 @@ internal fun GitFileDiffSheet(
                 loading -> {
                     val pulse = rememberSkeletonPulse("gitDiffSkeleton")
                     val loadingDesc = tr("Loading unified diff", "Đang tải diff")
+                    val diffShape = RoundedCornerShape(10.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
+                        shape = diffShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier
                             .fillMaxWidth()
                             .semantics { contentDescription = loadingDesc },
@@ -1424,6 +1443,7 @@ internal fun GitFileDiffSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
+                                .modexGlassSheen(diffShape, palette)
                                 .padding(12.dp)
                                 .graphicsLayer { alpha = pulse.value },
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1462,13 +1482,16 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
+                    val diffShape = RoundedCornerShape(10.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
+                        shape = diffShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        DiffRowsBox(rows = rows, filePath = diff.path)
+                        Box(Modifier.modexGlassSheen(diffShape, palette)) {
+                            DiffRowsBox(rows = rows, filePath = diff.path)
+                        }
                     }
                     if (diff.truncated) {
                         Text(

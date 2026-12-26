@@ -20,7 +20,6 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -33,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -73,11 +73,11 @@ internal fun QrScanTopBarButton(
     FilledTonalButton(
         onClick = onClick,
         colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = palette.surface,
+            containerColor = modexGlassSurfaceColor(palette.surface, palette),
             contentColor = palette.accent,
         ),
         elevation = null,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        border = modexGlassBorder(palette),
         contentPadding = PaddingValues(horizontal = 10.dp),
         modifier = modifier.heightIn(min = 48.dp),
     ) {
@@ -303,7 +303,13 @@ private fun QrScannerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = false)
-        Surface(color = palette.base, contentColor = palette.text, modifier = Modifier.fillMaxSize()) {
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -377,25 +383,33 @@ private fun QrScannerDialog(
                     }
 
                     if (nonModexHint.isNotBlank()) {
+                        val hintShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                            shape = hintShape,
+                            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
                             modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
                         ) {
                             Text(
                                 nonModexHint,
                                 color = palette.danger,
                                 style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(hintShape, palette, strong = true)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
                     }
                 }
 
                 val showingFallback = !hasCameraFeature || cameraBindError.isNotBlank() || !cameraGranted
+                HorizontalDivider(color = softHairline(palette), thickness = 0.5.dp)
                 Column(
-                    Modifier.fillMaxWidth().background(palette.mantle).padding(16.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
@@ -418,6 +432,7 @@ private fun QrScannerDialog(
                 }
             }
         }
+        }
     }
 }
 
@@ -431,16 +446,21 @@ private fun QrCameraFallbackCard(
     onSecondary: (() -> Unit)?,
 ) {
     val palette = LocalModexPalette.current
+    val iconShape = RoundedCornerShape(10.dp)
     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = palette.mantle,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(color = palette.surface, shape = RoundedCornerShape(10.dp), modifier = Modifier.size(44.dp)) {
-                    Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    color = modexGlassSurfaceColor(palette.surface, palette),
+                    shape = iconShape,
+                    border = modexGlassBorder(palette),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(Modifier.modexGlassSheen(iconShape, palette), contentAlignment = Alignment.Center) {
                         ChatGlyph(ChatIcon.QrCode, color = palette.accent, glyphSize = 22.dp)
                     }
                 }
@@ -759,10 +779,14 @@ private fun QrConfirmSummaryCard(payload: QrPairingPayload) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val keyBadgeShape = RoundedCornerShape(8.dp)
+            val keyBadgeAccent = if (payload.supportsKeyExchange && LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
+                palette.accent.copy(alpha = 0.42f)
+            } else null
             Surface(
-                color = if (payload.supportsKeyExchange) palette.accent.copy(alpha = 0.14f) else cardControlSurfaceColor(palette),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                color = if (payload.supportsKeyExchange) palette.accent.copy(alpha = 0.14f) else modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette),
+                shape = keyBadgeShape,
+                border = modexGlassBorder(palette, accent = keyBadgeAccent),
             ) {
                 Text(
                     if (payload.supportsKeyExchange) {
@@ -772,7 +796,9 @@ private fun QrConfirmSummaryCard(payload: QrPairingPayload) {
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (payload.supportsKeyExchange) palette.accent else palette.subtext,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .modexGlassSheen(keyBadgeShape, palette)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }
         }

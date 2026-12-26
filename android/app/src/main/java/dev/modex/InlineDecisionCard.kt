@@ -57,11 +57,10 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     val syntax = LocalSyntaxPalette.current
     val cardDesc = if (questionMode) tr("Agent input request", "Yêu cầu nhập từ tác nhân") else tr("Pending approval", "Đang chờ duyệt")
     val lang = LocalAppLanguage.current
-    Surface(
-        color = palette.mantle,
+    ModexGlassCard(
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = cardDesc }
+        baseColor = palette.mantle,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = cardDesc },
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -157,8 +156,22 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(displayLabel, color = palette.subtext, style = MaterialTheme.typography.labelSmall)
-                        if (label == "Command") Surface(color = palette.surface, shape = MaterialTheme.shapes.small) {
-                            SelectionContainer { Text(value, Modifier.fillMaxWidth().padding(10.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
+                        if (label == "Command") Surface(
+                            color = modexGlassSurfaceColor(palette.surface, palette, strong = false),
+                            shape = MaterialTheme.shapes.small,
+                            border = modexGlassBorder(palette),
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    value,
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .modexGlassSheen(MaterialTheme.shapes.small, palette, strong = false)
+                                        .padding(10.dp),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         } else SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
@@ -168,13 +181,18 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         fileChanges.forEach { file ->
+                            val diffBoxShape = RoundedCornerShape(10.dp)
                             Surface(
-                                color = palette.base,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(0.5.dp, palette.hairline),
+                                color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+                                shape = diffBoxShape,
+                                border = modexGlassBorder(palette),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(Modifier.fillMaxWidth()) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .modexGlassSheen(diffBoxShape, palette, strong = true),
+                                ) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -242,12 +260,19 @@ private fun DecisionGlyph(question: Boolean) {
 @Composable
 private fun QuestionOption(label: String, description: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val palette = LocalModexPalette.current
-    Surface(color = if (selected) palette.surface else palette.mantle,
-        border = BorderStroke(if (selected) 1.dp else 0.5.dp, if (selected) palette.accent else softHairline(palette)),
-        shape = MaterialTheme.shapes.small) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val optionShape = MaterialTheme.shapes.small
+    Surface(
+        color = modexGlassSurfaceColor(if (selected) palette.surface else palette.mantle, palette, strong = false),
+        border = if (selected) BorderStroke(1.dp, palette.accent) else modexGlassBorder(palette),
+        shape = optionShape,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .modexGlassSheen(optionShape, palette, strong = false)
+                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             RadioButton(selected = selected, onClick = null, enabled = enabled)
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 Text(label, color = if (selected) palette.accent else palette.text, style = MaterialTheme.typography.bodyMedium)

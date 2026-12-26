@@ -187,6 +187,7 @@ internal fun ThemePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val activePalette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     val lang = LocalAppLanguage.current
     var editSlot by rememberSaveable(initialSlot) { mutableStateOf(initialSlot) }
     val previewThemeId = when (themeMode) {
@@ -230,19 +231,26 @@ internal fun ThemePickerSheet(
             val themeAccentLabel = tr("Theme", "Mặc định")
             val themeAccentInteraction = remember { MutableInteractionSource() }
             val themeAccentPressed by themeAccentInteraction.collectModexPressedAsState()
+            val themePillBase = when {
+                themeAccentSelected && glassy -> activePalette.accent.copy(alpha = if (activePalette.isDark) 0.18f else 0.14f)
+                themeAccentSelected -> if (activePalette.isDark) activePalette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                glassy -> modexGlassSurfaceColor(if (activePalette.isDark) activePalette.surface else activePalette.mantle, activePalette, strong = false)
+                else -> activePalette.mantle
+            }
+            val themePillBorder = if (glassy) {
+                modexGlassBorder(activePalette, accent = if (themeAccentSelected) activePalette.accent.copy(alpha = 0.65f) else null)
+            } else {
+                BorderStroke(
+                    if (themeAccentSelected) 1.dp else 0.5.dp,
+                    if (themeAccentSelected) activePalette.accent else softHairline(activePalette),
+                )
+            }
             Surface(
                 onClick = { onSelectAccent(themePreset.id) },
                 interactionSource = themeAccentInteraction,
-                color = when {
-                    themeAccentPressed -> pressedContainerColor(activePalette.surface, activePalette)
-                    themeAccentSelected -> if (activePalette.isDark) activePalette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    else -> activePalette.mantle
-                },
+                color = if (themeAccentPressed) pressedContainerColor(themePillBase, activePalette) else themePillBase,
                 shape = CircleShape,
-                border = BorderStroke(
-                    if (themeAccentSelected) 1.dp else 0.5.dp,
-                    if (themeAccentSelected) activePalette.accent else softHairline(activePalette),
-                ),
+                border = themePillBorder,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .semantics {
@@ -253,7 +261,9 @@ internal fun ThemePickerSheet(
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .modexGlassSheen(CircleShape, activePalette, strong = false)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
                         themeAccentLabel,
@@ -359,10 +369,21 @@ internal fun ThemePickerSheet(
             items(filteredThemes, key = { it.id }) { spec ->
                 val isSelected = spec.id == previewThemeId
                 val themeName = trNow(spec.nameEn, spec.nameVi, lang)
+                val rowShape = RoundedCornerShape(10.dp)
                 val rowColor = when {
+                    isSelected && glassy -> activePalette.accent.copy(alpha = if (activePalette.isDark) 0.18f else 0.14f)
                     isSelected && !activePalette.isDark -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     isSelected -> activePalette.surface
+                    glassy -> modexGlassSurfaceColor(if (activePalette.isDark) activePalette.surface else activePalette.mantle, activePalette, strong = false)
                     else -> activePalette.mantle
+                }
+                val rowBorder = if (glassy) {
+                    modexGlassBorder(activePalette, accent = if (isSelected) activePalette.accent.copy(alpha = 0.65f) else null)
+                } else {
+                    BorderStroke(
+                        if (isSelected) 1.dp else 0.5.dp,
+                        if (isSelected) activePalette.accent else softHairline(activePalette),
+                    )
                 }
                 Surface(
                     onClick = {
@@ -378,11 +399,8 @@ internal fun ThemePickerSheet(
                         }
                     },
                     color = rowColor,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        if (isSelected) 1.dp else 0.5.dp,
-                        if (isSelected) activePalette.accent else softHairline(activePalette),
-                    ),
+                    shape = rowShape,
+                    border = rowBorder,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -392,7 +410,10 @@ internal fun ThemePickerSheet(
                         },
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(rowShape, activePalette, strong = false)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

@@ -285,12 +285,13 @@ internal fun TranscriptSearchBar(
     BackHandler(onBack = onClose)
 
     Surface(
-        color = palette.base,
+        color = modexGlassSurfaceColor(palette.base, palette, strong = true),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .modexGlassSheen(androidx.compose.ui.graphics.RectangleShape, palette, strong = true)
                 .heightIn(min = 56.dp)
                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -319,6 +320,7 @@ internal fun TranscriptSearchBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val prevInteraction = remember { MutableInteractionSource() }
                 val prevPressed by prevInteraction.collectModexPressedAsState(navEnabled)
+                val prevRestBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
                 Box(
                     Modifier
                         .size(48.dp)
@@ -334,11 +336,15 @@ internal fun TranscriptSearchBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        color = if (prevPressed && navEnabled) pressedContainerColor(palette.surface, palette) else palette.surface,
+                        color = if (prevPressed && navEnabled) pressedContainerColor(prevRestBg, palette) else prevRestBg,
                         shape = CircleShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.size(34.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(Modifier.rotate(180f)) {
                                 ChatGlyph(
                                     ChatIcon.ChevronDown,

@@ -147,7 +147,8 @@ internal fun PreviewAnnotationOverlay(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(palette.base)
+                .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+                .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
                 .heightIn(min = 52.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -161,17 +162,22 @@ internal fun PreviewAnnotationOverlay(
             }
             if (isReference) {
                 Surface(
-                    color = palette.surface,
+                    color = modexGlassSurfaceColor(palette.surface, palette, strong = false),
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                    border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
                 ) {
-                    Text(
-                        "REF",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.accent,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    Box(
+                        Modifier.modexGlassSheen(RoundedCornerShape(8.dp), palette, strong = false),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "REF",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
             Text(

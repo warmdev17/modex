@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -164,15 +163,18 @@ private fun CheckpointBadgePill(
     palette: ModexPalette,
     modifier: Modifier = Modifier,
 ) {
+    val badgeShape = RoundedCornerShape(8.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, color.copy(alpha = 0.55f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = badgeShape,
+        border = modexGlassBorder(palette, accent = color.copy(alpha = 0.55f)),
         modifier = modifier,
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            Modifier
+                .modexGlassSheen(badgeShape, palette)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
             color = color,
             maxLines = 1,
@@ -193,17 +195,21 @@ private fun CheckpointRowCard(
     val appLang = LocalAppLanguage.current
     val display = resolveCheckpointDisplayMeta(item, appLang)
     val relativeTime = formatCheckpointRelativeTime(item.createdAtMs, lang = appLang)
-    val rowBorder = if (isCurrent) palette.success.copy(alpha = 0.6f) else palette.hairline
+    val rowShape = RoundedCornerShape(12.dp)
+    val rowAccent = if (isCurrent) palette.success.copy(alpha = 0.6f) else null
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = palette.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, rowBorder),
+        color = modexGlassSurfaceColor(palette.surface, palette),
+        shape = rowShape,
+        border = modexGlassBorder(palette, accent = rowAccent),
         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(rowShape, palette)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -374,14 +380,18 @@ internal fun CheckpointPreviewDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         SkeletonLine(0.46f, height = 14.dp)
+                        val previewBoxShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = previewBoxShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                Modifier.fillMaxWidth().padding(10.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(previewBoxShape, palette)
+                                    .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SkeletonLine(0.76f, height = 12.dp)
@@ -400,32 +410,39 @@ internal fun CheckpointPreviewDialog(
                     )
                     if (blockedReason.isNotBlank()) {
                         val isError = preview.conflictPath.isNotBlank()
+                        val boxShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                0.5.dp,
-                                if (isError) palette.danger.copy(alpha = 0.5f) else palette.hairline,
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = boxShape,
+                            border = modexGlassBorder(
+                                palette,
+                                accent = if (isError) palette.danger.copy(alpha = 0.5f) else null,
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 blockedReason,
-                                Modifier.padding(10.dp),
+                                Modifier
+                                    .modexGlassSheen(boxShape, palette)
+                                    .padding(10.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isError) palette.danger else palette.subtext,
                             )
                         }
                     }
                     if (preview.paths.isNotEmpty()) {
+                        val pathsShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = pathsShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
-                                Modifier.fillMaxWidth().padding(10.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(pathsShape, palette)
+                                    .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 preview.paths.forEach { entry ->
@@ -516,17 +533,21 @@ internal fun CheckpointRestoredBanner(
     val palette = LocalModexPalette.current
     val bannerDesc = tr("Checkpoint restored banner", "Thông báo đã khôi phục điểm khôi phục")
     val counts = formatCheckpointCounts(banner.filesAdded, banner.filesModified, banner.filesDeleted, lang = LocalAppLanguage.current)
+    val bannerShape = RoundedCornerShape(10.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.5f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        shape = bannerShape,
+        border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .semantics { contentDescription = bannerDesc },
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(bannerShape, palette, strong = true)
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

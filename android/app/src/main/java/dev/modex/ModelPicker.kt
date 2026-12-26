@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -136,9 +135,9 @@ internal fun ModelPicker(
         if (showLoadingPlaceholder) {
             val pulse = rememberSkeletonPulse("modelPickerSkeleton")
             Surface(
-                color = palette.mantle,
+                color = modexGlassSurfaceColor(palette.mantle, palette),
                 shape = CircleShape,
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                border = modexGlassBorder(palette),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -147,6 +146,7 @@ internal fun ModelPicker(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .modexGlassSheen(CircleShape, palette)
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .graphicsLayer { alpha = pulse.value },
                     verticalAlignment = Alignment.CenterVertically,
@@ -353,13 +353,16 @@ internal fun DefaultModelControlRow(
         val clearInteraction = remember { MutableInteractionSource() }
         val clearPressed by clearInteraction.collectModexPressedAsState(enabled)
         Surface(
-            color = palette.mantle,
+            color = modexGlassSurfaceColor(palette.mantle, palette),
             shape = shape,
-            border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+            border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(shape, palette)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -394,9 +397,9 @@ internal fun DefaultModelControlRow(
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectModexPressedAsState(enabled)
         Surface(
-            color = palette.mantle,
+            color = modexGlassSurfaceColor(palette.mantle, palette),
             shape = shape,
-            border = BorderStroke(0.5.dp, palette.hairline),
+            border = modexGlassBorder(palette),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -410,7 +413,10 @@ internal fun DefaultModelControlRow(
                 .alpha(if (pressed && enabled) 0.52f else if (enabled) 1f else 0.5f),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(shape, palette)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {

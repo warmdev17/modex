@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
@@ -204,8 +205,11 @@ internal fun ChatPane(
     searchQuery: String = "",
     searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
+    composerBottomClearance: Dp = 0.dp,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val overlayBottomClearance = if (checkpointSlot == null) composerBottomClearance else 0.dp
     val density = LocalDensity.current
     val showScrollThresholdPx = remember(density) { with(density) { 120.dp.roundToPx() } }
     val hideScrollThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
@@ -393,7 +397,7 @@ internal fun ChatPane(
 
     Column(modifier) {
         if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
                 SkeletonBubbleList()
             }
         } else if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
@@ -405,7 +409,7 @@ internal fun ChatPane(
                         .fillMaxWidth()
                         .heightIn(min = maxHeight)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                        .padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 20.dp + overlayBottomClearance),
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
@@ -432,11 +436,20 @@ internal fun ChatPane(
                                 val isChosen = agent.id == selectedEmptyAgent
                                 val agentInteraction = remember(agent.id) { MutableInteractionSource() }
                                 val agentPressed by agentInteraction.collectModexPressedAsState(canSwitch)
-                                val pillBg = if (isChosen) {
-                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                                val basePillBg = if (isChosen) {
+                                    if (uiStyle == ModexUiStyle.GLASSY) {
+                                        androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.18f else 0.12f)
+                                    } else {
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                                    }
                                 } else {
                                     palette.mantle
                                 }
+                                val pillBg = modexGlassSurfaceColor(basePillBg, palette, strong = false)
+                                val pillBorder = modexGlassBorder(
+                                    palette,
+                                    accent = if (isChosen) palette.accent.copy(alpha = 0.55f) else null,
+                                )
                                 Box(
                                     Modifier
                                         .heightIn(min = 48.dp)
@@ -453,14 +466,13 @@ internal fun ChatPane(
                                     Surface(
                                         shape = CircleShape,
                                         color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
-                                        border = BorderStroke(
-                                            0.5.dp,
-                                            if (isChosen) palette.accent.copy(alpha = 0.55f) else softHairline(palette),
-                                        ),
+                                        border = pillBorder,
                                         modifier = Modifier.heightIn(min = 38.dp),
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            Modifier
+                                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
@@ -499,7 +511,7 @@ internal fun ChatPane(
                     start = 18.dp,
                     end = 18.dp,
                     top = 16.dp,
-                    bottom = if (bottomIsLiveTurn) 0.dp else 12.dp,
+                    bottom = overlayBottomClearance + if (bottomIsLiveTurn) 0.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
@@ -685,7 +697,7 @@ internal fun ChatPane(
                 visible = showScrollToLatest,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 8.dp),
+                    .padding(end = 12.dp, bottom = overlayBottomClearance + 8.dp),
                 onClick = {
                     if (promptJump.active) {
                         openAtLatest = true
@@ -739,7 +751,7 @@ internal fun ChatPane(
                     val prevInteraction = remember { MutableInteractionSource() }
                     val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
                     val prevBaseBg = if (palette.isDark) palette.surface else palette.base
-                    val prevRestBg = modexGlassSurfaceColor(prevBaseBg, palette, strong = false)
+                    val prevRestBg = modexGlassSurfaceColor(prevBaseBg, palette, strong = true)
                     val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
                     val prevShape = RoundedCornerShape(14.dp)
                     Surface(
@@ -752,6 +764,7 @@ internal fun ChatPane(
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 .clip(prevShape)
+                                .modexGlassSheen(prevShape, palette, strong = true)
                                 .semantics { contentDescription = jumpToPreviousPromptDesc }
                                 .clickable(
                                     interactionSource = prevInteraction,
@@ -788,6 +801,10 @@ internal fun ChatPane(
                 }
             }
         }
-        checkpointSlot?.invoke()
+        checkpointSlot?.let { slot ->
+            Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
+                slot()
+            }
+        }
     }
 }

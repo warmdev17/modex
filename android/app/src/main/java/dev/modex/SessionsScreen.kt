@@ -3,7 +3,6 @@ package dev.modex
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -22,9 +21,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -105,6 +107,9 @@ internal fun SessionsScreen(
     onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
@@ -167,8 +172,35 @@ internal fun SessionsScreen(
     val hostFallback = tr("Host", "Máy chủ")
 
     Surface(
-        color = palette.base,
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionsScreenDesc },
+        color = if (glassy) Color.Transparent else palette.base,
+        modifier = Modifier
+            .fillMaxSize()
+            .modexAmbientGlassBackdrop()
+            .let { base ->
+                if (glassy) {
+                    val topEdge = if (enhanced) {
+                        Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.80f)
+                    } else {
+                        softHairline(palette)
+                    }
+                    val bottomEdge = if (enhanced) {
+                        palette.hairline.copy(alpha = if (palette.isDark) 0.45f else 0.55f)
+                    } else {
+                        softHairline(palette)
+                    }
+                    base.drawWithContent {
+                        drawContent()
+                        val stroke = 0.75.dp.toPx()
+                        drawLine(
+                            brush = Brush.verticalGradient(listOf(topEdge, bottomEdge)),
+                            start = Offset(size.width - stroke / 2f, 0f),
+                            end = Offset(size.width - stroke / 2f, size.height),
+                            strokeWidth = stroke,
+                        )
+                    }
+                } else base
+            }
+            .semantics { contentDescription = sessionsScreenDesc },
     ) {
         Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
             // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
@@ -210,7 +242,7 @@ internal fun SessionsScreen(
                     else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
                 }
             }
-            HorizontalDivider(color = palette.hairline)
+            HorizontalDivider(thickness = 0.5.dp, color = if (glassy) softHairline(palette) else palette.hairline)
 
             if (error.isNotBlank()) {
                 Text(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
@@ -245,7 +277,17 @@ internal fun SessionsScreen(
                     val visibleRuns = if (showAllOrchestratorRuns || filteredRuns.size <= 5) filteredRuns else filteredRuns.take(5)
                     items(visibleRuns, key = { "orch-run-${it.id}" }) { run ->
                         val isCurrent = viewingOrchestratorPane && run.id == activeOrchestratorRunId
-                        val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
+                        val runShape = RoundedCornerShape(10.dp)
+                        val baseColor = when {
+                            isCurrent -> palette.accent.copy(alpha = if (glassy) (if (palette.isDark) 0.16f else 0.12f) else 0.14f)
+                            glassy -> modexGlassSurfaceColor(cardBase, palette, strong = false)
+                            else -> palette.mantle
+                        }
+                        val runBorder = if (glassy) {
+                            modexGlassBorder(palette, accent = if (isCurrent) palette.accent.copy(alpha = 0.55f) else null)
+                        } else {
+                            BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline)
+                        }
                         var runMenu by remember(run.id) { mutableStateOf(false) }
                         var runTouchOffset by remember(run.id) { mutableStateOf<Offset?>(null) }
                         val runInteraction = remember { MutableInteractionSource() }
@@ -254,11 +296,11 @@ internal fun SessionsScreen(
                         Box(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                             Surface(
                                 color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
+                                shape = runShape,
+                                border = runBorder,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(runShape)
                                     .trackPopoverAnchor { runTouchOffset = it }
                                     .combinedClickable(
                                         interactionSource = runInteraction,
@@ -272,7 +314,11 @@ internal fun SessionsScreen(
                                     ),
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .modexGlassSheen(runShape, palette, strong = false)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -378,16 +424,20 @@ internal fun SessionsScreen(
                 } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-empty") {
                         val createEnabled = canSwitch && !attachmentWorking
+                        val emptyCardShape = RoundedCornerShape(12.dp)
                         Surface(
                             onClick = { onClose(); onNewProject() },
                             enabled = createEnabled,
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle,
+                            shape = emptyCardShape,
+                            border = if (glassy) modexGlassBorder(palette) else BorderStroke(0.5.dp, palette.hairline),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(emptyCardShape, palette, strong = false)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -418,13 +468,17 @@ internal fun SessionsScreen(
                     item(key = "quick-prev-chat") {
                         Surface(
                             onClick = { onSwitchToPreviousThread(); onClose() },
-                            color = palette.mantle,
+                            color = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle,
                             shape = CircleShape,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -493,15 +547,20 @@ internal fun SessionsScreen(
                             val projectBusyDesc = tr("Project action pending", "Đang xử lý tác vụ dự án")
                             var rowProjectMenu by remember(project.id) { mutableStateOf(false) }
                             var projectTouchOffset by remember(project.id) { mutableStateOf<Offset?>(null) }
+                            val projectShape = RoundedCornerShape(12.dp)
+                            val projectInteraction = remember(project.id) { MutableInteractionSource() }
+                            val projectPressed by projectInteraction.collectModexPressedAsState()
+                            val projectBaseColor = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle
                             Box(Modifier.fillMaxWidth()) {
                                 Surface(
-                                    color = palette.mantle,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(0.5.dp, palette.hairline),
-                                    modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                                    color = if (projectPressed) pressedContainerColor(projectBaseColor, palette) else projectBaseColor,
+                                    shape = projectShape,
+                                    border = if (glassy) modexGlassBorder(palette) else BorderStroke(0.5.dp, palette.hairline),
+                                    modifier = Modifier.clip(projectShape),
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            .modexGlassSheen(projectShape, palette, strong = false)
                                             .semantics {
                                                 contentDescription = toggleLabel
                                                 stateDescription = toggleState
@@ -511,8 +570,8 @@ internal fun SessionsScreen(
                                                     base
                                                         .trackPopoverAnchor { projectTouchOffset = it }
                                                         .combinedClickable(
-                                                            interactionSource = remember { MutableInteractionSource() },
-                                                            indication = LocalIndication.current,
+                                                            interactionSource = projectInteraction,
+                                                            indication = null,
                                                             onClick = { onToggleProject(path) },
                                                             onLongClickLabel = projectActionsLabel,
                                                             onLongClick = {
@@ -521,7 +580,11 @@ internal fun SessionsScreen(
                                                             },
                                                         )
                                                 } else {
-                                                    base.clickable { onToggleProject(path) }
+                                                    base.clickable(
+                                                        interactionSource = projectInteraction,
+                                                        indication = null,
+                                                        onClick = { onToggleProject(path) },
+                                                    )
                                                 }
                                             }
                                             .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -690,27 +753,37 @@ internal fun SessionsScreen(
 
             // Bottom-pinned search input when toggled open
             if (searchOpen) {
-                Surface(color = palette.mantle) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = onSearch,
-                        placeholder = {
-                            Text(
-                                if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
-                                else tr("Search sessions", "Tìm phiên trò chuyện"),
-                            )
-                        },
-                        singleLine = true,
-                        leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
-                        trailingIcon = {
-                            IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
-                                ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = modexOutlinedTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
-                    )
+                Surface(
+                    color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                    tonalElevation = 0.dp,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false),
+                    ) {
+                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = onSearch,
+                            placeholder = {
+                                Text(
+                                    if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
+                                    else tr("Search sessions", "Tìm phiên trò chuyện"),
+                                )
+                            },
+                            singleLine = true,
+                            leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
+                            trailingIcon = {
+                                IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
+                                    ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = modexOutlinedTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
+                        )
+                    }
                 }
             }
 
@@ -718,10 +791,33 @@ internal fun SessionsScreen(
             val canDisconnectHost = onDisconnect != null && (connected || connecting)
             if (onHome != null || canDisconnectHost) {
                 val hairline = softHairline(palette)
-                HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                Surface(color = palette.base) {
+                if (glassy && enhanced && !searchOpen) {
+                    val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
+                    val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0f to Color.White.copy(alpha = edgeAlpha),
+                                    0.5f to Color.White.copy(alpha = centerAlpha),
+                                    1f to Color.White.copy(alpha = edgeAlpha),
+                                ),
+                            ),
+                    )
+                } else {
+                    HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                }
+                Surface(
+                    color = if (glassy) modexGlassSurfaceColor(palette.mantle, palette, strong = true) else palette.base,
+                    tonalElevation = 0.dp,
+                ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -772,19 +868,23 @@ internal fun SessionsScreen(
                                     .semantics(mergeDescendants = true) { contentDescription = allHostsDesc },
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val hostsBtnShape = RoundedCornerShape(10.dp)
+                                val hostsBtnBase = if (glassy) {
+                                    modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.base, palette, strong = false)
+                                } else {
+                                    cardControlSurfaceColor(palette)
+                                }
                                 Surface(
-                                    color = if (hostsPressed) {
-                                        pressedContainerColor(cardControlSurfaceColor(palette), palette)
-                                    } else {
-                                        cardControlSurfaceColor(palette)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(0.5.dp, hairline),
+                                    color = if (hostsPressed) pressedContainerColor(hostsBtnBase, palette) else hostsBtnBase,
+                                    shape = hostsBtnShape,
+                                    border = modexGlassBorder(palette),
                                     modifier = Modifier.heightIn(min = 36.dp),
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .modexGlassSheen(hostsBtnShape, palette, strong = false)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
                                         Text(
                                             tr("Hosts", "Máy chủ"),
@@ -815,23 +915,58 @@ internal fun SessionsScreen(
             }
 
             // Bottom-pinned 1-hand toolbar: [Filter] | [Q Search] | [+]
-            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-            Surface(color = palette.mantle) {
+            if (glassy && enhanced && !searchOpen && onHome == null && !canDisconnectHost) {
+                val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
+                val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to Color.White.copy(alpha = edgeAlpha),
+                                0.5f to Color.White.copy(alpha = centerAlpha),
+                                1f to Color.White.copy(alpha = edgeAlpha),
+                            ),
+                        ),
+                )
+            } else {
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+            }
+            Surface(
+                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                tonalElevation = 0.dp,
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly || effectiveUnreadOnly
+                    val dockPillBase = if (glassy) {
+                        modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.base, palette, strong = false)
+                    } else {
+                        palette.surface
+                    }
                     Box {
                         Surface(
                             onClick = { filterOpen = !filterOpen },
-                            color = if (filterActive) palette.accent.copy(alpha = 0.16f) else palette.surface,
+                            color = if (filterActive) palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f) else dockPillBase,
                             shape = CircleShape,
-                            border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
+                            border = if (glassy) {
+                                modexGlassBorder(palette, accent = if (filterActive) palette.accent.copy(alpha = 0.65f) else null)
+                            } else {
+                                BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline)
+                            },
                         ) {
                             Row(
-                                Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                                Modifier
+                                    .heightIn(min = 48.dp)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -952,13 +1087,20 @@ internal fun SessionsScreen(
                     val searchPlaceholder = tr("Search", "Tìm kiếm")
                     Surface(
                         onClick = { searchOpen = !searchOpen },
-                        color = palette.surface,
+                        color = dockPillBase,
                         shape = CircleShape,
-                        border = BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline),
+                        border = if (glassy) {
+                            modexGlassBorder(palette, accent = if (searchOpen || search.isNotBlank()) palette.accent.copy(alpha = 0.65f) else null)
+                        } else {
+                            BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline)
+                        },
                         modifier = Modifier.weight(1f),
                     ) {
                         Row(
-                            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1113,13 +1255,24 @@ private fun FullSessionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val rowShape = RoundedCornerShape(10.dp)
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
     val haptic = LocalHapticFeedback.current
     val hasMenu = actionsEnabled || renameEnabled || (!archived && onTogglePin != null)
     val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
-    val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
+    val rowInteraction = remember(id, archived) { MutableInteractionSource() }
+    val rowPressed by rowInteraction.collectModexPressedAsState(enabled && !working)
+    val interaction = if (!hasMenu) {
+        Modifier.clickable(
+            interactionSource = rowInteraction,
+            indication = null,
+            enabled = enabled && !working,
+            onClick = onClick,
+        )
+    } else if (archived) {
         Modifier.pointerInput(enabled, working, id) {
             if (enabled && !working) detectTapGestures(onLongPress = { pos -> touchOffset = pos; openActions() })
         }
@@ -1127,23 +1280,43 @@ private fun FullSessionRow(
     } else Modifier
         .trackPopoverAnchor { touchOffset = it }
         .combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = LocalIndication.current,
+            interactionSource = rowInteraction,
+            indication = null,
             enabled = enabled && !working,
             onClick = onClick,
             onLongClickLabel = actionLabel,
             onLongClick = openActions,
         )
+    val baseFill = when {
+        selected && glassy -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        selected -> palette.surface
+        glassy -> Color.Transparent
+        else -> palette.base
+    }
+    val rowFill = when {
+        !rowPressed -> baseFill
+        baseFill == Color.Transparent -> if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+        else -> pressedContainerColor(baseFill, palette)
+    }
+    val rowBorder = when {
+        selected && glassy -> modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.58f))
+        selected -> BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f))
+        else -> null
+    }
     Box(modifier.fillMaxWidth()) {
         Surface(
-            color = if (selected) palette.surface else palette.base,
+            color = rowFill,
             contentColor = palette.text,
-            shape = RoundedCornerShape(10.dp),
-            border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)) else null,
-            modifier = Modifier.fillMaxWidth(),
+            shape = rowShape,
+            border = rowBorder,
+            modifier = Modifier.fillMaxWidth().clip(rowShape),
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 50.dp).then(interaction)
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .let { if (selected) it.modexGlassSheen(rowShape, palette, strong = false) else it }
+                    .then(interaction)
                     .semantics(mergeDescendants = true) { this.selected = selected }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

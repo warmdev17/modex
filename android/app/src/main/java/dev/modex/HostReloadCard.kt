@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,10 +92,8 @@ internal fun HostReloadCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -122,14 +119,16 @@ internal fun HostReloadCard(
                     )
                     Surface(
                         shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.surface, palette),
+                        border = modexGlassBorder(palette),
                     ) {
                         Text(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(CircleShape, palette)
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -195,16 +194,19 @@ internal fun HostReloadCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     blockers.forEach { reason ->
+                        val chipShape = RoundedCornerShape(8.dp)
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = palette.surface,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            shape = chipShape,
+                            color = modexGlassSurfaceColor(palette.surface, palette),
+                            border = modexGlassBorder(palette),
                         ) {
                             Text(
                                 formatDrainReasonLabel(reason, vi = vi),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.text,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(chipShape, palette)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -292,10 +294,14 @@ internal fun HostReloadBanner(
         }
     }
 
+    val bannerShape = RoundedCornerShape(10.dp)
+    val bannerAccent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
+        (if (status.committing) palette.accent else palette.warning).copy(alpha = 0.45f)
+    } else null
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        shape = bannerShape,
+        border = modexGlassBorder(palette, accent = bannerAccent),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -305,6 +311,7 @@ internal fun HostReloadBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .modexGlassSheen(bannerShape, palette, strong = true)
                 .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

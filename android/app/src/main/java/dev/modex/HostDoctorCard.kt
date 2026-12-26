@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -83,10 +82,8 @@ internal fun HostDoctorCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -570,14 +567,17 @@ private fun DoctorFixBox(
     onCopy: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val fixShape = RoundedCornerShape(10.dp)
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = fillColor,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        shape = fixShape,
+        color = modexGlassSurfaceColor(fillColor, palette),
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier
+                .modexGlassSheen(fixShape, palette)
+                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -608,16 +608,23 @@ private fun DoctorTagBadge(
     accentColor: Color,
     fillColor: Color,
 ) {
+    val palette = LocalModexPalette.current
+    val badgeShape = RoundedCornerShape(8.dp)
+    val rimAccent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY && accentColor != palette.subtext) {
+        accentColor.copy(alpha = 0.42f)
+    } else null
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = fillColor,
-        border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current)),
+        shape = badgeShape,
+        color = modexGlassSurfaceColor(fillColor, palette),
+        border = modexGlassBorder(palette, accent = rimAccent),
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
             color = accentColor,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier
+                .modexGlassSheen(badgeShape, palette)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

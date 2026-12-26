@@ -164,8 +164,8 @@ internal fun partitionAgentActivity(
 internal fun agentStatusLabel(status: String, lang: ResolvedLanguage = ModexI18n.current()): String = when (status) {
     "pendingInit" -> trNow("Starting", "Đang khởi động", lang)
     "running" -> trNow("Running", "Đang chạy", lang)
-    "completed" -> trNow("Completed", "Hoàn tất", lang)
-    "invocationCompleted" -> trNow("Invocation completed", "Đã xong lượt gọi", lang)
+    "completed" -> trNow("Done", "Đã xong", lang)
+    "invocationCompleted" -> trNow("Call done", "Xong lượt gọi", lang)
     "errored" -> trNow("Error", "Lỗi", lang)
     "interrupted" -> trNow("Interrupted", "Đã dừng", lang)
     "shutdown" -> trNow("Stopped", "Đã tắt", lang)

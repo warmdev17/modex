@@ -527,7 +527,13 @@ private fun SoftTokenBudgetRow(
                 val label = if (limit == 0L) tr("Off", "Tắt") else formatCompactTokens(limit)
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectModexPressedAsState(enabled)
-                val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else palette.mantle
+                val baseBg = if (selected) palette.accent.copy(alpha = 0.16f) else modexGlassSurfaceColor(palette.mantle, palette)
+                val pillShape = RoundedCornerShape(8.dp)
+                val pillBorder = if (selected) {
+                    BorderStroke(1.dp, palette.accent)
+                } else {
+                    modexGlassBorder(palette)
+                }
                 Box(
                     Modifier
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -542,15 +548,14 @@ private fun SoftTokenBudgetRow(
                 ) {
                     Surface(
                         color = if (pressed) pressedContainerColor(baseBg, palette) else baseBg,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(
-                            if (selected) 1.dp else 0.5.dp,
-                            if (selected) palette.accent else palette.hairline,
-                        ),
+                        shape = pillShape,
+                        border = pillBorder,
                     ) {
                         Text(
                             label,
-                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            Modifier
+                                .modexGlassSheen(pillShape, palette)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             style = if (limit == 0L) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (selected) palette.accent else if (enabled) palette.text else palette.subtext,
@@ -627,10 +632,11 @@ private fun AgentProviderSummaryCard(
                         )
                     }
                 }
+                val badgeShape = RoundedCornerShape(8.dp)
                 Surface(
                     color = badgeColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(0.5.dp, badgeColor.copy(alpha = 0.4f)),
+                    shape = badgeShape,
+                    border = modexGlassBorder(palette, accent = badgeColor.copy(alpha = 0.4f)),
                 ) {
                     Text(
                         badgeText,
@@ -640,7 +646,9 @@ private fun AgentProviderSummaryCard(
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .modexGlassSheen(badgeShape, palette)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -814,7 +822,7 @@ private fun AgentAccountSwitcherSheet(
                         showCreateDialog = true
                     },
                     enabled = connected && !mutating,
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    border = modexGlassBorder(palette),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
                         contentColor = palette.text,
@@ -827,7 +835,7 @@ private fun AgentAccountSwitcherSheet(
                 OutlinedButton(
                     onClick = { onStartLogin("") },
                     enabled = connected && !mutating,
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    border = modexGlassBorder(palette),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = cardControlSurfaceColor(palette),
                         contentColor = palette.text,
@@ -943,10 +951,11 @@ private fun AccountLoginCard(
                         color = palette.subtext,
                     )
                     if (prompt.userCode.isNotBlank()) {
+                        val codeShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = codeShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -956,7 +965,9 @@ private fun AccountLoginCard(
                                     fontWeight = FontWeight.Bold,
                                 ),
                                 color = palette.text,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(codeShape, palette)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                             )
                         }
                     }
@@ -976,7 +987,7 @@ private fun AccountLoginCard(
                         if (prompt.userCode.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex code", prompt.userCode, copiedMsg) },
-                                border = BorderStroke(0.5.dp, palette.hairline),
+                                border = modexGlassBorder(palette),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
@@ -1021,17 +1032,20 @@ private fun AccountLoginCard(
                         Text(prompt.note, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                     }
                     if (prompt.command.isNotBlank()) {
+                        val cmdShape = RoundedCornerShape(10.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = cmdShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 prompt.command,
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.text,
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(cmdShape, palette)
+                                    .padding(10.dp),
                             )
                         }
                     }
@@ -1039,7 +1053,7 @@ private fun AccountLoginCard(
                         if (prompt.command.isNotBlank()) {
                             OutlinedButton(
                                 onClick = { copyToClipboard(context, "Modex CLI command", prompt.command, copiedMsg) },
-                                border = BorderStroke(0.5.dp, palette.hairline),
+                                border = modexGlassBorder(palette),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
@@ -1165,26 +1179,31 @@ private fun OrchestratorRolePickerSheet(
                         val readyAccounts = summary.accounts.filter { it.ready }
                         val defaultAccId = readyAccounts.firstOrNull()?.id
                             ?: summary.activeAccountId.ifBlank { "default" }
+                        val roleShape = RoundedCornerShape(10.dp)
+                        val roleFill = when {
+                            isSelected && !summary.ready -> palette.warning.copy(alpha = 0.14f)
+                            isSelected -> palette.accent.copy(alpha = 0.14f)
+                            summary.ready -> modexGlassSurfaceColor(palette.mantle, palette)
+                            else -> modexGlassSurfaceColor(palette.mantle, palette).copy(alpha = 0.65f)
+                        }
+                        val roleBorder = if (isSelected) {
+                            BorderStroke(
+                                1.dp,
+                                if (!summary.ready) palette.warning.copy(alpha = 0.7f) else palette.accent,
+                            )
+                        } else {
+                            modexGlassBorder(
+                                palette,
+                                accent = if (summary.ready) null else palette.hairline.copy(alpha = 0.6f),
+                            )
+                        }
                         Surface(
-                            color = when {
-                                isSelected && !summary.ready -> palette.warning.copy(alpha = 0.14f)
-                                isSelected -> palette.accent.copy(alpha = 0.14f)
-                                summary.ready -> palette.mantle
-                                else -> palette.mantle.copy(alpha = 0.65f)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                if (isSelected) 1.dp else 0.5.dp,
-                                when {
-                                    isSelected && !summary.ready -> palette.warning.copy(alpha = 0.7f)
-                                    isSelected -> palette.accent
-                                    summary.ready -> palette.hairline
-                                    else -> palette.hairline.copy(alpha = 0.6f)
-                                },
-                            ),
+                            color = roleFill,
+                            shape = roleShape,
+                            border = roleBorder,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(roleShape)
                                 .clickable(
                                     enabled = summary.ready,
                                     role = Role.RadioButton,
@@ -1200,7 +1219,9 @@ private fun OrchestratorRolePickerSheet(
                                 },
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                Modifier
+                                    .modexGlassSheen(roleShape, palette)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {

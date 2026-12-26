@@ -3,6 +3,9 @@ package dev.modex
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,16 +57,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun modexOutlinedTextFieldColors(): TextFieldColors {
+internal fun modexOutlinedTextFieldColors(
+    transparentContainer: Boolean = false,
+): TextFieldColors {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val fill = when {
+        transparentContainer -> Color.Transparent
+        glassy -> modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+        else -> palette.mantle
+    }
+    val disabledFill = when {
+        transparentContainer -> Color.Transparent
+        glassy -> fill.copy(alpha = (fill.alpha * 0.65f).coerceAtLeast(0.45f))
+        else -> palette.mantle.copy(alpha = 0.6f)
+    }
+    val unfocusedBorder = if (glassy) softHairline(palette) else palette.hairline
     return OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = palette.mantle,
-        unfocusedContainerColor = palette.mantle,
-        disabledContainerColor = palette.mantle.copy(alpha = 0.6f),
-        errorContainerColor = palette.mantle,
+        focusedContainerColor = fill,
+        unfocusedContainerColor = fill,
+        disabledContainerColor = disabledFill,
+        errorContainerColor = fill,
         focusedBorderColor = palette.accent,
-        unfocusedBorderColor = palette.hairline,
-        disabledBorderColor = palette.hairline.copy(alpha = 0.5f),
+        unfocusedBorderColor = unfocusedBorder,
+        disabledBorderColor = unfocusedBorder.copy(alpha = 0.5f),
         errorBorderColor = palette.danger,
         focusedTextColor = palette.text,
         unfocusedTextColor = palette.text,
@@ -81,6 +100,7 @@ internal fun modexOutlinedTextFieldColors(): TextFieldColors {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ModexAlertDialog(
     onDismissRequest: () -> Unit,
@@ -92,23 +112,95 @@ internal fun ModexAlertDialog(
     titleContentColor: Color = LocalModexPalette.current.text,
 ) {
     val palette = LocalModexPalette.current
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        containerColor = palette.base,
-        titleContentColor = titleContentColor,
-        textContentColor = palette.text,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(20.dp),
-        icon = icon,
-        title = {
-            ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
-                title()
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val dialogShape = RoundedCornerShape(20.dp)
+    if (uiStyle == ModexUiStyle.BASIC) {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            containerColor = palette.base,
+            titleContentColor = titleContentColor,
+            textContentColor = palette.text,
+            tonalElevation = 0.dp,
+            shape = dialogShape,
+            icon = icon,
+            title = {
+                ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
+                    title()
+                }
+            },
+            text = text,
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+        )
+        return
+    }
+    BasicAlertDialog(onDismissRequest = onDismissRequest) {
+        SyncDialogSystemBars(palette, clearDimBehind = false)
+        androidx.compose.material3.Surface(
+            color = modexGlassSurfaceColor(palette.base, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            shape = dialogShape,
+            border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 280.dp, max = 560.dp)
+                    .modexGlassSheen(
+                        shape = dialogShape,
+                        palette = palette,
+                        uiStyle = uiStyle,
+                        enhancedEffects = enhanced,
+                        strong = true,
+                    )
+                    .padding(24.dp),
+            ) {
+                if (icon != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 16.dp),
+                    ) {
+                        icon()
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(if (icon != null) Alignment.CenterHorizontally else Alignment.Start)
+                        .padding(bottom = 16.dp),
+                ) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides titleContentColor) {
+                        ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
+                            title()
+                        }
+                    }
+                }
+                if (text != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(bottom = 24.dp),
+                    ) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides palette.text) {
+                            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                text()
+                            }
+                        }
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
             }
-        },
-        text = text,
-        confirmButton = confirmButton,
-        dismissButton = dismissButton,
-    )
+        }
+    }
 }
 
 /** Shared flat circular top-bar button meeting the 48 dp touch-target rule. */
@@ -150,7 +242,10 @@ internal fun ModexHeaderCircleButton(
             border = buttonBorder,
             modifier = Modifier.size(circleSize),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                contentAlignment = Alignment.Center,
+            ) {
                 ChatGlyph(
                     icon,
                     color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.5f),
@@ -173,14 +268,23 @@ internal fun <T> ModexSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
     val inset = 4.dp
     val horizontalPad = if (compact) 8.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     val hairline = softHairline(palette)
+    val trackColor = modexGlassSurfaceColor(controlTrackColor(palette), palette, uiStyle, strong = false, enhancedEffects = enhanced)
+    val trackBorder = when {
+        glassy -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+        palette.isDark && palette.crust == palette.base -> BorderStroke(0.5.dp, hairline)
+        else -> null
+    }
     Surface(
-        color = controlTrackColor(palette),
+        color = trackColor,
         shape = CircleShape,
-        border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
+        border = trackBorder,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -196,19 +300,38 @@ internal fun <T> ModexSegmentedControl(
                 val customTint = if (isSelected) selectedAccent?.invoke(value) else null
                 val interaction = remember(value) { MutableInteractionSource() }
                 val pressed by interaction.collectModexPressedAsState(enabled)
-                val baseThumbColor = when {
+                val targetThumbColor = when {
                     !isSelected -> Color.Transparent
                     customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                    else -> controlThumbColor(palette)
+                    else -> modexGlassSurfaceColor(
+                        controlThumbColor(palette),
+                        palette,
+                        uiStyle,
+                        strong = true,
+                        enhancedEffects = enhanced,
+                    )
                 }
+                val animatedThumbColor by animateColorAsState(
+                    targetValue = targetThumbColor,
+                    animationSpec = if (enhanced) tween(durationMillis = 160) else snap(),
+                    label = "segmentedThumbColor",
+                )
                 val pillColor = when {
                     pressed && enabled && !isSelected -> palette.surface.copy(alpha = 0.45f)
-                    pressed && enabled -> pressedContainerColor(baseThumbColor, palette)
-                    else -> baseThumbColor
+                    pressed && enabled -> pressedContainerColor(animatedThumbColor, palette)
+                    else -> animatedThumbColor
                 }
                 val pillBorder = when {
-                    customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
-                    isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    customTint != null -> if (glassy) {
+                        modexGlassBorder(palette, uiStyle, accent = customTint.copy(alpha = 0.65f), enhancedEffects = enhanced)
+                    } else {
+                        BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                    }
+                    isSelected -> if (glassy) {
+                        modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+                    } else {
+                        BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    }
                     else -> null
                 }
                 Box(
@@ -233,6 +356,13 @@ internal fun <T> ModexSegmentedControl(
                             .fillMaxSize()
                             .clip(CircleShape)
                             .background(pillColor, CircleShape)
+                            .then(
+                                if (isSelected && glassy) {
+                                    Modifier.modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhanced, strong = true)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .then(if (pillBorder != null) Modifier.border(pillBorder, CircleShape) else Modifier)
                             .padding(horizontal = horizontalPad, vertical = 8.dp),
                     ) {
@@ -299,6 +429,12 @@ internal fun ModexTextField(
                 labelAction?.invoke()
             }
         }
+        val fieldShape = RoundedCornerShape(14.dp)
+        val uiStyle = LocalModexUiStyle.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val glassy = uiStyle == ModexUiStyle.GLASSY
+        val fieldFill = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+            .let { if (enabled) it else it.copy(alpha = (it.alpha * 0.65f).coerceAtLeast(0.45f)) }
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
@@ -315,11 +451,24 @@ internal fun ModexTextField(
             maxLines = maxLines,
             enabled = enabled,
             isError = isError,
-            shape = RoundedCornerShape(14.dp),
-            colors = modexOutlinedTextFieldColors(),
+            shape = fieldShape,
+            colors = modexOutlinedTextFieldColors(transparentContainer = glassy),
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
-            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = label },
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (glassy) {
+                        Modifier
+                            .clip(fieldShape)
+                            .background(fieldFill, fieldShape)
+                            .modexGlassSheen(fieldShape, palette, uiStyle, enhancedEffects = enhanced, strong = false)
+                    } else {
+                        Modifier
+                    },
+                )
+                .blockSidebarSwipe()
+                .semantics { contentDescription = label },
         )
         if (!supportingText.isNullOrBlank()) {
             Text(
@@ -344,19 +493,31 @@ internal fun ModexPickerButton(
     containerColor: Color = LocalModexPalette.current.mantle,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
     val visuallyEnabled = enabled || keepVisualEnabled
     val hairline = softHairline(palette)
+    val pickerFill = modexGlassSurfaceColor(containerColor, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+    val pickerBorder = if (uiStyle == ModexUiStyle.GLASSY) {
+        if (visuallyEnabled) modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+        else BorderStroke(0.75.dp, hairline.copy(alpha = 0.45f))
+    } else {
+        BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f))
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = containerColor,
+        color = pickerFill,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
         shape = CircleShape,
-        border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
+        border = pickerBorder,
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhanced, strong = false)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -505,7 +666,18 @@ internal fun ModexBottomSheet(
         dragHandle = null,
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = false)
-        Column(Modifier.fillMaxWidth().then(sheetRimModifier)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(
+                    shape = sheetShape,
+                    palette = palette,
+                    uiStyle = uiStyle,
+                    enhancedEffects = LocalModexEnhancedEffects.current,
+                    strong = true,
+                )
+                .then(sheetRimModifier),
+        ) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -558,18 +730,31 @@ internal fun ModexBottomSheet(
 @Composable
 internal fun SheetErrorBox(message: String, modifier: Modifier = Modifier) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val boxShape = RoundedCornerShape(14.dp)
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, uiStyle, accent = palette.danger.copy(alpha = 0.55f), enhancedEffects = enhanced)
+    } else {
+        BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f))
+    }
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced),
+        shape = boxShape,
+        border = borderStroke,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
-            message,
-            Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.danger,
-        )
+        Box(
+            modifier = Modifier.modexGlassSheen(boxShape, palette, uiStyle, enhancedEffects = enhanced, strong = false),
+            propagateMinConstraints = true,
+        ) {
+            Text(
+                message,
+                Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.danger,
+            )
+        }
     }
 }
 
@@ -588,10 +773,10 @@ internal fun SheetGroupCard(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        Surface(
-            color = if (palette.isDark) palette.surface else palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = if (palette.isDark) palette.surface else palette.mantle,
+            strong = false,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth(), content = content)
@@ -869,13 +1054,22 @@ internal fun WorkspaceFilePicker(
             query.isBlank() || ref.name.contains(query, true) || ref.title.contains(query, true)
         }.take(6)
     } else emptyList()
+    val pickerShape = RoundedCornerShape(20.dp)
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val rowBg = if (uiStyle == ModexUiStyle.GLASSY) Color.Transparent else palette.mantle
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+        shape = pickerShape,
+        border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(pickerShape, palette, uiStyle, enhancedEffects = enhanced, strong = true)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     tr("WORKSPACE FILES", "TỆP WORKSPACE"),
@@ -911,7 +1105,7 @@ internal fun WorkspaceFilePicker(
                     val attachFileDesc = tr("Attach workspace file ${file.relative}", "Đính kèm tệp workspace ${file.relative}")
                     Surface(
                         onClick = { onSelectFile(file) },
-                        color = palette.mantle,
+                        color = rowBg,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachFileDesc },
                     ) {
@@ -950,7 +1144,7 @@ internal fun WorkspaceFilePicker(
                     items(filteredRefs, key = { "${it.kind}:${it.path}" }) { ref ->
                         Surface(
                             onClick = { onSelectReference(ref) },
-                            color = palette.mantle,
+                            color = rowBg,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1172,15 +1366,22 @@ internal fun SessionConfigDrawer(
     }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: unavailableLabel
     BackHandler(enabled = backEnabled) { onDismiss() }
-    Surface(
-        color = palette.base,
-        contentColor = palette.text,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionMenuDesc },
+    val glassyDrawer = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    Box(
+        Modifier
+            .fillMaxSize()
+            .modexAmbientGlassBackdrop()
+            .semantics { contentDescription = sessionMenuDesc },
     ) {
-        Column(
-            Modifier.fillMaxSize().modexScreenContentInsets(),
+        Surface(
+            color = if (glassyDrawer) Color.Transparent else palette.base,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxSize(),
         ) {
+            Column(
+                Modifier.fillMaxSize().modexScreenContentInsets(),
+            ) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1688,6 +1889,7 @@ internal fun SessionConfigDrawer(
                     }
                 }
             }
+        }
         }
     }
     if (showExportDialog && supportsDownloadExport) {

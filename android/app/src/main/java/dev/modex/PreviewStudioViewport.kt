@@ -22,7 +22,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -248,15 +247,17 @@ private fun PreviewViewportSkeleton(
             .semantics { contentDescription = contentDesc },
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val skeletonShape = RoundedCornerShape(14.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = modexGlassSurfaceColor(palette.mantle, palette),
+            shape = skeletonShape,
+            border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .modexGlassSheen(skeletonShape, palette)
                     .padding(14.dp)
                     .graphicsLayer { alpha = pulse.value },
                 verticalAlignment = Alignment.CenterVertically,
@@ -278,14 +279,15 @@ private fun PreviewViewportSkeleton(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = modexGlassSurfaceColor(palette.mantle, palette),
+            shape = skeletonShape,
+            border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             Column(
                 Modifier
                     .fillMaxSize()
+                    .modexGlassSheen(skeletonShape, palette)
                     .padding(16.dp)
                     .graphicsLayer { alpha = pulse.value },
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -330,10 +332,10 @@ internal fun PreviewStudioTunnelErrorCard(
 ) {
     val palette = LocalModexPalette.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
+            baseColor = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            accent = palette.danger.copy(alpha = 0.5f),
             modifier = Modifier.padding(20.dp).fillMaxWidth(),
         ) {
             Column(
@@ -379,10 +381,9 @@ internal fun PreviewStudioEmptyCard(
     val palette = LocalModexPalette.current
     val askStartAppDesc = tr("Ask agent to start app", "Nhờ agent khởi chạy ứng dụng")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
+            baseColor = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
             modifier = Modifier.padding(20.dp).fillMaxWidth(),
         ) {
             Column(
@@ -457,10 +458,9 @@ internal fun PreviewReferenceEmptyCard(
     val palette = LocalModexPalette.current
     val openRefDesc = tr("Open reference URL", "Mở URL tham khảo")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
+            baseColor = palette.mantle,
             shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(0.5.dp, palette.hairline),
             modifier = Modifier.padding(20.dp).fillMaxWidth(),
         ) {
             Column(
@@ -471,16 +471,19 @@ internal fun PreviewReferenceEmptyCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val refShape = RoundedCornerShape(8.dp)
                     Surface(
-                        color = palette.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                        color = modexGlassSurfaceColor(palette.surface, palette),
+                        shape = refShape,
+                        border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
                     ) {
                         Text(
                             "REF",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(refShape, palette)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                     Text(
@@ -528,16 +531,18 @@ internal fun PreviewReferenceEmptyCard(
                     REFERENCE_QUICK_SITES.forEach { site ->
                         Surface(
                             onClick = { onOpenUrl(site) },
-                            color = palette.surface,
+                            color = modexGlassSurfaceColor(palette.surface, palette),
                             shape = CircleShape,
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.heightIn(min = 36.dp),
                         ) {
                             Text(
                                 formatCompactReferenceUrl(site),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.text,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
                     }
@@ -551,16 +556,18 @@ internal fun PreviewReferenceEmptyCard(
                         recentUrls.forEach { site ->
                             Surface(
                                 onClick = { onOpenUrl(site) },
-                                color = palette.surface,
+                                color = modexGlassSurfaceColor(palette.surface, palette),
                                 shape = CircleShape,
-                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
                                 modifier = Modifier.heightIn(min = 36.dp),
                             ) {
                                 Text(
                                     formatCompactReferenceUrl(site),
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = palette.accent,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .modexGlassSheen(CircleShape, palette)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                 )
                             }
                         }
@@ -1166,10 +1173,11 @@ internal fun PreviewElementInspectOverlay(
         }
 
         if (currentEl == null) {
+            val hintShape = RoundedCornerShape(10.dp)
             Surface(
-                color = palette.base.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+                shape = hintShape,
+                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.6f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp, start = 12.dp, end = 12.dp),
@@ -1179,7 +1187,9 @@ internal fun PreviewElementInspectOverlay(
                         if (isReferenceMode) tr("Tap any element to inspect colors, font & spacing", "Chạm phần tử bất kỳ để xem màu, font và khoảng cách")
                         else tr("Tap any element to inspect its component & source", "Chạm phần tử bất kỳ để xem thành phần và mã nguồn")
                     },
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier
+                        .modexGlassSheen(hintShape, palette, strong = true)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.text,
                 )
@@ -1198,10 +1208,11 @@ internal fun PreviewElementInspectOverlay(
             val fgSwatchArgb = if (isReferenceMode) currentEl.styles?.color?.let(::parseCssColorArgb) else null
             val inspectedBarDesc = tr("Inspected element bar", "Thanh phần tử đang soi")
             val annotateInspectedDesc = tr("Annotate inspected element", "Khoanh sửa phần tử đã soi")
+            val barShape = RoundedCornerShape(12.dp)
             Surface(
-                color = palette.base.copy(alpha = 0.96f),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.5.dp, palette.accent),
+                color = modexGlassSurfaceColor(palette.base, palette, strong = true),
+                shape = barShape,
+                border = modexGlassBorder(palette, accent = palette.accent),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -1209,7 +1220,7 @@ internal fun PreviewElementInspectOverlay(
                     .semantics { contentDescription = inspectedBarDesc },
             ) {
                 val fontScale = LocalDensity.current.fontScale
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                BoxWithConstraints(Modifier.fillMaxWidth().modexGlassSheen(barShape, palette, strong = true)) {
                     val stackInspectActions = maxWidth < 380.dp || fontScale > 1.15f
                     @Composable
                     fun elementInfo(infoModifier: Modifier) {

@@ -37,8 +37,20 @@ internal fun ActivityList(
     } else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         items(activities, key = { it.key }) { activity ->
             val online = activity.hostId in connectedHosts
-            Surface(onClick = { onOpen(activity.hostId, activity.threadId) }, color = palette.mantle, shape = RoundedCornerShape(10.dp)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val cardShape = RoundedCornerShape(16.dp)
+            Surface(
+                onClick = { onOpen(activity.hostId, activity.threadId) },
+                color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                shape = cardShape,
+                border = modexGlassBorder(palette),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(cardShape, palette, strong = false)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (online && activity.waiting > 0) Text("?", color = palette.danger, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
                     else if (online && activity.running) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = palette.accent)
                     else ChatGlyph(if (activity.hostId in cloudHosts) ChatIcon.Cloud else ChatIcon.Computer, color = palette.subtext)

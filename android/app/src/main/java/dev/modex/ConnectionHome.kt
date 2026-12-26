@@ -15,7 +15,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -81,12 +82,13 @@ internal fun shouldHideSavedHostUnderCloud(
 
 @Composable
 private fun CloudHostSkeletonCard(palette: ModexPalette) {
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val loadingLabel = tr("Loading linked computers", "Đang tải danh sách máy tính đã liên kết")
     val pulse = rememberSkeletonPulse("cloudHostSkeleton")
-    Surface(
-        color = palette.mantle,
+    ModexGlassCard(
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        baseColor = cardBase,
         modifier = Modifier.semantics { contentDescription = loadingLabel },
     ) {
         Column(
@@ -463,15 +465,42 @@ internal fun ConnectionHome(
         }
     } else {
         val palette = LocalModexPalette.current
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        val enhanced = LocalModexEnhancedEffects.current
+        val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
+        val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
         Scaffold(
-            containerColor = palette.base,
+            containerColor = if (glassy) Color.Transparent else palette.base,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                Surface(color = palette.mantle) {
-                    Column(Modifier.fillMaxWidth()) {
-                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                val dockBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
+                Surface(color = dockBg, tonalElevation = 0.dp, shadowElevation = 0.dp) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false),
+                    ) {
+                        if (glassy && enhanced) {
+                            val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
+                            val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(0.75.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0f to Color.White.copy(alpha = edgeAlpha),
+                                            0.5f to Color.White.copy(alpha = centerAlpha),
+                                            1f to Color.White.copy(alpha = edgeAlpha),
+                                        ),
+                                    ),
+                            )
+                        } else {
+                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        }
                         NavigationBar(
-                            containerColor = palette.mantle,
+                            containerColor = if (glassy) Color.Transparent else palette.mantle,
+                            tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                             modifier = Modifier
                                 .navigationBarsPadding()
@@ -489,7 +518,11 @@ internal fun ConnectionHome(
                                     icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
                                     label = { Text(label) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        indicatorColor = if (glassy) {
+                                            palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        },
                                         selectedIconColor = palette.accent,
                                         selectedTextColor = palette.accent,
                                         unselectedIconColor = palette.subtext,
@@ -662,10 +695,10 @@ internal fun ConnectionHome(
                                 }
                                 CloudHostsSectionState.LOAD_ERROR -> {
                                     item(key = "cloud-error") {
-                                        Surface(
-                                            color = palette.mantle,
+                                        ModexGlassCard(
                                             shape = RoundedCornerShape(16.dp),
-                                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                                            baseColor = cardBase,
+                                            modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Column(
                                                 Modifier.fillMaxWidth().padding(16.dp),
@@ -696,10 +729,14 @@ internal fun ConnectionHome(
                                 }
                                 CloudHostsSectionState.EMPTY -> {
                                     item(key = "cloud-empty") {
-                                        Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
+                                        ModexGlassCard(
+                                            shape = RoundedCornerShape(16.dp),
+                                            baseColor = cardBase,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
                                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text(tr("No computers linked yet", "Chưa liên kết máy tính nào"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                                Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = LocalModexPalette.current.subtext, style = MaterialTheme.typography.bodySmall)
+                                                Text(tr("Run modex-host --login on your computer and approve it in your browser.", "Chạy modex-host --login trên máy tính và xác nhận trên trình duyệt."), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                             }
                                         }
                                     }
@@ -709,13 +746,30 @@ internal fun ConnectionHome(
                             items(cloudHosts, key = { "cloud:${it.hostId}" }) { ch ->
                                 val linkedProfile = manager.findProfileByRelayHostId(ch.hostId)
                                 val vm = linkedProfile?.let { manager.controller(it.id) }
-                                Surface(color = LocalModexPalette.current.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(LocalModexPalette.current))) {
+                                ModexGlassCard(
+                                    shape = RoundedCornerShape(16.dp),
+                                    baseColor = cardBase,
+                                    accent = if (glassy && vm?.connected == true) palette.accent.copy(alpha = 0.50f) else null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
-                                                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                    ChatGlyph(ChatIcon.Cloud, color = if (vm?.connected == true || ch.online) palette.accent else palette.subtext)
-                                                }
+                                            Box(
+                                                Modifier
+                                                    .size(44.dp)
+                                                    .let { base ->
+                                                        if (glassy) base.modexGlassChrome(
+                                                            base = iconTileBase,
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            palette = palette,
+                                                            strong = false,
+                                                        ) else base
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(palette.surface)
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                ChatGlyph(ChatIcon.Cloud, color = if (vm?.connected == true || ch.online) palette.accent else palette.subtext)
                                             }
                                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                                 Text(ch.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -807,16 +861,33 @@ internal fun ConnectionHome(
                             val vm = manager.controller(host.id)
                             val isConnecting = vm.connecting || vm.reconnecting
                             var actions by remember { mutableStateOf(false) }
-                            Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+                            ModexGlassCard(
+                                shape = RoundedCornerShape(16.dp),
+                                baseColor = cardBase,
+                                accent = if (glassy && vm.connected) palette.accent.copy(alpha = 0.50f) else null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
                                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
-                                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                ChatGlyph(
-                                                    if (vm.savedConnection?.isCloudHost() == true) ChatIcon.Cloud else ChatIcon.Computer,
-                                                    color = if (vm.connected) palette.accent else palette.subtext,
-                                                )
-                                            }
+                                        Box(
+                                            Modifier
+                                                .size(44.dp)
+                                                .let { base ->
+                                                    if (glassy) base.modexGlassChrome(
+                                                        base = iconTileBase,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        palette = palette,
+                                                        strong = false,
+                                                    ) else base
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(palette.surface)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            ChatGlyph(
+                                                if (vm.savedConnection?.isCloudHost() == true) ChatIcon.Cloud else ChatIcon.Computer,
+                                                color = if (vm.connected) palette.accent else palette.subtext,
+                                            )
                                         }
                                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                             Text(host.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

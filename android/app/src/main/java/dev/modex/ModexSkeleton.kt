@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,10 +114,11 @@ internal fun SkeletonCard(
 ) {
     val palette = LocalModexPalette.current
     val pulse = rememberSkeletonPulse("skeletonCard")
+    val cardShape = RoundedCornerShape(16.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+        shape = cardShape,
+        border = modexGlassBorder(palette),
         modifier = modifier.fillMaxWidth().then(
             if (contentDesc.isNotBlank()) Modifier.semantics { contentDescription = contentDesc } else Modifier,
         ),
@@ -126,6 +126,7 @@ internal fun SkeletonCard(
         Column(
             Modifier
                 .fillMaxWidth()
+                .modexGlassSheen(cardShape, palette, strong = false)
                 .padding(16.dp)
                 .graphicsLayer { alpha = pulse.value },
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -156,6 +157,9 @@ internal fun SkeletonBubbleList(
 ) {
     val palette = LocalModexPalette.current
     val pulse = rememberSkeletonPulse("skeletonChat")
+    val bubbleShape = RoundedCornerShape(16.dp)
+    val bubbleFill = modexGlassSurfaceColor(palette.mantle, palette, strong = false)
+    val bubbleBorder = modexGlassBorder(palette)
     Column(
         modifier
             .fillMaxWidth()
@@ -165,12 +169,17 @@ internal fun SkeletonBubbleList(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = bubbleFill,
+            shape = bubbleShape,
+            border = bubbleBorder,
             modifier = Modifier.align(Alignment.End).fillMaxWidth(0.58f),
         ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier
+                    .modexGlassSheen(bubbleShape, palette, strong = false)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 SkeletonLine(0.90f, height = 12.dp)
                 SkeletonLine(0.56f, height = 12.dp)
             }
@@ -182,12 +191,17 @@ internal fun SkeletonBubbleList(
             SkeletonLine(0.64f, height = 12.dp)
         }
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = bubbleFill,
+            shape = bubbleShape,
+            border = bubbleBorder,
             modifier = Modifier.align(Alignment.End).fillMaxWidth(0.46f),
         ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier
+                    .modexGlassSheen(bubbleShape, palette, strong = false)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 SkeletonLine(0.82f, height = 12.dp)
             }
         }

@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +53,8 @@ internal fun AgentConversationScreen(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(
                     Modifier
@@ -99,15 +101,18 @@ internal fun AgentConversationScreen(
                             )
                         }
                     }
+                    val badgeShape = RoundedCornerShape(8.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                        shape = badgeShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.padding(end = 6.dp),
                     ) {
                         Text(
                             tr("Read only", "Chỉ đọc"),
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            Modifier
+                                .modexGlassSheen(badgeShape, palette, strong = false)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.subtext,
                             maxLines = 1,
@@ -218,6 +223,7 @@ internal fun AgentConversationScreen(
                     }
                 }
             }
+        }
         }
     }
     preview?.let { AttachmentViewer(it, loadAttachment, host) { preview = null } }

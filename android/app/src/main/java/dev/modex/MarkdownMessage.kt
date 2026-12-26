@@ -392,9 +392,27 @@ private fun MarkdownBlocks(
         )
         is BulletList -> MarkdownList(node, null, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
         is OrderedList -> MarkdownList(node, node.markerStartNumber, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble, onMantleCard, bodyStyle, compactLists)
-        is BlockQuote -> Surface(color = if (onMantleCard) palette.surface.copy(alpha = 0.6f) else palette.mantle, shape = RoundedCornerShape(10.dp)) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false, onMantleCard = false, bodyStyle = bodyStyle, compactLists = compactLists)
+        is BlockQuote -> {
+            val quoteShape = RoundedCornerShape(10.dp)
+            val uiStyle = LocalModexUiStyle.current
+            val quoteFill = if (uiStyle == ModexUiStyle.GLASSY) {
+                modexGlassSurfaceColor(if (onMantleCard) palette.surface else palette.mantle, palette, strong = false)
+            } else {
+                if (onMantleCard) palette.surface.copy(alpha = 0.6f) else palette.mantle
+            }
+            Surface(
+                color = quoteFill,
+                shape = quoteShape,
+                border = modexGlassBorder(palette),
+            ) {
+                Column(
+                    Modifier
+                        .modexGlassSheen(quoteShape, palette, strong = false)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MarkdownBlocks(node, workspace, onOpenFile, onOpenLocalPreviewUrl, inSurfaceBubble = false, onMantleCard = false, bodyStyle = bodyStyle, compactLists = compactLists)
+                }
             }
         }
         is ThematicBreak -> HorizontalDivider(color = if (inSurfaceBubble || onMantleCard) palette.hairline else palette.surface)
@@ -917,13 +935,14 @@ private fun CodeBlock(
         else applySearchHighlight(highlighted, searchHighlight.query, searchHighlightSpanStyle(palette, searchHighlight.isActiveMatch))
     }
     val borderColor = softHairline(palette)
+    val codeShape = RoundedCornerShape(12.dp)
     Surface(
-        color = if (onMantleCard) palette.crust else palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, borderColor),
+        color = modexGlassSurfaceColor(if (onMantleCard) palette.crust else palette.mantle, palette, strong = true),
+        shape = codeShape,
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column {
+        Column(Modifier.modexGlassSheen(codeShape, palette, strong = true)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,

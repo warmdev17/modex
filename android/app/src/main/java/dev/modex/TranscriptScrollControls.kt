@@ -85,7 +85,7 @@ internal fun ScrollToLatestButtonPill(
         val pressed by interaction.collectModexPressedAsState()
         val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
         val baseBg = if (palette.isDark) palette.surface else palette.base
-        val restBg = modexGlassSurfaceColor(baseBg, palette, strong = false)
+        val restBg = modexGlassSurfaceColor(baseBg, palette, strong = true)
         val containerBg = if (pressed) pressedContainerColor(restBg, palette) else restBg
         Box(
             modifier = Modifier
@@ -106,7 +106,10 @@ internal fun ScrollToLatestButtonPill(
                 border = modexGlassBorder(palette),
                 modifier = Modifier.size(38.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = true),
+                    contentAlignment = Alignment.Center,
+                ) {
                     ChatGlyph(ChatIcon.Down, null, color = palette.text, glyphSize = 18.dp)
                 }
             }

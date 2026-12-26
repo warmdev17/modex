@@ -2,6 +2,7 @@ package dev.modex
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,8 @@ internal fun AppUpdateCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val release = state.release
 
     val badgeLabel: String
@@ -82,10 +85,9 @@ internal fun AppUpdateCard(
         state.phase == AppUpdatePhase.DOWNLOADING ||
         state.phase == AppUpdatePhase.VERIFYING
 
-    Surface(
-        color = palette.mantle,
+    ModexGlassCard(
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        baseColor = cardBase,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -109,19 +111,35 @@ internal fun AppUpdateCard(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.text,
                     )
+                    val tintedBadge = badgeColor != palette.subtext
+                    val badgeBg = when {
+                        !glassy -> palette.surface
+                        tintedBadge -> badgeColor.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        else -> modexGlassSurfaceColor(if (palette.isDark) palette.mantle else palette.base, palette, strong = false)
+                    }
+                    val badgeBorder = when {
+                        !glassy -> BorderStroke(0.5.dp, softHairline(palette))
+                        tintedBadge -> modexGlassBorder(palette, accent = badgeColor.copy(alpha = 0.50f))
+                        else -> modexGlassBorder(palette)
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = badgeBg,
+                        border = badgeBorder,
                     ) {
-                        Text(
-                            badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Box(
+                            Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
                 IconButton(
@@ -152,13 +170,14 @@ internal fun AppUpdateCard(
                 }
                 AppUpdatePhase.DOWNLOADING -> {
                     val total = state.totalBytes.coerceAtLeast(release?.apkSizeBytes ?: 0L)
+                    val trackColor = if (glassy && palette.isDark) palette.mantle else palette.surface
                     if (total > 0L) {
                         val fraction = (state.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                         LinearProgressIndicator(
                             progress = { fraction },
                             modifier = Modifier.fillMaxWidth(),
                             color = palette.accent,
-                            trackColor = palette.surface,
+                            trackColor = trackColor,
                         )
                         val pct = (fraction * 100f).toInt()
                         Text(
@@ -170,7 +189,7 @@ internal fun AppUpdateCard(
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
                             color = palette.accent,
-                            trackColor = palette.surface,
+                            trackColor = trackColor,
                         )
                     }
                 }

@@ -1161,8 +1161,47 @@ private fun WorkspaceMainScaffold(
             }
         } else null
 
+        val isEmptyChat = selected.isBlank() && !connection.reconnecting
+        val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
+        val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
+            ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
+            ?: runtime.sessionModel
+        val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang)
+        val emptyModelLabel = emptyChatModels.firstOrNull { it.model == emptyChatChoice.model }?.name?.ifBlank { null } ?: emptyChatChoice.model
+        val emptyEffortLabel = effortDisplayLabel(emptyChatChoice.effort, lang = appLang)
+        val agySecondaryLabel = antigravitySecondaryModelLabel(runtime.agyOptions, agyDisplayedModelId, appLang)
+        val defaultModelLabel = tr("Default model", "Mô hình mặc định")
+        val modelFallbackLabel = tr("Model", "Mô hình")
+        var snippetsSheetOpen by remember { mutableStateOf(false) }
+        val snippetStore = (LocalContext.current.applicationContext as? ModexApplication)?.promptSnippets
+        val optionsBlockedNow = usesSessionOptions && (runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading))
+        val followUpCtrl = rememberWorkspaceFollowUpQueueState(
+            host = connection.host,
+            selected = selected,
+            isEmptyChat = isEmptyChat,
+            connected = connected,
+            chat = chat,
+            composer = composer,
+            runtime = runtime,
+            connectionError = connection.error,
+            selectedDecisionsEmpty = selectedDecisions.isEmpty(),
+            hasActivePlan = activePlan != null,
+            optionsBlocked = optionsBlockedNow,
+            attachmentsVisible = attachmentsVisible,
+            agyAttachmentWarning = agyAttachmentWarning,
+            turnModelOverride = sessionCapabilities.turnModelOverride,
+            defaultEffort = defaultEffort,
+            prompt = prompt,
+            onApplyEdit = onApplyEdit,
+        )
+        val composerDensity = LocalDensity.current
+        var composerHeightPx by remember { mutableIntStateOf(0) }
+        val composerBottomClearance = if (composerHeightPx > 0) with(composerDensity) { composerHeightPx.toDp() } else 68.dp
+        val uiStyle = LocalModexUiStyle.current
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         ChatPane(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
             selected = selected, activeDraftThread = activeDraftThread, connected = connected,
             canSwitch = canOperateSession, historyLoading = chat.historyLoading,
             olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
@@ -1177,7 +1216,7 @@ private fun WorkspaceMainScaffold(
             onOpenFile = ::openRemoteFile,
             onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
             onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
-            onDismissFocus = onDismissFocus, checkpointSlot = effectiveCheckpointSlot, promptJump = chat.promptJump,
+            onDismissFocus = onDismissFocus, checkpointSlot = null, promptJump = chat.promptJump,
             onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
                 { link ->
                     onDismissFocus(); ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
@@ -1216,43 +1255,13 @@ private fun WorkspaceMainScaffold(
             searchQuery = if (searchOpen) searchQuery else "",
             searchMatchKeys = searchMatchKeys,
             searchScrollGeneration = searchScrollGeneration,
-        )
-
-        val isEmptyChat = selected.isBlank() && !connection.reconnecting
-        val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
-        val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
-            ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
-            ?: runtime.sessionModel
-        val codexEffortLabel = effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang)
-        val emptyModelLabel = emptyChatModels.firstOrNull { it.model == emptyChatChoice.model }?.name?.ifBlank { null } ?: emptyChatChoice.model
-        val emptyEffortLabel = effortDisplayLabel(emptyChatChoice.effort, lang = appLang)
-        val agySecondaryLabel = antigravitySecondaryModelLabel(runtime.agyOptions, agyDisplayedModelId, appLang)
-        val defaultModelLabel = tr("Default model", "Mô hình mặc định")
-        val modelFallbackLabel = tr("Model", "Mô hình")
-        var snippetsSheetOpen by remember { mutableStateOf(false) }
-        val snippetStore = (LocalContext.current.applicationContext as? ModexApplication)?.promptSnippets
-        val optionsBlockedNow = usesSessionOptions && (runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading))
-        val followUpCtrl = rememberWorkspaceFollowUpQueueState(
-            host = connection.host,
-            selected = selected,
-            isEmptyChat = isEmptyChat,
-            connected = connected,
-            chat = chat,
-            composer = composer,
-            runtime = runtime,
-            connectionError = connection.error,
-            selectedDecisionsEmpty = selectedDecisions.isEmpty(),
-            hasActivePlan = activePlan != null,
-            optionsBlocked = optionsBlockedNow,
-            attachmentsVisible = attachmentsVisible,
-            agyAttachmentWarning = agyAttachmentWarning,
-            turnModelOverride = sessionCapabilities.turnModelOverride,
-            defaultEffort = defaultEffort,
-            prompt = prompt,
-            onApplyEdit = onApplyEdit,
+            composerBottomClearance = composerBottomClearance,
         )
 
         PromptComposer(
+            modifier = Modifier.align(Alignment.BottomCenter),
+            onDockedHeightChanged = { composerHeightPx = it },
+            dockedBannerSlot = effectiveCheckpointSlot,
             prompt = prompt,
             onChange = onUpdatePrompt,
             busy = chat.busy,
@@ -1396,16 +1405,22 @@ private fun WorkspaceMainScaffold(
                     }
                     val isPlanNamed = activeModeId == "plan"
                     val isAutoNamed = activeModeId.equals("auto", ignoreCase = true)
-                    val chipBg = when {
-                        runtime.modeUncertain -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        isPlanNamed -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        else -> palette.surface
+                    val namedAccent = when {
+                        runtime.modeUncertain -> palette.danger
+                        isPlanNamed -> palette.planAccent
+                        else -> null
                     }
-                    val chipBorder = when {
-                        runtime.modeUncertain -> palette.danger.copy(alpha = 0.45f)
-                        isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
-                        else -> softHairline(palette)
+                    val baseChipBg = if (namedAccent != null) {
+                        if (uiStyle == ModexUiStyle.GLASSY) {
+                            androidx.compose.ui.graphics.lerp(palette.mantle, namedAccent, if (palette.isDark) 0.16f else 0.12f)
+                        } else {
+                            namedAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        }
+                    } else {
+                        palette.surface
                     }
+                    val chipBg = modexGlassSurfaceColor(baseChipBg, palette, strong = false)
+                    val chipBorder = modexGlassBorder(palette, accent = namedAccent?.copy(alpha = 0.45f))
                     val iconColor = when {
                         !available -> palette.subtext.copy(alpha = 0.65f)
                         runtime.modeUncertain -> palette.danger
@@ -1437,10 +1452,13 @@ private fun WorkspaceMainScaffold(
                             Surface(
                                 shape = CircleShape,
                                 color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
-                                border = BorderStroke(0.5.dp, chipBorder),
+                                border = chipBorder,
                                 modifier = Modifier.size(40.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     when {
                                         runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
                                         runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
@@ -1505,6 +1523,7 @@ private fun WorkspaceMainScaffold(
                     activeRefs,
                 )
             }
+        }
         }
         if (snippetsSheetOpen && snippetStore != null) {
             PromptSnippetsSheet(
@@ -1660,7 +1679,9 @@ private fun WorkspaceChatHeaderAndBanners(
                             softWrap = false,
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
@@ -1773,8 +1794,18 @@ private fun WorkspaceChatHeaderAndBanners(
         }
     }
     if (connection.error.isNotBlank()) {
-        Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Column(Modifier.padding(12.dp)) {
+        val errorBannerShape = RoundedCornerShape(14.dp)
+        Surface(
+            color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette, strong = true),
+            shape = errorBannerShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Column(
+                Modifier
+                    .modexGlassSheen(errorBannerShape, palette, strong = true)
+                    .padding(12.dp),
+            ) {
                 SelectionContainer { Text(connection.error, style = MaterialTheme.typography.bodySmall) }
                 val onRec = connection.onReconnect
                 if (!connected && !connection.connecting && !connection.reconnecting && onRec != null) {
@@ -1807,14 +1838,18 @@ private fun WorkspaceChatHeaderAndBanners(
             slowElapsed = slowReconnect,
         ) && onRetryNow != null
     ) {
+        val reconnectShape = RoundedCornerShape(14.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = reconnectShape,
+            border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(reconnectShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1838,13 +1873,22 @@ private fun WorkspaceChatHeaderAndBanners(
     val showUsageWarning = sessionCapabilities.sessionStatus && runtime.usageWarning.isNotBlank() && selected.isNotBlank() &&
         if (isAntigravitySession) runtime.usageWarning.startsWith("Antigravity") else !runtime.usageWarning.startsWith("Antigravity")
     if (showUsageWarning) {
+        val usageShape = RoundedCornerShape(14.dp)
         Surface(
             onClick = { onOpenSessionSheet(true) },
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = usageShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            Text(runtime.usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                runtime.usageWarning,
+                Modifier
+                    .modexGlassSheen(usageShape, palette, strong = true)
+                    .padding(12.dp),
+                color = palette.danger,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
     if (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true) {

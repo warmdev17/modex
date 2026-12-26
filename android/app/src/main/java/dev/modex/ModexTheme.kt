@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -19,10 +20,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -247,13 +251,14 @@ internal fun modexGlassSurfaceColor(
 ): Color {
     if (uiStyle == ModexUiStyle.BASIC || base == Color.Unspecified || base == Color.Transparent) return base
     val alpha = when {
-        !enhancedEffects -> if (strong) 0.94f else 0.90f
-        palette.isDark -> if (strong) 0.88f else 0.78f
-        else -> if (strong) 0.92f else 0.82f
+        !enhancedEffects && palette.isDark -> if (strong) 0.94f else 0.91f
+        !enhancedEffects -> if (strong) 0.95f else 0.93f
+        palette.isDark -> if (strong) 0.89f else 0.80f
+        else -> if (strong) 0.91f else 0.85f
     }
     val sheen = if (enhancedEffects) {
         if (palette.isDark) {
-            if (strong) 0.06f else 0.035f
+            0.035f
         } else {
             if (strong) 0.14f else 0.10f
         }
@@ -276,6 +281,146 @@ internal fun modexGlassSurfaceColor(
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
 
+private fun ambientBackdropPoolAlphas(
+    palette: ModexPalette,
+    enhancedEffects: Boolean,
+): Triple<Float, Float, Float> {
+    val isOled = palette.isDark && palette.base == Color.Black
+    val topLeftAccentAlpha = when {
+        !enhancedEffects -> if (palette.isDark) 0.05f else 0.04f
+        isOled -> 0.10f
+        palette.isDark -> 0.13f
+        else -> 0.09f
+    }
+    val bottomRightOperatorAlpha = when {
+        !enhancedEffects -> 0.03f
+        isOled -> 0.06f
+        palette.isDark -> 0.09f
+        else -> 0.06f
+    }
+    val midLeftNeutralAlpha = when {
+        !enhancedEffects -> if (palette.isDark) 0.02f else 0.08f
+        palette.isDark -> 0.05f
+        else -> 0.16f
+    }
+    return Triple(topLeftAccentAlpha, bottomRightOperatorAlpha, midLeftNeutralAlpha)
+}
+
+internal fun ambientBackdropPeakColor(
+    base: Color,
+    palette: ModexPalette,
+    syntax: SyntaxPalette,
+    enhancedEffects: Boolean = true,
+): Color {
+    val (accentAlpha, operatorAlpha, neutralAlpha) = ambientBackdropPoolAlphas(palette, enhancedEffects)
+    val neutralColor = if (palette.isDark) palette.overlay else Color.White
+    val accentPeak = palette.accent.copy(alpha = accentAlpha).compositeOver(base)
+    val operatorPeak = syntax.operator.copy(alpha = operatorAlpha).compositeOver(base)
+    val neutralPeak = neutralColor.copy(alpha = neutralAlpha).compositeOver(base)
+    val accentOperatorOverlap = syntax.operator.copy(alpha = operatorAlpha).compositeOver(accentPeak)
+    val fullOverlap = neutralColor.copy(alpha = neutralAlpha).compositeOver(accentOperatorOverlap)
+    return listOf(accentPeak, operatorPeak, neutralPeak, accentOperatorOverlap, fullOverlap)
+        .minBy { contrastRatio(palette.text, it) }
+}
+
+internal fun Modifier.modexAmbientGlassBackdrop(
+    palette: ModexPalette,
+    syntax: SyntaxPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean,
+): Modifier {
+    if (uiStyle == ModexUiStyle.BASIC) return this.background(palette.base)
+    val (accentAlpha, operatorAlpha, neutralAlpha) = ambientBackdropPoolAlphas(palette, enhancedEffects)
+    val topLeftColor = palette.accent.copy(alpha = accentAlpha)
+    val bottomRightColor = syntax.operator.copy(alpha = operatorAlpha)
+    val midLeftColor = (if (palette.isDark) palette.overlay else Color.White).copy(alpha = neutralAlpha)
+    return this.drawBehind {
+        drawRect(color = palette.base)
+        val w = size.width
+        val h = size.height
+        val maxDim = max(w, h).coerceAtLeast(1f)
+        drawRect(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to topLeftColor,
+                    0.55f to topLeftColor.copy(alpha = accentAlpha * 0.35f),
+                    1f to Color.Transparent,
+                ),
+                center = Offset(w * 0.14f, h * 0.08f),
+                radius = maxDim * 0.72f,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to bottomRightColor,
+                    0.55f to bottomRightColor.copy(alpha = operatorAlpha * 0.32f),
+                    1f to Color.Transparent,
+                ),
+                center = Offset(w * 0.88f, h * 0.90f),
+                radius = maxDim * 0.76f,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to midLeftColor,
+                    1f to Color.Transparent,
+                ),
+                center = Offset(w * 0.10f, h * 0.52f),
+                radius = maxDim * 0.56f,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun Modifier.modexAmbientGlassBackdrop(): Modifier = modexAmbientGlassBackdrop(
+    palette = LocalModexPalette.current,
+    syntax = LocalSyntaxPalette.current,
+    uiStyle = LocalModexUiStyle.current,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+)
+
+internal fun Modifier.modexGlassSheen(
+    shape: Shape,
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean,
+    strong: Boolean = false,
+): Modifier {
+    if (uiStyle == ModexUiStyle.BASIC || !enhancedEffects) return this
+    val peakAlpha = if (palette.isDark) {
+        if (strong) 0.09f else 0.065f
+    } else {
+        if (strong) 0.55f else 0.42f
+    }
+    return this.drawBehind {
+        val h = size.height.coerceAtLeast(1f)
+        drawOutline(
+            outline = shape.createOutline(size, layoutDirection, this),
+            brush = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = peakAlpha),
+                0.38f to Color.Transparent,
+                endY = h,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun Modifier.modexGlassSheen(
+    shape: Shape,
+    palette: ModexPalette = LocalModexPalette.current,
+    strong: Boolean = false,
+): Modifier = modexGlassSheen(
+    shape = shape,
+    palette = palette,
+    uiStyle = LocalModexUiStyle.current,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+    strong = strong,
+)
+
 internal fun modexGlassBorder(
     palette: ModexPalette,
     uiStyle: ModexUiStyle,
@@ -283,6 +428,13 @@ internal fun modexGlassBorder(
     enhancedEffects: Boolean = true,
 ): BorderStroke {
     if (accent != null && accent != Color.Unspecified) {
+        if (uiStyle == ModexUiStyle.GLASSY && enhancedEffects) {
+            val opaqueAccent = accent.copy(alpha = 1f)
+            val topColor = lerp(opaqueAccent, Color.White, 0.32f).copy(alpha = accent.alpha)
+            val bottomColor = (if (palette.isDark) lerp(palette.base, opaqueAccent, 0.72f) else opaqueAccent)
+                .copy(alpha = accent.alpha)
+            return BorderStroke(0.75.dp, Brush.verticalGradient(listOf(topColor, bottomColor)))
+        }
         val borderColor = if (uiStyle == ModexUiStyle.GLASSY && palette.isDark) {
             lerp(palette.base, accent, 0.85f)
         } else {
@@ -328,6 +480,40 @@ internal fun modexGlassBorder(
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
 
+internal fun modexGlassActionButtonBorder(
+    palette: ModexPalette,
+    accent: Color,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean = true,
+): BorderStroke? {
+    if (uiStyle == ModexUiStyle.BASIC || accent == Color.Unspecified || accent.alpha == 0f) return null
+    val opaqueAccent = accent.copy(alpha = 1f)
+    if (!enhancedEffects) {
+        val rim = (if (palette.isDark) lerp(opaqueAccent, Color.White, 0.16f) else lerp(opaqueAccent, Color.Black, 0.12f))
+            .copy(alpha = accent.alpha)
+        return BorderStroke(0.75.dp, rim)
+    }
+    val topColor = lerp(opaqueAccent, Color.White, if (palette.isDark) 0.38f else 0.45f)
+        .copy(alpha = accent.alpha)
+    val bottomColor = (if (palette.isDark) {
+        lerp(palette.crust, opaqueAccent, 0.72f)
+    } else {
+        lerp(Color.Black, opaqueAccent, 0.80f)
+    }).copy(alpha = accent.alpha)
+    return BorderStroke(0.75.dp, Brush.verticalGradient(listOf(topColor, bottomColor)))
+}
+
+@Composable
+internal fun modexGlassActionButtonBorder(
+    accent: Color,
+    palette: ModexPalette = LocalModexPalette.current,
+): BorderStroke? = modexGlassActionButtonBorder(
+    palette = palette,
+    accent = accent,
+    uiStyle = LocalModexUiStyle.current,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+)
+
 @Composable
 internal fun Modifier.modexGlassChrome(
     base: Color = LocalModexPalette.current.mantle,
@@ -340,26 +526,49 @@ internal fun Modifier.modexGlassChrome(
     val enhanced = LocalModexEnhancedEffects.current
     val fill = modexGlassSurfaceColor(base, palette, uiStyle, strong = strong, enhancedEffects = enhanced)
     val borderStroke = modexGlassBorder(palette, uiStyle, accent = accent, enhancedEffects = enhanced)
-    val topSpecular = uiStyle == ModexUiStyle.GLASSY && enhanced && palette.isDark
     return this
         .clip(shape)
         .background(fill, shape)
-        .then(
-            if (topSpecular) {
-                Modifier.drawWithContent {
-                    drawContent()
-                    val h = size.height.coerceAtLeast(1f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = 0.06f),
-                            0.32f to Color.Transparent,
-                            endY = h,
-                        ),
-                    )
-                }
-            } else Modifier,
-        )
+        .modexGlassSheen(shape, palette, uiStyle, enhancedEffects = enhanced, strong = strong)
         .border(borderStroke, shape)
+}
+
+@Composable
+internal fun ModexGlassCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(16.dp),
+    baseColor: Color = if (LocalModexPalette.current.isDark) LocalModexPalette.current.surface else LocalModexPalette.current.mantle,
+    accent: Color? = null,
+    strong: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val fill = modexGlassSurfaceColor(baseColor, palette, uiStyle, strong = strong, enhancedEffects = enhanced)
+    val borderStroke = modexGlassBorder(palette, uiStyle, accent = accent, enhancedEffects = enhanced)
+    Surface(
+        color = fill,
+        contentColor = palette.text,
+        shape = shape,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = borderStroke,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier.modexGlassSheen(
+                shape = shape,
+                palette = palette,
+                uiStyle = uiStyle,
+                enhancedEffects = enhanced,
+                strong = strong,
+            ),
+            propagateMinConstraints = true,
+        ) {
+            content()
+        }
+    }
 }
 
 internal data class ModexPressIndication(private val overlayColor: Color) : IndicationNodeFactory {

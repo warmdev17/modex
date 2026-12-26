@@ -7,7 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -85,7 +84,7 @@ internal fun SettingsOverlayScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(palette.base)
+            .modexAmbientGlassBackdrop()
             // Block sibling hit-testing into HostWorkspace without consuming child Main-pass scroll/tap events.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -157,6 +156,8 @@ internal fun SettingsContent(
     val notifPrefs = notifier.prefs
     val pushStatus = app.pushManager.pushStatus
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val scope = rememberCoroutineScope()
     var testNoticeKind by remember { mutableStateOf("") }
     var customSoundNotice by remember { mutableStateOf("") }
@@ -198,12 +199,12 @@ internal fun SettingsContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 0. Connected Host section (Host-scoped Agents & Orchestrator)
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).padding(vertical = 8.dp)) {
                 val sectionTitle = when (connectedHosts.size) {
                     0 -> tr("Connected host", "Máy chủ đang kết nối")
                     1 -> tr("Connected host · ${connectedHosts[0].hostName}", "Máy chủ đang kết nối · ${connectedHosts[0].hostName}")
@@ -264,7 +265,7 @@ internal fun SettingsContent(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .background(if (rowPressed && item.supported) pressedContainerColor(palette.mantle, palette) else Color.Transparent)
+                                .background(if (rowPressed && item.supported) pressedContainerColor(cardBase, palette) else Color.Transparent)
                                 .clickable(
                                     interactionSource = rowInteraction,
                                     indication = null,
@@ -306,10 +307,10 @@ internal fun SettingsContent(
         }
 
         // 1. Language card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -357,10 +358,10 @@ internal fun SettingsContent(
         val darkSpec = darkThemeSpecById(appPrefs.darkThemeId)
         val lightSpec = lightThemeSpecById(appPrefs.lightThemeId)
         val activeAccent = accentPresetById(appPrefs.accentId)
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -376,14 +377,22 @@ internal fun SettingsContent(
                         modifier = Modifier.weight(1f),
                     )
                     if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                        val badgeFill = if (glassy) {
+                            modexGlassSurfaceColor(if (palette.isDark) palette.mantle else palette.base, palette, strong = false)
+                        } else {
+                            controlTrackColor(palette)
+                        }
                         Surface(
-                            color = controlTrackColor(palette),
+                            color = badgeFill,
                             shape = CircleShape,
+                            border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)) else null,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
                                     trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
@@ -494,10 +503,10 @@ internal fun SettingsContent(
         }
 
         // 1c. Chat display toggle (single clean Antigravity Remote experience; header usage off by default)
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsToggleRow(
@@ -524,10 +533,10 @@ internal fun SettingsContent(
 
         // 2. Notifications card (Heads-up + In-App Banners + collapsible diagnostics)
         var showNotifDiagnostics by rememberSaveable { mutableStateOf(false) }
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -797,10 +806,10 @@ internal fun SettingsContent(
         }
 
         // 3. Connection & Preview card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -852,10 +861,10 @@ internal fun SettingsContent(
         }
 
         // 3b. Prompt snippets card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -921,10 +930,10 @@ internal fun SettingsContent(
         )
 
         // 5. Privacy & About card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(

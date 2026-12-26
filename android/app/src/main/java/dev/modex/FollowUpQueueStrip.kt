@@ -38,15 +38,21 @@ internal fun FollowUpQueueStrip(
     onClear: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val showReorder = items.size > 1 && onMove != null
+    val stripShape = RoundedCornerShape(14.dp)
+    val rowShape = RoundedCornerShape(10.dp)
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        shape = stripShape,
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(stripShape, palette, strong = true)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
@@ -64,7 +70,7 @@ internal fun FollowUpQueueStrip(
                     Surface(
                         shape = CircleShape,
                         color = palette.warning.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
-                        border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.45f)),
+                        border = modexGlassBorder(palette, accent = palette.warning.copy(alpha = 0.45f)),
                     ) {
                         Text(
                             tr("Paused", "Tạm dừng"),
@@ -112,8 +118,9 @@ internal fun FollowUpQueueStrip(
                 items.forEachIndexed { idx, item ->
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.surface.copy(alpha = 0.55f))
+                            .clip(rowShape)
+                            .background(palette.surface.copy(alpha = if (uiStyle == ModexUiStyle.GLASSY) 0.40f else 0.55f))
+                            .modexGlassSheen(rowShape, palette, strong = false)
                             .padding(start = 8.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),

@@ -1,7 +1,10 @@
 package dev.modex
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -189,6 +192,170 @@ class GlassyPressAndContrastTest {
         assertTrue(glassyReduced.alpha > glassy.alpha)
         assertEquals(0.5.dp, modexGlassBorder(p, ModexUiStyle.BASIC).width)
         assertEquals(0.75.dp, modexGlassBorder(p, ModexUiStyle.GLASSY).width)
+        assertEquals(0.89f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.80f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.94f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.91f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        val light = MODEX_THEMES.first { !it.palette.isDark }.palette
+        assertEquals(0.91f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.85f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.95f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.93f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        assertTrue(modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha >
+            modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha)
+    }
+
+    @Test
+    fun glassFillsMaintainContrastOverAmbientBackdropPeakAcrossAll19ThemesAnd9Accents() {
+        var minTextStrong = Float.MAX_VALUE
+        var minSubtextStrong = Float.MAX_VALUE
+        var minTextSoft = Float.MAX_VALUE
+        var minSubtextSoft = Float.MAX_VALUE
+        var minTextBackdrop = Float.MAX_VALUE
+        var minSubtextBackdrop = Float.MAX_VALUE
+        var worstTextSoft = ""
+        var worstSubtextSoft = ""
+        var worstSubtextStrong = ""
+        val failures = mutableListOf<String>()
+
+        for (spec in MODEX_THEMES) {
+            for (preset in ACCENT_PRESETS) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, preset.id)
+                for (enhanced in listOf(true, false)) {
+                    val peak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = enhanced)
+                    val backdropText = contrastRatio(p.text, peak)
+                    val backdropSub = contrastRatio(p.subtext, peak)
+                    if (backdropText < minTextBackdrop) minTextBackdrop = backdropText
+                    if (backdropSub < minSubtextBackdrop) minSubtextBackdrop = backdropSub
+                    if (backdropText < 4.5f) {
+                        failures += "${spec.id}/${preset.id} enh=$enhanced backdrop text=%.2f".format(backdropText)
+                    }
+                    for ((role, baseFill) in listOf(
+                        "base" to p.base,
+                        "mantle" to p.mantle,
+                        "surface" to p.surface,
+                        "cardControl" to cardControlSurfaceColor(p),
+                        "thumb" to controlThumbColor(p),
+                    )) {
+                        for (strong in listOf(true, false)) {
+                            val glassFill = modexGlassSurfaceColor(
+                                base = baseFill,
+                                palette = p,
+                                uiStyle = ModexUiStyle.GLASSY,
+                                strong = strong,
+                                enhancedEffects = enhanced,
+                            )
+                            val effective = glassFill.compositeOver(peak)
+                            val textRatio = contrastRatio(p.text, effective)
+                            val subRatio = contrastRatio(p.subtext, effective)
+                            val key = "${spec.id}/${preset.id} enh=$enhanced strong=$strong $role"
+                            if (strong) {
+                                if (textRatio < minTextStrong) minTextStrong = textRatio
+                                if (subRatio < minSubtextStrong) {
+                                    minSubtextStrong = subRatio
+                                    worstSubtextStrong = "$key=%.2f".format(subRatio)
+                                }
+                            } else {
+                                if (textRatio < minTextSoft) {
+                                    minTextSoft = textRatio
+                                    worstTextSoft = "$key=%.2f".format(textRatio)
+                                }
+                                if (subRatio < minSubtextSoft) {
+                                    minSubtextSoft = subRatio
+                                    worstSubtextSoft = "$key=%.2f".format(subRatio)
+                                }
+                            }
+                            if (textRatio < 4.5f) failures += "$key text=%.2f".format(textRatio)
+                            if (subRatio < 4.5f) failures += "$key subtext=%.2f".format(subRatio)
+                        }
+                    }
+                }
+            }
+        }
+        println(
+            "GLASS_CONTRAST_SUMMARY backdropTextMin=%.2f backdropSubMin=%.2f strongTextMin=%.2f strongSubMin=%.2f(%s) softTextMin=%.2f(%s) softSubMin=%.2f(%s)"
+                .format(
+                    minTextBackdrop,
+                    minSubtextBackdrop,
+                    minTextStrong,
+                    minSubtextStrong,
+                    worstSubtextStrong,
+                    minTextSoft,
+                    worstTextSoft,
+                    minSubtextSoft,
+                    worstSubtextSoft,
+                ),
+        )
+        assertTrue("19x9 ambient glass contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test
+    fun basicModeIsolationActionButtonAndAccentGradientBordersMatchSpec() {
+        val mocha = CatppuccinMochaPalette
+        val mochaSyntax = CatppuccinMochaSyntax
+        val oledSpec = MODEX_THEMES.first { it.id == "oled-black" }
+
+        for (spec in MODEX_THEMES) {
+            val p = spec.palette
+            for (enhanced in listOf(true, false)) {
+                for (strong in listOf(true, false)) {
+                    for (base in listOf(p.base, p.mantle, p.surface)) {
+                        assertEquals(
+                            "${spec.id} BASIC fill must remain unchanged",
+                            base,
+                            modexGlassSurfaceColor(base, p, ModexUiStyle.BASIC, strong = strong, enhancedEffects = enhanced),
+                        )
+                    }
+                }
+                val basicBorder = modexGlassBorder(p, ModexUiStyle.BASIC, enhancedEffects = enhanced)
+                assertEquals(0.5.dp, basicBorder.width)
+                assertTrue("${spec.id} BASIC border must be SolidColor", basicBorder.brush is SolidColor)
+                assertEquals(softHairline(p), (basicBorder.brush as SolidColor).value)
+
+                assertEquals(
+                    "${spec.id} BASIC action button border must be null",
+                    null,
+                    modexGlassActionButtonBorder(p, p.accent, ModexUiStyle.BASIC, enhancedEffects = enhanced),
+                )
+            }
+
+            // Glassy enhanced solid accent CTA border uses vertical specular gradient rim.
+            val ctaBorder = modexGlassActionButtonBorder(p, p.accent, ModexUiStyle.GLASSY, enhancedEffects = true)
+            assertTrue("${spec.id} glassy CTA border must be non-null", ctaBorder != null)
+            assertEquals(0.75.dp, ctaBorder!!.width)
+            assertFalse("${spec.id} glassy enhanced CTA border must use gradient brush", ctaBorder.brush is SolidColor)
+
+            // Transparent / unspecified CTA returns null.
+            assertEquals(null, modexGlassActionButtonBorder(p, Color.Transparent, ModexUiStyle.GLASSY, enhancedEffects = true))
+            assertEquals(null, modexGlassActionButtonBorder(p, Color.Unspecified, ModexUiStyle.GLASSY, enhancedEffects = true))
+
+            // Accent glass border uses gradient rim when GLASSY && enhancedEffects, SolidColor otherwise.
+            val accentGrad = modexGlassBorder(p, ModexUiStyle.GLASSY, accent = p.accent, enhancedEffects = true)
+            assertEquals(0.75.dp, accentGrad.width)
+            assertFalse("${spec.id} glassy enhanced accent border must use gradient", accentGrad.brush is SolidColor)
+
+            val accentReduced = modexGlassBorder(p, ModexUiStyle.GLASSY, accent = p.accent, enhancedEffects = false)
+            assertEquals(0.75.dp, accentReduced.width)
+            assertTrue("${spec.id} glassy reduced accent border must be SolidColor", accentReduced.brush is SolidColor)
+            val expectedReduced = if (p.isDark) lerp(p.base, p.accent, 0.85f) else p.accent
+            assertEquals(expectedReduced, (accentReduced.brush as SolidColor).value)
+
+            val accentBasic = modexGlassBorder(p, ModexUiStyle.BASIC, accent = p.accent, enhancedEffects = true)
+            assertEquals(0.5.dp, accentBasic.width)
+            assertTrue("${spec.id} basic accent border must be SolidColor", accentBasic.brush is SolidColor)
+            assertEquals(p.accent, (accentBasic.brush as SolidColor).value)
+        }
+
+        // OLED ambient peak uses softer alpha than standard dark themes.
+        val mochaShift = abs(
+            ambientBackdropPeakColor(mocha.base, mocha, mochaSyntax, enhancedEffects = true).luminance() -
+                mocha.base.luminance(),
+        )
+        val oledShift = abs(
+            ambientBackdropPeakColor(oledSpec.palette.base, oledSpec.palette, oledSpec.syntax, enhancedEffects = true).luminance() -
+                oledSpec.palette.base.luminance(),
+        )
+        assertTrue("OLED shift ($oledShift) should be smaller than Mocha shift ($mochaShift)", oledShift < mochaShift)
     }
 
     @Test

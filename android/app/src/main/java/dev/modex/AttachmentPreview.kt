@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -42,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -155,10 +155,11 @@ private fun AttachmentPreviewSkeleton(
         contentAlignment = Alignment.Center,
     ) {
         if (isImage) {
+            val frameShape = RoundedCornerShape(14.dp)
             Surface(
-                color = palette.mantle,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                color = modexGlassSurfaceColor(palette.mantle, palette),
+                shape = frameShape,
+                border = modexGlassBorder(palette),
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.72f)
@@ -167,6 +168,7 @@ private fun AttachmentPreviewSkeleton(
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .modexGlassSheen(frameShape, palette)
                         .padding(12.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .graphicsLayer { alpha = pulse.value }
@@ -207,9 +209,16 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
         if (file.kind == "image") value = runCatching { imagePreview(load(file), 384) }.getOrNull()
     }
     val palette = LocalModexPalette.current
+    val tileShape = RoundedCornerShape(10.dp)
     Box {
-        Surface(onClick = onOpen, shape = RoundedCornerShape(10.dp), color = palette.surface, modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp)) {
-            Column {
+        Surface(
+            onClick = onOpen,
+            shape = tileShape,
+            color = modexGlassSurfaceColor(palette.surface, palette),
+            border = modexGlassBorder(palette),
+            modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp),
+        ) {
+            Column(Modifier.modexGlassSheen(tileShape, palette)) {
                 if (file.kind == "image") Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
                     val previewDesc = tr("Preview ${file.name}", "Xem trước ${file.name}")
                     image?.let { Image(it, previewDesc, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ChatGlyph(ChatIcon.Image)
@@ -220,7 +229,7 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
                 }
             }
         }
-        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = palette.mantle.copy(alpha = 0.92f), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
+        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = modexGlassSurfaceColor(palette.mantle, palette, strong = true), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
     }
 }
 
@@ -417,7 +426,13 @@ internal fun AttachmentViewer(
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(
+            Modifier.fillMaxSize(),
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+        ) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -444,15 +459,18 @@ internal fun AttachmentViewer(
                     }
                     if (isGallery) {
                         Surface(
-                            color = palette.surface,
+                            color = modexGlassSurfaceColor(palette.surface, palette, strong = true),
                             shape = CircleShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.padding(end = 6.dp),
                         ) {
                             Text(
                                 "${pagerState.currentPage + 1} / ${pages.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.subtext,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette, strong = true)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -731,10 +749,11 @@ internal fun AttachmentViewer(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (actionError.isNotBlank()) {
+                            val errShape = RoundedCornerShape(12.dp)
                             Surface(
-                                color = palette.mantle,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                shape = errShape,
+                                border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
                                 tonalElevation = 0.dp,
                                 shadowElevation = 0.dp,
                                 modifier = Modifier.fillMaxWidth(),
@@ -743,7 +762,9 @@ internal fun AttachmentViewer(
                                     actionError,
                                     color = palette.danger,
                                     style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .modexGlassSheen(errShape, palette, strong = true)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                 )
                             }
                         }
@@ -754,16 +775,21 @@ internal fun AttachmentViewer(
                         ) {
                             val activeToast = toast ?: lastToast
                             if (activeToast != null) {
+                                val toastShape = RoundedCornerShape(12.dp)
                                 Surface(
-                                    color = if (palette.isDark) palette.surface else palette.mantle,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                    color = modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = true),
+                                    shape = toastShape,
+                                    border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
                                     tonalElevation = 0.dp,
                                     shadowElevation = 0.dp,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
-                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .modexGlassSheen(toastShape, palette, strong = true)
+                                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -812,7 +838,7 @@ internal fun AttachmentViewer(
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Surface(color = palette.mantle) {
+                Surface(color = modexGlassSurfaceColor(palette.mantle, palette, strong = true)) {
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     val saveAction = {
                         val source = local
@@ -828,6 +854,7 @@ internal fun AttachmentViewer(
                     }
                     Row(
                         Modifier.fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -935,6 +962,7 @@ internal fun AttachmentViewer(
                     }
                 }
             }
+        }
         }
     }
 }

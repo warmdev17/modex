@@ -290,24 +290,12 @@ internal fun OnboardingScreen(
     }
 
     val selectedKeys = remember(draftGoals) { selectedOnboardingGoalKeys(draftGoals) }
-    val backgroundMod = if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
-        Modifier.background(
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0f to palette.accent.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
-                    0.38f to palette.base,
-                    1f to palette.base,
-                ),
-            ),
-        )
-    } else {
-        Modifier.background(palette.base)
-    }
+    val glassy = uiStyle == ModexUiStyle.GLASSY
 
     Box(
         Modifier
             .fillMaxSize()
-            .then(backgroundMod)
+            .modexAmbientGlassBackdrop()
             .systemBarsPadding()
             .imePadding()
             .modexSymmetricCutoutHorizontalPadding(),
@@ -424,8 +412,29 @@ internal fun OnboardingScreen(
             // Bottom navigation chrome
             val footerBg = modexGlassSurfaceColor(palette.mantle, palette, strong = true)
             Surface(color = footerBg, tonalElevation = 0.dp) {
-                Column(Modifier.fillMaxWidth()) {
-                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false),
+                ) {
+                    if (glassy && enhanced) {
+                        val edgeAlpha = if (palette.isDark) 0.10f else 0.45f
+                        val centerAlpha = if (palette.isDark) 0.24f else 0.88f
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to Color.White.copy(alpha = edgeAlpha),
+                                        0.5f to Color.White.copy(alpha = centerAlpha),
+                                        1f to Color.White.copy(alpha = edgeAlpha),
+                                    ),
+                                ),
+                        )
+                    } else {
+                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -512,6 +521,8 @@ private fun OnboardingGoalsStep(
     onRemoveGoal: (String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val chipBase = if (glassy) (if (palette.isDark) palette.surface else palette.mantle) else palette.mantle
     val customGoals = remember(draftGoals) {
         draftGoals.filter { goal -> ONBOARDING_GOAL_PRESETS.none { it.matches(goal) } }
     }
@@ -567,11 +578,15 @@ private fun OnboardingGoalsStep(
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
-                    containerColor = palette.mantle,
+                    containerColor = if (glassy) modexGlassSurfaceColor(chipBase, palette, strong = false) else palette.mantle,
                     labelColor = palette.text,
                     selectedContainerColor = palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
                     selectedLabelColor = palette.accent,
-                    disabledContainerColor = palette.mantle.copy(alpha = 0.55f),
+                    disabledContainerColor = if (glassy) {
+                        modexGlassSurfaceColor(chipBase, palette, strong = false).copy(alpha = 0.50f)
+                    } else {
+                        palette.mantle.copy(alpha = 0.55f)
+                    },
                     disabledLabelColor = palette.subtext.copy(alpha = 0.55f),
                 ),
             )
@@ -637,13 +652,20 @@ private fun OnboardingGoalsStep(
         ) {
             customGoals.forEach { goal ->
                 val removeDesc = tr("Remove goal $goal", "Xóa mục tiêu $goal")
+                val customChipBg = if (glassy) {
+                    modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = false)
+                } else {
+                    palette.surface
+                }
                 Surface(
-                    color = palette.surface,
+                    color = customChipBg,
                     shape = CircleShape,
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    border = modexGlassBorder(palette),
                 ) {
                     Row(
-                        Modifier.padding(start = 14.dp, end = 2.dp),
+                        Modifier
+                            .modexGlassSheen(CircleShape, palette, strong = false)
+                            .padding(start = 14.dp, end = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -675,6 +697,8 @@ private fun OnboardingLookAndFeelStep(
     val palette = LocalModexPalette.current
     val syntax = LocalSyntaxPalette.current
     val uiStyle = LocalModexUiStyle.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val enhanced = LocalModexEnhancedEffects.current
     val lang = LocalAppLanguage.current
     val systemDark = isSystemDarkConfiguration(LocalConfiguration.current)
@@ -709,10 +733,9 @@ private fun OnboardingLookAndFeelStep(
     )
 
     // Style & Effects card
-    Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+    ModexGlassCard(
         shape = RoundedCornerShape(16.dp),
-        border = modexGlassBorder(palette),
+        baseColor = cardBase,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -806,19 +829,26 @@ private fun OnboardingLookAndFeelStep(
                     val themeAccentLabel = tr("Theme", "Mặc định")
                     val themeInteraction = remember { MutableInteractionSource() }
                     val themePressed by themeInteraction.collectModexPressedAsState()
+                    val themePillBase = when {
+                        themeAccentSelected && glassy -> palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
+                        themeAccentSelected -> if (palette.isDark) palette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        glassy -> modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette, strong = false)
+                        else -> cardControlSurfaceColor(palette)
+                    }
+                    val themePillBorder = if (glassy) {
+                        modexGlassBorder(palette, accent = if (themeAccentSelected) palette.accent.copy(alpha = 0.65f) else null)
+                    } else {
+                        BorderStroke(
+                            if (themeAccentSelected) 1.dp else 0.5.dp,
+                            if (themeAccentSelected) palette.accent else softHairline(palette),
+                        )
+                    }
                     Surface(
                         onClick = { appPrefs.updateAccentId(themePreset.id) },
                         interactionSource = themeInteraction,
-                        color = when {
-                            themePressed -> pressedContainerColor(palette.surface, palette)
-                            themeAccentSelected -> if (palette.isDark) palette.surface else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            else -> cardControlSurfaceColor(palette)
-                        },
+                        color = if (themePressed) pressedContainerColor(themePillBase, palette) else themePillBase,
                         shape = CircleShape,
-                        border = BorderStroke(
-                            if (themeAccentSelected) 1.dp else 0.5.dp,
-                            if (themeAccentSelected) palette.accent else softHairline(palette),
-                        ),
+                        border = themePillBorder,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .semantics {
@@ -829,7 +859,9 @@ private fun OnboardingLookAndFeelStep(
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                         ) {
                             Text(
                                 themeAccentLabel,
@@ -953,15 +985,24 @@ private fun OnboardingLivePreviewCard(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = if (glassy) palette.accent.copy(alpha = 0.16f) else palette.surface,
-                    border = if (glassy) modexGlassBorder(palette, accent = palette.accent) else BorderStroke(0.5.dp, softHairline(palette)),
+                    color = if (glassy) palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f) else palette.surface,
+                    border = if (glassy) {
+                        modexGlassBorder(palette, uiStyle, accent = palette.accent.copy(alpha = 0.55f), enhancedEffects = enhancedEffects)
+                    } else {
+                        BorderStroke(0.5.dp, softHairline(palette))
+                    },
                 ) {
-                    Text(
-                        if (glassy) tr("Glassy", "Kính mờ") else tr("Basic", "Cơ bản"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (glassy) palette.accent else palette.subtext,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
+                    Box(
+                        Modifier.modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhancedEffects, strong = false),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (glassy) tr("Glassy", "Kính mờ") else tr("Basic", "Phẳng"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (glassy) palette.accent else palette.subtext,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
@@ -974,15 +1015,19 @@ private fun OnboardingLivePreviewCard(
                 Surface(
                     color = modexGlassSurfaceColor(palette.surface, palette, uiStyle, strong = false, enhancedEffects = enhancedEffects),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhancedEffects),
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    Text(
-                        tr("Check why the build test failed on CI", "Kiểm tra vì sao test build lỗi trên CI"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.text,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
+                    Box(
+                        Modifier.modexGlassSheen(RoundedCornerShape(14.dp), palette, uiStyle, enhancedEffects = enhancedEffects, strong = false),
+                    ) {
+                        Text(
+                            tr("Check why the build test failed on CI", "Kiểm tra vì sao test build lỗi trên CI"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
                 }
                 Text(
                     tr("Found a stale lock in the worker pool. Ready to patch and verify.", "Đã thấy khóa cũ bị kẹt trong worker pool. Sẵn sàng vá và kiểm thử."),
@@ -990,18 +1035,28 @@ private fun OnboardingLivePreviewCard(
                     color = palette.text,
                 )
                 Surface(
-                    color = palette.crust,
+                    color = if (glassy) {
+                        modexGlassSurfaceColor(palette.crust, palette, uiStyle, strong = true, enhancedEffects = enhancedEffects)
+                    } else {
+                        palette.crust
+                    },
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, softHairline(palette)),
+                    border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhancedEffects),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        codeLine,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(10.dp), palette, uiStyle, enhancedEffects = enhancedEffects, strong = false),
+                    ) {
+                        Text(
+                            codeLine,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -1014,7 +1069,10 @@ private fun OnboardingLivePreviewCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhancedEffects, strong = true)
+                            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -1046,6 +1104,8 @@ private fun OnboardingReadyStep(
     onSaveSnippet: (OnboardingStarterCard, String, String) -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val lang = LocalAppLanguage.current
     val agentHints = remember(selectedKeys) { orderedOnboardingAgentHints(selectedKeys) }
     val starterCards = remember(selectedKeys) { orderedOnboardingStarters(selectedKeys) }
@@ -1068,10 +1128,10 @@ private fun OnboardingReadyStep(
     }
 
     // Zero-Trust BYO Host notice
-    Surface(
-        color = palette.surface,
+    ModexGlassCard(
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        baseColor = if (glassy) cardBase else palette.surface,
+        accent = if (glassy) palette.accent.copy(alpha = 0.35f) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1129,14 +1189,23 @@ private fun OnboardingReadyStep(
                             Surface(
                                 shape = CircleShape,
                                 color = palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f),
-                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                border = if (glassy) {
+                                    modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.50f))
+                                } else {
+                                    BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+                                },
                             ) {
-                                Text(
-                                    tr("Recommended", "Gợi ý"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.accent,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                )
+                                Box(
+                                    Modifier.modexGlassSheen(CircleShape, palette, strong = false),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        tr("Recommended", "Gợi ý"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1162,10 +1231,9 @@ private fun OnboardingReadyStep(
         val body = trNow(card.bodyEn, card.bodyVi, lang)
         val isCopied = copiedId == card.id
         val isSaved = card.slug in savedSnippetNames || savedNoticeSlug == card.slug
-        Surface(
-            color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = modexGlassBorder(palette),
+            baseColor = cardBase,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -75,10 +74,8 @@ internal fun HostStorageCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -104,14 +101,16 @@ internal fun HostStorageCard(
                     )
                     Surface(
                         shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.surface, palette),
+                        border = modexGlassBorder(palette),
                     ) {
                         Text(
                             badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(CircleShape, palette)
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -416,10 +415,8 @@ internal fun HostStorageCleanupSheet(
                 )
             }
 
-            Surface(
-                color = if (palette.isDark) palette.surface else palette.mantle,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+            ModexGlassCard(
+                baseColor = if (palette.isDark) palette.surface else palette.mantle,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(

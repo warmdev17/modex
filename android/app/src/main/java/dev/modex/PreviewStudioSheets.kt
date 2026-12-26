@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,15 +59,21 @@ internal fun PreviewIssuesDialog(
                         color = palette.subtext,
                     )
                     networkErrors.forEach { entry ->
+                        val rowShape = RoundedCornerShape(8.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = rowShape,
+                            border = modexGlassBorder(
+                                palette,
+                                accent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) palette.warning.copy(alpha = 0.35f) else null,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 entry.formatSummary(lang),
-                                Modifier.padding(10.dp),
+                                Modifier
+                                    .modexGlassSheen(rowShape, palette)
+                                    .padding(10.dp),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = palette.warning,
                             )
@@ -82,13 +87,22 @@ internal fun PreviewIssuesDialog(
                         color = palette.subtext,
                     )
                     consoleErrors.forEach { entry ->
+                        val rowShape = RoundedCornerShape(8.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = rowShape,
+                            border = modexGlassBorder(
+                                palette,
+                                accent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) palette.danger.copy(alpha = 0.35f) else null,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(
+                                Modifier
+                                    .modexGlassSheen(rowShape, palette)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
                                     entry.message,
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

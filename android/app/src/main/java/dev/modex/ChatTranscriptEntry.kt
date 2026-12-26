@@ -45,7 +45,11 @@ internal fun ChatTranscriptEntry(
         when (entry.role) {
             "You" -> Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Surface(color = palette.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(0.9f)) {
+                    ModexGlassCard(
+                        shape = RoundedCornerShape(16.dp),
+                        baseColor = palette.surface,
+                        modifier = Modifier.fillMaxWidth(0.9f),
+                    ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (entry.attachments.isNotEmpty()) {
                                 val attachScroll = rememberScrollState()

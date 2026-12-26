@@ -3,8 +3,10 @@ package dev.modex
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +41,9 @@ internal fun AccountScreen(
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
+    val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
     if (session == null) {
         var creating by rememberSaveable { mutableStateOf(false) }
         var email by rememberSaveable { mutableStateOf("") }
@@ -57,10 +63,10 @@ internal fun AccountScreen(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                color = palette.mantle,
+            ModexGlassCard(
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                baseColor = cardBase,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val oauthEnabled = !loading && validCloudServerUrl(serverUrl)
@@ -270,30 +276,51 @@ internal fun AccountScreen(
         if (error.isNotBlank()) {
             Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+        ModexGlassCard(
+            shape = RoundedCornerShape(16.dp),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(color = palette.surface, shape = RoundedCornerShape(10.dp)) {
-                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            ChatGlyph(ChatIcon.Account, color = palette.accent)
-                        }
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .let { base ->
+                                if (glassy) base.modexGlassChrome(
+                                    base = iconTileBase,
+                                    shape = RoundedCornerShape(10.dp),
+                                    palette = palette,
+                                    strong = false,
+                                ) else base
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.surface)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChatGlyph(ChatIcon.Account, color = palette.accent)
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(profile.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                        color = if (glassy) palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                        shape = if (glassy) CircleShape else RoundedCornerShape(8.dp),
+                        border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)) else BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                     ) {
-                        Text(
-                            "Zero-Trust",
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
+                        Box(
+                            Modifier.modexGlassSheen(if (glassy) CircleShape else RoundedCornerShape(8.dp), palette, strong = false),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Zero-Trust",
+                                color = if (glassy) palette.accent else MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
                 val serverHost = session.serverUrl.removePrefix("https://")
@@ -305,7 +332,11 @@ internal fun AccountScreen(
             }
         }
 
-        Surface(color = palette.mantle, shape = RoundedCornerShape(16.dp), border = BorderStroke(0.5.dp, softHairline(palette))) {
+        ModexGlassCard(
+            shape = RoundedCornerShape(16.dp),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(tr("End-to-end SSH device key", "Khóa SSH thiết bị đầu cuối"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -421,6 +452,8 @@ private fun CloudServerUrlSelector(
 @Composable
 private fun ZeroTrustOverviewCard() {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val bullets = if (LocalAppLanguage.current == ResolvedLanguage.VI) {
         listOf(
             "Thông tin đăng nhập AI và quá trình chạy agent luôn nằm trên máy tính hoặc VPS riêng của bạn.",
@@ -434,10 +467,10 @@ private fun ZeroTrustOverviewCard() {
             "Free Community Relay (relay.modex.io.vn) provides best-effort relay + FCM push with no SLA; switch to self-hosted modex-cloud or Direct SSH anytime.",
         )
     }
-    Surface(
-        color = palette.mantle,
+    ModexGlassCard(
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        baseColor = cardBase,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

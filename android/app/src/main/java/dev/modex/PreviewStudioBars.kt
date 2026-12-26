@@ -98,7 +98,8 @@ internal fun PreviewStudioModeBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .background(palette.base)
+            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         ModexSegmentedControl(
@@ -142,6 +143,8 @@ internal fun PreviewStudioHeaderBar(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -169,17 +172,20 @@ internal fun PreviewStudioHeaderBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (isRef) {
+                    val refShape = RoundedCornerShape(8.dp)
                     Surface(
-                        color = palette.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                        color = modexGlassSurfaceColor(palette.surface, palette),
+                        shape = refShape,
+                        border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
                     ) {
                         Text(
                             "REF",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(refShape, palette)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -287,7 +293,8 @@ internal fun PreviewStudioRouteBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.mantle)
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .semantics { contentDescription = routeBarDesc },
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -445,17 +452,21 @@ internal fun PreviewStudioStatusBanners(
 
     if (activeTunnel != null && codeUpdated) {
         val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
+        val bannerShape = RoundedCornerShape(10.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.6f)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = bannerShape,
+            border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.6f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
                 .semantics { contentDescription = codeUpdatedDesc },
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -482,14 +493,18 @@ internal fun PreviewStudioStatusBanners(
     }
 
     if (blockedNotice.isNotBlank()) {
+        val bannerShape = RoundedCornerShape(10.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.6f)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = bannerShape,
+            border = modexGlassBorder(palette, accent = palette.warning.copy(alpha = 0.6f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -507,14 +522,18 @@ internal fun PreviewStudioStatusBanners(
     }
 
     if (pageError.isNotBlank()) {
+        val bannerShape = RoundedCornerShape(10.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = bannerShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
@@ -548,14 +567,18 @@ internal fun PreviewStudioStatusBanners(
     }
 
     if (targetsError.isNotBlank() && !showTargetSheet) {
+        val bannerShape = RoundedCornerShape(10.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = bannerShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -577,11 +600,12 @@ internal fun PreviewStudioStatusBanners(
 
     if (activeTunnel != null && totalIssues > 0) {
         val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
+        val bannerShape = RoundedCornerShape(10.dp)
         Surface(
             onClick = onOpenIssues,
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.55f)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            shape = bannerShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -589,7 +613,10 @@ internal fun PreviewStudioStatusBanners(
                 .semantics { contentDescription = viewIssuesDesc },
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -631,7 +658,8 @@ internal fun PreviewStudioBottomBar(
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .background(palette.base),
+            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true),
     ) {
         val stackRows = maxWidth < 380.dp || fontScale > 1.15f
         @Composable
@@ -650,15 +678,17 @@ internal fun PreviewStudioBottomBar(
         }
         @Composable
         fun inspectBtn(btnModifier: Modifier) {
+            val inspectBorder = if (inspectMode) {
+                BorderStroke(1.dp, palette.accent)
+            } else {
+                modexGlassBorder(palette)
+            }
             Surface(
                 onClick = onToggleInspect,
                 enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
-                color = if (inspectMode) palette.surface else palette.mantle,
+                color = modexGlassSurfaceColor(if (inspectMode) palette.surface else palette.mantle, palette),
                 shape = CircleShape,
-                border = BorderStroke(
-                    if (inspectMode) 1.dp else 0.5.dp,
-                    if (inspectMode) palette.accent else palette.hairline,
-                ),
+                border = inspectBorder,
                 modifier = btnModifier
                     .heightIn(min = 48.dp)
                     .semantics {
@@ -667,7 +697,9 @@ internal fun PreviewStudioBottomBar(
                     },
             ) {
                 Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    Modifier
+                        .modexGlassSheen(CircleShape, palette)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -213,19 +212,22 @@ internal fun OrchestratorPane(
         }
 
         if (error.isNotBlank() || run.error.isNotBlank()) {
+            val errShape = RoundedCornerShape(10.dp)
             Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.45f)),
+                color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette),
+                shape = errShape,
+                border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        error.ifBlank { run.error },
-                        Modifier.padding(12.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.text,
-                    )
+                Box(Modifier.modexGlassSheen(errShape, palette)) {
+                    SelectionContainer {
+                        Text(
+                            error.ifBlank { run.error },
+                            Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                        )
+                    }
                 }
             }
         }
@@ -273,12 +275,19 @@ internal fun OrchestratorPane(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "header-meta") {
+                val cardShape = RoundedCornerShape(12.dp)
                 Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(0.5.dp, palette.hairline),
+                    color = modexGlassSurfaceColor(palette.mantle, palette),
+                    shape = cardShape,
+                    border = modexGlassBorder(palette),
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .modexGlassSheen(cardShape, palette)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         val longGoal = run.goal.length > 160 || run.goal.lines().size > 3
                         Text(
                             run.goal,
@@ -382,13 +391,15 @@ internal fun OrchestratorPane(
                         if (run.sourceThreadId.isNotBlank() && onBackToSourceChat != null) {
                             Surface(
                                 onClick = { onBackToSourceChat(run.sourceThreadId) },
-                                color = palette.surface,
+                                color = modexGlassSurfaceColor(palette.surface, palette),
                                 shape = CircleShape,
-                                border = BorderStroke(0.5.dp, palette.hairline),
+                                border = modexGlassBorder(palette),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    Modifier
+                                        .modexGlassSheen(CircleShape, palette)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -427,18 +438,20 @@ internal fun OrchestratorPane(
                                     Surface(
                                         onClick = onOpenPreview,
                                         enabled = connected,
-                                        color = palette.surface,
+                                        color = modexGlassSurfaceColor(palette.surface, palette),
                                         shape = CircleShape,
-                                        border = BorderStroke(
-                                            0.5.dp,
-                                            if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
+                                        border = modexGlassBorder(
+                                            palette,
+                                            accent = if (previewCodeUpdated) palette.success.copy(alpha = 0.65f) else null,
                                         ),
                                         modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = liveDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            Modifier
+                                                .modexGlassSheen(CircleShape, palette)
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -472,15 +485,17 @@ internal fun OrchestratorPane(
                                     Surface(
                                         onClick = onOpenCheckpoints,
                                         enabled = connected,
-                                        color = palette.surface,
+                                        color = modexGlassSurfaceColor(palette.surface, palette),
                                         shape = CircleShape,
-                                        border = BorderStroke(0.5.dp, palette.hairline),
+                                        border = modexGlassBorder(palette),
                                         modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = cpDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            Modifier
+                                                .modexGlassSheen(CircleShape, palette)
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -514,15 +529,17 @@ internal fun OrchestratorPane(
                                     Surface(
                                         onClick = onOpenGit,
                                         enabled = connected,
-                                        color = palette.surface,
+                                        color = modexGlassSurfaceColor(palette.surface, palette),
                                         shape = CircleShape,
-                                        border = BorderStroke(0.5.dp, palette.hairline),
+                                        border = modexGlassBorder(palette),
                                         modifier = btnModifier
                                             .heightIn(min = 48.dp)
                                             .semantics { contentDescription = gitDesc },
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            Modifier
+                                                .modexGlassSheen(CircleShape, palette)
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -632,13 +649,17 @@ internal fun OrchestratorPane(
 
             if (run.steps.isEmpty()) {
                 item(key = "steps-empty") {
+                    val emptyShape = RoundedCornerShape(12.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
+                        shape = emptyShape,
+                        border = modexGlassBorder(palette),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(14.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(emptyShape, palette)
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -688,13 +709,17 @@ internal fun OrchestratorPane(
                             .semantics { contentDescription = followUpMsgDesc },
                         horizontalArrangement = Arrangement.End,
                     ) {
+                        val bubbleShape = RoundedCornerShape(14.dp)
                         Surface(
-                            color = palette.surface,
-                            shape = RoundedCornerShape(14.dp),
+                            color = modexGlassSurfaceColor(palette.surface, palette),
+                            shape = bubbleShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(0.9f),
                         ) {
                             Column(
-                                Modifier.padding(14.dp),
+                                Modifier
+                                    .modexGlassSheen(bubbleShape, palette)
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 MarkdownMessage(
@@ -712,16 +737,19 @@ internal fun OrchestratorPane(
                                     ) {
                                         step.attachments.forEach { att ->
                                             val fileName = att.path.substringAfterLast('/').ifBlank { att.path }
+                                            val attShape = RoundedCornerShape(8.dp)
                                             Surface(
                                                 onClick = { onOpenFile?.invoke(att.path) },
                                                 enabled = onOpenFile != null,
-                                                color = palette.mantle,
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.5.dp, palette.hairline),
+                                                color = modexGlassSurfaceColor(palette.mantle, palette),
+                                                shape = attShape,
+                                                border = modexGlassBorder(palette),
                                                 modifier = Modifier.heightIn(min = 48.dp),
                                             ) {
                                                 Row(
-                                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    Modifier
+                                                        .modexGlassSheen(attShape, palette)
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
@@ -817,7 +845,7 @@ internal fun OrchestratorPane(
                 OutlinedButton(
                     enabled = connected && !actionBusy,
                     onClick = { pendingCancelMode = "stop" },
-                    border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                    border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -845,7 +873,7 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onRetryRun,
-                            border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.6f)),
+                            border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.6f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -864,7 +892,7 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = onCleanupWorktree,
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            border = modexGlassBorder(palette),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -881,7 +909,7 @@ internal fun OrchestratorPane(
                         OutlinedButton(
                             enabled = connected && !actionBusy,
                             onClick = { pendingCancelMode = "delete_run" },
-                            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.6f)),
+                            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.6f)),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = btnModifier.heightIn(min = 48.dp),
                         ) {
@@ -933,18 +961,20 @@ internal fun OrchestratorPane(
                 } else {
                     tr("Send follow-up to Orchestrator…", "Nhắn tiếp cho Điều phối…")
                 }
+                val dockShape = RoundedCornerShape(22.dp)
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = palette.mantle,
-                    border = BorderStroke(
-                        1.dp,
-                        if (followUpDraft.isNotBlank()) sendAccent.copy(alpha = 0.45f) else palette.hairline,
+                    shape = dockShape,
+                    color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                    border = modexGlassBorder(
+                        palette,
+                        accent = if (followUpDraft.isNotBlank()) sendAccent.copy(alpha = 0.45f) else null,
                     ),
                     modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
                 ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .modexGlassSheen(dockShape, palette, strong = true)
                             .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -997,12 +1027,16 @@ internal fun OrchestratorPane(
                                 .semantics { contentDescription = sendFollowUpDesc },
                         ) {
                             Surface(
-                                color = if (canSend) sendAccent else palette.surface,
+                                color = if (canSend) sendAccent else modexGlassSurfaceColor(palette.surface, palette),
                                 shape = CircleShape,
+                                border = if (canSend) modexGlassActionButtonBorder(sendAccent, palette) else modexGlassBorder(palette),
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 val sendFg = contrastInkFor(sendAccent)
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier.modexGlassSheen(CircleShape, palette, strong = canSend),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     if (actionBusy) {
                                         CircularProgressIndicator(
                                             Modifier.size(18.dp),
@@ -1154,12 +1188,13 @@ private fun OrchestratorDeliverySummaryCard(
     val palette = LocalModexPalette.current
     val (previewText, hasMore) = remember(summary) { truncateMarkdownPreview(summary, maxChars = 360) }
     val renderedText = if (fullExpanded) summary else previewText
+    val summaryShape = RoundedCornerShape(12.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, palette.success.copy(alpha = 0.45f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = summaryShape,
+        border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.45f)),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().modexGlassSheen(summaryShape, palette)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1263,12 +1298,19 @@ private fun OrchestratorApprovalGateCard(
     val (previewBody, hasMore) = remember(rawGateBody) { truncateMarkdownPreview(rawGateBody, maxChars = 480) }
     val shownBody = if (bodyExpanded) rawGateBody else previewBody
 
+    val gateShape = RoundedCornerShape(12.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.55f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = gateShape,
+        border = modexGlassBorder(palette, accent = primaryColor.copy(alpha = 0.55f)),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(gateShape, palette)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChatGlyph(
                     when {
@@ -1366,7 +1408,7 @@ private fun OrchestratorApprovalGateCard(
                     OutlinedButton(
                         enabled = !busy,
                         onClick = onRevise,
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        border = modexGlassBorder(palette),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = btnModifier.heightIn(min = 48.dp),
                     ) {
@@ -1487,19 +1529,20 @@ private fun OrchestratorTimelineStepRow(
             }
         }
 
+        val stepShape = RoundedCornerShape(12.dp)
+        val stepBaseFill = modexGlassSurfaceColor(palette.mantle, palette)
         Surface(
-            color = if (pressed) pressedContainerColor(palette.mantle, palette) else palette.mantle,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(
-                0.5.dp,
-                if (step.status == OrchestratorStepStatus.RUNNING) palette.accent.copy(alpha = 0.55f)
-                else palette.hairline,
+            color = if (pressed) pressedContainerColor(stepBaseFill, palette) else stepBaseFill,
+            shape = stepShape,
+            border = modexGlassBorder(
+                palette,
+                accent = if (step.status == OrchestratorStepStatus.RUNNING) palette.accent.copy(alpha = 0.55f) else null,
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 20.dp, bottom = if (isLast) 0.dp else 4.dp),
         ) {
-            Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().modexGlassSheen(stepShape, palette)) {
                 val stepDuration = remember(step.startedAt, step.finishedAt, step.status, nowMs) {
                     if (step.startedAt <= 0L) ""
                     else if (step.status == OrchestratorStepStatus.RUNNING || step.status == OrchestratorStepStatus.WAITING_DECISION) {
@@ -1685,7 +1728,7 @@ private fun OrchestratorTimelineStepRow(
                                 step.status == OrchestratorStepStatus.WAITING_DECISION
                             OutlinedButton(
                                 onClick = onOpenConversation,
-                                border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {

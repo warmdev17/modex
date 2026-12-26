@@ -565,21 +565,26 @@ internal fun TurnDiffSummaryCard(
     }
 
     Column(Modifier.fillMaxWidth()) {
+        val headerShape = RoundedCornerShape(12.dp)
         Surface(
             onClick = {
                 val next = !expanded
                 if (next) onExpandDiff()
                 expanded = next
             },
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+            shape = headerShape,
+            border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = toggleDesc
             },
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .modexGlassSheen(headerShape, palette, strong = false)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -601,13 +606,18 @@ internal fun TurnDiffSummaryCard(
                     val displayRel = if (workspace.isNotBlank() && file.path.startsWith(workspace.trimEnd('/') + "/")) {
                         file.path.removePrefix(workspace.trimEnd('/') + "/")
                     } else file.path
+                    val fileCardShape = RoundedCornerShape(12.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                        shape = fileCardShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(fileCardShape, palette, strong = false),
+                        ) {
                             Row(
                                 Modifier.fillMaxWidth().clickable {
                                     val next = !fileExpanded

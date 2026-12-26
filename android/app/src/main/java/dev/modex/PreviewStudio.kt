@@ -1,7 +1,6 @@
 package dev.modex
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,17 +48,21 @@ internal fun PreviewReadyCard(
     val routeSubtitle = suggestion.initialPath.takeIf { it.isNotBlank() && it != "/" }.orEmpty()
     val readyCardDesc = tr("Live preview ready card", "Thẻ bản xem trước sẵn sàng")
     val openPreviewDesc = tr("Open live preview", "Mở bản xem trước")
+    val cardShape = RoundedCornerShape(12.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(0.5.dp, palette.hairline),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = cardShape,
+        border = modexGlassBorder(palette),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .semantics { contentDescription = readyCardDesc },
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(cardShape, palette)
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -118,12 +121,13 @@ internal fun PreviewActiveBar(
 ) {
     val palette = LocalModexPalette.current
     val activeBarDesc = tr("Active preview bar", "Thanh bản xem trước đang chạy")
+    val barShape = RoundedCornerShape(12.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(
-            0.5.dp,
-            if (codeUpdated) palette.success.copy(alpha = 0.65f) else palette.hairline,
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = barShape,
+        border = modexGlassBorder(
+            palette,
+            accent = if (codeUpdated) palette.success.copy(alpha = 0.65f) else null,
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -131,7 +135,10 @@ internal fun PreviewActiveBar(
             .semantics { contentDescription = activeBarDesc },
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(barShape, palette)
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -480,7 +487,7 @@ internal fun PreviewStudioPane(
 
     Box(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().background(palette.base).semantics { contentDescription = studioDesc },
+            Modifier.fillMaxSize().modexAmbientGlassBackdrop().semantics { contentDescription = studioDesc },
         ) {
             PreviewStudioHeaderBar(
                 activeTunnel = activeTunnel,

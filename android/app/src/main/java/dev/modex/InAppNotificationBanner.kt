@@ -122,11 +122,12 @@ internal fun InAppNotificationOverlay(
         var dragAccumulated by remember(item.id) { mutableFloatStateOf(0f) }
         var dismissedThisGesture by remember(item.id) { mutableStateOf(false) }
 
+        val bannerShape = RoundedCornerShape(16.dp)
         Surface(
             onClick = { if (isActive) onOpen(item) },
             enabled = isActive,
             color = containerColor,
-            shape = RoundedCornerShape(16.dp),
+            shape = bannerShape,
             border = BorderStroke(1.dp, borderColor),
             modifier = Modifier
                 .fillMaxWidth()
@@ -154,6 +155,7 @@ internal fun InAppNotificationOverlay(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
                     .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
