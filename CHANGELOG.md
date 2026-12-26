@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.121] - 2026-12-26
+
+### Added
+- **Custom notification sound picker & playback across Desktop, TUI, and Android:** Added `custom_sound_path` in Go shared client config (`internal/clientconfig`), OS native audio players (`internal/notify`), WebUI `GET`/`POST /api/config/notification-sound`, Desktop Web Audio cache + native file picker + Preview/Reset in Settings → Notifications, Go TUI `/sound [<path>|reset]` + Settings reset row, and Android `FileProvider` `notification-sounds/` import with dynamic channel rotation (`_cN`) and IO/Main-safe persistence.
+- **Android pinned chats & running-only session filter:** Added `ChatIcon.Pin`, persisted `PINNED` section (`togglePinnedThread`/archive/delete pruning), `Running only` filter inside the bottom-bar `Filter` popover, and TalkBack stale `touchOffset` cleanup.
+- **Android prompt snippets library:** Added `PromptSnippetStore` (`SharedPreferences`) and `PromptSnippetsSheet` (browse/search/create/edit/delete) wired into Composer `+` menu (`insertSnippetIntoDraft`) and Settings (tap-to-copy).
+- **Linux Tauri W3C WebDriver Classic smoke harness:** Added `scripts/tauri_webdriver.py` (display auto-detect + `dbus-run-session` isolation) and `scripts/test_tauri_webdriver.py`.
+
+### Changed
+- **Desktop UI, i18n, layout, badge & accessibility sweep:** Completed EN/VI dictionary parity across Session Inspector, Command Palette, Checkpoints, Git, Orchestrator, Add Host form, Host Diagnostics, Desktop Update card, Decisions, Composer hints, Model Popover, and Offline Retry; mapped sharp file-type badges in `FilesPanel` (`JS`/`TS`/`MD`/`KT`/`GIT` dotfiles); hid deprecated `Vibe / Tech` (`toggle_detail`) from visible Shortcuts while preserving saved `desktop.json` schema compatibility; fixed Settings tab header wrapping (`Snippets`, `Notifications`, `Shortcuts`, `Host`), left-aligned `Transport mode` segmented control and outlined `Cancel` in Hosts form, formatted MCP runtime display labels (`Antigravity`, `Claude Code`, `Codex`, `OpenCode`), added right-edge scroll fade to sidebar filter chips, and added accessible `aria-label`/`title` to `ProjectModal` and `CommandPalette` close buttons.
+- **Export, search snippet & release tooling polish:** Added Go TUI dot-only `/export` stem guard, Desktop cluster-safe `buildHighlightedSnippet` (UTF-16 surrogates/combining marks) + Windows reserved-name guard before 80-char clamp, Android `pruneTranscriptExports` count (`20`) and size (`10 MiB`) caps, and bumped `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1019 → +1021` (`versionCode 1052 > 1051`).
+
+### Fixed
+- **Desktop unique single-line checkpoint short IDs:** Replaced prefix-truncating `cp.id.slice(0, 8)` (which rendered identical `chk_1798` across cards) with unique tail-preserving `formatCheckpointShortId` (`chk_…xxxxxx`) locked to 1 line (`nowrap`, `flexShrink: 0`) with full-ID tooltip.
+- **Desktop Light-theme attachment remove contrast:** Fixed `.mx-att-tile-remove` to render crisp white glyph (`#f5f7fa`) over dark scrim instead of dark theme text variable in Light mode.
+- **Go `TestLocalCLIConcurrentEventsAndCalls` `-race` flake:** Added client EOF wait in `cmd/modex-host/cli_runtime_client_test.go` (50/50 `-race` pass).
+
 ## [v0.1.0-dev.120] - 2026-12-26
 
 ### Added
