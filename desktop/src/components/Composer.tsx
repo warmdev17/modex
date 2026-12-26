@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Shield, ShieldAlert } from 'lucide-react';
+import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
+import { FollowUpQueueStrip } from './FollowUpQueueStrip';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
@@ -8,6 +9,7 @@ import type { Dict, Lang } from '../i18n/strings';
 import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
+import type { QueuedFollowUp } from '../lib/followUpQueue';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
 import { IDLE_UPLOAD_PROGRESS, UploadQueue, type UploadQueueProgress } from '../lib/uploadQueue';
 import {
@@ -73,6 +75,14 @@ interface ComposerProps {
   onChangeDraft: (next: string) => void;
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
   onSend: (textOverride?: string) => void;
+  queuedFollowUps?: QueuedFollowUp[];
+  followUpQueuePaused?: boolean;
+  onEnqueueFollowUp?: (text: string) => boolean | void;
+  onRemoveQueuedFollowUp?: (id: string) => void;
+  onMoveQueuedFollowUp?: (id: string, direction: 'up' | 'down') => void;
+  onEditQueuedFollowUp?: (id: string) => void;
+  onClearQueuedFollowUps?: () => void;
+  onDispatchNextFollowUp?: () => void;
   onInterrupt: () => void;
   onChangeModel: (model: string) => unknown;
   onChangeEffort: (effort: string) => unknown;
@@ -212,6 +222,14 @@ export function Composer({
   onChangeDraft,
   onChangeAttachments,
   onSend,
+  queuedFollowUps = [],
+  followUpQueuePaused = false,
+  onEnqueueFollowUp,
+  onRemoveQueuedFollowUp,
+  onMoveQueuedFollowUp,
+  onEditQueuedFollowUp,
+  onClearQueuedFollowUps,
+  onDispatchNextFollowUp,
   onInterrupt,
   onChangeModel,
   onChangeEffort,
@@ -891,8 +909,24 @@ export function Composer({
     uploadQueueRef.current.enqueue(files);
   };
 
+  const enqueueCurrentDraft = () => {
+    if (!onEnqueueFollowUp || !activeThreadId) return false;
+    if (attachments.length > 0) {
+      onToast(t.followUpAttachmentsHint, true);
+      return false;
+    }
+    const text = latestDraftRef.current.trim();
+    if (!text) return false;
+    const ok = onEnqueueFollowUp(text);
+    if (ok !== false) {
+      commitDraftNow('');
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+    return ok !== false;
+  };
+
   const submitOrLocal = () => {
-    if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
+    if (stoppingTurn || pendingTurn) return;
     cancelDictation();
     const current = latestDraftRef.current;
     if (current.trim().startsWith('/')) {
@@ -904,6 +938,10 @@ export function Composer({
       if (res === 'consumed_keep') {
         return;
       }
+    }
+    if (isBusy && !canSteer) {
+      enqueueCurrentDraft();
+      return;
     }
     flushPendingDraft();
     onSend(current);
@@ -954,6 +992,17 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
+        <FollowUpQueueStrip
+          t={t}
+          items={queuedFollowUps}
+          paused={followUpQueuePaused}
+          isBusy={isBusy}
+          onDispatchNext={onDispatchNextFollowUp}
+          onClear={onClearQueuedFollowUps}
+          onMove={onMoveQueuedFollowUp}
+          onEdit={onEditQueuedFollowUp}
+          onRemove={onRemoveQueuedFollowUp}
+        />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
           {uploadProgress.uploading && (
             <div className="mx-upload-queue-row">
@@ -1139,6 +1188,17 @@ export function Composer({
               }
 
               if (e.key === 'Enter' && !composing) {
+                if (
+                  ((e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) ||
+                    ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey)) &&
+                  isBusy &&
+                  activeThreadId &&
+                  onEnqueueFollowUp
+                ) {
+                  e.preventDefault();
+                  enqueueCurrentDraft();
+                  return;
+                }
                 if (sendOnEnter) {
                   if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
                     e.preventDefault();
@@ -1340,6 +1400,19 @@ export function Composer({
                 <ChatGlyph name="mic" size={16} />
               </button>
 
+              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && localDraft.trim().length > 0 && (
+                <button
+                  type="button"
+                  className="mx-composer-circle-btn"
+                  disabled={stoppingTurn || pendingTurn}
+                  onClick={enqueueCurrentDraft}
+                  title={t.followUpQueueAction}
+                  aria-label={t.followUpQueueAction}
+                >
+                  <ListPlus size={15} />
+                </button>
+              )}
+
               {isBusy && (
                 <button
                   type="button"
@@ -1353,16 +1426,29 @@ export function Composer({
                 </button>
               )}
 
-              <button
-                type="button"
-                className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
-                onClick={submitOrLocal}
-                title={t.send}
-                aria-label={t.send}
-              >
-                <ChatGlyph name="send" size={18} />
-              </button>
+              {isBusy && !canSteer && activeThreadId && onEnqueueFollowUp ? (
+                <button
+                  type="button"
+                  className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
+                  disabled={!localDraft.trim() || stoppingTurn || pendingTurn}
+                  onClick={enqueueCurrentDraft}
+                  title={t.followUpQueueAction}
+                  aria-label={t.followUpQueueAction}
+                >
+                  <ListPlus size={17} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
+                  disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
+                  onClick={submitOrLocal}
+                  title={t.send}
+                  aria-label={t.send}
+                >
+                  <ChatGlyph name="send" size={18} />
+                </button>
+              )}
             </div>
           </div>
         </div>

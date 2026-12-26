@@ -1,0 +1,276 @@
+import { Suspense, lazy } from 'react';
+import { ConfirmDialog } from './ConfirmDialog';
+import { InAppNotificationBanner } from './InAppNotificationBanner';
+import type { SettingsTab } from './SettingsModal';
+import { ToastBanner } from './ToastBanner';
+import { expandSnippet } from '../lib/snippets';
+import type { DesktopUpdateCheck } from '../lib/types';
+import type { useModexStore } from '../state/useModexStore';
+
+const SettingsModal = lazy(() =>
+  import('./SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const CommandPalette = lazy(() =>
+  import('./CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const ProjectModal = lazy(() =>
+  import('./ProjectModal').then((m) => ({ default: m.ProjectModal })),
+);
+const NewOrchestratorModal = lazy(() =>
+  import('./NewOrchestratorModal').then((m) => ({ default: m.NewOrchestratorModal })),
+);
+const PromptJumpModal = lazy(() =>
+  import('./PromptJumpModal').then((m) => ({ default: m.PromptJumpModal })),
+);
+
+type ModexStore = ReturnType<typeof useModexStore>;
+
+interface AppOverlaysProps {
+  store: ModexStore;
+  paletteOpen: boolean;
+  setPaletteOpen: (open: boolean) => void;
+  promptJumpOpen: boolean;
+  setPromptJumpOpen: (open: boolean) => void;
+  projectModalOpen: boolean;
+  setProjectModalOpen: (open: boolean) => void;
+  orchModalOpen: boolean;
+  setOrchModalOpen: (open: boolean) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (open: boolean) => void;
+  settingsTab: SettingsTab;
+  openSettingsModal: (tab: SettingsTab) => void;
+  effectiveRepoWorkspace: string;
+  incomingPairUri: string;
+  onConsumeIncomingPairUri: () => void;
+  onCloudHostConnected: (res: { host_id: string; host_name: string; host_transport: string }) => Promise<void> | void;
+  onCloudStateChanged: () => void;
+  desktopUpdate: DesktopUpdateCheck | null;
+  onDesktopUpdateChecked: (info: DesktopUpdateCheck | null) => void;
+  previewSupported: boolean;
+  onTogglePreview: () => void;
+  onToggleTerminal: () => void;
+  cycleModeListLength: number;
+  onCycleMode: () => void;
+  onLoadOlder: () => void | Promise<unknown>;
+  onSelectPromptJump: (msgId: string) => void;
+  takeoverConfirmOpen: boolean;
+  setTakeoverConfirmOpen: (open: boolean) => void;
+  takeoverBusy: boolean;
+  setTakeoverBusy: (busy: boolean) => void;
+}
+
+export function AppOverlays({
+  store,
+  paletteOpen,
+  setPaletteOpen,
+  promptJumpOpen,
+  setPromptJumpOpen,
+  projectModalOpen,
+  setProjectModalOpen,
+  orchModalOpen,
+  setOrchModalOpen,
+  settingsOpen,
+  setSettingsOpen,
+  settingsTab,
+  openSettingsModal,
+  effectiveRepoWorkspace,
+  incomingPairUri,
+  onConsumeIncomingPairUri,
+  onCloudHostConnected,
+  onCloudStateChanged,
+  desktopUpdate,
+  onDesktopUpdateChecked,
+  previewSupported,
+  onTogglePreview,
+  onToggleTerminal,
+  cycleModeListLength,
+  onCycleMode,
+  onLoadOlder,
+  onSelectPromptJump,
+  takeoverConfirmOpen,
+  setTakeoverConfirmOpen,
+  takeoverBusy,
+  setTakeoverBusy,
+}: AppOverlaysProps) {
+  return (
+    <>
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            t={store.t}
+            open={paletteOpen}
+            agents={store.agents}
+            sessions={store.sessions}
+            orchestratorRuns={store.orchestratorRuns}
+            snippets={store.snippets}
+            unreadCount={store.unreadThreadIds?.size ?? 0}
+            keybindings={store.prefs.keybindings}
+            onClose={() => setPaletteOpen(false)}
+            onNewChat={(agentId) => {
+              store.resetToHome();
+              if (agentId) store.setHomeAgent(agentId);
+            }}
+            onNewProject={() => setProjectModalOpen(true)}
+            onNewOrchestratorRun={store.orchestratorSupported ? () => setOrchModalOpen(true) : undefined}
+            onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
+            onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
+            onInsertSnippet={(s) => {
+              store.setDraftText(expandSnippet(s.body, ''));
+              store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
+            }}
+            onMarkAllRead={store.markAllRead}
+            onTogglePreview={previewSupported ? onTogglePreview : undefined}
+            onOpenFiles={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'files' }))}
+            onToggleTerminal={onToggleTerminal}
+            onCycleMode={cycleModeListLength > 0 ? onCycleMode : undefined}
+            onToggleThemeMode={() =>
+              store.setPrefs((p) => ({
+                ...p,
+                themeMode: p.themeMode === 'light' ? 'dark' : 'light',
+              }))
+            }
+            onOpenSettings={(tab) => openSettingsModal(tab ?? 'appearance')}
+          />
+        </Suspense>
+      )}
+
+      {promptJumpOpen && (
+        <Suspense fallback={null}>
+          <PromptJumpModal
+            t={store.t}
+            open={promptJumpOpen}
+            messages={store.messages}
+            hasOlderHistory={Boolean(store.historyCursor)}
+            loadingOlder={store.loadingOlder}
+            onLoadOlder={onLoadOlder}
+            onSelectPrompt={onSelectPromptJump}
+            onClose={() => setPromptJumpOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {projectModalOpen && (
+        <Suspense fallback={null}>
+          <ProjectModal
+            t={store.t}
+            open={projectModalOpen}
+            client={store.client}
+            defaultWorkspace={store.defaultWorkspace}
+            onClose={() => setProjectModalOpen(false)}
+            onCreated={() => void store.refreshAll()}
+            onToast={store.pushToast}
+          />
+        </Suspense>
+      )}
+
+      {orchModalOpen && (
+        <Suspense fallback={null}>
+          <NewOrchestratorModal
+            t={store.t}
+            open={orchModalOpen}
+            projects={store.projects}
+            defaultWorkspace={effectiveRepoWorkspace}
+            busy={store.orchActionBusy}
+            onClose={() => setOrchModalOpen(false)}
+            onStart={(opts) => store.startOrchestratorRun(opts)}
+          />
+        </Suspense>
+      )}
+
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            t={store.t}
+            open={settingsOpen}
+            initialTab={settingsTab}
+            workspace={effectiveRepoWorkspace}
+            client={store.client}
+            hosts={store.hosts}
+            activeHostId={store.activeHostId}
+            loadingHosts={store.loadingHosts}
+            switchingHost={store.switchingHost}
+            onConnectHost={store.connectHost}
+            onCloudHostConnected={onCloudHostConnected}
+            onCloudStateChanged={onCloudStateChanged}
+            onSaveHost={store.saveHost}
+            onDeleteHost={store.deleteHost}
+            onTestHost={store.testHost}
+            onParsePairUri={store.parsePairUri}
+            onDiscoverRelayHosts={store.discoverRelayHosts}
+            incomingPairUri={incomingPairUri}
+            onConsumeIncomingPairUri={onConsumeIncomingPairUri}
+            themeMode={store.prefs.themeMode}
+            darkThemeId={store.prefs.darkThemeId}
+            lightThemeId={store.prefs.lightThemeId}
+            accentId={store.prefs.accentId}
+            lang={store.prefs.lang}
+            configDir={store.configDir}
+            notifications={store.prefs.notifications}
+            prefs={store.prefs}
+            onUpdatePrefs={store.setPrefs}
+            onResetDesktopConfig={store.resetDesktopConfig}
+            onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
+            onSelectTheme={(id, isDark) =>
+              store.setPrefs((p) =>
+                isDark
+                  ? { ...p, darkThemeId: id, themeMode: p.themeMode === 'light' ? 'dark' : p.themeMode }
+                  : { ...p, lightThemeId: id, themeMode: p.themeMode === 'dark' ? 'light' : p.themeMode },
+              )
+            }
+            onSelectAccent={(accentId) => store.setPrefs((p) => ({ ...p, accentId }))}
+            onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
+            onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
+            onSendTestNotification={() => void store.sendTestNotification()}
+            onPreviewNotificationSound={() => void store.previewNotificationSound()}
+            onSelectCustomSoundPath={(path) => store.selectCustomSoundPath(path)}
+            onUploadNotificationSound={(file) => store.uploadNotificationSound(file)}
+            onAccountsChanged={() => void store.refreshAll()}
+            snippets={store.snippets}
+            loadingSnippets={store.loadingSnippets}
+            onRefreshSnippets={store.refreshSnippets}
+            onSaveSnippet={store.saveSnippet}
+            onDeleteSnippet={store.deleteSnippet}
+            onInsertSnippet={(body, snipName) => {
+              store.setDraftText(body);
+              store.pushToast(`${store.t.snippetInsertedToast}: /${snipName}`);
+            }}
+            desktopUpdate={desktopUpdate}
+            onDesktopUpdateChecked={onDesktopUpdateChecked}
+            onClose={() => setSettingsOpen(false)}
+            onToast={store.pushToast}
+          />
+        </Suspense>
+      )}
+
+      <InAppNotificationBanner
+        t={store.t}
+        items={store.inAppNotifications}
+        onOpen={(item) => void store.openInAppNotification(item)}
+        onDismiss={store.dismissInAppNotification}
+      />
+
+      <ConfirmDialog
+        open={takeoverConfirmOpen && Boolean(store.takeoverPrompt)}
+        title={store.t.takeoverConfirmTitle}
+        message={store.t.takeoverConfirmMessage}
+        confirmLabel={store.t.takeoverAction}
+        cancelLabel={store.t.cancel}
+        busy={takeoverBusy}
+        onConfirm={() => {
+          const prompt = store.takeoverPrompt;
+          if (!prompt) return;
+          setTakeoverBusy(true);
+          void store
+            .takeoverThread(prompt.threadId, { agent: prompt.agent, workspace: prompt.workspace })
+            .finally(() => {
+              setTakeoverBusy(false);
+              setTakeoverConfirmOpen(false);
+            });
+        }}
+        onCancel={() => !takeoverBusy && setTakeoverConfirmOpen(false)}
+      />
+
+      <ToastBanner toasts={store.toasts} onDismiss={store.dismissToast} />
+    </>
+  );
+}

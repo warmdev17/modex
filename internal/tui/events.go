@@ -157,6 +157,9 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		if d, ok := parseDecisionEvent(ev.Params); ok {
 			if d.ThreadID != "" {
 				m.knownDecThreads[d.ID] = d.ThreadID
+				m.pauseFollowUpQueue(d.ThreadID)
+			} else if m.threadID != "" {
+				m.pauseFollowUpQueue(m.threadID)
 			}
 			if !m.knownDecs[d.ID] {
 				m.knownDecs[d.ID] = true
@@ -691,15 +694,23 @@ func (m *Model) handleHubEvent(ev supervisor.HubEvent) tea.Cmd {
 		}
 		if p.Turn.Status == "failed" {
 			m.appendSystemMsg("Turn failed.", true)
+			m.pauseFollowUpQueue(m.threadID)
 		} else if p.Turn.Status == "interrupted" {
 			m.appendSystemMsg("Turn interrupted.", false)
+			m.pauseFollowUpQueue(m.threadID)
 		}
+		var autoCmd tea.Cmd
+		if p.Turn.Status != "failed" && p.Turn.Status != "interrupted" && m.hasRunnableFollowUp(m.threadID) {
+			autoCmd = m.dispatchQueuedFollowUp(m.threadID)
+		}
+		var usageCmd tea.Cmd
 		if m.hub != nil && m.threadID != "" {
-			return m.refreshUsageCmd(false)
+			usageCmd = m.refreshUsageCmd(false)
 		}
-		return nil
+		return batchNonNil(autoCmd, usageCmd)
 	case "error":
 		m.flushStreamPacer()
+		m.pauseFollowUpQueue(m.threadID)
 		m.appendSystemMsg("Runtime error; inspect thread history.", true)
 	}
 	return nil

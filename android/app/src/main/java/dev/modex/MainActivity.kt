@@ -360,6 +360,8 @@ internal fun HostWorkspace(
                 actionProjects = vm.actionProjects,
                 expandedProjects = vm.expandedProjects,
                 pinnedThreads = vm.pinnedThreads,
+                unreadThreads = vm.unreadThreads,
+                previousThreadId = vm.previousThreadId,
                 openNewChatProject = pendingOpenNewChatProject,
                 hasMore = vm.nextCursor != null,
                 onSelect = vm::select,
@@ -381,6 +383,8 @@ internal fun HostWorkspace(
                 onDeleteProject = { id -> vm.deleteProject(id, confirmed = true) },
                 onToggleProjectExpanded = vm::toggleProjectExpanded,
                 onTogglePinThread = vm::togglePinThread,
+                onMarkAllRead = vm::markAllRead,
+                onSwitchToPreviousThread = vm::switchToPreviousThread,
                 onConsumeOpenNewChatProject = { nonce ->
                     if (pendingOpenNewChatProject?.first == nonce) pendingOpenNewChatProject = null
                 },

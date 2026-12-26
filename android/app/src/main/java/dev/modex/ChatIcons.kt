@@ -21,10 +21,10 @@ import androidx.compose.ui.unit.dp
 
 internal enum class ChatIcon {
     New, Send, More, Close, ModelChoice, Folder, FolderPlus, Attach, File, Image, Phone, Computer, Cloud,
-    Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
+    Skill, Plugin, ChevronRight, ChevronDown, ChevronUp, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
-    ModeShield, ModeBolt, ModePlan, Volume, Pin,
+    ModeShield, ModeBolt, ModePlan, Volume, Pin, Queue,
 }
 
 @Composable
@@ -45,6 +45,7 @@ internal fun ChatGlyph(
             ChatIcon.Send -> { line(12f, 19f, 12f, 5f); line(6f, 11f, 12f, 5f); line(12f, 5f, 18f, 11f) }
             ChatIcon.ChevronRight -> { line(9f, 6f, 15f, 12f); line(15f, 12f, 9f, 18f) }
             ChatIcon.ChevronDown -> { line(6f, 9f, 12f, 15f); line(12f, 15f, 18f, 9f) }
+            ChatIcon.ChevronUp -> { line(6f, 15f, 12f, 9f); line(12f, 9f, 18f, 15f) }
             ChatIcon.Down -> { line(12f, 5f, 12f, 19f); line(6f, 13f, 12f, 19f); line(12f, 19f, 18f, 13f) }
             ChatIcon.Stop -> drawRoundRect(color, Offset(6.5f * u, 6.5f * u), Size(11f * u, 11f * u), CornerRadius(2f * u, 2f * u))
             ChatIcon.Error -> {
@@ -318,6 +319,13 @@ internal fun ChatGlyph(
                     close()
                 }
                 drawPath(pinHead, color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            ChatIcon.Queue -> {
+                line(4f, 7f, 15f, 7f)
+                line(4f, 12f, 13f, 12f)
+                line(4f, 17f, 11f, 17f)
+                line(18f, 12f, 18f, 20f)
+                line(14f, 16f, 22f, 16f)
             }
         }
     }

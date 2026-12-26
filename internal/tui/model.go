@@ -292,6 +292,8 @@ type Model struct {
 	linkHitRows            map[int][]transcriptLinkHit
 	snippets            []clientconfig.Snippet
 	snippetForm         *snippetFormState
+	pinnedThreads       []string
+	followUpQueues      map[string]*tuiFollowUpQueue
 }
 
 func detectSystemDark() bool {
@@ -347,6 +349,10 @@ func NewModel(ctx context.Context, opts Options) *Model {
 	}
 	cfgStore := clientconfig.NewStore(configDirFromPath(opts.ConfigPath))
 	sharedCfg := cfgStore.LoadShared()
+	var pinnedThreads []string
+	if cfgStore.Dir() != "" {
+		pinnedThreads = cfgStore.LoadDesktop().PinnedThreads
+	}
 	tuiCfg := loadTUIConfig(opts.ConfigPath)
 	sysDark := detectSystemDark()
 	pal := paletteFromShared(sharedCfg, sysDark)
@@ -446,6 +452,8 @@ func NewModel(ctx context.Context, opts Options) *Model {
 		cfgStore:             cfgStore,
 		sharedCfg:            sharedCfg,
 		snippets:             cfgStore.LoadSnippets().Snippets,
+		pinnedThreads:        pinnedThreads,
+		followUpQueues:       make(map[string]*tuiFollowUpQueue),
 		systemDark:           sysDark,
 		pal:                  pal,
 		themeRev:             1,
@@ -1746,7 +1754,7 @@ func (m *Model) orchRunForStepThread(tid string) (string, string, string, bool) 
 }
 
 func (m *Model) visibleSessions() []SessionItem {
-	return filterVisibleSessions(m.sessions, m.orchRuns)
+	return m.sortPinnedVisibleSessions(filterVisibleSessions(m.sessions, m.orchRuns))
 }
 
 func (m *Model) activeOrchRun() *OrchRunSummary {

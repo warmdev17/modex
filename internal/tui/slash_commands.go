@@ -84,6 +84,10 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleExportSlash(arg)
 		case "fork":
 			return m.handleForkSlash()
+		case "pin":
+			return m.handlePinSlash()
+		case "queue":
+			return m.handleQueueSlash(arg)
 		case "delete":
 			if m.activeOrchRunID != "" {
 				return m.handleActiveOrchSlash(cmdName, arg)
@@ -429,7 +433,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "help":
 			kb := m.activeKeybinds()
 			helpMsg := fmt.Sprintf(
-				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /export · /fork · /snip · /sound · /theme · /accent · /keys · /settings · /usage",
+				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /pin · /queue · /export · /fork · /snip · /sound · /theme · /accent · /keys · /settings · /usage",
 				keyDisplayLabel(kb.Palette), keyDisplayLabel(kb.SwitchMode), keyDisplayLabel(kb.PasteClipboard),
 				keyDisplayLabel(kb.ToggleDetail), keyDisplayLabel(kb.ToggleSidebar), keyDisplayLabel(kb.CopyLast),
 			)

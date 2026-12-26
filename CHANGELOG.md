@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.122] - 2026-12-26
+
+### Added
+- **Cross-platform follow-up prompt queues with safe auto-dispatch & reordering:** Added per-thread FIFO queues (up to 10 prompts) across **Desktop** (`useFollowUpQueue.ts`, `FollowUpQueueStrip.tsx`, Move Up/Down reordering, `Ctrl+Shift+Enter` / `Alt+Enter` shortcut on steer-capable runtimes, Edit/Remove/Clear, synchronous ref updates, and unmocked `renderHook` integration tests), **Android** (`FollowUpQueue.kt`, `FollowUpQueueStrip.kt`, `WorkspaceFollowUpQueue.kt`, `ChatIcon.Queue`, Move Up/Down `48.dp` buttons, `optionsBlocked` guard, `+` menu queue action for steer-capable runtimes), and **Go TUI** (`/queue [add|list|send|pause|resume|clear]`, `queue.go`, palette entry, auto-dispatch on completed turns, auto-pause on failed/interrupted turns, errors, or pending decisions).
+- **Desktop System Tray `Restart Modex`:** Added `"restart"` tray menu item and `restart_app` command (`desktop/src-tauri/src/lib.rs`) launching a detached wait-and-exec helper before releasing the bridge or setting `quitting` (supports `APPIMAGE`, Linux `" (deleted)"` binary upgrades, and Windows `Wait-Process`).
+- **Desktop & Android quick navigation + unread cleanup:** Added Desktop MRU quick-switch (`Ctrl+Tab`), session history (`Alt+ArrowLeft`/`Alt+ArrowRight`), and 1-click **Mark all read** in Sidebar and Command Palette; added Android `unreadThreads` tracking, `Unread only` facet filter, **Mark all read** top-bar/popover action, unread dot badges, and 1-tap **Previous chat** quick-switch row in Sessions.
+- **Go TUI `/pin` synced with Desktop:** Added `/pin` and `pin_session` palette entry (`pin.go`) backed by shared `desktop.json` `pinned_threads`, pinned-first `visibleSessions()` ordering, and `★` markers in both the sidebar and `/sessions` picker.
+- **Checked-in non-destructive WebKitGTK WebDriver E2E suite:** Added `scripts/e2e_desktop.py` (with `evaluate_e2e_report` regression tests in `scripts/test_tauri_webdriver.py`) covering session hydration, 2-level sidebar filtering, MRU `Ctrl+Tab`, follow-up queue enqueue/reorder/edit/clear, search/settings/inspector overlays, horizontal overflow, ARIA labels, and JS console errors.
+
+### Changed
+- **2-level sidebar project filtering (Desktop & Android):** Under active status or agent facet filters (`Running`, `Unread`, or agent filter), hides empty projects, `RECENTS 0`, and non-matching `ORCHESTRATOR` runs while keeping search-only project name/root matching intact.
+- **Modular monolith slim-down & release tooling:** Extracted Desktop `useFollowUpQueue.ts`, `FollowUpQueueStrip.tsx`, and `AppOverlays.tsx`, Android `FollowUpQueueStrip.kt` and `WorkspaceFollowUpQueue.kt`, and Go TUI `pin.go` and `queue.go`; synced `WORKPLAN.json`; bumped `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1021 → +1023` (`versionCode 1055 > 1054`).
+
+### Fixed
+- **Desktop follow-up queue false full-queue toast & stuck textarea:** Caught live via WebKitGTK WebDriver E2E — computing `enqueueFollowUp` inside React 18/19's async `setFollowUpQueues` updater caused `wasAdded` to read `false` synchronously, popping *"Queue is full (max 10)"* on item #1. Switched to synchronous evaluation and immediate ref updates in `useFollowUpQueue.ts`.
+- **Go `TestUnixPTYCloseUnblocksWhenGrandchildHoldsSlaveFD` CI timing flake:** Added a positional gate file in `internal/ptybroker/pty_unix_test.go` so `b.Resize` runs deterministically while the shell is still alive (100/100 `-race` pass).
+
 ## [v0.1.0-dev.121] - 2026-12-26
 
 ### Added

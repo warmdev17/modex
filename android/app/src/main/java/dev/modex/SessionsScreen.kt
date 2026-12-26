@@ -77,7 +77,11 @@ internal fun SessionsScreen(
     expandedProjects: List<String>,
     onToggleProject: (String) -> Unit,
     pinnedThreads: List<String> = emptyList(),
+    unreadThreads: Set<String> = emptySet(),
+    previousThreadId: String? = null,
     onTogglePinThread: (String) -> Unit = {},
+    onMarkAllRead: () -> Unit = {},
+    onSwitchToPreviousThread: () -> Unit = {},
     onSelect: (String) -> Unit,
     onRefresh: () -> Unit,
     onMore: () -> Unit,
@@ -105,9 +109,14 @@ internal fun SessionsScreen(
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     var runningOnly by rememberSaveable(host) { mutableStateOf(false) }
+    var unreadOnly by rememberSaveable(host) { mutableStateOf(false) }
     val effectiveRunningOnly = runningOnly && !archived
+    val effectiveUnreadOnly = unreadOnly && !archived
     LaunchedEffect(archived) {
-        if (archived) runningOnly = false
+        if (archived) {
+            runningOnly = false
+            unreadOnly = false
+        }
     }
     val canCreateProject = backendCapabilities.projects && backendCapabilities.projectCreation
     var createMenuOpen by remember(host, archived, canSwitch, canCreateProject) { mutableStateOf(false) }
@@ -130,21 +139,28 @@ internal fun SessionsScreen(
     val candidateThreads = remember(threads, orchestratorRuns, hiddenThreadIds) {
         filterSidebarThreads(threads, orchestratorRuns, hiddenThreadIds)
     }
+    val effectiveAgentFilter = if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS
+    val hasFacetFilter = !archived && (effectiveRunningOnly || effectiveUnreadOnly || effectiveAgentFilter != ALL_AGENTS)
+    val hasActiveFilter = search.isNotBlank() || hasFacetFilter
     val rawVisible = visibleThreads(
         candidateThreads,
-        if (backendCapabilities.runtimeRouting) agentFilter else ALL_AGENTS,
+        effectiveAgentFilter,
         search,
         threadAgents,
         titles,
         threadWorkspaces,
     )
-    val visible = if (effectiveRunningOnly) rawVisible.filter { it in runningThreads } else rawVisible
+    val visible = rawVisible.filter { id ->
+        (!effectiveRunningOnly || id in runningThreads) && (!effectiveUnreadOnly || id in unreadThreads)
+    }
     val pinnedSet = if (archived) emptySet() else pinnedThreads.toSet()
     val visibleSet = visible.toSet()
     val pinnedVisible = if (archived) emptyList() else pinnedThreads.filter { it in visibleSet }
     val unpinnedVisible = if (pinnedSet.isEmpty()) visible else visible.filterNot(pinnedSet::contains)
     val projects = if (!backendCapabilities.projects || archived) emptyMap()
         else projectSessions(registeredProjects, unpinnedVisible, projectMembership, threadWorkspaces)
+    val visibleProjects = if (!backendCapabilities.projects || archived) emptyList()
+        else filterSidebarProjects(registeredProjects, projects, search, hasFacetFilter)
     val projectThreads = projects.values.flatten().toSet()
 
     val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
@@ -178,6 +194,12 @@ internal fun SessionsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (!archived && unreadThreads.isNotEmpty()) {
+                    val markReadDesc = tr("Mark all read", "Đánh dấu đã đọc hết")
+                    IconButton(onClick = onMarkAllRead, modifier = Modifier.size(48.dp)) {
+                        ChatGlyph(ChatIcon.Check, markReadDesc, color = palette.accent)
+                    }
+                }
                 if (onAppSettings != null) {
                     IconButton(onClick = { onClose(); onAppSettings() }) {
                         ChatGlyph(ChatIcon.Settings, tr("App settings", "Cài đặt ứng dụng"), color = palette.subtext)
@@ -202,7 +224,8 @@ internal fun SessionsScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val filteredRuns = if (archived) emptyList() else orchestratorRuns.filter { run ->
+                val filteredRuns = if (archived || effectiveAgentFilter != ALL_AGENTS) emptyList() else orchestratorRuns.filter { run ->
+                    if (effectiveRunningOnly && !run.isActive) return@filter false
                     val q = search.trim()
                     q.isBlank() ||
                         run.title.contains(q, ignoreCase = true) ||
@@ -330,7 +353,7 @@ internal fun SessionsScreen(
                         }
                     }
                 }
-                if (backendCapabilities.projects && !archived && (registeredProjects.isNotEmpty() || backendCapabilities.projectCreation)) {
+                if (backendCapabilities.projects && !archived && (visibleProjects.isNotEmpty() || (!hasActiveFilter && backendCapabilities.projectCreation))) {
                     item(key = "projects-header") {
                         Text(
                             tr("PROJECTS", "DỰ ÁN"),
@@ -344,7 +367,7 @@ internal fun SessionsScreen(
                 if (backendCapabilities.projects && !archived && projectStatus.isNotEmpty()) {
                     item { Text(projectStatus, Modifier.padding(12.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall) }
                 }
-                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && search.isBlank()) {
+                if (backendCapabilities.projects && !archived && threadListLoading && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-skeleton") {
                         Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             repeat(2) {
@@ -352,7 +375,7 @@ internal fun SessionsScreen(
                             }
                         }
                     }
-                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && search.isBlank()) {
+                } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-empty") {
                         val createEnabled = canSwitch && !attachmentWorking
                         Surface(
@@ -390,6 +413,34 @@ internal fun SessionsScreen(
                         }
                     }
                 }
+                if (!archived && previousThreadId != null && previousThreadId != selected) {
+                    val prevTitle = titles[previousThreadId] ?: previousThreadId.take(8)
+                    item(key = "quick-prev-chat") {
+                        Surface(
+                            onClick = { onSwitchToPreviousThread(); onClose() },
+                            color = palette.mantle,
+                            shape = CircleShape,
+                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Back, tr("Previous chat", "Chat trước đó"), color = palette.accent, glyphSize = 16.dp)
+                                Text(
+                                    tr("Previous: $prevTitle", "Quay lại: $prevTitle"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
                 if (pinnedVisible.isNotEmpty()) {
                     item(key = "section:pinned") {
                         Text(
@@ -411,6 +462,7 @@ internal fun SessionsScreen(
                             selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
+                            unread = !archived && id in unreadThreads,
                             pinned = true,
                             onTogglePin = { onTogglePinThread(id) },
                             archived = false,
@@ -423,12 +475,11 @@ internal fun SessionsScreen(
                         )
                     }
                 }
-                (if (!backendCapabilities.projects || archived) emptyList() else registeredProjects)
-                    .filter { search.isBlank() || projects[it.id].orEmpty().isNotEmpty() || it.name.contains(search, true) || it.roots.any { root -> root.contains(search, true) } }
+                visibleProjects
                     .forEach { project ->
                         val path = project.id
                         val ids = projects[path].orEmpty()
-                        val expanded = path in expandedProjects || search.isNotEmpty() || (agentFilter != ALL_AGENTS && ids.isNotEmpty())
+                        val expanded = path in expandedProjects || (hasActiveFilter && ids.isNotEmpty())
                         val projectBusy = project.id in actionProjects
                         val canProjectMenu = backendCapabilities.projectDeletion && canSwitch && !projectBusy
                         item(key = "folder:$path") {
@@ -544,6 +595,7 @@ internal fun SessionsScreen(
                                     selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
                                     enabled = canSwitch || (!connected && id in cachedThreadIds),
                                     running = id in runningThreads,
+                                    unread = !archived && id in unreadThreads,
                                     pinned = id in pinnedSet,
                                     onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                                     modifier = Modifier.padding(start = 16.dp),
@@ -573,7 +625,7 @@ internal fun SessionsScreen(
                     } else {
                         item(key = "sessions-empty") {
                             Text(
-                                if (search.isBlank()) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
+                                if (!hasActiveFilter) tr("No conversations yet", "Chưa có cuộc trò chuyện nào")
                                 else tr("No matching conversations", "Không tìm thấy cuộc trò chuyện phù hợp"),
                                 Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                 color = palette.subtext,
@@ -603,6 +655,7 @@ internal fun SessionsScreen(
                             selected = !viewingOrchestratorPane && (id == selected || (!connected && id == offlineViewingThread)),
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
+                            unread = !archived && id in unreadThreads,
                             pinned = id in pinnedSet,
                             onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                             archived = archived,
@@ -769,7 +822,7 @@ internal fun SessionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly
+                    val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly || effectiveUnreadOnly
                     Box {
                         Surface(
                             onClick = { filterOpen = !filterOpen },
@@ -785,6 +838,7 @@ internal fun SessionsScreen(
                                 ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
                                 Text(
                                     if (archived) tr("Archived", "Đã lưu trữ")
+                                    else if (effectiveUnreadOnly && agentFilter == ALL_AGENTS) tr("Unread", "Chưa đọc")
                                     else if (effectiveRunningOnly && agentFilter == ALL_AGENTS) tr("Running", "Đang chạy")
                                     else if (agentFilter != ALL_AGENTS) {
                                         chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
@@ -832,6 +886,7 @@ internal fun SessionsScreen(
                             }
                             if (!archived) {
                                 val runningCount = rawVisible.count { it in runningThreads }
+                                val unreadCount = rawVisible.count { it in unreadThreads }
                                 ModexPopoverActionRow(
                                     icon = ChatIcon.Activity,
                                     title = tr("Running only ($runningCount)", "Chỉ đang chạy ($runningCount)"),
@@ -839,9 +894,34 @@ internal fun SessionsScreen(
                                     trailing = if (effectiveRunningOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
                                     onClick = {
                                         filterOpen = false
-                                        runningOnly = !runningOnly
+                                        val next = !runningOnly
+                                        runningOnly = next
+                                        if (next) unreadOnly = false
                                     },
                                 )
+                                ModexPopoverActionRow(
+                                    icon = ChatIcon.Check,
+                                    title = tr("Unread only ($unreadCount)", "Chỉ chưa đọc ($unreadCount)"),
+                                    selected = effectiveUnreadOnly,
+                                    trailing = if (effectiveUnreadOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                    onClick = {
+                                        filterOpen = false
+                                        val next = !unreadOnly
+                                        unreadOnly = next
+                                        if (next) runningOnly = false
+                                    },
+                                )
+                                if (unreadThreads.isNotEmpty()) {
+                                    ModexPopoverActionRow(
+                                        icon = ChatIcon.Check,
+                                        title = tr("Mark all read", "Đánh dấu đã đọc hết"),
+                                        onClick = {
+                                            filterOpen = false
+                                            onMarkAllRead()
+                                            unreadOnly = false
+                                        },
+                                    )
+                                }
                             }
                             if (backendCapabilities.sessionLifecycle) {
                                 ModexPopoverActionRow(
@@ -1020,6 +1100,7 @@ private fun FullSessionRow(
     selected: Boolean,
     enabled: Boolean,
     running: Boolean,
+    unread: Boolean = false,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
@@ -1106,6 +1187,15 @@ private fun FullSessionRow(
                             color = if (selected) palette.accent else palette.subtext,
                         )
                     }
+                }
+                if (unread && !running && !working) {
+                    val unreadDesc = tr("Unread", "Chưa đọc")
+                    Box(
+                        Modifier.size(8.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent)
+                            .semantics { contentDescription = unreadDesc },
+                    )
                 }
                 if (running || working) {
                     val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")

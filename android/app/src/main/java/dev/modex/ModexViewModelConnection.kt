@@ -643,7 +643,7 @@ internal fun ModexViewModel.forgetImpl() {
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
     attachSynced = false
     projectsListGeneration++; projectListRequests.clear()
-    threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+    threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); unreadThreads = emptySet(); recentVisitedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
@@ -706,7 +706,7 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
     if (previous != null && (previous.pin != value.pin || previous.user != value.user || previous.state != value.state)) {
         clearJournalStateImpl(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
         promptDrafts.clear()
-        attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+        attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); unreadThreads = emptySet(); recentVisitedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         orchestratorState.resetState()
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()

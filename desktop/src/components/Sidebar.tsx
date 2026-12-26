@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
+import { CheckCheck, Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -41,6 +41,7 @@ interface SidebarProps {
   onTogglePinThread?: (threadId: string) => void;
   onPrunePinnedThreads?: (threadIds: string[]) => void;
   onRemoveExpandedProject?: (projectId: string) => void;
+  onMarkAllRead?: () => void;
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
@@ -69,6 +70,27 @@ function shortPath(p: string): string {
   return parts.length <= 2 ? p : `…/${parts.slice(-2).join('/')}`;
 }
 
+export function filterSidebarProjects(
+  projects: ProjectItem[],
+  groupedByProject: Map<string, SessionItem[]>,
+  opts: { query: string; hasFacetFilter: boolean },
+): ProjectItem[] {
+  const q = opts.query.trim().toLowerCase();
+  if (opts.hasFacetFilter) {
+    return projects.filter((p) => (groupedByProject.get(p.id)?.length ?? 0) > 0);
+  }
+  if (q) {
+    return projects.filter(
+      (p) =>
+        (groupedByProject.get(p.id)?.length ?? 0) > 0 ||
+        p.name.toLowerCase().includes(q) ||
+        (p.root ?? '').toLowerCase().includes(q) ||
+        (p.roots ?? []).some((r) => r.toLowerCase().includes(q)),
+    );
+  }
+  return projects;
+}
+
 export function Sidebar({
   t,
   client,
@@ -95,6 +117,7 @@ export function Sidebar({
   onTogglePinThread,
   onPrunePinnedThreads,
   onRemoveExpandedProject,
+  onMarkAllRead,
   onNewChat,
   onNewProject,
   onSelectSession,
@@ -179,19 +202,23 @@ export function Sidebar({
       distinctAgents.length >= 2 ||
       statusFilter !== 'all' ||
       agentFilter !== '');
-  const hasActiveFilter = Boolean(query) || (!showArchived && (statusFilter !== 'all' || agentFilter !== ''));
+  const hasFacetFilter = !showArchived && (statusFilter !== 'all' || Boolean(agentFilter));
+  const hasActiveFilter = Boolean(query) || hasFacetFilter;
 
   const filteredRuns = useMemo(() => {
     if (showArchived) return [];
-    if (!query) return orchestratorRuns;
-    return orchestratorRuns.filter(
-      (r) =>
+    if (statusFilter === 'unread' || Boolean(agentFilter)) return [];
+    return orchestratorRuns.filter((r) => {
+      if (statusFilter === 'running' && !isOrchestratorRunActive(r.status)) return false;
+      if (!query) return true;
+      return (
         (r.title ?? '').toLowerCase().includes(query) ||
         r.goal.toLowerCase().includes(query) ||
         r.workspace.toLowerCase().includes(query) ||
-        r.status.toLowerCase().includes(query),
-    );
-  }, [orchestratorRuns, query, showArchived]);
+        r.status.toLowerCase().includes(query)
+      );
+    });
+  }, [agentFilter, orchestratorRuns, query, showArchived, statusFilter]);
   const filteredSessions = useMemo(() => {
     return sessions.filter((s) => {
       if (!showArchived) {
@@ -245,6 +272,11 @@ export function Sidebar({
     }
     return { map, recents };
   }, [filteredSessions, pinnedSet, projectIds, projects, showArchived]);
+
+  const visibleProjects = useMemo(
+    () => filterSidebarProjects(projects, groupedByProject.map, { query, hasFacetFilter }),
+    [groupedByProject.map, hasFacetFilter, projects, query],
+  );
 
   const handleFork = async (s: SessionItem) => {
     if (!client) return;
@@ -524,6 +556,17 @@ export function Sidebar({
                 <span className="mx-sidebar-chip-count">{unreadCount}</span>
               </button>
             )}
+            {unreadCount > 0 && onMarkAllRead && (
+              <button
+                type="button"
+                className="mx-sidebar-chip"
+                aria-label={t.markAllRead}
+                title={t.markAllRead}
+                onClick={onMarkAllRead}
+              >
+                <CheckCheck size={12} aria-hidden="true" />
+              </button>
+            )}
             {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&
               distinctAgents.map((agId) => {
                 const active = agentFilter === agId;
@@ -568,7 +611,7 @@ export function Sidebar({
           </div>
         ) : (
           <>
-            {!showArchived && (orchestratorSupported || orchestratorRuns.length > 0) && (
+            {!showArchived && (orchestratorSupported || orchestratorRuns.length > 0) && (!hasActiveFilter || filteredRuns.length > 0) && (
               <div>
                 <div className="mx-section-label">
                   <span>{t.orchestratorSection}</span>
@@ -669,13 +712,13 @@ export function Sidebar({
               </div>
             )}
 
-            {!showArchived && projects.length > 0 && (
+            {!showArchived && visibleProjects.length > 0 && (
               <div>
                 <div className="mx-section-label">
                   <span>{t.projectsSection}</span>
-                  <span className="tabular">{projects.length}</span>
+                  <span className="tabular">{visibleProjects.length}</span>
                 </div>
-                {projects.map((p) => {
+                {visibleProjects.map((p) => {
                   const children = groupedByProject.map.get(p.id) ?? [];
                   const expanded = hasActiveFilter ? children.length > 0 : expandedProjects.includes(p.id);
                   const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
@@ -749,19 +792,39 @@ export function Sidebar({
               </div>
             )}
 
-            <div>
-              <div className="mx-section-label">
-                <span>{showArchived ? t.archivedSection : t.recentsSection}</span>
-                <span className="tabular">{showArchived ? filteredSessions.length : groupedByProject.recents.length}</span>
-              </div>
-              {(showArchived ? filteredSessions : groupedByProject.recents).length > 0 ? (
-                (showArchived ? filteredSessions : groupedByProject.recents).map(renderSessionRow)
-              ) : (
-                <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
-                  {hasActiveFilter && filteredSessions.length === 0 ? t.noFilteredSessions : t.noSessions}
+            {showArchived ? (
+              <div>
+                <div className="mx-section-label">
+                  <span>{t.archivedSection}</span>
+                  <span className="tabular">{filteredSessions.length}</span>
                 </div>
-              )}
-            </div>
+                {filteredSessions.length > 0 ? (
+                  filteredSessions.map(renderSessionRow)
+                ) : (
+                  <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+                    {hasActiveFilter ? t.noFilteredSessions : t.noSessions}
+                  </div>
+                )}
+              </div>
+            ) : !hasActiveFilter || groupedByProject.recents.length > 0 ? (
+              <div>
+                <div className="mx-section-label">
+                  <span>{t.recentsSection}</span>
+                  <span className="tabular">{groupedByProject.recents.length}</span>
+                </div>
+                {groupedByProject.recents.length > 0 ? (
+                  groupedByProject.recents.map(renderSessionRow)
+                ) : (
+                  <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+                    {t.noSessions}
+                  </div>
+                )}
+              </div>
+            ) : filteredSessions.length === 0 && visibleProjects.length === 0 && filteredRuns.length === 0 ? (
+              <div style={{ padding: '10px 8px', fontSize: 12.5, color: 'var(--mx-subtext)' }}>
+                {t.noFilteredSessions}
+              </div>
+            ) : null}
           </>
         )}
       </div>

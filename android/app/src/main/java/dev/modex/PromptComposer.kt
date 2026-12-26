@@ -31,6 +31,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -117,6 +118,8 @@ private class ComposerCallbacks(
     var attachmentWorking: Boolean,
     var onPasteImages: (List<Uri>, String?, Any?) -> Unit,
     var onSend: (String) -> Boolean,
+    var queueMode: Boolean = false,
+    var onEnqueueFollowUp: ((String) -> Boolean)? = null,
 )
 
 internal fun isCompactLandscapeHeight(screenHeightDp: Int, screenWidthDp: Int): Boolean =
@@ -239,6 +242,17 @@ internal fun PromptComposer(
     onMode: (String) -> Unit, onModeRefresh: () -> Unit,
     agentCount: Int?, onAgentActivity: () -> Unit, agentLabel: String,
     onSnippets: (() -> Unit)? = null,
+    queuedFollowUps: List<QueuedFollowUp> = emptyList(),
+    followUpQueuePaused: Boolean = false,
+    canQueueFollowUp: Boolean = false,
+    queueEnabled: Boolean = false,
+    queueCanDispatchNow: Boolean = false,
+    onEnqueueFollowUp: ((String) -> Boolean)? = null,
+    onMoveQueuedFollowUp: ((String, Int) -> Unit)? = null,
+    onRemoveQueuedFollowUp: ((String) -> Unit)? = null,
+    onEditQueuedFollowUp: ((String) -> Unit)? = null,
+    onClearQueuedFollowUps: (() -> Unit)? = null,
+    onDispatchNextFollowUp: (() -> Unit)? = null,
     onSend: (String) -> Boolean,
 ) {
     val palette = LocalModexPalette.current
@@ -259,6 +273,7 @@ internal fun PromptComposer(
         this.attachmentWorking = attachmentWorking
         this.onPasteImages = onPasteImages
         this.onSend = onSend
+        this.onEnqueueFollowUp = onEnqueueFollowUp
     }
     var fieldFocused by remember { mutableStateOf(false) }
     var dismissedAt by remember(draftKey) { mutableStateOf<Pair<String, Int>?>(null) }
@@ -315,7 +330,22 @@ internal fun PromptComposer(
             textSync.recordLocalEmit(liveText, textState.selection)
             callbacks.onChange(liveText, null)
         }
-        if (callbacks.onSend(liveText)) {
+        val accepted = if (callbacks.queueMode && callbacks.onEnqueueFollowUp != null) {
+            callbacks.onEnqueueFollowUp!!.invoke(liveText)
+        } else {
+            callbacks.onSend(liveText)
+        }
+        if (accepted) {
+            updateEditor("", TextRange(0))
+        }
+    }
+    val triggerQueueFromPopover: () -> Unit = {
+        val liveText = textState.text.toString()
+        if (liveText != textSync.lastText) {
+            textSync.recordLocalEmit(liveText, textState.selection)
+            callbacks.onChange(liveText, null)
+        }
+        if (callbacks.onEnqueueFollowUp?.invoke(liveText) == true) {
             updateEditor("", TextRange(0))
         }
     }
@@ -433,7 +463,11 @@ internal fun PromptComposer(
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val sendEnabled = enabled && hasContent
+    val hasQueueableText = currentText.trim().isNotEmpty() && attachments.isEmpty()
+    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    callbacks.queueMode = queueMode
+    val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
+    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
     val imeTargetInsets = WindowInsets.imeAnimationTarget
@@ -724,6 +758,21 @@ internal fun PromptComposer(
                     },
                 )
             }
+        }
+
+        // Follow-up prompt queue strip (flat tonal DESIGN.md container above composer pill)
+        if (queuedFollowUps.isNotEmpty()) {
+            FollowUpQueueStrip(
+                items = queuedFollowUps,
+                paused = followUpQueuePaused,
+                canDispatchNow = queueCanDispatchNow,
+                onDispatchNext = { onDispatchNextFollowUp?.invoke() },
+                onMove = onMoveQueuedFollowUp,
+                onEdit = { id -> onEditQueuedFollowUp?.invoke(id) },
+                onRemove = { id -> onRemoveQueuedFollowUp?.invoke(id) },
+                onClear = { onClearQueuedFollowUps?.invoke() },
+            )
+            Spacer(Modifier.height(if (compactLandscape) 4.dp else 6.dp))
         }
 
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
@@ -1020,6 +1069,9 @@ internal fun PromptComposer(
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
                                     onSnippets = onSnippets,
+                                    queueActionAvailable = showQueueInPopover,
+                                    queueActionEnabled = queueEnabled,
+                                    onQueueAfterTurn = triggerQueueFromPopover,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1028,6 +1080,7 @@ internal fun PromptComposer(
                             ComposerPrimaryCircleButton(
                                 hasContent = hasContent,
                                 busy = busy,
+                                queueMode = queueMode,
                                 sendEnabled = sendEnabled,
                                 steerSending = steerSending,
                                 stopping = stopping,
@@ -1110,6 +1163,9 @@ internal fun PromptComposer(
                                     },
                                     onCommands = { launchSlashPicker(SlashPickerMode.COMMANDS_ONLY) },
                                     onSnippets = onSnippets,
+                                    queueActionAvailable = showQueueInPopover,
+                                    queueActionEnabled = queueEnabled,
+                                    onQueueAfterTurn = triggerQueueFromPopover,
                                     onDismiss = { addSheetOpen = false; addSheetFromExpanded = false },
                                 )
                             }
@@ -1216,6 +1272,7 @@ internal fun PromptComposer(
                             ComposerPrimaryCircleButton(
                                 hasContent = hasContent,
                                 busy = busy,
+                                queueMode = queueMode,
                                 sendEnabled = expanded && sendEnabled,
                                 steerSending = steerSending,
                                 stopping = stopping,
@@ -1253,6 +1310,9 @@ private fun AddToMessagePopover(
     onSkills: () -> Unit,
     onCommands: () -> Unit,
     onSnippets: (() -> Unit)? = null,
+    queueActionAvailable: Boolean = false,
+    queueActionEnabled: Boolean = false,
+    onQueueAfterTurn: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -1340,6 +1400,15 @@ private fun AddToMessagePopover(
                 onClick = { onDismiss(); onSnippets() },
             )
         }
+        if (queueActionAvailable && onQueueAfterTurn != null) {
+            ModexPopoverDivider()
+            ModexPopoverActionRow(
+                icon = ChatIcon.Queue,
+                title = tr("Queue after turn", "Xếp hàng sau lượt này"),
+                enabled = queueActionEnabled,
+                onClick = { onDismiss(); onQueueAfterTurn() },
+            )
+        }
     }
 }
 
@@ -1353,6 +1422,7 @@ private fun AddToMessagePopover(
 private fun ComposerPrimaryCircleButton(
     hasContent: Boolean,
     busy: Boolean,
+    queueMode: Boolean = false,
     sendEnabled: Boolean,
     steerSending: Boolean,
     stopping: Boolean,
@@ -1366,6 +1436,13 @@ private fun ComposerPrimaryCircleButton(
     val activeSendFg = contrastInkFor(modeColor)
     val stopFg = contrastInkFor(palette.danger)
     val (description, containerColor, contentColor, enabled, onClick) = when {
+        queueMode -> arrayOf(
+            tr("Queue after turn", "Xếp hàng sau lượt này"),
+            if (sendEnabled) modeColor else palette.surface,
+            if (sendEnabled) activeSendFg else palette.subtext,
+            sendEnabled,
+            onSend,
+        )
         hasContent -> arrayOf(
             if (busy) tr("Send follow-up", "Gửi tin nhắn bổ sung") else tr("Send message", "Gửi tin nhắn"),
             if (sendEnabled) modeColor else palette.surface,
@@ -1422,6 +1499,7 @@ private fun ComposerPrimaryCircleButton(
                             color = activeSendFg,
                         )
                     }
+                    hasContent && queueMode -> ChatGlyph(ChatIcon.Queue)
                     hasContent -> ChatGlyph(ChatIcon.Send)
                     busy && stopping -> {
                         val stoppingDesc = tr("Stopping", "Đang dừng")

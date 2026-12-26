@@ -106,6 +106,7 @@ export interface HubEventDeps {
   dismissNotificationsForTarget: (threadId?: string, orchRunId?: string, decisionId?: string) => void;
   evaluateAndEmitHubNotification: (ev: HubEventMsg) => void;
   onMarkUnread?: (threadId: string) => void;
+  onTurnSettled?: (threadId: string, status: string) => void;
   onPrunePinnedThreads?: (threadIds: string[]) => void;
   onRemoveExpandedProject?: (projectId: string) => void;
   applyParsedOptions: (parsed: ReturnType<typeof parseSessionOptions>) => void;
@@ -159,6 +160,7 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     dismissNotificationsForTarget,
     evaluateAndEmitHubNotification,
     onMarkUnread,
+    onTurnSettled,
     onPrunePinnedThreads,
     onRemoveExpandedProject,
     applyParsedOptions,
@@ -342,6 +344,14 @@ export function dispatchHubEvent(ev: HubEventMsg, wsClient: ModexWSClient, deps:
     if (!ev.snapshot && evThread && !isSubagentOrInternalEvent(evThread, p)) {
       if (ev.event === 'turn/completed' || ev.event === 'turn/failed' || p.willRetry === false) {
         onMarkUnread?.(evThread);
+      }
+      if (ev.event === 'turn/completed') {
+        const turnObj = (p.turn && typeof p.turn === 'object' ? p.turn : {}) as Record<string, unknown>;
+        onTurnSettled?.(evThread, String(turnObj.status ?? 'completed') || 'completed');
+      } else if (ev.event === 'turn/failed') {
+        onTurnSettled?.(evThread, 'failed');
+      } else if (ev.event === 'error' && p.willRetry === false) {
+        onTurnSettled?.(evThread, 'failed');
       }
     }
     if (ev.event === 'turn/failed' && evThread && !isSubagentOrInternalEvent(evThread, p)) {

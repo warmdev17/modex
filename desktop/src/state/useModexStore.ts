@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveBridgeConfig } from '../lib/bridgeConfig';
+import { useFollowUpQueue } from './useFollowUpQueue';
 import type { NotificationClickPayload } from '../lib/notifications';
 import {
   decodeHistoryMessages,
@@ -277,6 +278,22 @@ export function useModexStore() {
 
   const draftsRef = useRef<Record<string, string>>(drafts);
   draftsRef.current = drafts;
+  const decisionsRef = useRef<DecisionItem[]>(decisions);
+  decisionsRef.current = decisions;
+  const pendingPlanRef = useRef<PendingPlanItem | null>(pendingPlan);
+  pendingPlanRef.current = pendingPlan;
+  const pendingTurnRef = useRef(false);
+  pendingTurnRef.current = pendingTurn;
+  const hubConnectedRef = useRef(false);
+  hubConnectedRef.current = hubStatus.connected;
+  const sendPromptRef = useRef<(textOverride?: string) => Promise<unknown>>(async () => undefined);
+  const handleTurnSettledRef = useRef<(threadId: string, status: string) => void>(() => {});
+  const pruneFollowUpQueuesRef = useRef<(ids: string[]) => void>(() => {});
+  const resetFollowUpQueuesRef = useRef<() => void>(() => {});
+  const recentVisitedRef = useRef<string[]>([]);
+  const navHistoryRef = useRef<string[]>([]);
+  const navCursorRef = useRef<number>(-1);
+  const navNavigatingRef = useRef(false);
   const attachmentsByThreadRef = useRef<Record<string, AttachmentItem[]>>(attachmentsByThread);
   attachmentsByThreadRef.current = attachmentsByThread;
   const bootstrapSyncedRef = useRef(false);
@@ -524,6 +541,10 @@ export function useModexStore() {
     setUnreadThreadIds((prev) => removeThreadId(prev, threadId));
   }, []);
 
+  const markAllRead = useCallback(() => {
+    setUnreadThreadIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
   const markUnreadIfNeeded = useCallback((threadId: string) => {
     const clean = threadId.trim();
     if (!clean) return;
@@ -607,6 +628,19 @@ export function useModexStore() {
       setLoadingOlder(false);
       setLoadingUsage(true);
       clearUnreadForThread(threadId);
+      if (threadId) {
+        recentVisitedRef.current = [threadId, ...recentVisitedRef.current.filter((id) => id !== threadId)].slice(0, 12);
+        if (!navNavigatingRef.current) {
+          const hist = navHistoryRef.current;
+          const cur = navCursorRef.current;
+          const trimmed = cur >= 0 && cur < hist.length - 1 ? hist.slice(0, cur + 1) : hist;
+          if (trimmed[trimmed.length - 1] !== threadId) {
+            const nextHist = [...trimmed, threadId].slice(-24);
+            navHistoryRef.current = nextHist;
+            navCursorRef.current = nextHist.length - 1;
+          }
+        }
+      }
       setActiveThreadId(threadId);
       setActiveAgent(agent);
       setActiveWorkspace(ws);
@@ -957,7 +991,16 @@ export function useModexStore() {
         dismissNotificationsForTarget: notifCtrl.dismissNotificationsForTarget,
         evaluateAndEmitHubNotification: notifCtrl.evaluateAndEmitHubNotification,
         onMarkUnread: markUnreadIfNeeded,
-        onPrunePinnedThreads: prunePinnedThreads,
+        onTurnSettled: (tid, status) => handleTurnSettledRef.current(tid, status),
+        onPrunePinnedThreads: (ids) => {
+          prunePinnedThreads(ids);
+          pruneFollowUpQueuesRef.current(ids);
+          const removed = new Set(ids);
+          recentVisitedRef.current = recentVisitedRef.current.filter((id) => !removed.has(id));
+          const nextHist = navHistoryRef.current.filter((id) => !removed.has(id));
+          navHistoryRef.current = nextHist;
+          navCursorRef.current = nextHist.length > 0 ? Math.min(navCursorRef.current, nextHist.length - 1) : -1;
+        },
         onRemoveExpandedProject: removeExpandedProject,
         applyParsedOptions,
         remoteArchivedToast: t.remoteArchivedToast,
@@ -1003,6 +1046,10 @@ export function useModexStore() {
       setSessions([]);
       setRunningThreadIds(new Set());
       setUnreadThreadIds(new Set());
+      resetFollowUpQueuesRef.current();
+      recentVisitedRef.current = [];
+      navHistoryRef.current = [];
+      navCursorRef.current = -1;
       threadTurnEpochRef.current.clear();
       notifCtrl.clearKnownOrchRuns();
       orchCtrl.setOrchestratorRuns([]);
@@ -1442,6 +1489,62 @@ export function useModexStore() {
     openThread,
   });
 
+  const restoreFollowUpDraft = useCallback((tid: string, text: string) => {
+    setDrafts((prev) => ({ ...prev, [tid]: text }));
+  }, []);
+
+  const followUpCtrl = useFollowUpQueue({
+    activeThreadId,
+    activeThreadRef,
+    activeTurnIdRef,
+    pendingTurnRef,
+    hubConnectedRef,
+    decisions,
+    decisionsRef,
+    pendingPlan,
+    pendingPlanRef,
+    sendPromptRef,
+    pushToastRef,
+    onRestoreDraft: restoreFollowUpDraft,
+    queuedToast: t.followUpQueuedToast,
+    queueFullToast: t.followUpQueueFullToast,
+  });
+
+  handleTurnSettledRef.current = followUpCtrl.handleTurnSettled;
+  pruneFollowUpQueuesRef.current = followUpCtrl.pruneQueues;
+  resetFollowUpQueuesRef.current = followUpCtrl.resetQueues;
+  sendPromptRef.current = threadActions.sendPrompt;
+
+  const switchToPreviousSession = useCallback(() => {
+    const curId = activeThreadRef.current;
+    const valid = new Map(sessionsRef.current.map((s) => [s.id, s]));
+    const targetId = recentVisitedRef.current.find((id) => id !== curId && valid.has(id));
+    if (!targetId) return;
+    const target = valid.get(targetId)!;
+    void openThread(target.id, { agent: target.agent, workspace: target.workspace });
+  }, [openThread]);
+
+  const navigateSessionHistory = useCallback(
+    (delta: -1 | 1) => {
+      const valid = new Map(sessionsRef.current.map((s) => [s.id, s]));
+      let idx = navCursorRef.current + delta;
+      while (idx >= 0 && idx < navHistoryRef.current.length) {
+        const candidateId = navHistoryRef.current[idx];
+        const target = valid.get(candidateId);
+        if (target && candidateId !== activeThreadRef.current) {
+          navCursorRef.current = idx;
+          navNavigatingRef.current = true;
+          void openThread(target.id, { agent: target.agent, workspace: target.workspace }).finally(() => {
+            navNavigatingRef.current = false;
+          });
+          return;
+        }
+        idx += delta;
+      }
+    },
+    [openThread],
+  );
+
   const setHomeProjectAndWorkspace = useCallback(
     (projectId: string) => {
       setHomeProjectId(projectId);
@@ -1620,6 +1723,16 @@ export function useModexStore() {
     sendPrompt: threadActions.sendPrompt,
     sendStructuredParts: threadActions.sendStructuredParts,
     sendQuickPrompt: threadActions.sendQuickPrompt,
+    activeFollowUpQueue: followUpCtrl.activeFollowUpQueue,
+    enqueueFollowUp: followUpCtrl.enqueueFollowUp,
+    removeQueuedFollowUp: followUpCtrl.removeQueuedFollowUp,
+    moveQueuedFollowUp: followUpCtrl.moveQueuedFollowUp,
+    editQueuedFollowUp: followUpCtrl.editQueuedFollowUp,
+    clearQueuedFollowUps: followUpCtrl.clearQueuedFollowUps,
+    dispatchNextFollowUp: () => followUpCtrl.dispatchNextFollowUp(),
+    markAllRead,
+    switchToPreviousSession,
+    navigateSessionHistory,
     previewSupported:
       (Array.isArray(hubStatus.ready?.capabilities) &&
         hubStatus.ready.capabilities.includes('preview_tunnel')) ||

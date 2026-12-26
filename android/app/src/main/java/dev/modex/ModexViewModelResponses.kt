@@ -758,6 +758,10 @@ private fun ModexViewModel.applyResponseSuccess(
             refreshGoalImpl()
             projectMembership = projectMembership + readProjectMembership(JSONArray().put(openedThread))
             threadWorkspaces = threadWorkspaces + (selected to selectedWorkspace)
+            if (selected.isNotBlank()) {
+                unreadThreads = unreadThreads - selected
+                recentVisitedThreads = recordVisitedThread(recentVisitedThreads, selected)
+            }
             if (operation.first == "threads/start" || operation.first == "threads/fork") {
                 if (backendCapabilities.runtimeRouting) {
                     sharedThreadPages.prepend(openedAgent, selected, System.currentTimeMillis())

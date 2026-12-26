@@ -427,6 +427,8 @@ internal fun ModexViewModel.selectImpl(id: String) {
         offlineViewingThread = id
         lastThread = id
         reconnectThread = id
+        unreadThreads = unreadThreads - id
+        recentVisitedThreads = recordVisitedThread(recentVisitedThreads, id)
         selectedWorkspace = threadWorkspaces[id].orEmpty()
         historyLoading = false
         error = ""
@@ -436,6 +438,8 @@ internal fun ModexViewModel.selectImpl(id: String) {
     clearSelectionImpl()
     pendingSelectedThread = id
     lastThread = id
+    unreadThreads = unreadThreads - id
+    recentVisitedThreads = recordVisitedThread(recentVisitedThreads, id)
     request("threads/resume", withWorkspace(JSONObject().put("thread_id", id), threadWorkspaces[id].orEmpty()), id)
         ?.let { selectionRequests += it }
         ?: run { pendingSelectedThread = ""; historyLoading = false }

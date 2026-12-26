@@ -1231,6 +1231,26 @@ private fun WorkspaceMainScaffold(
         val modelFallbackLabel = tr("Model", "Mô hình")
         var snippetsSheetOpen by remember { mutableStateOf(false) }
         val snippetStore = (LocalContext.current.applicationContext as? ModexApplication)?.promptSnippets
+        val optionsBlockedNow = usesSessionOptions && (runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (agyModesSupported && runtime.agyOptionsLoading))
+        val followUpCtrl = rememberWorkspaceFollowUpQueueState(
+            host = connection.host,
+            selected = selected,
+            isEmptyChat = isEmptyChat,
+            connected = connected,
+            chat = chat,
+            composer = composer,
+            runtime = runtime,
+            connectionError = connection.error,
+            selectedDecisionsEmpty = selectedDecisions.isEmpty(),
+            hasActivePlan = activePlan != null,
+            optionsBlocked = optionsBlockedNow,
+            attachmentsVisible = attachmentsVisible,
+            agyAttachmentWarning = agyAttachmentWarning,
+            turnModelOverride = sessionCapabilities.turnModelOverride,
+            defaultEffort = defaultEffort,
+            prompt = prompt,
+            onApplyEdit = onApplyEdit,
+        )
 
         PromptComposer(
             prompt = prompt,
@@ -1497,6 +1517,17 @@ private fun WorkspaceMainScaffold(
             onAgentActivity = onOpenAgents,
             agentLabel = if (isEmptyChat) emptyChatCapabilities.label else agentLabel,
             onSnippets = if (snippetStore != null) ({ snippetsSheetOpen = true }) else null,
+            queuedFollowUps = followUpCtrl.activeQueue.items,
+            followUpQueuePaused = followUpCtrl.activeQueue.paused,
+            canQueueFollowUp = followUpCtrl.queueAllowedOnThread,
+            queueEnabled = followUpCtrl.queueEnabledNow,
+            queueCanDispatchNow = followUpCtrl.queueCanDispatchNow,
+            onEnqueueFollowUp = followUpCtrl.onEnqueue,
+            onMoveQueuedFollowUp = followUpCtrl.onMove,
+            onRemoveQueuedFollowUp = followUpCtrl.onRemove,
+            onEditQueuedFollowUp = followUpCtrl.onEdit,
+            onClearQueuedFollowUps = followUpCtrl.onClear,
+            onDispatchNextFollowUp = followUpCtrl.onDispatchNext,
         ) { liveText ->
             if (isEmptyChat) {
                 composer.onQuickStartSend(

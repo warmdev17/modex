@@ -197,6 +197,17 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
             .ifBlank { decisions.firstOrNull { it.optString("decision_id") == resolvedDecisionId }?.optString("thread_id").orEmpty() }
     } else ""
     decisions = updatePendingDecisions(decisions, event, params)
+    if (event == "decision/requested" &&
+        !isOrchStep &&
+        eventThreadId.isNotBlank() &&
+        eventThreadId !in knownSubagentIds &&
+        !isSubagentThreadMetadataImpl(params) &&
+        !legacyIsSubagentThreadId(eventThreadId) &&
+        eventThreadId != selected &&
+        eventThreadId != pendingSelectedThread
+    ) {
+        unreadThreads = unreadThreads + eventThreadId
+    }
     if (event == "turn/completed") {
         if (!isOrchStep) {
             val turnWs = params.optJSONObject("notification_context")?.optString("workspace").orEmpty().trim()
@@ -204,7 +215,14 @@ internal fun ModexViewModel.applyEventFrame(incoming: IncomingFrame.Event) {
                 threadWorkspaces = threadWorkspaces + (turnCompletedThread to turnWs)
             }
             if (turnCompletedThread != selected) {
-                if (turnCompletedThread !in knownSubagentIds && !isSubagentThreadMetadataImpl(params)) {
+                if (turnCompletedThread.isNotBlank() &&
+                    turnCompletedThread !in knownSubagentIds &&
+                    !isSubagentThreadMetadataImpl(params) &&
+                    !legacyIsSubagentThreadId(turnCompletedThread)
+                ) {
+                    if (turnCompletedThread != pendingSelectedThread) {
+                        unreadThreads = unreadThreads + turnCompletedThread
+                    }
                     observeImpl(turnCompletedThread)
                 }
             } else {
@@ -303,6 +321,8 @@ internal fun ModexViewModel.pruneDeletedThreadsLocallyImpl(
     }
     threads = threads.filterNot { it in deletedThreads }
     pinnedThreads = prunePinnedThreads(pinnedThreads, deletedThreads)
+    unreadThreads = pruneUnreadThreads(unreadThreads, deletedThreads)
+    recentVisitedThreads = recentVisitedThreads.filterNot { it in deletedThreads }
     if (lastThread in deletedThreads) lastThread = ""
     if (reconnectThread in deletedThreads) reconnectThread = ""
     if (pendingSelectedThread in deletedThreads) pendingSelectedThread = ""

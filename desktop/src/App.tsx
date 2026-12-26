@@ -6,18 +6,15 @@ import { Sidebar } from './components/Sidebar';
 import { HomeLaunchView } from './components/HomeLaunchView';
 import { ChatTranscript } from './components/ChatTranscript';
 import { DecisionPanel } from './components/DecisionPanel';
+import { AppOverlays } from './components/AppOverlays';
 import { Composer } from './components/Composer';
-import { ConfirmDialog } from './components/ConfirmDialog';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
 import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
-import { InAppNotificationBanner } from './components/InAppNotificationBanner';
 import type { SettingsTab } from './components/SettingsModal';
-import { ToastBanner } from './components/ToastBanner';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
 import { resolveWorkspaceForFileLink, type ParsedFileLink } from './lib/fileLinks';
 import { ANTIGRAVITY_START_MODES, isOrchestratorRunTerminal } from './lib/parsers';
-import { expandSnippet } from './lib/snippets';
 import { findTranscriptMatches } from './lib/transcriptSearch';
 import {
   buildTranscriptFilename,
@@ -35,29 +32,14 @@ const PreviewStudioPane = lazy(() =>
 const FileViewerModal = lazy(() =>
   import('./components/FileViewerModal').then((m) => ({ default: m.FileViewerModal })),
 );
-const SettingsModal = lazy(() =>
-  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
-);
 const OrchestratorView = lazy(() =>
   import('./components/OrchestratorView').then((m) => ({ default: m.OrchestratorView })),
 );
 const TerminalDrawer = lazy(() =>
   import('./components/TerminalDrawer').then((m) => ({ default: m.TerminalDrawer })),
 );
-const CommandPalette = lazy(() =>
-  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
-);
-const ProjectModal = lazy(() =>
-  import('./components/ProjectModal').then((m) => ({ default: m.ProjectModal })),
-);
-const NewOrchestratorModal = lazy(() =>
-  import('./components/NewOrchestratorModal').then((m) => ({ default: m.NewOrchestratorModal })),
-);
 const InspectorPane = lazy(() =>
   import('./components/InspectorPane').then((m) => ({ default: m.InspectorPane })),
-);
-const PromptJumpModal = lazy(() =>
-  import('./components/PromptJumpModal').then((m) => ({ default: m.PromptJumpModal })),
 );
 const TranscriptSearchBar = lazy(() =>
   import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
@@ -544,6 +526,8 @@ export function App() {
     onResetZoom: store.resetZoom,
     onResetToHome: store.resetToHome,
     onInterruptTurn: store.interruptTurn,
+    onSwitchPreviousSession: store.switchToPreviousSession,
+    onNavigateSessionHistory: store.navigateSessionHistory,
   });
 
   useEffect(() => {
@@ -655,6 +639,7 @@ export function App() {
       onTogglePinThread={store.togglePinThread}
       onPrunePinnedThreads={store.prunePinnedThreads}
       onRemoveExpandedProject={store.removeExpandedProject}
+      onMarkAllRead={store.markAllRead}
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
@@ -1064,6 +1049,14 @@ export function App() {
                 onChangeDraft={store.setDraftText}
                 onChangeAttachments={store.setAttachments}
                 onSend={handleSendPrompt}
+                queuedFollowUps={store.activeFollowUpQueue?.items ?? []}
+                followUpQueuePaused={Boolean(store.activeFollowUpQueue?.paused)}
+                onEnqueueFollowUp={store.enqueueFollowUp}
+                onRemoveQueuedFollowUp={store.removeQueuedFollowUp}
+                onMoveQueuedFollowUp={store.moveQueuedFollowUp}
+                onEditQueuedFollowUp={store.editQueuedFollowUp}
+                onClearQueuedFollowUps={store.clearQueuedFollowUps}
+                onDispatchNextFollowUp={store.dispatchNextFollowUp}
                 onInterrupt={() => void store.interruptTurn()}
                 onChangeModel={(m) => store.changeModel(m)}
                 onChangeEffort={(ef) => store.changeEffort(ef)}
@@ -1282,182 +1275,42 @@ export function App() {
         {store.prefs.sidebarPosition === 'right' && sidebarEl}
       </div>
 
-      {paletteOpen && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            t={store.t}
-            open={paletteOpen}
-            agents={store.agents}
-            sessions={store.sessions}
-            orchestratorRuns={store.orchestratorRuns}
-            snippets={store.snippets}
-            keybindings={store.prefs.keybindings}
-            onClose={() => setPaletteOpen(false)}
-            onNewChat={(agentId) => {
-              store.resetToHome();
-              if (agentId) store.setHomeAgent(agentId);
-            }}
-            onNewProject={() => setProjectModalOpen(true)}
-            onNewOrchestratorRun={store.orchestratorSupported ? () => setOrchModalOpen(true) : undefined}
-            onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
-            onSelectOrchestratorRun={(runId) => void store.openOrchestratorRun(runId)}
-            onInsertSnippet={(s) => {
-              store.setDraftText(expandSnippet(s.body, ''));
-              store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
-            }}
-            onTogglePreview={store.previewSupported ? () => previewCtrl.setPreviewOpen((v) => !v) : undefined}
-            onOpenFiles={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'files' }))}
-            onToggleTerminal={toggleTerminal}
-            onCycleMode={cycleModeList.length > 0 ? cycleMode : undefined}
-            onToggleThemeMode={() =>
-              store.setPrefs((p) => ({
-                ...p,
-                themeMode: p.themeMode === 'light' ? 'dark' : 'light',
-              }))
-            }
-            onOpenSettings={(tab) => openSettingsModal(tab ?? 'appearance')}
-          />
-        </Suspense>
-      )}
-
-      {promptJumpOpen && (
-        <Suspense fallback={null}>
-          <PromptJumpModal
-            t={store.t}
-            open={promptJumpOpen}
-            messages={store.messages}
-            hasOlderHistory={Boolean(store.historyCursor)}
-            loadingOlder={store.loadingOlder}
-            onLoadOlder={handleLoadOlder}
-            onSelectPrompt={handlePromptJumpSelect}
-            onClose={() => setPromptJumpOpen(false)}
-          />
-        </Suspense>
-      )}
-
-      {projectModalOpen && (
-        <Suspense fallback={null}>
-          <ProjectModal
-            t={store.t}
-            open={projectModalOpen}
-            client={store.client}
-            defaultWorkspace={store.defaultWorkspace}
-            onClose={() => setProjectModalOpen(false)}
-            onCreated={() => void store.refreshAll()}
-            onToast={store.pushToast}
-          />
-        </Suspense>
-      )}
-
-      {orchModalOpen && (
-        <Suspense fallback={null}>
-          <NewOrchestratorModal
-            t={store.t}
-            open={orchModalOpen}
-            projects={store.projects}
-            defaultWorkspace={effectiveRepoWorkspace}
-            busy={store.orchActionBusy}
-            onClose={() => setOrchModalOpen(false)}
-            onStart={(opts) => store.startOrchestratorRun(opts)}
-          />
-        </Suspense>
-      )}
-
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsModal
-            t={store.t}
-            open={settingsOpen}
-            initialTab={settingsTab}
-            workspace={effectiveRepoWorkspace}
-            client={store.client}
-            hosts={store.hosts}
-            activeHostId={store.activeHostId}
-            loadingHosts={store.loadingHosts}
-            switchingHost={store.switchingHost}
-            onConnectHost={store.connectHost}
-            onCloudHostConnected={handleCloudHostConnected}
-            onCloudStateChanged={handleCloudStateChanged}
-            onSaveHost={store.saveHost}
-            onDeleteHost={store.deleteHost}
-            onTestHost={store.testHost}
-            onParsePairUri={store.parsePairUri}
-            onDiscoverRelayHosts={store.discoverRelayHosts}
-            incomingPairUri={incomingPairUri}
-            onConsumeIncomingPairUri={() => setIncomingPairUri('')}
-            themeMode={store.prefs.themeMode}
-            darkThemeId={store.prefs.darkThemeId}
-            lightThemeId={store.prefs.lightThemeId}
-            accentId={store.prefs.accentId}
-            lang={store.prefs.lang}
-            configDir={store.configDir}
-            notifications={store.prefs.notifications}
-            prefs={store.prefs}
-            onUpdatePrefs={store.setPrefs}
-            onResetDesktopConfig={store.resetDesktopConfig}
-            onChangeThemeMode={(themeMode) => store.setPrefs((p) => ({ ...p, themeMode }))}
-            onSelectTheme={(id, isDark) =>
-              store.setPrefs((p) =>
-                isDark ? { ...p, darkThemeId: id, themeMode: p.themeMode === 'light' ? 'dark' : p.themeMode } : { ...p, lightThemeId: id, themeMode: p.themeMode === 'dark' ? 'light' : p.themeMode },
-              )
-            }
-            onSelectAccent={(accentId) => store.setPrefs((p) => ({ ...p, accentId }))}
-            onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
-            onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
-            onSendTestNotification={() => void store.sendTestNotification()}
-            onPreviewNotificationSound={() => void store.previewNotificationSound()}
-            onSelectCustomSoundPath={(path) => store.selectCustomSoundPath(path)}
-            onUploadNotificationSound={(file) => store.uploadNotificationSound(file)}
-            onAccountsChanged={() => void store.refreshAll()}
-            snippets={store.snippets}
-            loadingSnippets={store.loadingSnippets}
-            onRefreshSnippets={store.refreshSnippets}
-            onSaveSnippet={store.saveSnippet}
-            onDeleteSnippet={store.deleteSnippet}
-            onInsertSnippet={(body, snipName) => {
-              store.setDraftText(body);
-              store.pushToast(`${store.t.snippetInsertedToast}: /${snipName}`);
-            }}
-            desktopUpdate={desktopUpdate}
-            onDesktopUpdateChecked={(info) => {
-              desktopUpdateManualSeqRef.current++;
-              setDesktopUpdate(info);
-            }}
-            onClose={() => setSettingsOpen(false)}
-            onToast={store.pushToast}
-          />
-        </Suspense>
-      )}
-
-      <InAppNotificationBanner
-        t={store.t}
-        items={store.inAppNotifications}
-        onOpen={(item) => void store.openInAppNotification(item)}
-        onDismiss={store.dismissInAppNotification}
-      />
-
-      <ConfirmDialog
-        open={takeoverConfirmOpen && Boolean(store.takeoverPrompt)}
-        title={store.t.takeoverConfirmTitle}
-        message={store.t.takeoverConfirmMessage}
-        confirmLabel={store.t.takeoverAction}
-        cancelLabel={store.t.cancel}
-        busy={takeoverBusy}
-        onConfirm={() => {
-          const prompt = store.takeoverPrompt;
-          if (!prompt) return;
-          setTakeoverBusy(true);
-          void store
-            .takeoverThread(prompt.threadId, { agent: prompt.agent, workspace: prompt.workspace })
-            .finally(() => {
-              setTakeoverBusy(false);
-              setTakeoverConfirmOpen(false);
-            });
+      <AppOverlays
+        store={store}
+        paletteOpen={paletteOpen}
+        setPaletteOpen={setPaletteOpen}
+        promptJumpOpen={promptJumpOpen}
+        setPromptJumpOpen={setPromptJumpOpen}
+        projectModalOpen={projectModalOpen}
+        setProjectModalOpen={setProjectModalOpen}
+        orchModalOpen={orchModalOpen}
+        setOrchModalOpen={setOrchModalOpen}
+        settingsOpen={settingsOpen}
+        setSettingsOpen={setSettingsOpen}
+        settingsTab={settingsTab}
+        openSettingsModal={openSettingsModal}
+        effectiveRepoWorkspace={effectiveRepoWorkspace}
+        incomingPairUri={incomingPairUri}
+        onConsumeIncomingPairUri={() => setIncomingPairUri('')}
+        onCloudHostConnected={handleCloudHostConnected}
+        onCloudStateChanged={handleCloudStateChanged}
+        desktopUpdate={desktopUpdate}
+        onDesktopUpdateChecked={(info) => {
+          desktopUpdateManualSeqRef.current++;
+          setDesktopUpdate(info);
         }}
-        onCancel={() => !takeoverBusy && setTakeoverConfirmOpen(false)}
+        previewSupported={store.previewSupported}
+        onTogglePreview={() => previewCtrl.setPreviewOpen((v) => !v)}
+        onToggleTerminal={toggleTerminal}
+        cycleModeListLength={cycleModeList.length}
+        onCycleMode={cycleMode}
+        onLoadOlder={handleLoadOlder}
+        onSelectPromptJump={handlePromptJumpSelect}
+        takeoverConfirmOpen={takeoverConfirmOpen}
+        setTakeoverConfirmOpen={setTakeoverConfirmOpen}
+        takeoverBusy={takeoverBusy}
+        setTakeoverBusy={setTakeoverBusy}
       />
-
-      <ToastBanner toasts={store.toasts} onDismiss={store.dismissToast} />
     </div>
   );
 }
