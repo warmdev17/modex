@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef } from 'react';
-import { ArrowLeftRight, Columns2, Loader2, SendHorizontal, Square, X } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { ArrowLeftRight, Columns2, Loader2, X } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
+import { ChatGlyph } from './icons/ChatGlyph';
 import { ChatTranscript } from './ChatTranscript';
 import { ModexSelect } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
@@ -18,6 +19,7 @@ export interface SplitChatPaneProps {
   primaryThreadId: string;
   threadId: string;
   agent: string;
+  model?: string;
   messages: ChatMessage[];
   loading: boolean;
   loadingOlder: boolean;
@@ -28,6 +30,7 @@ export interface SplitChatPaneProps {
   draft: string;
   error: string;
   sendOnEnter?: boolean;
+  transparentComposer?: boolean;
   widthStyle?: React.CSSProperties;
   onChangeDraft: (next: string) => void;
   onSelectSession: (session: SessionItem) => void;
@@ -55,6 +58,7 @@ export interface SplitChatPaneHostProps {
   primaryWorkspace: string;
   requestedTarget: { threadId: string; agent?: string; workspace?: string; nonce: number } | null;
   sendOnEnter?: boolean;
+  transparentComposer?: boolean;
   widthStyle?: React.CSSProperties;
   onOpenPrimary: (id: string, opts?: SecondaryPaneOpenOpts) => Promise<void> | void;
   onClose: () => void;
@@ -77,6 +81,7 @@ export function SplitChatPaneHost({
   primaryWorkspace,
   requestedTarget,
   sendOnEnter = true,
+  transparentComposer = false,
   widthStyle,
   onOpenPrimary,
   onClose,
@@ -114,6 +119,7 @@ export function SplitChatPaneHost({
       primaryThreadId={primaryThreadId}
       threadId={pane.threadId}
       agent={pane.agent}
+      model={pane.model}
       messages={pane.messages}
       loading={pane.loading}
       loadingOlder={pane.loadingOlder}
@@ -124,6 +130,7 @@ export function SplitChatPaneHost({
       draft={pane.draft}
       error={pane.error}
       sendOnEnter={sendOnEnter}
+      transparentComposer={transparentComposer}
       widthStyle={widthStyle}
       onChangeDraft={pane.setDraft}
       onSelectSession={(s) => void pane.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
@@ -164,6 +171,7 @@ export const SplitChatPane = memo(function SplitChatPane({
   primaryThreadId,
   threadId,
   agent,
+  model = '',
   messages,
   loading,
   loadingOlder,
@@ -174,6 +182,7 @@ export const SplitChatPane = memo(function SplitChatPane({
   draft,
   error,
   sendOnEnter = true,
+  transparentComposer = false,
   widthStyle,
   onChangeDraft,
   onSelectSession,
@@ -188,6 +197,38 @@ export const SplitChatPane = memo(function SplitChatPane({
   onOpenFileLink,
   onToast,
 }: SplitChatPaneProps) {
+  const paneRef = useRef<HTMLElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const paneEl = paneRef.current;
+    const composerEl = composerRef.current;
+    if (!paneEl || !composerEl || typeof ResizeObserver === 'undefined') {
+      paneEl?.style.removeProperty('--mx-split-composer-height');
+      return;
+    }
+    let lastH = 0;
+    const updateHeight = () => {
+      const h = Math.ceil(composerEl.getBoundingClientRect().height);
+      if (h > 0 && h !== lastH) {
+        lastH = h;
+        paneEl.style.setProperty('--mx-split-composer-height', `${h}px`);
+      }
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(composerEl);
+    return () => observer.disconnect();
+  }, [threadId]);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(140, Math.max(32, el.scrollHeight))}px`;
+  }, [draft, threadId]);
+
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === threadId) ?? null,
     [sessions, threadId],
@@ -224,6 +265,7 @@ export const SplitChatPane = memo(function SplitChatPane({
 
   return (
     <section
+      ref={paneRef}
       className="mx-split-pane"
       style={widthStyle}
       aria-label={activeSession?.title ? `${t.splitPane}: ${activeSession.title}` : t.splitPane}
@@ -232,15 +274,16 @@ export const SplitChatPane = memo(function SplitChatPane({
         <div className="mx-split-pane-title-wrap">
           {resolvedAgent ? (
             <span className="mx-split-pane-agent" title={resolvedAgent}>
-              <AgentIcon agent={resolvedAgent} size={15} />
+              <AgentIcon agent={resolvedAgent} size={14} />
             </span>
           ) : (
-            <Columns2 size={15} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} aria-hidden="true" />
+            <Columns2 size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} aria-hidden="true" />
           )}
           <div className="mx-split-pane-picker">
             <ModexSelect
               compact
               quiet
+              hideDot
               value={threadId}
               options={pickerOptions}
               placeholder={t.splitPaneSelectSession}
@@ -248,13 +291,20 @@ export const SplitChatPane = memo(function SplitChatPane({
               placement="down"
               align="left"
               minMenuWidth={240}
-              className="mx-select-full"
+              className="mx-split-session-select"
               onChange={handleSelectById}
             />
           </div>
         </div>
 
         <div className="mx-split-pane-actions">
+          {isTurnBusy && (
+            <span
+              className="mx-split-pane-busy-dot"
+              title={t.interruptHint}
+              aria-hidden="true"
+            />
+          )}
           <button
             type="button"
             className="mx-btn mx-btn-icon"
@@ -348,42 +398,51 @@ export const SplitChatPane = memo(function SplitChatPane({
             />
           </div>
 
-          <div className="mx-split-pane-composer">
-            <textarea
-              className="mx-split-pane-textarea"
-              rows={1}
-              value={draft}
-              onChange={(e) => onChangeDraft(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={t.splitPanePlaceholder}
-              aria-label={t.splitPanePlaceholder}
-              disabled={!connected || stopping}
-            />
-            {isTurnBusy ? (
-              <button
-                type="button"
-                className="mx-btn mx-btn-icon mx-btn-danger"
-                style={{ width: 32, height: 32, flexShrink: 0 }}
-                disabled={stopping}
-                onClick={onInterrupt}
-                title={t.stop}
-                aria-label={t.stop}
-              >
-                {stopping ? <Loader2 size={14} className="mx-spin" /> : <Square size={13} fill="currentColor" />}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="mx-btn mx-btn-icon mx-btn-primary"
-                style={{ width: 32, height: 32, flexShrink: 0 }}
-                disabled={!connected || !draft.trim()}
-                onClick={onSend}
-                title={t.send}
-                aria-label={t.send}
-              >
-                <SendHorizontal size={14} />
-              </button>
-            )}
+          <div className="mx-split-composer-outer" ref={composerRef}>
+            <div className={`mx-split-composer-card${transparentComposer ? ' transparent' : ''}`}>
+              <textarea
+                ref={textareaRef}
+                className="mx-split-pane-textarea"
+                rows={1}
+                value={draft}
+                onChange={(e) => onChangeDraft(e.target.value)}
+                onKeyDown={handleComposerKeyDown}
+                placeholder={t.splitPanePlaceholder}
+                aria-label={t.splitPanePlaceholder}
+                disabled={!connected || stopping}
+              />
+              <div className="mx-split-composer-bar">
+                <span className="mx-split-composer-meta">
+                  {resolvedAgent && <AgentIcon agent={resolvedAgent} size={13} />}
+                  <span className="mx-split-composer-meta-text">
+                    {model || activeSession?.agent || resolvedAgent}
+                  </span>
+                </span>
+                {isTurnBusy ? (
+                  <button
+                    type="button"
+                    className="mx-send-icon-btn stop-btn"
+                    disabled={stopping}
+                    onClick={onInterrupt}
+                    title={t.stop}
+                    aria-label={t.stop}
+                  >
+                    {stopping ? <Loader2 size={14} className="mx-spin" /> : <ChatGlyph name="stop" size={15} />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="mx-send-icon-btn send-default"
+                    disabled={!connected || !draft.trim()}
+                    onClick={onSend}
+                    title={t.send}
+                    aria-label={t.send}
+                  >
+                    <ChatGlyph name="send" size={18} />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </>
       )}

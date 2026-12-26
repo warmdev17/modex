@@ -51,6 +51,10 @@
   gap: 5px;
 }
 
+.mx-select-trigger.quiet .mx-select-label {
+  flex: 0 1 auto;
+}
+
 .mx-select-trigger.quiet:hover:not(:disabled),
 .mx-select-trigger.quiet.open {
   background: var(--mx-surface);
@@ -917,12 +921,13 @@
 }
 
 .mx-mode-select {
-  min-width: 112px;
+  min-width: 0;
 }
 
 .mx-mode-select .mx-select-trigger {
-  width: 100%;
-  justify-content: space-between;
+  width: auto;
+  justify-content: flex-start;
+  gap: 5px;
 }
 
 .mx-file-viewer-card {

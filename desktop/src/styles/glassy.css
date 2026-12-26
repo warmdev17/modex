@@ -174,22 +174,54 @@
 }
 
 :root[data-ui-style='glassy'] .mx-composer-inner,
-:root[data-ui-style='glassy'] .mx-composer-pulse,
 :root[data-ui-style='glassy'] .mx-popup-menu {
   pointer-events: auto;
 }
 
 :root[data-ui-style='glassy'] .mx-composer-pulse {
-  margin-top: 6px;
-  padding: 2px 10px;
+  pointer-events: none;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 2px;
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger {
+  pointer-events: auto;
+  height: 24px;
+  padding: 0 10px;
   border-radius: var(--mx-r-pill);
-  background: color-mix(in srgb, var(--mx-glass-chrome-bg) 82%, transparent);
+  background: color-mix(in srgb, var(--mx-glass-chrome-bg) 84%, transparent);
   border: 1px solid var(--mx-glass-border, var(--mx-hairline));
   box-shadow:
     inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
     var(--mx-glass-shadow-xs, none);
   -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
   backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger.open {
+  background: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-glass-border-accent);
+  color: var(--mx-text);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger.plan-accent {
+  background: color-mix(in srgb, var(--mx-plan-container) 82%, transparent);
+  border-color: color-mix(in srgb, var(--mx-plan) 55%, transparent);
+  color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-composer-hint-chip {
+  pointer-events: auto;
+  padding: 2px 9px;
+  border-radius: var(--mx-r-pill);
+  background: color-mix(in srgb, var(--mx-glass-chrome-bg) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mx-glass-border, var(--mx-hairline)) 65%, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+  opacity: 0.92;
 }
 
 :root[data-ui-style='glassy'] .mx-transcript-scroll,

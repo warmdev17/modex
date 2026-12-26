@@ -2,6 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileViewerModal } from '../components/FileViewerModal';
 import { GitPanel } from '../components/GitPanel';
+import { ModexSelect } from '../components/ModexSelect';
 import { SplitChatPane, SplitChatPaneHost } from '../components/SplitChatPane';
 import { stringsFor } from '../i18n/strings';
 import {
@@ -585,6 +586,92 @@ describe('SplitChatPane', () => {
       'unsent secondary draft',
     );
     expect(client.call.mock.calls.filter(([m]) => m === 'threads/read')).toHaveLength(1);
+  });
+
+  it('uses floating composer card without stray mode dot in SplitChatPane header', () => {
+    const { container } = render(
+      <SplitChatPane
+        t={EN}
+        client={null}
+        connected={true}
+        sessions={SAMPLE_SESSIONS}
+        primaryThreadId="t-primary"
+        threadId="t-secondary"
+        agent="claude"
+        model="claude-sonnet-4"
+        messages={[]}
+        loading={false}
+        loadingOlder={false}
+        historyCursor={null}
+        activeTurnId=""
+        pendingTurn={false}
+        stopping={false}
+        draft=""
+        error=""
+        onChangeDraft={vi.fn()}
+        onSelectSession={vi.fn()}
+        onSwap={vi.fn()}
+        onClose={vi.fn()}
+        onSend={vi.fn()}
+        onInterrupt={vi.fn()}
+        onLoadOlder={vi.fn()}
+        onPreviewImage={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector('.mx-split-composer-card')).not.toBeNull();
+    expect(container.querySelector('.mx-split-pane-head .mx-mode-dot')).toBeNull();
+    expect(container.querySelector('.mx-split-composer-meta-text')?.textContent).toBe('claude-sonnet-4');
+  });
+
+  it('renders mode dot on quiet ModexSelect unless hideDot is set', () => {
+    const { container, rerender } = render(
+      <ModexSelect
+        quiet
+        value="auto"
+        options={[{ value: 'auto', label: 'Auto' }]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.mx-mode-dot')).not.toBeNull();
+
+    rerender(
+      <ModexSelect
+        quiet
+        hideDot
+        value="auto"
+        options={[{ value: 'auto', label: 'Auto' }]}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.mx-mode-dot')).toBeNull();
+  });
+
+  it('preserves compact mode pill and single-divider split-pane CSS invariants', async () => {
+    const readSrc = async (relPath: string): Promise<string> => {
+      const fsSpec = 'node:fs';
+      const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
+        readFileSync: (path: URL, encoding: 'utf8') => string;
+      };
+      return fsMod.readFileSync(new URL(relPath, import.meta.url), 'utf8');
+    };
+    const [controlsCss, glassyCss, splitCss] = await Promise.all([
+      readSrc('../styles/controls.css'),
+      readSrc('../styles/glassy.css'),
+      readSrc('../styles/splitAndQuote.css'),
+    ]);
+    const modeBlock = controlsCss.match(/\.mx-mode-select\s*\{[^}]*\}/)?.[0] ?? '';
+    const modeTriggerBlock = controlsCss.match(/\.mx-mode-select\s+\.mx-select-trigger\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(modeBlock).not.toContain('min-width: 112px');
+    expect(modeTriggerBlock).toContain('width: auto');
+    expect(modeTriggerBlock).not.toContain('justify-content: space-between');
+
+    const pulseBlock = glassyCss.match(/:root\[data-ui-style='glassy'\]\s+\.mx-composer-pulse\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(pulseBlock).toContain('background: transparent');
+    expect(pulseBlock).toContain('border: none');
+
+    const splitPaneBlock = splitCss.match(/^\.mx-split-pane\s*\{[^}]*\}/m)?.[0] ?? '';
+    expect(splitPaneBlock).not.toContain('border-left:');
   });
 });
 

@@ -1475,7 +1475,7 @@ export function Composer({
         <div className="mx-composer-pulse">
           {isBusy ? (
             <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span className="mx-composer-pulse-left">
                 {supportsPlanOrMode && selectModeOptions.length > 0 && (
                   <ModexSelect
                     quiet
@@ -1491,11 +1491,11 @@ export function Composer({
                   />
                 )}
               </span>
-              <span>{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
+              <span className="mx-composer-hint-chip">{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
             </>
           ) : (
             <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span className="mx-composer-pulse-left">
                 {supportsPlanOrMode && selectModeOptions.length > 0 && (
                   <ModexSelect
                     quiet
@@ -1510,13 +1510,13 @@ export function Composer({
                   />
                 )}
                 {showComposerHints && (
-                  <span style={{ opacity: 0.78 }}>
+                  <span className="mx-composer-hint-chip">
                     {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
                   </span>
                 )}
               </span>
               {showComposerHints && (
-                <span>
+                <span className="mx-composer-hint-chip">
                   {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
                 </span>
               )}

@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, ShieldAlert, WifiOff } from 'lucide-react';
+import { AgentIcon } from './components/icons/BrandIcons';
 import { ChatGlyph } from './components/icons/ChatGlyph';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -999,7 +1000,7 @@ export function App() {
         {store.prefs.sidebarPosition === 'left' && sidebarEl}
 
         <div
-          className="mx-split-stage"
+          className={`mx-split-stage${splitOpen ? ' is-split' : ''}`}
           ref={splitStageRef}
           style={hideSplitForMaximize ? { display: 'none' } : undefined}
         >
@@ -1008,6 +1009,19 @@ export function App() {
           style={splitOpen ? { flex: `${splitRatio} 1 0%` } : undefined}
         >
           <div className="mx-chat-stage" ref={chatStageRef}>
+            {splitOpen && !store.activeOrchRunId && (
+              <header className="mx-split-pane-head mx-split-pane-head-primary">
+                <div className="mx-split-pane-title-wrap">
+                  <span className="mx-split-pane-agent" title={effectiveAgent}>
+                    <AgentIcon agent={effectiveAgent} size={14} />
+                  </span>
+                  <span className="mx-split-pane-primary-title">
+                    {activeSession?.title || store.t.newChat}
+                  </span>
+                  <span className="mx-split-pane-badge">{store.t.splitPanePrimaryBadge}</span>
+                </div>
+              </header>
+            )}
             {showOfflineBanner && (
               store.activeHostId === 'local' &&
               !store.bridgeError &&
@@ -1433,6 +1447,7 @@ export function App() {
                   primaryWorkspace={store.activeWorkspace}
                   requestedTarget={splitTarget}
                   sendOnEnter={store.prefs.sendOnEnter}
+                  transparentComposer={store.prefs.transparentComposer}
                   widthStyle={{ flex: `${1 - splitRatio} 1 0%` }}
                   onOpenPrimary={(id, opts) => store.openThread(id, opts)}
                   onClose={closeSplitPane}
