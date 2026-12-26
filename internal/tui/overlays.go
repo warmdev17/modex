@@ -32,6 +32,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "export_transcript", Title: "Export conversation as Markdown", Description: "Save the active transcript atomically as .md", Shortcut: "/export"},
 		{ID: "fork_session", Title: "Fork conversation", Description: "Branch the active thread into a new session", Shortcut: "/fork"},
 		{ID: "pin_session", Title: "Pin / unpin conversation", Description: "Toggle pin on the active thread (shared with Desktop)", Shortcut: "/pin"},
+		{ID: "queue_list", Title: "Follow-up prompt queue", Description: "Show queued prompts for the active conversation", Shortcut: "/queue"},
 		{ID: "delete_session", Title: "Delete conversation", Description: "Delete the active thread (confirms first)", Shortcut: "/delete"},
 		{ID: "checkpoints", Title: "Checkpoints & undo", Description: "List, preview diff, restore or undo workspace snapshots", Shortcut: "/checkpoints"},
 		{ID: "browse_files", Title: "Browse workspace files", Description: "View code with syntax highlighting or open in $EDITOR", Shortcut: "/files"},

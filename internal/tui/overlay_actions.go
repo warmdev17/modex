@@ -1336,6 +1336,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m.handleForkSlash()
 	case "pin_session":
 		return m.handlePinSlash()
+	case "queue_list":
+		return m.handleQueueSlash("list")
 	case "delete_session":
 		if strings.TrimSpace(m.threadID) == "" {
 			m.setToast("Open a conversation first or press Ctrl+X inside /sessions")
