@@ -58,13 +58,18 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 			}
 		}
 		for _, s := range m.visibleSessions() {
+			title := s.Title
 			badge := s.Agent
+			if m.isPinnedThread(s.ID) {
+				title = "★ " + title
+				badge = "pinned · " + badge
+			}
 			if rel := formatRelativeTime(s.UpdatedAt, now); rel != "" {
 				badge += " · " + rel
 			}
 			opts = append(opts, PickerOption{
 				ID:          s.ID,
-				Title:       s.Title,
+				Title:       title,
 				Subtitle:    "",
 				Badge:       badge,
 				PayloadText: s.Agent + "\x00" + s.Workspace,
@@ -1329,6 +1334,8 @@ func (m *Model) executePaletteAction(actionID string) (tea.Model, tea.Cmd) {
 		return m.handleExportSlash("")
 	case "fork_session":
 		return m.handleForkSlash()
+	case "pin_session":
+		return m.handlePinSlash()
 	case "delete_session":
 		if strings.TrimSpace(m.threadID) == "" {
 			m.setToast("Open a conversation first or press Ctrl+X inside /sessions")

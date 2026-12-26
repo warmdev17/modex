@@ -31,6 +31,7 @@ func builtInPaletteActionsWithKeybinds(kb clientconfig.TUIKeybindings) []Palette
 		{ID: "rename_session", Title: "Rename conversation", Description: "Rename the active thread on host & synced clients", Shortcut: "/rename"},
 		{ID: "export_transcript", Title: "Export conversation as Markdown", Description: "Save the active transcript atomically as .md", Shortcut: "/export"},
 		{ID: "fork_session", Title: "Fork conversation", Description: "Branch the active thread into a new session", Shortcut: "/fork"},
+		{ID: "pin_session", Title: "Pin / unpin conversation", Description: "Toggle pin on the active thread (shared with Desktop)", Shortcut: "/pin"},
 		{ID: "delete_session", Title: "Delete conversation", Description: "Delete the active thread (confirms first)", Shortcut: "/delete"},
 		{ID: "checkpoints", Title: "Checkpoints & undo", Description: "List, preview diff, restore or undo workspace snapshots", Shortcut: "/checkpoints"},
 		{ID: "browse_files", Title: "Browse workspace files", Description: "View code with syntax highlighting or open in $EDITOR", Shortcut: "/files"},
@@ -869,6 +870,9 @@ func renderSidebar(m *Model, width, height int) string {
 				fg = accent
 			}
 			cleanTitle := singleLineTruncate(hubclient.SanitizeTerminalText(s.Title), 0)
+			if m.isPinnedThread(s.ID) {
+				cleanTitle = "★ " + cleanTitle
+			}
 			cleanAgent := singleLineTruncate(hubclient.SanitizeTerminalText(s.Agent), 0)
 			rel := formatRelativeTime(s.UpdatedAt, now)
 			suffix := cleanAgent

@@ -84,6 +84,8 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleExportSlash(arg)
 		case "fork":
 			return m.handleForkSlash()
+		case "pin":
+			return m.handlePinSlash()
 		case "delete":
 			if m.activeOrchRunID != "" {
 				return m.handleActiveOrchSlash(cmdName, arg)
@@ -1339,6 +1341,29 @@ func (m *Model) resetAllSettingsCmd() tea.Cmd {
 	m.settingsStatus = "Defaults restored"
 	m.setToast("Restored default TUI & shared preferences")
 	return nil
+}
+
+func (m *Model) handlePinSlash() (tea.Model, tea.Cmd) {
+	if m.activeOrchRunID != "" {
+		m.setErrorToast("Cannot pin an orchestrator run")
+		return m, nil
+	}
+	tid := strings.TrimSpace(m.threadID)
+	if tid == "" {
+		m.setErrorToast("Open a conversation first to pin or unpin it")
+		return m, nil
+	}
+	pinned, err := m.togglePinThread(tid)
+	if err != nil {
+		m.setErrorToast("Could not save pinned state: " + err.Error())
+		return m, nil
+	}
+	if pinned {
+		m.setToast("Pinned conversation (synced with Desktop)")
+	} else {
+		m.setToast("Unpinned conversation")
+	}
+	return m, nil
 }
 
 func (m *Model) handleThemeSlash(arg string) (tea.Model, tea.Cmd) {

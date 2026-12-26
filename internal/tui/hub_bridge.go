@@ -52,6 +52,7 @@ func builtinSlashCommands() []SlashItem {
 		{Name: "rename", Description: "Rename the active conversation (/rename <title>)", Kind: "builtin", Builtin: true},
 		{Name: "export", Description: "Export active conversation as Markdown (/export [path])", Kind: "builtin", Builtin: true},
 		{Name: "fork", Description: "Fork the active conversation into a new branch", Kind: "builtin", Builtin: true},
+		{Name: "pin", Description: "Pin or unpin the active conversation (synced with Desktop)", Kind: "builtin", Builtin: true},
 		{Name: "delete", Description: "Delete the active conversation (confirms first)", Kind: "builtin", Builtin: true},
 		{Name: "checkpoints", Description: "Inspect, preview, restore or undo workspace checkpoints", Kind: "builtin", Builtin: true},
 		{Name: "find", Description: "Search transcript messages (Ctrl+F)", Kind: "builtin", Builtin: true},
