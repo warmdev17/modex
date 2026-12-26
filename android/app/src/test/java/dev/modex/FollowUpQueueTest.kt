@@ -69,6 +69,14 @@ class FollowUpQueueTest {
         val afterRemove = removeFollowUp(afterDequeue, "q3")
         assertEquals(listOf("q2"), afterRemove.items.map { it.id })
 
+        val reorderedBase = enqueueFollowUp(afterRemove, "fourth", 4L, "q4")!!
+        val movedUp = moveFollowUp(reorderedBase, "q4", -1)
+        assertEquals(listOf("q4", "q2"), movedUp.items.map { it.id })
+        assertEquals(listOf("q4", "q2"), moveFollowUp(movedUp, "q4", -1).items.map { it.id })
+        val movedDown = moveFollowUp(movedUp, "q4", 1)
+        assertEquals(listOf("q2", "q4"), movedDown.items.map { it.id })
+        assertEquals(listOf("q2", "q4"), moveFollowUp(movedDown, "q4", 1).items.map { it.id })
+
         val cleared = clearFollowUpQueue(afterRemove)
         assertTrue(cleared.items.isEmpty())
         assertFalse(cleared.paused)

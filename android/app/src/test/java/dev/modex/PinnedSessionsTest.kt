@@ -86,4 +86,22 @@ class PinnedSessionsTest {
             filterSidebarProjects(projects, noMatchingSessions, search = "idle", hasFacetFilter = true).isEmpty(),
         )
     }
+
+    @Test fun visitedThreadHistoryPreviousJumpAndUnreadPruningWork() {
+        var visited = emptyList<String>()
+        visited = recordVisitedThread(visited, "s1", cap = 3)
+        visited = recordVisitedThread(visited, "s2", cap = 3)
+        visited = recordVisitedThread(visited, "s3", cap = 3)
+        visited = recordVisitedThread(visited, "s1", cap = 3)
+        assertEquals(listOf("s1", "s3", "s2"), visited)
+
+        visited = recordVisitedThread(visited, "s4", cap = 3)
+        assertEquals(listOf("s4", "s1", "s3"), visited)
+
+        assertEquals("s1", previousVisitedThread(visited, currentThreadId = "s4", availableThreads = setOf("s4", "s1", "s3")))
+        assertEquals("s3", previousVisitedThread(visited, currentThreadId = "s4", availableThreads = setOf("s4", "s3")))
+        assertEquals(null, previousVisitedThread(visited, currentThreadId = "s4", availableThreads = setOf("s4")))
+
+        assertEquals(setOf("s2"), pruneUnreadThreads(setOf("s1", "s2"), setOf("s1", "s9")))
+    }
 }

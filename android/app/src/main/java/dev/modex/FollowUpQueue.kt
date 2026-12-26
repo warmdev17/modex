@@ -49,6 +49,18 @@ internal fun dequeueFollowUp(queue: ThreadFollowUpQueue): Pair<QueuedFollowUp?, 
 internal fun removeFollowUp(queue: ThreadFollowUpQueue, id: String): ThreadFollowUpQueue =
     queue.copy(items = queue.items.filterNot { it.id == id })
 
+internal fun moveFollowUp(queue: ThreadFollowUpQueue, id: String, delta: Int): ThreadFollowUpQueue {
+    if (delta == 0 || queue.items.size < 2) return queue
+    val idx = queue.items.indexOfFirst { it.id == id }
+    if (idx < 0) return queue
+    val nextIdx = idx + delta
+    if (nextIdx !in queue.items.indices) return queue
+    val mutable = queue.items.toMutableList()
+    val moved = mutable.removeAt(idx)
+    mutable.add(nextIdx, moved)
+    return queue.copy(items = mutable)
+}
+
 internal fun clearFollowUpQueue(queue: ThreadFollowUpQueue): ThreadFollowUpQueue =
     queue.copy(items = emptyList(), paused = false)
 

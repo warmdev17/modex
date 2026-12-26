@@ -866,6 +866,29 @@ internal fun markProjectExpanded(
     return (current.filterNot { it == id } + id).takeLast(maxEntries.coerceAtLeast(1))
 }
 
+internal const val MAX_VISITED_THREADS = 24
+
+internal fun recordVisitedThread(
+    history: List<String>,
+    threadId: String,
+    cap: Int = MAX_VISITED_THREADS,
+): List<String> {
+    val id = threadId.trim()
+    if (id.isEmpty()) return history
+    return (listOf(id) + history.filterNot { it == id }).take(cap.coerceAtLeast(1))
+}
+
+internal fun previousVisitedThread(
+    history: List<String>,
+    currentThreadId: String,
+    availableThreads: Set<String>,
+): String? = history.firstOrNull { it != currentThreadId && it in availableThreads }
+
+internal fun pruneUnreadThreads(
+    unread: Set<String>,
+    deleted: Set<String>,
+): Set<String> = if (deleted.isEmpty() || unread.isEmpty()) unread else unread - deleted
+
 internal fun pruneExpandedProjects(
     current: List<String>,
     validIds: Set<String>,

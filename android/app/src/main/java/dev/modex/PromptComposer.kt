@@ -248,6 +248,7 @@ internal fun PromptComposer(
     queueEnabled: Boolean = false,
     queueCanDispatchNow: Boolean = false,
     onEnqueueFollowUp: ((String) -> Boolean)? = null,
+    onMoveQueuedFollowUp: ((String, Int) -> Unit)? = null,
     onRemoveQueuedFollowUp: ((String) -> Unit)? = null,
     onEditQueuedFollowUp: ((String) -> Unit)? = null,
     onClearQueuedFollowUps: (() -> Unit)? = null,
@@ -766,6 +767,7 @@ internal fun PromptComposer(
                 paused = followUpQueuePaused,
                 canDispatchNow = queueCanDispatchNow,
                 onDispatchNext = { onDispatchNextFollowUp?.invoke() },
+                onMove = onMoveQueuedFollowUp,
                 onEdit = { id -> onEditQueuedFollowUp?.invoke(id) },
                 onRemove = { id -> onRemoveQueuedFollowUp?.invoke(id) },
                 onClear = { onClearQueuedFollowUps?.invoke() },
@@ -1416,128 +1418,6 @@ private fun AddToMessagePopover(
  * - Busy with empty prompt -> Stop/Pause in red
  * - Idle with empty prompt -> Voice mic
  */
-@Composable
-private fun FollowUpQueueStrip(
-    items: List<QueuedFollowUp>,
-    paused: Boolean,
-    canDispatchNow: Boolean,
-    onDispatchNext: () -> Unit,
-    onEdit: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onClear: () -> Unit,
-) {
-    val palette = LocalModexPalette.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
-        modifier = Modifier.fillMaxWidth().blockSidebarSwipe(),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ChatGlyph(ChatIcon.Queue, color = palette.accent, glyphSize = 15.dp)
-                Text(
-                    tr("Queued (${items.size})", "Hàng đợi (${items.size})"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.text,
-                )
-                if (paused) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.warning.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
-                        border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.45f)),
-                    ) {
-                        Text(
-                            tr("Paused", "Tạm dừng"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.warning,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (canDispatchNow) {
-                    Button(
-                        onClick = onDispatchNext,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accent,
-                            contentColor = contrastInkFor(palette.accent),
-                        ),
-                        elevation = null,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 36.dp),
-                    ) {
-                        Text(
-                            tr("Send", "Gửi ngay"),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = onClear,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.heightIn(min = 36.dp),
-                ) {
-                    Text(
-                        tr("Clear", "Xoá hết"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.subtext,
-                    )
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 152.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items.forEachIndexed { idx, item ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.surface.copy(alpha = 0.55f))
-                            .padding(start = 8.dp, end = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            "#${idx + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                        )
-                        Text(
-                            item.text.replace('\n', ' '),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = { onEdit(item.id) },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Edit, tr("Edit queued prompt", "Sửa prompt trong hàng đợi"), color = palette.subtext, glyphSize = 15.dp)
-                        }
-                        IconButton(
-                            onClick = { onRemove(item.id) },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Close, tr("Remove queued prompt", "Gỡ prompt khỏi hàng đợi"), color = palette.subtext, glyphSize = 15.dp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun ComposerPrimaryCircleButton(
     hasContent: Boolean,
