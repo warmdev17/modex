@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, FileText, ShieldCheck, SunMoon, Users, Workflow } from 'lucide-react';
+import { ArrowLeftRight, CheckCheck, FileText, ShieldCheck, SunMoon, Users, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { SettingsTab } from './SettingsModal';
@@ -12,7 +12,7 @@ interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch' | 'snippets';
+  icon: 'chat' | 'project' | 'mode' | 'term' | 'preview' | 'theme' | 'settings' | 'accounts' | 'host' | 'agent' | 'session' | 'orch' | 'snippets' | 'read';
   agent?: string;
   run: () => void;
 }
@@ -24,6 +24,7 @@ interface CommandPaletteProps {
   sessions: SessionItem[];
   orchestratorRuns?: OrchestratorRun[];
   snippets?: PromptSnippet[];
+  unreadCount?: number;
   keybindings?: DesktopKeybindings;
   onClose: () => void;
   onNewChat: (agentId?: string) => void;
@@ -32,6 +33,7 @@ interface CommandPaletteProps {
   onSelectSession: (s: SessionItem) => void;
   onSelectOrchestratorRun?: (runId: string) => void;
   onInsertSnippet?: (s: PromptSnippet) => void;
+  onMarkAllRead?: () => void;
   onTogglePreview?: () => void;
   onOpenFiles?: () => void;
   onToggleTerminal: () => void;
@@ -47,6 +49,7 @@ export function CommandPalette({
   sessions,
   orchestratorRuns = [],
   snippets = [],
+  unreadCount = 0,
   keybindings = DEFAULT_DESKTOP_KEYBINDINGS,
   onClose,
   onNewChat,
@@ -55,6 +58,7 @@ export function CommandPalette({
   onSelectSession,
   onSelectOrchestratorRun,
   onInsertSnippet,
+  onMarkAllRead,
   onTogglePreview,
   onOpenFiles,
   onToggleTerminal,
@@ -75,6 +79,9 @@ export function CommandPalette({
   const actions = useMemo<PaletteAction[]>(() => {
     const base: PaletteAction[] = [
       { id: 'act-new', label: t.newChat, subtitle: t.paletteNewChatHint, icon: 'chat', run: () => onNewChat() },
+      ...(unreadCount > 0 && onMarkAllRead
+        ? [{ id: 'act-mark-read', label: t.markAllRead, subtitle: `${unreadCount}`, icon: 'read' as const, run: onMarkAllRead }]
+        : []),
       { id: 'act-proj', label: t.newProject, subtitle: t.paletteNewProjectHint, icon: 'project', run: onNewProject },
       ...(onNewOrchestratorRun ? [{ id: 'act-orch-new', label: `${t.orchestratorSection}: ${t.newOrchRun}`, subtitle: t.startOrchRun, icon: 'orch' as const, run: onNewOrchestratorRun }] : []),
       ...(onCycleMode ? [{ id: 'act-mode', label: t.paletteSwitchMode, subtitle: formatKeySpecLabel(keybindings.toggle_mode), icon: 'mode' as const, run: onCycleMode }] : []),
@@ -212,6 +219,8 @@ export function CommandPalette({
                   <Workflow size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : act.icon === 'snippets' ? (
                   <FileText size={15} style={{ color: 'var(--mx-accent)' }} />
+                ) : act.icon === 'read' ? (
+                  <CheckCheck size={15} style={{ color: 'var(--mx-accent)' }} />
                 ) : (
                   <ChatGlyph name="settings" size={15} />
                 )}

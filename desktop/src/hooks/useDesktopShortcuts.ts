@@ -33,6 +33,8 @@ export interface UseDesktopShortcutsDeps {
   onResetZoom: () => void;
   onResetToHome: () => void;
   onInterruptTurn: () => Promise<void> | void;
+  onSwitchPreviousSession?: () => void;
+  onNavigateSessionHistory?: (delta: -1 | 1) => void;
 }
 
 export function useDesktopShortcuts({
@@ -65,6 +67,8 @@ export function useDesktopShortcuts({
   onResetZoom,
   onResetToHome,
   onInterruptTurn,
+  onSwitchPreviousSession,
+  onNavigateSessionHistory,
 }: UseDesktopShortcutsDeps): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -200,6 +204,25 @@ export function useDesktopShortcuts({
         onResetToHome();
         return;
       }
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === 'Tab' && !anyModalOpen) {
+        if (onSwitchPreviousSession) {
+          e.preventDefault();
+          onSwitchPreviousSession();
+          return;
+        }
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !anyModalOpen) {
+        if (e.key === 'ArrowLeft' && onNavigateSessionHistory) {
+          e.preventDefault();
+          onNavigateSessionHistory(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight' && onNavigateSessionHistory) {
+          e.preventDefault();
+          onNavigateSessionHistory(1);
+          return;
+        }
+      }
       if (
         e.key === 'Escape' &&
         transcriptSearchOpen &&
@@ -239,6 +262,8 @@ export function useDesktopShortcuts({
     onOpenTranscriptSearch,
     onResetToHome,
     onResetZoom,
+    onSwitchPreviousSession,
+    onNavigateSessionHistory,
     onToggleDetail,
     onToggleInspector,
     onToggleSidebar,

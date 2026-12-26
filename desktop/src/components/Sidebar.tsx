@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
+import { CheckCheck, Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -41,6 +41,7 @@ interface SidebarProps {
   onTogglePinThread?: (threadId: string) => void;
   onPrunePinnedThreads?: (threadIds: string[]) => void;
   onRemoveExpandedProject?: (projectId: string) => void;
+  onMarkAllRead?: () => void;
   onNewChat: () => void;
   onNewProject: () => void;
   onSelectSession: (session: SessionItem) => void;
@@ -116,6 +117,7 @@ export function Sidebar({
   onTogglePinThread,
   onPrunePinnedThreads,
   onRemoveExpandedProject,
+  onMarkAllRead,
   onNewChat,
   onNewProject,
   onSelectSession,
@@ -552,6 +554,17 @@ export function Sidebar({
               >
                 <span>{t.filterUnread}</span>
                 <span className="mx-sidebar-chip-count">{unreadCount}</span>
+              </button>
+            )}
+            {unreadCount > 0 && onMarkAllRead && (
+              <button
+                type="button"
+                className="mx-sidebar-chip"
+                aria-label={t.markAllRead}
+                title={t.markAllRead}
+                onClick={onMarkAllRead}
+              >
+                <CheckCheck size={12} aria-hidden="true" />
               </button>
             )}
             {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&

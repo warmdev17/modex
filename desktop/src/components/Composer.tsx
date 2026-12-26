@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Shield, ShieldAlert } from 'lucide-react';
+import { ListPlus, Loader2, Pencil, Shield, ShieldAlert, X } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import { ModelEffortPopover } from './ModelEffortPopover';
@@ -8,6 +8,7 @@ import type { Dict, Lang } from '../i18n/strings';
 import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
+import type { QueuedFollowUp } from '../lib/followUpQueue';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
 import { IDLE_UPLOAD_PROGRESS, UploadQueue, type UploadQueueProgress } from '../lib/uploadQueue';
 import {
@@ -73,6 +74,13 @@ interface ComposerProps {
   onChangeDraft: (next: string) => void;
   onChangeAttachments: (next: AttachmentItem[] | ((prev: AttachmentItem[]) => AttachmentItem[])) => void;
   onSend: (textOverride?: string) => void;
+  queuedFollowUps?: QueuedFollowUp[];
+  followUpQueuePaused?: boolean;
+  onEnqueueFollowUp?: (text: string) => boolean | void;
+  onRemoveQueuedFollowUp?: (id: string) => void;
+  onEditQueuedFollowUp?: (id: string) => void;
+  onClearQueuedFollowUps?: () => void;
+  onDispatchNextFollowUp?: () => void;
   onInterrupt: () => void;
   onChangeModel: (model: string) => unknown;
   onChangeEffort: (effort: string) => unknown;
@@ -212,6 +220,13 @@ export function Composer({
   onChangeDraft,
   onChangeAttachments,
   onSend,
+  queuedFollowUps = [],
+  followUpQueuePaused = false,
+  onEnqueueFollowUp,
+  onRemoveQueuedFollowUp,
+  onEditQueuedFollowUp,
+  onClearQueuedFollowUps,
+  onDispatchNextFollowUp,
   onInterrupt,
   onChangeModel,
   onChangeEffort,
@@ -891,8 +906,24 @@ export function Composer({
     uploadQueueRef.current.enqueue(files);
   };
 
+  const enqueueCurrentDraft = () => {
+    if (!onEnqueueFollowUp || !activeThreadId) return false;
+    if (attachments.length > 0) {
+      onToast(t.followUpAttachmentsHint, true);
+      return false;
+    }
+    const text = latestDraftRef.current.trim();
+    if (!text) return false;
+    const ok = onEnqueueFollowUp(text);
+    if (ok !== false) {
+      commitDraftNow('');
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+    return ok !== false;
+  };
+
   const submitOrLocal = () => {
-    if (stoppingTurn || pendingTurn || (isBusy && !canSteer)) return;
+    if (stoppingTurn || pendingTurn) return;
     cancelDictation();
     const current = latestDraftRef.current;
     if (current.trim().startsWith('/')) {
@@ -904,6 +935,10 @@ export function Composer({
       if (res === 'consumed_keep') {
         return;
       }
+    }
+    if (isBusy && !canSteer) {
+      enqueueCurrentDraft();
+      return;
     }
     flushPendingDraft();
     onSend(current);
@@ -954,6 +989,79 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
+        {queuedFollowUps.length > 0 && (
+          <div className="mx-followup-strip" role="region" aria-label={t.followUpQueueTitle}>
+            <div className="mx-followup-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                <ListPlus size={13} style={{ color: 'var(--mx-accent)' }} aria-hidden="true" />
+                <span>{`${t.followUpQueueTitle} (${queuedFollowUps.length})`}</span>
+                {followUpQueuePaused && (
+                  <span className="mx-pill" style={{ height: 18, fontSize: 10, color: 'var(--mx-warning)', borderColor: 'var(--mx-warning)' }}>
+                    {t.followUpPaused}
+                  </span>
+                )}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {!isBusy && onDispatchNextFollowUp && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary"
+                    style={{ height: 22, padding: '0 9px', fontSize: 11 }}
+                    onClick={onDispatchNextFollowUp}
+                  >
+                    {t.followUpSendNext}
+                  </button>
+                )}
+                {onClearQueuedFollowUps && (
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-outlined"
+                    style={{ height: 22, padding: '0 9px', fontSize: 11 }}
+                    onClick={onClearQueuedFollowUps}
+                  >
+                    {t.followUpClear}
+                  </button>
+                )}
+              </span>
+            </div>
+            <div className="mx-followup-list">
+              {queuedFollowUps.map((item, idx) => (
+                <div key={item.id} className="mx-followup-row">
+                  <span className="mono tabular" style={{ fontSize: 10.5, color: 'var(--mx-subtext)', flexShrink: 0 }}>
+                    {idx + 1}.
+                  </span>
+                  <span className="mx-followup-text" title={item.text}>
+                    {item.text}
+                  </span>
+                  {onEditQueuedFollowUp && (
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-icon"
+                      style={{ width: 22, height: 22, flexShrink: 0 }}
+                      aria-label={t.followUpEdit}
+                      title={t.followUpEdit}
+                      onClick={() => onEditQueuedFollowUp(item.id)}
+                    >
+                      <Pencil size={11} />
+                    </button>
+                  )}
+                  {onRemoveQueuedFollowUp && (
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-icon"
+                      style={{ width: 22, height: 22, flexShrink: 0 }}
+                      aria-label={t.followUpRemove}
+                      title={t.followUpRemove}
+                      onClick={() => onRemoveQueuedFollowUp(item.id)}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
           {uploadProgress.uploading && (
             <div className="mx-upload-queue-row">
@@ -1139,6 +1247,11 @@ export function Composer({
               }
 
               if (e.key === 'Enter' && !composing) {
+                if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && isBusy && activeThreadId && onEnqueueFollowUp) {
+                  e.preventDefault();
+                  enqueueCurrentDraft();
+                  return;
+                }
                 if (sendOnEnter) {
                   if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
                     e.preventDefault();
@@ -1340,6 +1453,19 @@ export function Composer({
                 <ChatGlyph name="mic" size={16} />
               </button>
 
+              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && localDraft.trim().length > 0 && (
+                <button
+                  type="button"
+                  className="mx-composer-circle-btn"
+                  disabled={stoppingTurn || pendingTurn}
+                  onClick={enqueueCurrentDraft}
+                  title={t.followUpQueueAction}
+                  aria-label={t.followUpQueueAction}
+                >
+                  <ListPlus size={15} />
+                </button>
+              )}
+
               {isBusy && (
                 <button
                   type="button"
@@ -1353,16 +1479,29 @@ export function Composer({
                 </button>
               )}
 
-              <button
-                type="button"
-                className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
-                onClick={submitOrLocal}
-                title={t.send}
-                aria-label={t.send}
-              >
-                <ChatGlyph name="send" size={18} />
-              </button>
+              {isBusy && !canSteer && activeThreadId && onEnqueueFollowUp ? (
+                <button
+                  type="button"
+                  className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
+                  disabled={!localDraft.trim() || stoppingTurn || pendingTurn}
+                  onClick={enqueueCurrentDraft}
+                  title={t.followUpQueueAction}
+                  aria-label={t.followUpQueueAction}
+                >
+                  <ListPlus size={17} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
+                  disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || (isBusy && !canSteer)}
+                  onClick={submitOrLocal}
+                  title={t.send}
+                  aria-label={t.send}
+                >
+                  <ChatGlyph name="send" size={18} />
+                </button>
+              )}
             </div>
           </div>
         </div>

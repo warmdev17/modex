@@ -610,6 +610,18 @@ const en = {
   filterModelsPlaceholder: 'Filter models…',
   loadingRoles: 'Loading roles…',
   snippetsRefresh: 'Refresh snippets',
+  followUpQueueTitle: 'Queued',
+  followUpPaused: 'Paused',
+  followUpQueueAction: 'Queue after turn',
+  followUpSendNext: 'Send next',
+  followUpClear: 'Clear',
+  followUpEdit: 'Edit queued prompt',
+  followUpRemove: 'Remove from queue',
+  followUpAttachmentsHint: 'Send attachments after the active turn finishes',
+  followUpQueuedToast: 'Queued after current turn',
+  followUpQueueFullToast: 'Follow-up queue is full (max 10)',
+  markAllRead: 'Mark all read',
+  quickSwitchPrev: 'Previous chat',
 };
 
 const vi: typeof en = {
@@ -1222,6 +1234,18 @@ const vi: typeof en = {
   filterModelsPlaceholder: 'Lọc model…',
   loadingRoles: 'Đang tải vai trò…',
   snippetsRefresh: 'Làm mới snippets',
+  followUpQueueTitle: 'Hàng đợi',
+  followUpPaused: 'Tạm dừng',
+  followUpQueueAction: 'Xếp hàng sau lượt này',
+  followUpSendNext: 'Gửi tiếp',
+  followUpClear: 'Xoá hết',
+  followUpEdit: 'Sửa prompt trong hàng đợi',
+  followUpRemove: 'Xoá khỏi hàng đợi',
+  followUpAttachmentsHint: 'Vui lòng đợi lượt chạy xong để gửi kèm tệp đính kèm',
+  followUpQueuedToast: 'Đã xếp vào hàng đợi sau lượt này',
+  followUpQueueFullToast: 'Hàng đợi đã đầy (tối đa 10 prompt)',
+  markAllRead: 'Đánh dấu đã đọc hết',
+  quickSwitchPrev: 'Chat trước đó',
 };
 
 export type Dict = typeof en;

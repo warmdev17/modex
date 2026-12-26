@@ -544,6 +544,8 @@ export function App() {
     onResetZoom: store.resetZoom,
     onResetToHome: store.resetToHome,
     onInterruptTurn: store.interruptTurn,
+    onSwitchPreviousSession: store.switchToPreviousSession,
+    onNavigateSessionHistory: store.navigateSessionHistory,
   });
 
   useEffect(() => {
@@ -655,6 +657,7 @@ export function App() {
       onTogglePinThread={store.togglePinThread}
       onPrunePinnedThreads={store.prunePinnedThreads}
       onRemoveExpandedProject={store.removeExpandedProject}
+      onMarkAllRead={store.markAllRead}
       onNewChat={() => store.resetToHome()}
       onNewProject={() => setProjectModalOpen(true)}
       onSelectSession={(s) => void store.openThread(s.id, { agent: s.agent, workspace: s.workspace })}
@@ -1064,6 +1067,13 @@ export function App() {
                 onChangeDraft={store.setDraftText}
                 onChangeAttachments={store.setAttachments}
                 onSend={handleSendPrompt}
+                queuedFollowUps={store.activeFollowUpQueue?.items ?? []}
+                followUpQueuePaused={Boolean(store.activeFollowUpQueue?.paused)}
+                onEnqueueFollowUp={store.enqueueFollowUp}
+                onRemoveQueuedFollowUp={store.removeQueuedFollowUp}
+                onEditQueuedFollowUp={store.editQueuedFollowUp}
+                onClearQueuedFollowUps={store.clearQueuedFollowUps}
+                onDispatchNextFollowUp={store.dispatchNextFollowUp}
                 onInterrupt={() => void store.interruptTurn()}
                 onChangeModel={(m) => store.changeModel(m)}
                 onChangeEffort={(ef) => store.changeEffort(ef)}
@@ -1291,6 +1301,7 @@ export function App() {
             sessions={store.sessions}
             orchestratorRuns={store.orchestratorRuns}
             snippets={store.snippets}
+            unreadCount={store.unreadThreadIds?.size ?? 0}
             keybindings={store.prefs.keybindings}
             onClose={() => setPaletteOpen(false)}
             onNewChat={(agentId) => {
@@ -1305,6 +1316,7 @@ export function App() {
               store.setDraftText(expandSnippet(s.body, ''));
               store.pushToast(`${store.t.snippetInsertedToast}: /${s.name}`);
             }}
+            onMarkAllRead={store.markAllRead}
             onTogglePreview={store.previewSupported ? () => previewCtrl.setPreviewOpen((v) => !v) : undefined}
             onOpenFiles={() => store.setPrefs((p) => ({ ...p, inspectorOpen: true, inspectorTab: 'files' }))}
             onToggleTerminal={toggleTerminal}
