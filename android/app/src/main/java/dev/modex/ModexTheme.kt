@@ -287,6 +287,46 @@ internal fun modexGlassSurfaceColor(
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
 
+internal fun modexGlassInnerControlColor(
+    basicFallback: Color,
+    palette: ModexPalette,
+    uiStyle: ModexUiStyle,
+    enhancedEffects: Boolean = true,
+    accent: Color? = null,
+): Color {
+    if (uiStyle == ModexUiStyle.BASIC || basicFallback == Color.Unspecified || basicFallback == Color.Transparent) {
+        return basicFallback
+    }
+    if (accent != null && accent != Color.Unspecified) {
+        val opaqueAccent = accent.copy(alpha = 1f)
+        return when {
+            !enhancedEffects && palette.isDark -> lerp(palette.surface, opaqueAccent, 0.20f).copy(alpha = 0.26f)
+            !enhancedEffects -> lerp(palette.base, opaqueAccent, 0.14f).copy(alpha = 0.68f)
+            palette.isDark -> lerp(palette.surface, opaqueAccent, 0.24f).copy(alpha = 0.20f)
+            else -> lerp(Color.White, opaqueAccent, 0.16f).copy(alpha = 0.50f)
+        }
+    }
+    return when {
+        !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.34f)
+        !enhancedEffects -> lerp(palette.base, Color.White, 0.55f).copy(alpha = 0.70f)
+        palette.isDark -> lerp(palette.surface, Color.White, 0.20f).copy(alpha = 0.22f)
+        else -> lerp(palette.base, Color.White, 0.72f).copy(alpha = 0.50f)
+    }
+}
+
+@Composable
+internal fun modexGlassInnerControlColor(
+    basicFallback: Color,
+    palette: ModexPalette = LocalModexPalette.current,
+    accent: Color? = null,
+): Color = modexGlassInnerControlColor(
+    basicFallback = basicFallback,
+    palette = palette,
+    uiStyle = LocalModexUiStyle.current,
+    enhancedEffects = LocalModexEnhancedEffects.current,
+    accent = accent,
+)
+
 private fun ambientBackdropPoolAlphas(
     palette: ModexPalette,
     enhancedEffects: Boolean,

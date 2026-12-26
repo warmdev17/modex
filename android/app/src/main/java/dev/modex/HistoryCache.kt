@@ -65,6 +65,19 @@ internal data class CachedHistory(
     fun toJson() = JSONObject().put("messages", JSONArray().apply { entries.forEach { put(it.toJson()) } }).put("cursor", cursor).put("revision", revision)
 }
 
+internal const val MAX_HISTORY_BACKFILL_PAGES = 8
+
+private val COLLAPSED_ACTIVITY_HISTORY_ROLES = setOf("reasoning", "command", "web", "file_change", "agent_activity")
+
+internal fun countVisibleConversationEntries(entries: List<ChatEntry>): Int =
+    entries.count { it.role !in COLLAPSED_ACTIVITY_HISTORY_ROLES }
+
+internal fun shouldAutoBackfillHistory(
+    entries: List<ChatEntry>,
+    nextCursor: String,
+    remainingPages: Int,
+): Boolean = remainingPages > 0 && nextCursor.isNotBlank() && countVisibleConversationEntries(entries) == 0
+
 /** Cached display data never represents an acquired remote writer. */
 internal class HistoryCache(private val maxSessions: Int = 10, private val maxBytes: Int = 4 * 1024 * 1024) {
     private val sessions = linkedMapOf<String, CachedHistory>()

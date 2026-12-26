@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -11,7 +13,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -206,7 +208,7 @@ internal fun AntigravityModeButton(
     } else {
         palette.surface
     }
-    val chipColor = modexGlassSurfaceColor(baseChipColor, palette, strong = false)
+    val chipColor = modexGlassInnerControlColor(baseChipColor, palette, accent = accentTint)
     val chipBorder = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         needsAttention -> palette.danger
@@ -229,20 +231,18 @@ internal fun AntigravityModeButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = activeChipColor,
-            border = chipBorder,
-            modifier = Modifier.size(40.dp),
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(activeChipColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(chipBorder, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
-                else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
-                else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
-            }
+            if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+            else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+            else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
         }
     }
 }

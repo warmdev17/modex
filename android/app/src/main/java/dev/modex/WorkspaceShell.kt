@@ -5,6 +5,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -131,11 +133,23 @@ internal fun ChatWorkspace(
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel, ui.showAddSheet) {
+    LaunchedEffect(
+        ui.showAgyMode,
+        ui.showOpenCodeMode,
+        ui.showModel,
+        ui.showAddSheet,
+        ui.sessionsOpen,
+        ui.showSessionSheet,
+        ui.currentPane,
+    ) {
+        if (ui.sessionsOpen || ui.showSessionSheet || ui.currentPane != WorkspacePane.CHAT) {
+            ui.restoreComposerKeyboard = false
+            return@LaunchedEffect
+        }
         if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && !ui.showAddSheet && ui.restoreComposerKeyboard) {
             ui.restoreComposerKeyboard = false
+            withFrameNanos { }
             if (!ui.sessionsOpen && !ui.showSessionSheet && ui.currentPane == WorkspacePane.CHAT) {
-                withFrameNanos { }
                 runCatching { focus.requestFocus() }
                 keyboard?.show()
             }
@@ -388,13 +402,13 @@ internal fun ChatWorkspace(
             sessionDrawerProgress.animateTo(targetValue = target, animationSpec = sidebarSpring, initialVelocity = initialVelocity)
         }
     }
-    LaunchedEffect(ui.sessionsOpen) {
+    LaunchedEffect(ui.sessionsOpen, draggingSidebar) {
         if (!draggingSidebar) {
             val target = if (ui.sessionsOpen) 1f else 0f
             if (settledTarget != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) settleSidebar(target)
         }
     }
-    LaunchedEffect(ui.showSessionSheet) {
+    LaunchedEffect(ui.showSessionSheet, ui.sessionDrawerOpenNonce, draggingSessionDrawer) {
         if (!draggingSessionDrawer) {
             val target = if (ui.showSessionSheet) 1f else 0f
             if (settledSessionDrawerTarget != target || (!sessionDrawerProgress.isRunning && sessionDrawerProgress.value != target)) settleSessionDrawer(target)
@@ -1440,7 +1454,7 @@ private fun WorkspaceMainScaffold(
                     } else {
                         palette.surface
                     }
-                    val chipBg = modexGlassSurfaceColor(baseChipBg, palette, strong = false)
+                    val chipBg = modexGlassInnerControlColor(baseChipBg, palette, accent = namedAccent)
                     val chipBorder = modexGlassBorder(palette, accent = namedAccent?.copy(alpha = 0.45f))
                     val iconColor = when {
                         !available -> palette.subtext.copy(alpha = 0.65f)
@@ -1449,6 +1463,7 @@ private fun WorkspaceMainScaffold(
                         isAutoNamed -> palette.accent
                         else -> palette.text
                     }
+                    val activeChipBg = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg
                     Box {
                         Box(
                             Modifier
@@ -1470,21 +1485,19 @@ private fun WorkspaceMainScaffold(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
-                                border = chipBorder,
-                                modifier = Modifier.size(40.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(activeChipBg, CircleShape)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .border(chipBorder, CircleShape),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    when {
-                                        runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
-                                        runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
-                                        else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
-                                    }
+                                when {
+                                    runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                                    runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                                    else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
                                 }
                             }
                         }
@@ -1628,7 +1641,12 @@ private fun WorkspaceChatHeaderAndBanners(
         (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
     if (compactLandscape) {
-        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = false) {
+        ModexGlassTopBar(
+            modifier = Modifier.blockSidebarSwipe(),
+            applyStatusBarPadding = true,
+            applyHorizontalCutoutPadding = true,
+            showDivider = false,
+        ) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1676,7 +1694,7 @@ private fun WorkspaceChatHeaderAndBanners(
                 if (hasStatusSummary) {
                     val summaryInteraction = remember { MutableInteractionSource() }
                     val summaryPressed by summaryInteraction.collectModexPressedAsState()
-                    val summaryBaseBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                    val summaryBaseBg = modexGlassInnerControlColor(palette.surface, palette)
                     val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
                     Box(
                         Modifier
@@ -1691,11 +1709,14 @@ private fun WorkspaceChatHeaderAndBanners(
                             .semantics { contentDescription = openSessionStatusDesc },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = summaryBg,
-                            contentColor = palette.accent,
-                            border = modexGlassBorder(palette),
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(summaryBg, CircleShape)
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                .border(modexGlassBorder(palette), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 headerStatusSummary(runtime.sessionStatus),
@@ -1703,9 +1724,6 @@ private fun WorkspaceChatHeaderAndBanners(
                                 softWrap = false,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.accent,
-                                modifier = Modifier
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -1738,9 +1756,14 @@ private fun WorkspaceChatHeaderAndBanners(
             }
         }
     } else {
-        ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = false) {
+        ModexGlassTopBar(
+            modifier = Modifier.blockSidebarSwipe(),
+            applyStatusBarPadding = true,
+            applyHorizontalCutoutPadding = true,
+            showDivider = false,
+        ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

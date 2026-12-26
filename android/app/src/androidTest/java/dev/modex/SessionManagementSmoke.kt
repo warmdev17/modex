@@ -280,6 +280,19 @@ internal fun Instrumentation.sessionManagementSmoke() {
         longTouchAction(sessionTitle); await("Restore"); await("Rename"); check(node("Fork") == null); touch("Restore"); check(action == "unarchive")
         touch("Load more"); check(action == "more"); screenshot("session-archived.png")
         touch("Back to sessions"); await("Sessions"); touchNode(awaitAction(sessionTitle, AccessibilityNodeInfo.ACTION_CLICK))
+        // Regression check: realistic ~80ms finger touch on "..." after selecting a thread must open Session menu.
+        run {
+            val bounds = Rect().also(await("Connection menu")::getBoundsInScreen)
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            sendPointerSync(down); down.recycle()
+            Thread.sleep(80)
+            val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            sendPointerSync(up); up.recycle()
+            settle()
+            await("Connection settings")
+            back()
+        }
         longTouch("Check interruption"); await("Copy"); screenshot("menu-message-actions.png"); sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         touch("Attach files"); await("From this phone"); screenshot("menu-upload.png"); back()
         touch("Connection menu"); await("Connection settings"); screenshot("menu-connection.png"); touch("Connection settings")

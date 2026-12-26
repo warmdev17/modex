@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -393,9 +394,12 @@ internal fun WorkspaceSidebarDrawerOverlay(
     onOpenNewChat: (String, String) -> Unit,
     onSessionAction: (String, String) -> Unit,
 ) {
-    val sidebarRendered by remember {
-        derivedStateOf { ui.sessionsOpen || draggingSidebar() || sidebarProgressValue() > 0.001f }
+    val currentDraggingSidebar by rememberUpdatedState(draggingSidebar)
+    val currentSidebarProgress by rememberUpdatedState(sidebarProgressValue)
+    val sidebarAnimating by remember {
+        derivedStateOf { currentDraggingSidebar() || currentSidebarProgress() > 0.001f }
     }
+    val sidebarRendered = ui.sessionsOpen || sidebarAnimating
     if (!sidebarRendered) return
     Box(
         Modifier.fillMaxSize()
@@ -522,9 +526,12 @@ internal fun WorkspaceSessionDrawerOverlay(
     onOpenModel: () -> Unit,
     defaultEffort: (String) -> String,
 ) {
-    val sessionDrawerRendered by remember {
-        derivedStateOf { ui.showSessionSheet || draggingSessionDrawer() || sessionDrawerProgressValue() > 0.001f }
+    val currentDraggingSessionDrawer by rememberUpdatedState(draggingSessionDrawer)
+    val currentSessionDrawerProgress by rememberUpdatedState(sessionDrawerProgressValue)
+    val sessionDrawerAnimating by remember {
+        derivedStateOf { currentDraggingSessionDrawer() || currentSessionDrawerProgress() > 0.001f }
     }
+    val sessionDrawerRendered = ui.showSessionSheet || sessionDrawerAnimating
     if (!sessionDrawerRendered) return
     val appLang = LocalAppLanguage.current
     val context = LocalContext.current

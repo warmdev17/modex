@@ -309,9 +309,10 @@ internal fun ChatPane(
             }.collect { nearTop -> if (nearTop) loadEarlier() }
         }
     }
-    LaunchedEffect(olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
+    LaunchedEffect(requestingOlder, olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
         if (!olderHistoryLoading) {
             withFrameNanos { }
+            if (requestingOlder) withFrameNanos { }
             requestingOlder = false
         }
     }

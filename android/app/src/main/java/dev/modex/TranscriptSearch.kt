@@ -2,6 +2,7 @@ package dev.modex
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -321,7 +322,8 @@ internal fun TranscriptSearchBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val prevInteraction = remember { MutableInteractionSource() }
                 val prevPressed by prevInteraction.collectModexPressedAsState(navEnabled)
-                val prevRestBg = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                val prevRestBg = modexGlassInnerControlColor(palette.surface, palette)
+                val prevFill = if (prevPressed && navEnabled) pressedContainerColor(prevRestBg, palette) else prevRestBg
                 Box(
                     Modifier
                         .size(48.dp)
@@ -336,23 +338,21 @@ internal fun TranscriptSearchBar(
                         .semantics { contentDescription = prevDesc },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        color = if (prevPressed && navEnabled) pressedContainerColor(prevRestBg, palette) else prevRestBg,
-                        shape = CircleShape,
-                        border = modexGlassBorder(palette),
-                        modifier = Modifier.size(34.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(prevFill, CircleShape)
+                            .modexGlassSheen(CircleShape, palette, strong = false)
+                            .border(modexGlassBorder(palette), CircleShape),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(Modifier.rotate(180f)) {
-                                ChatGlyph(
-                                    ChatIcon.ChevronDown,
-                                    color = if (navEnabled) palette.text else palette.subtext.copy(alpha = 0.5f),
-                                    glyphSize = 18.dp,
-                                )
-                            }
+                        Box(Modifier.rotate(180f)) {
+                            ChatGlyph(
+                                ChatIcon.ChevronDown,
+                                color = if (navEnabled) palette.text else palette.subtext.copy(alpha = 0.5f),
+                                glyphSize = 18.dp,
+                            )
                         }
                     }
                 }

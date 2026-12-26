@@ -253,17 +253,20 @@ internal fun FilledTonalButton(
     val pressed by interaction.collectModexPressedAsState(enabled)
     if (uiStyle == ModexUiStyle.GLASSY) {
         val rawBg = if (enabled) colors.containerColor else colors.disabledContainerColor
-        val glassBg = if (rawBg != Color.Unspecified && rawBg != Color.Transparent && rawBg.alpha >= 0.85f) {
+        val hasFill = rawBg != Color.Unspecified && rawBg != Color.Transparent && rawBg.alpha > 0f
+        val isAccentSolid = rawBg.alpha >= 0.85f && !isSolidNeutralSurface(rawBg, palette)
+        val glassBg = if (hasFill && rawBg.alpha >= 0.85f && !isAccentSolid) {
             modexGlassSurfaceColor(rawBg, palette, uiStyle, strong = false, enhancedEffects = enhanced)
         } else {
             rawBg
         }
-        val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
+        val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border ?: if (enabled) {
-            modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        } else {
-            BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
+        val effectiveBorder = border ?: when {
+            !enabled -> BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
+            !hasFill -> null
+            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
+            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
         }
         ModexGlassPillButton(
             onClick = onClick,
@@ -275,7 +278,7 @@ internal fun FilledTonalButton(
             border = effectiveBorder,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = false,
+            strongSheen = enabled && isAccentSolid,
             content = content,
         )
         return

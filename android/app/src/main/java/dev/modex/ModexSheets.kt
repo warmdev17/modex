@@ -26,10 +26,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -39,8 +41,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
@@ -211,6 +217,7 @@ internal fun ModexHeaderCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tint: Color? = null,
     buttonSize: Dp = 48.dp,
     circleSize: Dp = 40.dp,
     glyphSize: Dp = 20.dp,
@@ -219,9 +226,10 @@ internal fun ModexHeaderCircleButton(
     val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
-    val baseFill = modexGlassSurfaceColor(palette.surface, palette, strong = false)
+    val baseFill = modexGlassInnerControlColor(palette.surface, palette)
     val buttonFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
     val buttonBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
+    val iconColor = if (enabled) (tint ?: palette.text) else palette.subtext.copy(alpha = 0.5f)
     Box(
         modifier
             .size(buttonSize)
@@ -236,22 +244,20 @@ internal fun ModexHeaderCircleButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = buttonFill,
-            shape = CircleShape,
-            border = buttonBorder,
-            modifier = Modifier.size(circleSize),
+        Box(
+            modifier = Modifier
+                .size(circleSize)
+                .clip(CircleShape)
+                .background(buttonFill, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .then(if (buttonBorder != null) Modifier.border(buttonBorder, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = false),
-                contentAlignment = Alignment.Center,
-            ) {
-                ChatGlyph(
-                    icon,
-                    color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.5f),
-                    glyphSize = glyphSize,
-                )
-            }
+            ChatGlyph(
+                icon,
+                color = iconColor,
+                glyphSize = glyphSize,
+            )
         }
     }
 }
@@ -1365,6 +1371,12 @@ internal fun SessionConfigDrawer(
         if (modeNeedsAttention) modeExpanded = true
     }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: unavailableLabel
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(openNonce) {
+        keyboard?.hide()
+        withFrameNanos { }
+        keyboard?.hide()
+    }
     BackHandler(enabled = backEnabled) { onDismiss() }
     val glassyDrawer = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     Box(
@@ -1379,35 +1391,18 @@ internal fun SessionConfigDrawer(
             tonalElevation = 0.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
-                Modifier.fillMaxSize().modexScreenContentInsets(),
-            ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AgentLogo(agentId, size = 20.dp)
-                Text(
-                    agentLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                TextButton(onClick = onDismiss) {
-                    Text(tr("Done", "Xong"), color = palette.accent)
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = hairline)
-            Column(
-                Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            val density = LocalDensity.current
+            var topBarHeightPx by remember { mutableIntStateOf(0) }
+            val topClearance = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else 56.dp
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
+                        .modexSymmetricCutoutHorizontalPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, top = topClearance + 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 if (selected.isNotBlank()) {
                     SheetGroupCard {
                         SheetActionRow(
@@ -1888,8 +1883,35 @@ internal fun SessionConfigDrawer(
                         )
                     }
                 }
+                }
+                ModexGlassTopBar(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { topBarHeightPx = it.height },
+                    applyStatusBarPadding = true,
+                    applyHorizontalCutoutPadding = true,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AgentLogo(agentId, size = 20.dp)
+                        Text(
+                            agentLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        TextButton(onClick = onDismiss) {
+                            Text(tr("Done", "Xong"), color = palette.accent)
+                        }
+                    }
+                }
             }
-        }
         }
     }
     if (showExportDialog && supportsDownloadExport) {

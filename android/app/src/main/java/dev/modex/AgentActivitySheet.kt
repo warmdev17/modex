@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -58,11 +59,7 @@ internal fun TopBarAgentActivityPill(
     } else {
         palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
     }
-    val restBg = if (uiStyle == ModexUiStyle.GLASSY) {
-        modexGlassSurfaceColor(baseFill, palette, strong = false)
-    } else {
-        baseFill
-    }
+    val restBg = modexGlassInnerControlColor(baseFill, palette, accent = palette.accent)
     val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
     val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
         modexGlassBorder(palette, accent = palette.accent)
@@ -85,29 +82,26 @@ internal fun TopBarAgentActivityPill(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = containerColor,
-            border = borderStroke,
-            modifier = Modifier.height(pillHeight),
+        Row(
+            Modifier
+                .height(pillHeight)
+                .clip(CircleShape)
+                .background(containerColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(borderStroke, CircleShape)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                Modifier
-                    .modexGlassSheen(CircleShape, palette, strong = false)
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 14.dp)
-                Text(
-                    running.toString(),
-                    color = palette.accent,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 14.dp)
+            Text(
+                running.toString(),
+                color = palette.accent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

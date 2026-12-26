@@ -118,6 +118,9 @@ internal fun ModexViewModel.applyResponseFrame(
                 visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
                 if (isHistoryReadErrorBanner(error)) error = ""
                 sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+                if (ownedThread == selected && shouldAutoBackfillHistory(page.entries, page.cursor, MAX_HISTORY_BACKFILL_PAGES - 1)) {
+                    loadHistoryImpl(older = true, backfillRemaining = MAX_HISTORY_BACKFILL_PAGES - 1)
+                }
             }
         }
         if (observationAgain.remove(target)) observeImpl(target)
@@ -833,6 +836,9 @@ private fun ModexViewModel.applyResponseSuccess(
                         promptAnchor = resolveOlderPromptAnchor(incomingAnchor, currentJump.promptAnchor, cursor, mergedJumpEntries),
                     )
                     error = ""
+                    if (shouldAutoBackfillHistory(entries, cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = request.backfillRemaining - 1)
+                    }
                     return false
                 }
                 HistoryMode.LATEST, HistoryMode.OLDER -> {
@@ -860,6 +866,11 @@ private fun ModexViewModel.applyResponseSuccess(
                     val activeElapsedMs = if (request.mode == HistoryMode.LATEST) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
                     val executionPhaseRaw = if (request.mode == HistoryMode.LATEST) result.optString("execution_phase") else ""
                     sessions.loadHistory(selected, page.entries, active, if (request.mode == HistoryMode.LATEST) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+                    if (request.mode == HistoryMode.LATEST && shouldAutoBackfillHistory(page.entries, page.cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = (request.backfillRemaining - 1).coerceAtLeast(0))
+                    } else if (request.mode == HistoryMode.OLDER && shouldAutoBackfillHistory(entries, cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = request.backfillRemaining - 1)
+                    }
                 }
             }
         }

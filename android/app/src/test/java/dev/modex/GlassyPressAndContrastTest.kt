@@ -706,4 +706,104 @@ class GlassyPressAndContrastTest {
         }
         assertTrue("Glassy top bar contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
     }
+
+    @Test
+    fun sheerGlassInnerControlsPassContrastPressAndBasicIsolationAcross19x9Themes() {
+        val failures = mutableListOf<String>()
+        for (spec in MODEX_THEMES) {
+            for (preset in ACCENT_PRESETS) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, preset.id)
+                for (enhanced in listOf(true, false)) {
+                    assertEquals(
+                        "${spec.id}/${preset.id} BASIC neutral must pass through unchanged",
+                        p.surface,
+                        modexGlassInnerControlColor(p.surface, p, ModexUiStyle.BASIC, enhancedEffects = enhanced),
+                    )
+                    assertEquals(
+                        "${spec.id}/${preset.id} BASIC accent must pass through unchanged",
+                        p.accent,
+                        modexGlassInnerControlColor(p.accent, p, ModexUiStyle.BASIC, enhancedEffects = enhanced, accent = p.accent),
+                    )
+                    val chromeFill = modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = enhanced)
+                    val ambientPeak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = enhanced)
+                    val chromeEffective = chromeFill.compositeOver(ambientPeak)
+                    for ((kind, accent) in listOf("neutral" to null, "accent" to p.accent)) {
+                        val sheer = modexGlassInnerControlColor(
+                            basicFallback = if (accent != null) p.accent else p.surface,
+                            palette = p,
+                            uiStyle = ModexUiStyle.GLASSY,
+                            enhancedEffects = enhanced,
+                            accent = accent,
+                        )
+                        if (sheer.alpha >= 0.80f) {
+                            failures += "${spec.id}/${preset.id} enh=$enhanced $kind not sheer alpha=${sheer.alpha}"
+                        }
+                        val effective = sheer.compositeOver(chromeEffective)
+                        val textRatio = contrastRatio(p.text, effective)
+                        val subRatio = contrastRatio(p.subtext, effective)
+                        if (textRatio < 4.5f) {
+                            failures += "${spec.id}/${preset.id} enh=$enhanced $kind text=%.2f".format(textRatio)
+                        }
+                        if (subRatio < 4.5f) {
+                            failures += "${spec.id}/${preset.id} enh=$enhanced $kind subtext=%.2f".format(subRatio)
+                        }
+                        val pressed = pressedContainerColor(sheer, p)
+                        if (pressed.alpha <= sheer.alpha && rgbDistance(pressed.copy(alpha = 1f), sheer.copy(alpha = 1f)) < 0.08f) {
+                            failures += "${spec.id}/${preset.id} enh=$enhanced $kind weak press feedback"
+                        }
+                    }
+                }
+            }
+        }
+        assertTrue("Sheer-glass inner control failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test
+    fun drawerOverlaysHeaderSwipeBlockAndSessionsFullBleedStructureGuards() {
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val overlaysText = java.io.File(srcDir, "WorkspaceOverlays.kt").readText()
+        assertFalse(
+            "WorkspaceOverlays must not capture ui.showSessionSheet inside unkeyed remember { derivedStateOf { ... } }",
+            Regex("""remember\s*\{\s*derivedStateOf\s*\{[^}]*ui\.(showSessionSheet|sessionsOpen)""").containsMatchIn(overlaysText),
+        )
+
+        val sheetsText = java.io.File(srcDir, "ModexSheets.kt").readText()
+        val headerBtnBody = sheetsText
+            .substringAfter("internal fun ModexHeaderCircleButton(")
+            .substringBefore("internal fun <T> ModexSegmentedControl(")
+        assertFalse(
+            "ModexHeaderCircleButton must not nest a non-clickable Surface inside clickable Box",
+            headerBtnBody.contains("Surface("),
+        )
+
+        val shellText = java.io.File(srcDir, "WorkspaceShell.kt").readText()
+        val headerFn = shellText.substringAfter("private fun WorkspaceChatHeaderAndBanners(")
+        assertTrue(
+            "WorkspaceChatHeaderAndBanners must attach .blockSidebarSwipe() to ModexGlassTopBar",
+            Regex("""ModexGlassTopBar\([^)]*blockSidebarSwipe\(\)""").containsMatchIn(headerFn),
+        )
+
+        val sessionsText = java.io.File(srcDir, "SessionsScreen.kt").readText()
+        assertTrue(
+            "SessionsScreen must use full-bleed Box with ModexGlassTopBar overlay and measured bottom dock clearance",
+            sessionsText.contains("topOverlayHeightPx") &&
+                sessionsText.contains("bottomDockHeightPx") &&
+                sessionsText.contains("top = topClearance + 10.dp") &&
+                sessionsText.contains("bottom = bottomClearance + 10.dp") &&
+                sessionsText.contains("ModexGlassTopBar("),
+        )
+
+        val chatPaneText = java.io.File(srcDir, "ChatPane.kt").readText()
+        assertTrue(
+            "ChatPane requestingOlder reset LaunchedEffect must include requestingOlder key",
+            chatPaneText.contains("LaunchedEffect(requestingOlder, olderHistoryLoading"),
+        )
+    }
 }
