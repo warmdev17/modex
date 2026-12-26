@@ -1,6 +1,7 @@
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict, Lang } from '../../i18n/strings';
 import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../../theme/catalog';
+import { SheetSwitchControl } from './SettingsControls';
 
 interface AppearanceTabProps {
   t: Dict;
@@ -9,12 +10,17 @@ interface AppearanceTabProps {
   lightThemeId: string;
   accentId: string;
   lang: Lang;
+  uiStyle?: 'glassy' | 'basic';
+  enhancedEffects?: boolean;
   configDir?: string;
   hasResetDesktopConfig: boolean;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
   onChangeLang: (lang: Lang) => void;
+  onChangeUiStyle?: (style: 'glassy' | 'basic') => void;
+  onChangeEnhancedEffects?: (enabled: boolean) => void;
+  onReplayOnboarding?: () => void;
   onRequestResetDesktop: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -26,15 +32,22 @@ export function AppearanceTab({
   lightThemeId,
   accentId,
   lang,
+  uiStyle = 'glassy',
+  enhancedEffects = true,
   configDir,
   hasResetDesktopConfig,
   onChangeThemeMode,
   onSelectTheme,
   onSelectAccent,
   onChangeLang,
+  onChangeUiStyle,
+  onChangeEnhancedEffects,
+  onReplayOnboarding,
   onRequestResetDesktop,
   onToast,
 }: AppearanceTabProps) {
+  const effectiveUiStyle: 'glassy' | 'basic' = uiStyle === 'basic' ? 'basic' : 'glassy';
+  const effectiveEnhancedEffects = enhancedEffects !== false;
   const darkThemes = MODEX_THEMES.filter((x) => x.palette.isDark);
   const lightThemes = MODEX_THEMES.filter((x) => !x.palette.isDark);
 
@@ -122,6 +135,58 @@ export function AppearanceTab({
               Tiếng Việt
             </button>
           </div>
+        </div>
+      </div>
+
+      <div className="mx-sheet-section">
+        <div className="mx-sheet-group">
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{t.uiStyleLabel}</span>
+              <span className="mx-sheet-row-desc">{t.uiStyleDesc}</span>
+            </div>
+            <div className="mx-seg" role="group" aria-label={t.uiStyleLabel}>
+              {(['glassy', 'basic'] as const).map((styleVal) => (
+                <button
+                  key={styleVal}
+                  type="button"
+                  aria-pressed={effectiveUiStyle === styleVal}
+                  className={`mx-seg-item ${effectiveUiStyle === styleVal ? 'active' : ''}`}
+                  onClick={() => onChangeUiStyle?.(styleVal)}
+                >
+                  {styleVal === 'glassy' ? t.uiStyleGlassy : t.uiStyleBasic}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{t.enhancedEffectsLabel}</span>
+              <span className="mx-sheet-row-desc">{t.enhancedEffectsDesc}</span>
+            </div>
+            <SheetSwitchControl
+              label={t.enhancedEffectsLabel}
+              checked={effectiveEnhancedEffects}
+              onToggle={() => onChangeEnhancedEffects?.(!effectiveEnhancedEffects)}
+            />
+          </div>
+
+          {onReplayOnboarding && (
+            <div className="mx-sheet-row">
+              <div className="mx-sheet-row-text">
+                <span className="mx-sheet-row-title">{t.replayOnboardingLabel}</span>
+                <span className="mx-sheet-row-desc">{t.replayOnboardingDesc}</span>
+              </div>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                onClick={onReplayOnboarding}
+              >
+                {t.replayOnboardingBtn}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

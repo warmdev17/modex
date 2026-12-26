@@ -9,6 +9,7 @@ import { DecisionPanel } from './components/DecisionPanel';
 import { AppOverlays } from './components/AppOverlays';
 import { Composer } from './components/Composer';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
+import { Skeleton, SkeletonLines } from './components/Skeleton';
 import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
 import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
@@ -45,20 +46,94 @@ const TranscriptSearchBar = lazy(() =>
   import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
 );
 
-function PaneSuspenseFallback() {
+function PaneSuspenseFallback({ label }: { label: string }) {
   return (
     <div
       style={{
         flex: 1,
         minHeight: 0,
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
+        flexDirection: 'column',
+        gap: 14,
+        padding: '18px 20px',
         background: 'var(--mx-base)',
       }}
       aria-busy="true"
+      aria-label={label}
     >
-      <Loader2 size={18} className="mx-spin" style={{ color: 'var(--mx-subtext)' }} aria-hidden="true" />
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+          <Skeleton width={28} height={28} radius={8} />
+          <Skeleton width="38%" height={18} radius={6} />
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Skeleton width={76} height={28} radius="999px" />
+          <Skeleton width={28} height={28} circle />
+        </div>
+      </div>
+      <div className="mx-card mx-skeleton-card" style={{ padding: 14, gap: 10 }}>
+        <Skeleton width="28%" height={12} />
+        <SkeletonLines widths={['92%', '74%', '56%']} height={11} gap={8} />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {[0, 1, 2].map((idx) => (
+          <div
+            key={idx}
+            className="mx-card mx-skeleton-card"
+            style={{ padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 }}
+          >
+            <Skeleton width={24} height={24} circle />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <SkeletonLines widths={['44%', '72%']} height={11} gap={6} />
+            </div>
+            <Skeleton width={58} height={20} radius="999px" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InspectorSuspenseFallback({ label }: { label: string }) {
+  return (
+    <aside className="mx-inspector" aria-busy="true" aria-label={label}>
+      <div className="mx-inspector-head">
+        <div className="mx-seg" style={{ flex: 1, alignItems: 'center', gap: 4, padding: 4 }}>
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <Skeleton key={idx} height={26} radius="999px" style={{ flex: 1 }} />
+          ))}
+        </div>
+        <Skeleton width={28} height={28} circle />
+      </div>
+      <div className="mx-inspector-body">
+        <div className="mx-card mx-skeleton-card" style={{ padding: 12, gap: 10 }}>
+          <Skeleton width="36%" height={12} />
+          <SkeletonLines widths={['100%', '78%', '54%']} height={11} gap={8} />
+        </div>
+        <div className="mx-card mx-skeleton-card" style={{ padding: 12, gap: 10 }}>
+          <Skeleton width="42%" height={12} />
+          <Skeleton width="100%" height={6} radius="999px" />
+          <SkeletonLines widths={['66%', '48%']} height={11} gap={7} />
+        </div>
+        <div className="mx-card mx-skeleton-card" style={{ padding: 12, gap: 10 }}>
+          <Skeleton width="32%" height={12} />
+          <SkeletonLines widths={['88%', '62%']} height={11} gap={7} />
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function TranscriptSearchBarFallback({ label }: { label: string }) {
+  return (
+    <div className="mx-transcript-search-wrap" aria-busy="true" aria-label={label}>
+      <div className="mx-transcript-search-bar">
+        <Skeleton width={14} height={14} circle />
+        <Skeleton height={16} radius={6} style={{ flex: 1 }} />
+        <Skeleton width={24} height={24} circle />
+        <Skeleton width={24} height={24} circle />
+        <Skeleton width={24} height={24} circle />
+      </div>
     </div>
   );
 }
@@ -92,6 +167,7 @@ export function App() {
   const [orchInspectorNonce, setOrchInspectorNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [replayOnboarding, setReplayOnboarding] = useState(false);
   const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateCheck | null>(null);
   const desktopUpdateCheckedClientRef = useRef<object | null>(null);
   const desktopUpdateManualSeqRef = useRef(0);
@@ -828,7 +904,7 @@ export function App() {
             )}
 
             {store.activeOrchRunId ? (
-              <Suspense fallback={<PaneSuspenseFallback />}>
+              <Suspense fallback={<PaneSuspenseFallback label={store.t.onboardPaneLoading} />}>
                 <OrchestratorView
                   t={store.t}
                   client={store.client}
@@ -912,7 +988,7 @@ export function App() {
                     jumpTargetNonce={promptJumpTarget?.nonce ?? 0}
                     topOverlay={
                       transcriptSearchOpen ? (
-                        <Suspense fallback={null}>
+                        <Suspense fallback={<TranscriptSearchBarFallback label={store.t.transcriptSearchLabel} />}>
                           <TranscriptSearchBar
                             t={store.t}
                             open={transcriptSearchOpen}
@@ -1236,7 +1312,7 @@ export function App() {
         )}
 
         {store.prefs.inspectorOpen && (
-          <Suspense fallback={null}>
+          <Suspense fallback={<InspectorSuspenseFallback label={store.t.inspector} />}>
             <InspectorPane
               key={`inspector:${store.activeHostId}`}
               t={store.t}
@@ -1310,6 +1386,9 @@ export function App() {
         setTakeoverConfirmOpen={setTakeoverConfirmOpen}
         takeoverBusy={takeoverBusy}
         setTakeoverBusy={setTakeoverBusy}
+        replayOnboarding={replayOnboarding}
+        setReplayOnboarding={setReplayOnboarding}
+        onReplayOnboarding={() => setReplayOnboarding(true)}
       />
     </div>
   );

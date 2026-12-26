@@ -625,6 +625,17 @@ const en = {
   followUpQueueFullToast: 'Follow-up queue is full (max 10)',
   markAllRead: 'Mark all read',
   quickSwitchPrev: 'Previous chat',
+  uiStyleLabel: 'UI style',
+  uiStyleGlassy: 'Glassy',
+  uiStyleBasic: 'Basic',
+  uiStyleDesc: 'Glassy adds soft translucent layers; Basic uses crisp flat tonal surfaces.',
+  enhancedEffectsLabel: 'Enhanced effects',
+  enhancedEffectsDesc: 'Enable backdrop blur and subtle ambient depth where supported.',
+  replayOnboardingLabel: 'Welcome guide',
+  replayOnboardingDesc: 'Re-open the 3-step setup guide to revisit goals, style, and starter tips.',
+  replayOnboardingBtn: 'Replay welcome guide',
+  onboardDialogLabel: 'Welcome to Modex',
+  onboardPaneLoading: 'Loading panel',
 };
 
 const vi: typeof en = {
@@ -1252,6 +1263,17 @@ const vi: typeof en = {
   followUpQueueFullToast: 'Hàng đợi đã đầy (tối đa 10 prompt)',
   markAllRead: 'Đánh dấu đã đọc hết',
   quickSwitchPrev: 'Chat trước đó',
+  uiStyleLabel: 'Phong cách giao diện',
+  uiStyleGlassy: 'Kính mờ',
+  uiStyleBasic: 'Phẳng',
+  uiStyleDesc: 'Kính mờ tạo lớp nền trong mờ tinh tế; Phẳng dùng bề mặt tonal sắc nét.',
+  enhancedEffectsLabel: 'Hiệu ứng nâng cao',
+  enhancedEffectsDesc: 'Bật làm mờ hậu cảnh và độ sâu tinh tế khi thiết bị hỗ trợ.',
+  replayOnboardingLabel: 'Hướng dẫn chào mừng',
+  replayOnboardingDesc: 'Mở lại hướng dẫn 3 bước để xem lại mục tiêu, phong cách và mẹo bắt đầu.',
+  replayOnboardingBtn: 'Xem lại hướng dẫn',
+  onboardDialogLabel: 'Chào mừng đến Modex',
+  onboardPaneLoading: 'Đang tải khung',
 };
 
 export type Dict = typeof en;

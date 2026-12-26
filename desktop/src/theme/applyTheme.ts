@@ -1,6 +1,8 @@
 import type { ITheme } from '@xterm/xterm';
+import type { UIStyle } from '../lib/types';
 import { lerpHex, rgba, type ModexPalette, type SyntaxPalette } from './catalog';
 
+export type { UIStyle };
 export type UIFontChoice = 'roboto' | 'inter' | 'system';
 export type MonoFontChoice = 'jetbrains-mono' | 'fira-code' | 'system-mono';
 export type ChatWidthChoice = 'standard' | 'wide' | 'full';
@@ -18,6 +20,8 @@ export interface DesktopDisplaySettings {
   density: DensityChoice;
   sidebarPosition: SidebarPositionChoice;
   transparentComposer: boolean;
+  uiStyle?: UIStyle;
+  enhancedEffects?: boolean;
 }
 
 function clampNum(v: number, min: number, max: number): number {
@@ -95,6 +99,8 @@ export function applyDesktopDisplaySettings(settings: DesktopDisplaySettings): v
   root.dataset.mxDensity = settings.density;
   root.dataset.mxSidebarPosition = settings.sidebarPosition;
   root.dataset.mxTransparentComposer = settings.transparentComposer ? 'true' : 'false';
+  root.dataset.uiStyle = settings.uiStyle === 'basic' ? 'basic' : 'glassy';
+  root.dataset.enhancedEffects = settings.enhancedEffects === false ? 'false' : 'true';
 }
 
 export const SELECTION_STYLE_ID = 'mx-selection-style';
@@ -146,7 +152,30 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
   const pressTint = palette.isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
   const hoverTint = palette.isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.04)';
   const surfaceVariant = lerpHex(palette.surface, palette.text, palette.isDark ? 0.08 : 0.06);
+  const surfacePress = palette.isDark ? lerpHex(palette.surface, palette.text, 0.14) : lerpHex(palette.surface, '#000000', 0.11);
+  const mantlePress = palette.isDark ? lerpHex(palette.mantle, palette.text, 0.09) : lerpHex(palette.mantle, '#000000', 0.10);
+  const basePress = palette.isDark ? lerpHex(palette.base, palette.text, 0.09) : lerpHex(palette.base, '#000000', 0.09);
+  const cardControlPress = palette.isDark ? surfacePress : basePress;
+  const primaryContainerPress = palette.isDark
+    ? lerpHex(primaryContainer, palette.text, 0.12)
+    : lerpHex(primaryContainer, '#000000', 0.09);
+  const planContainerPress = palette.isDark
+    ? lerpHex(planContainer, palette.text, 0.12)
+    : lerpHex(planContainer, '#000000', 0.09);
+  const notifBg = palette.isDark ? palette.mantle : palette.base;
+  const notifHover = palette.isDark ? lerpHex(notifBg, palette.text, 0.06) : lerpHex(notifBg, '#000000', 0.04);
+  const notifPress = palette.isDark ? mantlePress : basePress;
   const outlineTint = lerpHex(palette.hairline, palette.overlay, palette.isDark ? 0.45 : 0.35);
+  const claudeBrand = palette.isDark ? '#D97757' : '#B54925';
+  const glassChromeBg = rgba(palette.mantle, palette.isDark ? 0.76 : 0.84);
+  const glassSurfaceBg = rgba(palette.surface, palette.isDark ? 0.78 : 0.86);
+  const glassModalBg = rgba(palette.base, palette.isDark ? 0.88 : 0.92);
+  const glassNotifBg = rgba(notifBg, palette.isDark ? 0.86 : 0.90);
+  const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.12);
+  const glassHighlight = palette.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.78)';
+  const glassHighlightSoft = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.48)';
+  const glassShadow = palette.isDark ? '0 10px 30px rgba(0, 0, 0, 0.34)' : '0 10px 28px rgba(15, 23, 42, 0.12)';
+  const glassShadowSm = palette.isDark ? '0 4px 14px rgba(0, 0, 0, 0.28)' : '0 4px 14px rgba(15, 23, 42, 0.10)';
 
   const vars: Record<string, string> = {
     '--mx-base': palette.base,
@@ -155,6 +184,25 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
     '--mx-surface': palette.surface,
     '--mx-surface1': palette.hairline,
     '--mx-surface-variant': surfaceVariant,
+    '--mx-surface-press': surfacePress,
+    '--mx-mantle-press': mantlePress,
+    '--mx-base-press': basePress,
+    '--mx-card-control-press': cardControlPress,
+    '--mx-primary-container-press': primaryContainerPress,
+    '--mx-plan-container-press': planContainerPress,
+    '--mx-notif-bg': notifBg,
+    '--mx-notif-hover': notifHover,
+    '--mx-notif-press': notifPress,
+    '--mx-claude-brand': claudeBrand,
+    '--mx-glass-chrome-bg': glassChromeBg,
+    '--mx-glass-surface-bg': glassSurfaceBg,
+    '--mx-glass-modal-bg': glassModalBg,
+    '--mx-glass-notif-bg': glassNotifBg,
+    '--mx-glass-border': glassBorder,
+    '--mx-glass-highlight': glassHighlight,
+    '--mx-glass-highlight-soft': glassHighlightSoft,
+    '--mx-glass-shadow': glassShadow,
+    '--mx-glass-shadow-sm': glassShadowSm,
     '--mx-overlay': palette.overlay,
     '--mx-hairline': palette.hairline,
     '--mx-outline': outlineTint,

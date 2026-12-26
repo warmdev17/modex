@@ -156,6 +156,10 @@ describe('Desktop Disk Config Sync', () => {
       showTopbarPath: false,
       showComposerHints: false,
       closeToTray: true,
+      uiStyle: 'glassy',
+      enhancedEffects: true,
+      onboardingCompleted: true,
+      userGoals: [],
       expandedProjects: ['p1', 'p2'],
       pinnedThreads: ['th-pin-1', 'th-pin-2'],
       notifications: {
@@ -216,6 +220,10 @@ describe('Desktop Disk Config Sync', () => {
       show_topbar_path: false,
       show_composer_hints: false,
       close_to_tray: true,
+      ui_style: 'glassy',
+      enhanced_effects: true,
+      onboarding_completed: true,
+      user_goals: [],
       expanded_projects: ['p1', 'p2'],
       pinned_threads: ['th-pin-1', 'th-pin-2'],
       keybindings: {

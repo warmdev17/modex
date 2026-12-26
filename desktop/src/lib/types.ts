@@ -812,6 +812,8 @@ export interface DesktopKeybindings {
   zoom_reset: string;
 }
 
+export type UIStyle = 'glassy' | 'basic';
+
 export interface DesktopClientConfig {
   zoom: number;
   ui_font: string;
@@ -833,6 +835,10 @@ export interface DesktopClientConfig {
   show_topbar_path: boolean;
   show_composer_hints: boolean;
   close_to_tray?: boolean;
+  ui_style?: UIStyle;
+  enhanced_effects?: boolean;
+  onboarding_completed?: boolean;
+  user_goals?: string[];
   expanded_projects: string[];
   pinned_threads?: string[];
   keybindings: DesktopKeybindings;

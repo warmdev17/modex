@@ -1,11 +1,16 @@
 import { Suspense, lazy } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InAppNotificationBanner } from './InAppNotificationBanner';
+import { Skeleton } from './Skeleton';
 import type { SettingsTab } from './SettingsModal';
 import { ToastBanner } from './ToastBanner';
 import { expandSnippet } from '../lib/snippets';
 import type { DesktopUpdateCheck } from '../lib/types';
 import type { useModexStore } from '../state/useModexStore';
+
+const OnboardingModal = lazy(() =>
+  import('./OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+);
 
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -57,6 +62,9 @@ interface AppOverlaysProps {
   setTakeoverConfirmOpen: (open: boolean) => void;
   takeoverBusy: boolean;
   setTakeoverBusy: (busy: boolean) => void;
+  replayOnboarding?: boolean;
+  setReplayOnboarding?: (open: boolean) => void;
+  onReplayOnboarding?: () => void;
 }
 
 export function AppOverlays({
@@ -91,7 +99,12 @@ export function AppOverlays({
   setTakeoverConfirmOpen,
   takeoverBusy,
   setTakeoverBusy,
+  replayOnboarding = false,
+  setReplayOnboarding,
+  onReplayOnboarding,
 }: AppOverlaysProps) {
+  const showOnboarding = store.prefs.onboardingCompleted === false || Boolean(replayOnboarding);
+
   return (
     <>
       {paletteOpen && (
@@ -236,7 +249,57 @@ export function AppOverlays({
             }}
             desktopUpdate={desktopUpdate}
             onDesktopUpdateChecked={onDesktopUpdateChecked}
+            onReplayOnboarding={onReplayOnboarding ?? (setReplayOnboarding ? () => setReplayOnboarding(true) : undefined)}
             onClose={() => setSettingsOpen(false)}
+            onToast={store.pushToast}
+          />
+        </Suspense>
+      )}
+
+      {showOnboarding && (
+        <Suspense
+          fallback={
+            <div className="mx-modal-backdrop" aria-busy="true">
+              <div
+                className="mx-modal-card mx-glass-surface"
+                style={{ width: 'min(640px, calc(100vw - 32px))', padding: 24, display: 'grid', gap: 14 }}
+              >
+                <Skeleton height={22} width="42%" radius={8} />
+                <Skeleton height={14} width="76%" radius={6} />
+                <Skeleton height={120} width="100%" radius={14} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
+                  <Skeleton height={34} width={72} radius={999} />
+                  <Skeleton height={34} width={104} radius={999} />
+                </div>
+              </div>
+            </div>
+          }
+        >
+          <OnboardingModal
+            t={store.t}
+            open={showOnboarding}
+            prefs={store.prefs}
+            agents={store.agents}
+            snippets={store.snippets}
+            onUpdatePrefs={store.setPrefs}
+            onUseStarterPrompt={(text) => {
+              store.setDraftText(text);
+            }}
+            onComplete={(userGoals) => {
+              store.setPrefs((p) => ({
+                ...p,
+                onboardingCompleted: true,
+                userGoals,
+              }));
+              setReplayOnboarding?.(false);
+            }}
+            onSkip={() => {
+              store.setPrefs((p) => ({
+                ...p,
+                onboardingCompleted: true,
+              }));
+              setReplayOnboarding?.(false);
+            }}
             onToast={store.pushToast}
           />
         </Suspense>

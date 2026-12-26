@@ -19,6 +19,7 @@ import type {
   InspectorTab,
   ModelInfo,
   NotificationClientConfig,
+  UIStyle,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -51,10 +52,36 @@ export interface PersistedPrefs {
   showTopbarPath: boolean;
   showComposerHints: boolean;
   closeToTray: boolean;
+  uiStyle: UIStyle;
+  enhancedEffects: boolean;
+  onboardingCompleted: boolean;
+  userGoals: string[];
   expandedProjects: string[];
   pinnedThreads: string[];
   notifications: NotificationClientConfig;
   keybindings: DesktopKeybindings;
+}
+
+export function normalizeUIStyle(val: unknown): UIStyle {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'basic' ? 'basic' : 'glassy';
+}
+
+export function normalizeUserGoals(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of val) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const clamped = Array.from(trimmed).slice(0, 64).join('').trim();
+    if (!clamped || seen.has(clamped)) continue;
+    seen.add(clamped);
+    out.push(clamped);
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 export function normalizePinnedThreads(val: unknown): string[] {
@@ -188,7 +215,10 @@ export function resolvePreferredHomeModel(
   return { model: pickedId, effort: pickedModel?.defaultEffort || effList[0]?.value || '' };
 }
 
-export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
+export function bundleToPrefs(
+  bundle: ClientConfigBundle,
+  opts?: { hasLegacyLocalPrefs?: boolean },
+): PersistedPrefs {
   const s = bundle.shared;
   const d = bundle.desktop;
   const themeMode: ThemeMode = s.theme_mode === 'light' || s.theme_mode === 'system' ? s.theme_mode : 'dark';
@@ -196,6 +226,7 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     d.inspector_tab === 'files' || d.inspector_tab === 'git' || d.inspector_tab === 'checkpoints' || d.inspector_tab === 'orch'
       ? d.inspector_tab
       : 'session';
+  const hasPriorSavedState = Boolean(bundle.desktop_exists || bundle.shared_exists || opts?.hasLegacyLocalPrefs);
   return {
     themeMode,
     darkThemeId: s.dark_theme || 'catppuccin-mocha',
@@ -225,6 +256,10 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     showTopbarPath: typeof d.show_topbar_path === 'boolean' ? d.show_topbar_path : true,
     showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
     closeToTray: typeof d.close_to_tray === 'boolean' ? d.close_to_tray : true,
+    uiStyle: normalizeUIStyle(d.ui_style),
+    enhancedEffects: typeof d.enhanced_effects === 'boolean' ? d.enhanced_effects : true,
+    onboardingCompleted: typeof d.onboarding_completed === 'boolean' ? d.onboarding_completed : hasPriorSavedState,
+    userGoals: normalizeUserGoals(d.user_goals),
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
     pinnedThreads: normalizePinnedThreads(d.pinned_threads),
     notifications: normalizeNotificationPrefs(s.notifications),
@@ -269,6 +304,10 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       show_topbar_path: prefs.showTopbarPath,
       show_composer_hints: prefs.showComposerHints,
       close_to_tray: Boolean(prefs.closeToTray),
+      ui_style: normalizeUIStyle(prefs.uiStyle),
+      enhanced_effects: Boolean(prefs.enhancedEffects),
+      onboarding_completed: Boolean(prefs.onboardingCompleted),
+      user_goals: normalizeUserGoals(prefs.userGoals),
       expanded_projects: prefs.expandedProjects,
       pinned_threads: normalizePinnedThreads(prefs.pinnedThreads),
       keybindings: normalizeDesktopKeybindings(prefs.keybindings),
@@ -336,6 +375,10 @@ export function defaultDesktopPrefsSlice(): Omit<
     showTopbarPath: true,
     showComposerHints: true,
     closeToTray: true,
+    uiStyle: 'glassy',
+    enhancedEffects: true,
+    onboardingCompleted: false,
+    userGoals: [],
     expandedProjects: [],
     pinnedThreads: [],
     keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
@@ -380,6 +423,10 @@ export function loadPrefs(): PersistedPrefs {
         showTopbarPath: typeof p.showTopbarPath === 'boolean' ? p.showTopbarPath : defDesktop.showTopbarPath,
         showComposerHints: typeof p.showComposerHints === 'boolean' ? p.showComposerHints : defDesktop.showComposerHints,
         closeToTray: typeof p.closeToTray === 'boolean' ? p.closeToTray : defDesktop.closeToTray,
+        uiStyle: normalizeUIStyle(p.uiStyle),
+        enhancedEffects: typeof p.enhancedEffects === 'boolean' ? p.enhancedEffects : defDesktop.enhancedEffects,
+        onboardingCompleted: typeof p.onboardingCompleted === 'boolean' ? p.onboardingCompleted : true,
+        userGoals: normalizeUserGoals(p.userGoals),
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
         pinnedThreads: normalizePinnedThreads(p.pinnedThreads),
         notifications: normalizeNotificationPrefs(p.notifications),

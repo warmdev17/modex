@@ -109,6 +109,7 @@ interface SettingsModalProps {
   onInsertSnippet?: (body: string, snippetName: string) => void;
   desktopUpdate?: DesktopUpdateCheck | null;
   onDesktopUpdateChecked?: (info: DesktopUpdateCheck) => void;
+  onReplayOnboarding?: () => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -161,6 +162,7 @@ export function SettingsModal({
   onInsertSnippet,
   desktopUpdate = null,
   onDesktopUpdateChecked,
+  onReplayOnboarding,
   onClose,
   onToast,
 }: SettingsModalProps) {
@@ -381,12 +383,26 @@ export function SettingsModal({
               lightThemeId={lightThemeId}
               accentId={accentId}
               lang={lang}
+              uiStyle={effectivePrefs.uiStyle}
+              enhancedEffects={effectivePrefs.enhancedEffects}
               configDir={configDir}
               hasResetDesktopConfig={Boolean(onResetDesktopConfig)}
               onChangeThemeMode={onChangeThemeMode}
               onSelectTheme={onSelectTheme}
               onSelectAccent={onSelectAccent}
               onChangeLang={onChangeLang}
+              onChangeUiStyle={(uiStyle) => onUpdatePrefs?.((prev) => ({ ...prev, uiStyle }))}
+              onChangeEnhancedEffects={(enhancedEffects) =>
+                onUpdatePrefs?.((prev) => ({ ...prev, enhancedEffects }))
+              }
+              onReplayOnboarding={
+                onReplayOnboarding
+                  ? () => {
+                      onClose();
+                      onReplayOnboarding();
+                    }
+                  : undefined
+              }
               onRequestResetDesktop={() => setConfirmResetDesktop(true)}
               onToast={onToast}
             />

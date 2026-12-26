@@ -1,0 +1,391 @@
+/* Opt-in Glassy UI surface layer & Enhanced Effects motion system.
+ * Flat basic mode (`data-ui-style="basic"` + `data-enhanced-effects="false"`)
+ * receives zero rules from this file.
+ */
+
+/* --- 1. Glassy translucent layered surfaces --- */
+:root[data-ui-style='glassy'] .mx-topbar {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-bottom: 1px solid var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 -1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.28);
+  backdrop-filter: blur(18px) saturate(1.28);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: blur(18px) saturate(1.28);
+  backdrop-filter: blur(18px) saturate(1.28);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card.transparent {
+  background: color-mix(in srgb, var(--mx-mantle) 38%, transparent);
+  border-color: var(--mx-glass-border, var(--mx-outline));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--mx-accent) 72%, var(--mx-glass-border, var(--mx-hairline)));
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card.plan-mode,
+:root[data-ui-style='glassy'] .mx-composer-card.plan-mode:focus-within {
+  border-color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-popover,
+:root[data-ui-style='glassy'] .mx-cascade-col,
+:root[data-ui-style='glassy'] .mx-popup-menu,
+:root[data-ui-style='glassy'] .mx-menu-popover {
+  background: var(--mx-glass-surface-bg, var(--mx-surface));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow, none);
+  -webkit-backdrop-filter: blur(20px) saturate(1.32);
+  backdrop-filter: blur(20px) saturate(1.32);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-backdrop {
+  background: rgba(0, 0, 0, 0.44);
+  -webkit-backdrop-filter: blur(10px) saturate(1.14);
+  backdrop-filter: blur(10px) saturate(1.14);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-card,
+:root[data-ui-style='glassy'] .mx-file-viewer-card,
+:root[data-ui-style='glassy'] .mx-glass-surface {
+  background: var(--mx-glass-modal-bg, var(--mx-base));
+  border-color: var(--mx-glass-border, var(--mx-overlay));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow, none);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  backdrop-filter: blur(22px) saturate(1.3);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-head,
+:root[data-ui-style='glassy'] .mx-modal-foot,
+:root[data-ui-style='glassy'] .mx-file-viewer-head {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+}
+
+:root[data-ui-style='glassy'] .mx-toast {
+  background: var(--mx-glass-notif-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: blur(18px) saturate(1.28);
+  backdrop-filter: blur(18px) saturate(1.28);
+}
+
+:root[data-ui-style='glassy'] .mx-toast.error {
+  background: color-mix(in srgb, var(--mx-error-container) 90%, transparent);
+  border-color: var(--mx-danger);
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner {
+  background: var(--mx-glass-notif-bg, var(--mx-notif-bg, var(--mx-mantle)));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: blur(18px) saturate(1.28);
+  backdrop-filter: blur(18px) saturate(1.28);
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner:hover {
+  background: color-mix(in srgb, var(--mx-glass-notif-bg, var(--mx-notif-bg, var(--mx-mantle))) 94%, var(--mx-text));
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner:active:not(:has(button:active)) {
+  background: var(--mx-notif-press, var(--mx-mantle-press));
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-bar,
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn,
+:root[data-ui-style='glassy'] .mx-msg-user-actions-pill,
+:root[data-ui-style='glassy'] .mx-lightbox-bar {
+  background: var(--mx-glass-surface-bg, var(--mx-surface));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: blur(18px) saturate(1.28);
+  backdrop-filter: blur(18px) saturate(1.28);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-bar:focus-within {
+  border-color: var(--mx-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn:hover,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:hover:not(:disabled) {
+  background: var(--mx-surface-variant);
+  border-color: color-mix(in srgb, var(--mx-accent) 52%, var(--mx-glass-border, var(--mx-hairline)));
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn:active,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:active:not(:disabled) {
+  background: var(--mx-surface-press);
+}
+
+@media (max-width: 960px) {
+  :root[data-ui-style='glassy'] .mx-sidebar,
+  :root[data-ui-style='glassy'] .mx-inspector {
+    background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+    box-shadow: var(--mx-glass-shadow, none);
+    -webkit-backdrop-filter: blur(20px) saturate(1.28);
+    backdrop-filter: blur(20px) saturate(1.28);
+  }
+}
+
+/* Subtle sidebar frosted chrome when desktop viewport keeps it docked */
+@media (min-width: 961px) {
+  :root[data-ui-style='glassy'] .mx-sidebar {
+    background: color-mix(in srgb, var(--mx-mantle) 90%, var(--mx-base));
+    box-shadow: inset -1px 0 0 var(--mx-glass-highlight-soft, transparent);
+  }
+
+  :root[data-ui-style='glassy'] .mx-sidebar.right {
+    box-shadow: inset 1px 0 0 var(--mx-glass-highlight-soft, transparent);
+  }
+}
+
+/* --- 2. Enhanced Effects motion & tactile feedback --- */
+@keyframes mx-fx-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mx-fx-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-popover-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-popover-down-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-notif-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+:root[data-enhanced-effects='true'] .mx-modal-backdrop {
+  animation: mx-fx-backdrop-in 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-modal-card,
+:root[data-enhanced-effects='true'] .mx-file-viewer-card {
+  animation: mx-fx-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-popover,
+:root[data-enhanced-effects='true'] .mx-cascade-col,
+:root[data-enhanced-effects='true'] .mx-popup-menu,
+:root[data-enhanced-effects='true'] .mx-menu-popover {
+  animation: mx-fx-popover-up-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-popover.down,
+:root[data-enhanced-effects='true'] .mx-cascade-anchor.down > .mx-cascade-col {
+  animation: mx-fx-popover-down-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner {
+  animation: mx-fx-notif-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-toast {
+  animation: mx-fx-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-transcript-search-bar,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn {
+  animation: mx-fx-popover-down-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn {
+  animation: mx-fx-popover-up-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Smooth transitions & tactile active press scale (no layout shift, no hover flicker) */
+:root[data-enhanced-effects='true'] .mx-btn,
+:root[data-enhanced-effects='true'] .mx-select-trigger,
+:root[data-enhanced-effects='true'] .mx-composer-circle-btn,
+:root[data-enhanced-effects='true'] .mx-send-icon-btn,
+:root[data-enhanced-effects='true'] .mx-seg-item,
+:root[data-enhanced-effects='true'] .mx-effort-pill,
+:root[data-enhanced-effects='true'] .mx-role-tab,
+:root[data-enhanced-effects='true'] .mx-sidebar-chip,
+:root[data-enhanced-effects='true'] .mx-settings-nav-item,
+:root[data-enhanced-effects='true'] .mx-host-pill,
+:root[data-enhanced-effects='true'] .mx-kbd-btn,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+:root[data-enhanced-effects='true'] .mx-transcript-search-older-btn,
+:root[data-enhanced-effects='true'] .mx-term-tab,
+:root[data-enhanced-effects='true'] .mx-agent-card,
+:root[data-enhanced-effects='true'] .mx-notif-banner,
+:root[data-enhanced-effects='true'] .mx-switch,
+:root[data-enhanced-effects='true'] .mx-switch-thumb {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 140ms ease,
+    transform 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-select-trigger:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-composer-circle-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-send-icon-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-seg-item:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-effort-pill:active,
+:root[data-enhanced-effects='true'] .mx-role-tab:active,
+:root[data-enhanced-effects='true'] .mx-sidebar-chip:active,
+:root[data-enhanced-effects='true'] .mx-host-pill:active,
+:root[data-enhanced-effects='true'] .mx-kbd-btn:active,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn:active,
+:root[data-enhanced-effects='true'] .mx-transcript-search-older-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+:root[data-enhanced-effects='true'] .mx-switch:active:not(:disabled) .mx-switch-thumb {
+  transform: translateX(0) scale(0.9);
+}
+
+:root[data-enhanced-effects='true'] .mx-switch.on:active:not(:disabled) .mx-switch-thumb {
+  transform: translateX(16px) scale(0.9);
+}
+
+:root[data-enhanced-effects='true'] .mx-agent-card:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--mx-glass-shadow-sm, 0 4px 12px rgba(0, 0, 0, 0.14));
+}
+
+:root[data-enhanced-effects='true'] .mx-agent-card:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner:hover {
+  transform: translateY(-1px);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner:active:not(:has(button:active)) {
+  transform: translateY(0) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-enhanced-effects='true'] .mx-modal-backdrop,
+  :root[data-enhanced-effects='true'] .mx-modal-card,
+  :root[data-enhanced-effects='true'] .mx-file-viewer-card,
+  :root[data-enhanced-effects='true'] .mx-popover,
+  :root[data-enhanced-effects='true'] .mx-cascade-col,
+  :root[data-enhanced-effects='true'] .mx-popup-menu,
+  :root[data-enhanced-effects='true'] .mx-menu-popover,
+  :root[data-enhanced-effects='true'] .mx-notif-banner,
+  :root[data-enhanced-effects='true'] .mx-toast,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-bar,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn {
+    animation: none;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-btn,
+  :root[data-enhanced-effects='true'] .mx-select-trigger,
+  :root[data-enhanced-effects='true'] .mx-composer-circle-btn,
+  :root[data-enhanced-effects='true'] .mx-send-icon-btn,
+  :root[data-enhanced-effects='true'] .mx-seg-item,
+  :root[data-enhanced-effects='true'] .mx-effort-pill,
+  :root[data-enhanced-effects='true'] .mx-role-tab,
+  :root[data-enhanced-effects='true'] .mx-sidebar-chip,
+  :root[data-enhanced-effects='true'] .mx-settings-nav-item,
+  :root[data-enhanced-effects='true'] .mx-host-pill,
+  :root[data-enhanced-effects='true'] .mx-kbd-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-older-btn,
+  :root[data-enhanced-effects='true'] .mx-term-tab,
+  :root[data-enhanced-effects='true'] .mx-agent-card,
+  :root[data-enhanced-effects='true'] .mx-notif-banner,
+  :root[data-enhanced-effects='true'] .mx-switch,
+  :root[data-enhanced-effects='true'] .mx-switch-thumb {
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, opacity 110ms ease;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-select-trigger:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-composer-circle-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-send-icon-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-seg-item:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-effort-pill:active,
+  :root[data-enhanced-effects='true'] .mx-role-tab:active,
+  :root[data-enhanced-effects='true'] .mx-sidebar-chip:active,
+  :root[data-enhanced-effects='true'] .mx-host-pill:active,
+  :root[data-enhanced-effects='true'] .mx-kbd-btn:active,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn:active,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-older-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-agent-card:hover:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-agent-card:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-notif-banner:hover,
+  :root[data-enhanced-effects='true'] .mx-notif-banner:active:not(:has(button:active)) {
+    transform: none;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-switch:active:not(:disabled) .mx-switch-thumb {
+    transform: translateX(0);
+  }
+
+  :root[data-enhanced-effects='true'] .mx-switch.on:active:not(:disabled) .mx-switch-thumb {
+    transform: translateX(16px);
+  }
+}
