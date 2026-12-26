@@ -294,6 +294,9 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
       // Required 3-tier glassy tokens exist
       for (const token of [
         '--mx-glass-aura-c',
+        '--mx-glass-inner-control-bg',
+        '--mx-glass-inner-control-hover-bg',
+        '--mx-glass-inner-control-active-bg',
         '--mx-glass-modal-chrome-bg',
         '--mx-glass-backdrop-scrim',
         '--mx-glass-border-top',
@@ -350,6 +353,39 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
         ['operator@aura+base', compositeOverHex(auraB, palette.base)],
         ['accent@aura+surface', compositeOverHex(auraA, palette.surface)],
       ];
+      // Tier-A sheer-glass inner controls composited over --mx-glass-chrome-bg over aura peaks
+      const chromeBg = getVar('--mx-glass-chrome-bg');
+      const innerRest = getVar('--mx-glass-inner-control-bg');
+      const innerHover = getVar('--mx-glass-inner-control-hover-bg');
+      const innerActive = getVar('--mx-glass-inner-control-active-bg');
+      expect(parseRgba(innerRest).a, `${spec.id} inner rest translucent`).toBeLessThan(0.65);
+      for (const [peakName, peakHex] of auraPeaks) {
+        const chromeComp = compositeOverHex(chromeBg, peakHex);
+        for (const [stateName, fgRgba] of [
+          ['inner-rest', innerRest],
+          ['inner-hover', innerHover],
+          ['inner-active', innerActive],
+        ] as const) {
+          const composited = compositeOverHex(fgRgba, chromeComp);
+          const tr = contrastRatio(palette.text, composited);
+          const sr = contrastRatio(palette.subtext, composited);
+          if (tr < minGlassTierTextContrast) {
+            minGlassTierTextContrast = tr;
+            worstGlassTierTextInfo = `${spec.id} ${stateName} over ${peakName} (${composited})`;
+          }
+          if (sr < minGlassTierSubtextContrast) {
+            minGlassTierSubtextContrast = sr;
+            worstGlassTierSubtextInfo = `${spec.id} ${stateName} over ${peakName} (${composited})`;
+          }
+        }
+      }
+      expect(
+        contrastRatio(
+          compositeOverHex(innerRest, compositeOverHex(chromeBg, palette.base)),
+          compositeOverHex(innerActive, compositeOverHex(chromeBg, palette.base)),
+        ),
+        `${spec.id} inner rest vs active shift`,
+      ).toBeGreaterThanOrEqual(1.03);
       for (const varName of glassSurfaceVars) {
         const fgRgba = getVar(varName);
         for (const [peakName, peakHex] of auraPeaks) {
@@ -454,6 +490,10 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
     expect(glassyCss).toMatch(/@media\s*\(min-width:\s*961px\)[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-sidebar[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-inspector/);
     expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-card");
     expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-modal-card .mx-card");
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger)");
+    expect(glassyCss).toContain('--mx-glass-inner-control-bg');
+    expect(glassyCss).toContain('--mx-glass-inner-control-hover-bg');
+    expect(glassyCss).toContain('--mx-glass-inner-control-active-bg');
     expect(glassyCss).toContain(":root[data-ui-style='glassy'][data-enhanced-effects='false']");
     expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-composer-outer");
     expect(glassyCss).toContain('--mx-composer-height');

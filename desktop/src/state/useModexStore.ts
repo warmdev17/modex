@@ -7,6 +7,9 @@ import {
   extractSubagentsFromHistory,
   extractPendingPlanFromHistory,
   filterSidebarSessions,
+  hasVisibleConversationMessages,
+  mergeOlderHistoryMessages,
+  mergeOlderSubagents,
   parseAgentsList,
   parseGoal,
   parseModelsList,
@@ -690,11 +693,40 @@ export function useModexStore() {
         const isActiveTurn = Boolean(rawTurnId) || readRes.active_turn === true;
         const turnId = rawTurnId || (isActiveTurn ? 'active' : '');
         const epochChanged = (threadTurnEpochRef.current.get(threadId) ?? 0) !== startTurnEpoch;
-        const decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
+        let decoded = settleHistoricalRunningTools(decodeHistoryMessages(readRes.messages), isActiveTurn);
+        let decodedSubagents = extractSubagentsFromHistory(readRes.messages, turnId, true);
+        let nextCursor = typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null;
+        if (!hasVisibleConversationMessages(decoded) && nextCursor) {
+          const seenCursors = new Set<string>();
+          for (let page = 0; page < 7 && nextCursor && !seenCursors.has(nextCursor); page += 1) {
+            const reqCursor: string = nextCursor;
+            seenCursors.add(reqCursor);
+            const olderRes: Record<string, unknown> | null = await c.call<Record<string, unknown>>('threads/read', {
+              thread_id: threadId,
+              workspace: ws,
+              include_turns: true,
+              cursor: reqCursor,
+              limit: 50,
+            }).catch(() => null);
+            if (!olderRes || gen !== openGenRef.current) return;
+            const older = settleHistoricalRunningTools(decodeHistoryMessages(olderRes.messages), false);
+            if (older.length > 0) {
+              decoded = mergeOlderHistoryMessages(older, decoded);
+            }
+            const olderSubs = extractSubagentsFromHistory(olderRes.messages, '', true);
+            if (olderSubs.length > 0) {
+              decodedSubagents = mergeOlderSubagents(olderSubs, decodedSubagents);
+            }
+            const candidateCursor: string | null =
+              typeof olderRes.next_cursor === 'string' && olderRes.next_cursor ? olderRes.next_cursor : null;
+            nextCursor = candidateCursor && candidateCursor !== reqCursor ? candidateCursor : null;
+            if (hasVisibleConversationMessages(decoded)) break;
+          }
+        }
         setMessages(decoded);
-        setSubagents(extractSubagentsFromHistory(readRes.messages, turnId, true));
+        setSubagents(decodedSubagents);
         setPendingPlan(extractPendingPlanFromHistory(readRes.messages, threadId));
-        setHistoryCursor(typeof readRes.next_cursor === 'string' && readRes.next_cursor ? readRes.next_cursor : null);
+        setHistoryCursor(nextCursor);
         if (!epochChanged) {
           setActiveTurnId(turnId);
           setRunningThreadIds((prev) => (isActiveTurn ? addThreadId(prev, threadId) : removeThreadId(prev, threadId)));

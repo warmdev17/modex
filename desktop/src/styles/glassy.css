@@ -517,6 +517,70 @@
   background: var(--mx-primary-container-press);
 }
 
+/* Tier A: Sheer-glass inner small controls nested inside frosted glass chrome */
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon {
+  background-color: var(--mx-glass-inner-control-bg);
+  background-image: var(--mx-glass-sheen);
+  border: 1px solid var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill.remote {
+  background-color: color-mix(in srgb, var(--mx-accent) 16%, var(--mx-glass-inner-control-bg));
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon[aria-pressed='true']:not(.mx-btn-primary):not(.mx-btn-danger),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined.open,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent).open,
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon[aria-pressed='true'] {
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill:hover,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon:hover:not(:disabled) {
+  background-color: var(--mx-glass-inner-control-hover-bg);
+  border-color: var(--mx-outline);
+  border-top-color: var(--mx-glass-border-top);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill:active,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon:active:not(:disabled) {
+  background: var(--mx-glass-inner-control-active-bg);
+}
+
 /* Primary, Plan, and Switch ON keep solid accent fill with top sheen & luminous rim */
 :root[data-ui-style='glassy'] .mx-btn-primary,
 :root[data-ui-style='glassy'] .mx-send-icon-btn.send-default,

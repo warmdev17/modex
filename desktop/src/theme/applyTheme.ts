@@ -180,6 +180,15 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
   const glassControlHoverBg = palette.isDark
     ? rgba(lerpHex(palette.surface, palette.text, 0.04), 0.82)
     : rgba(lerpHex(palette.base, '#FFFFFF', 0.35), 0.90);
+  const glassInnerControlBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, '#FFFFFF', 0.08), 0.20)
+    : rgba('#FFFFFF', 0.54);
+  const glassInnerControlHoverBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, '#FFFFFF', 0.14), 0.28)
+    : rgba('#FFFFFF', 0.76);
+  const glassInnerControlActiveBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, '#FFFFFF', 0.08), 0.44)
+    : rgba(lerpHex(palette.base, '#000000', 0.08), 0.68);
   const glassActivePillBg = palette.isDark
     ? rgba(lerpHex(palette.surface, palette.text, 0.04), 0.86)
     : rgba('#FFFFFF', 0.88);
@@ -231,6 +240,9 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
     '--mx-glass-card-well-bg': glassCardWellBg,
     '--mx-glass-control-bg': glassControlBg,
     '--mx-glass-control-hover-bg': glassControlHoverBg,
+    '--mx-glass-inner-control-bg': glassInnerControlBg,
+    '--mx-glass-inner-control-hover-bg': glassInnerControlHoverBg,
+    '--mx-glass-inner-control-active-bg': glassInnerControlActiveBg,
     '--mx-glass-active-pill-bg': glassActivePillBg,
     '--mx-glass-surface-bg': glassSurfaceBg,
     '--mx-glass-modal-bg': glassModalBg,
