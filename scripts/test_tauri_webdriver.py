@@ -101,6 +101,74 @@ class TauriWebDriverTests(unittest.TestCase):
             self.assertIn("cargo install tauri-driver", joined)
             self.assertIn("webkitgtk-6.0", joined)
 
+    def test_evaluate_e2e_report_catches_regressions(self) -> None:
+        import e2e_desktop
+
+        clean = {
+            "checks": {
+                "sidebar_before_filter": {"projects": 10},
+                "filter_chip_clicked": "Running 1",
+                "sidebar_filtered": {"projectsVisible": 1},
+                "queue": {
+                    "status": "ran",
+                    "strip": {
+                        "present": True,
+                        "textareaAfterEnqueue": "",
+                        "toasts": ["Queued after current turn"],
+                    },
+                    "reorder": {"attempted": True, "swapped": True},
+                    "edit_and_clear": {
+                        "edit_clicked": True,
+                        "reloaded_text": "__e2e_queue_probe_2__",
+                        "clear_clicked": True,
+                        "strip_after_clear": False,
+                    },
+                },
+                "overlays": {
+                    "settings": {"overflowX": 0},
+                    "search": {"overflowX": 0},
+                    "inspector": {"overflowX": 0},
+                },
+                "audit": {"docOverflowX": 0, "missingAriaIconBtns": 0, "consoleErrors": []},
+            },
+            "errors": [],
+        }
+        self.assertEqual(e2e_desktop.evaluate_e2e_report(clean), [])
+
+        bad = {
+            "checks": {
+                "sidebar_before_filter": {"projects": 10},
+                "filter_chip_clicked": "Running 1",
+                "sidebar_filtered": {"projectsVisible": 10},
+                "queue": {
+                    "status": "ran",
+                    "strip": {
+                        "present": True,
+                        "textareaAfterEnqueue": "stuck",
+                        "toasts": ["Hàng đợi đã đầy (tối đa 10 prompt)"],
+                    },
+                    "reorder": {"attempted": True, "swapped": False},
+                    "edit_and_clear": {"clear_clicked": True, "strip_after_clear": True},
+                },
+                "overlays": {"settings": {"overflowX": 12}},
+                "audit": {"docOverflowX": 4, "missingAriaIconBtns": 2, "consoleErrors": ["boom"]},
+            },
+            "errors": [],
+        }
+        reasons = "\n".join(e2e_desktop.evaluate_e2e_report(bad))
+        for expected in (
+            "layout_overflow_x",
+            "missing_aria_icon_btns",
+            "console_errors",
+            "sidebar_2level_filter_did_not_collapse",
+            "queue_textarea_not_cleared",
+            "bogus_queue_full_toast",
+            "queue_reorder_failed",
+            "queue_strip_remained_after_clear",
+            "settings_overflow_x",
+        ):
+            self.assertIn(expected, reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
