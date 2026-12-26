@@ -24,6 +24,7 @@ export async function pickNativeDirectory(opts?: {
 export async function pickNativeFile(opts?: {
   title?: string;
   defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
 }): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const selected = await openDialog({
@@ -31,6 +32,7 @@ export async function pickNativeFile(opts?: {
     multiple: false,
     title: opts?.title,
     defaultPath: opts?.defaultPath || undefined,
+    filters: opts?.filters,
   });
   return typeof selected === 'string' && selected.trim() ? selected : null;
 }

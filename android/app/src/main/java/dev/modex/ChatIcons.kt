@@ -24,7 +24,7 @@ internal enum class ChatIcon {
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
-    ModeShield, ModeBolt, ModePlan,
+    ModeShield, ModeBolt, ModePlan, Volume,
 }
 
 @Composable
@@ -272,6 +272,37 @@ internal fun ChatGlyph(
                 line(12f, 13.5f, 20f, 13.5f)
                 drawCircle(color, 1.2f * u, Offset(6.5f * u, 18.5f * u))
                 line(12f, 18.5f, 18.5f, 18.5f)
+            }
+            ChatIcon.Volume -> {
+                val stroke = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val speaker = Path().apply {
+                    moveTo(4f * u, 9.5f * u)
+                    lineTo(8f * u, 9.5f * u)
+                    lineTo(13f * u, 5.5f * u)
+                    lineTo(13f * u, 18.5f * u)
+                    lineTo(8f * u, 14.5f * u)
+                    lineTo(4f * u, 14.5f * u)
+                    close()
+                }
+                drawPath(speaker, color, style = stroke)
+                drawArc(
+                    color = color,
+                    startAngle = -45f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = Offset(13.5f * u, 8.5f * u),
+                    size = Size(5f * u, 7f * u),
+                    style = stroke,
+                )
+                drawArc(
+                    color = color,
+                    startAngle = -50f,
+                    sweepAngle = 100f,
+                    useCenter = false,
+                    topLeft = Offset(14.5f * u, 5.5f * u),
+                    size = Size(7.5f * u, 13f * u),
+                    style = stroke,
+                )
             }
         }
     }

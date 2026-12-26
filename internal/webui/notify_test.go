@@ -40,10 +40,15 @@ func TestWebUINotifyEndpointAuthLimitSanitizationAndClickWS(t *testing.T) {
 		},
 	)
 
+	cfgDir := t.TempDir()
+	customWav := filepath.Join(t.TempDir(), "noti.wav")
+	if err := os.WriteFile(customWav, []byte("RIFFwav"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := NewServer(ctx, Config{
 		ListenAddr:       "127.0.0.1:0",
 		StateDir:         stateDir,
-		ConfigDir:        t.TempDir(),
+		ConfigDir:        cfgDir,
 		AssetsDir:        t.TempDir(),
 		Workspace:        t.TempDir(),
 		NotifyDispatcher: disp,
@@ -53,6 +58,11 @@ func TestWebUINotifyEndpointAuthLimitSanitizationAndClickWS(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
+	}
+	if _, err := srv.cfgStore.ApplyPatchJSON(mustMarshalJSON(map[string]any{
+		"notifications": map[string]any{"custom_sound_path": customWav},
+	}), nil); err != nil {
+		t.Fatal(err)
 	}
 	go func() { _ = srv.Serve() }()
 	defer srv.Close()
@@ -140,8 +150,8 @@ func TestWebUINotifyEndpointAuthLimitSanitizationAndClickWS(t *testing.T) {
 
 	select {
 	case sentReq := <-clickReady:
-		if sentReq.Title != "Codex finished" || strings.Contains(sentReq.Body, "\x1b") || strings.ContainsRune(sentReq.Body, '\u202E') || !sentReq.Sound {
-			t.Fatalf("expected sanitized notify request, got %+v", sentReq)
+		if sentReq.Title != "Codex finished" || strings.Contains(sentReq.Body, "\x1b") || strings.ContainsRune(sentReq.Body, '\u202E') || !sentReq.Sound || sentReq.SoundPath != customWav {
+			t.Fatalf("expected sanitized notify request with custom sound path %q, got %+v", customWav, sentReq)
 		}
 		if sentReq.ActivationURI != "" {
 			t.Fatalf("expected empty ActivationURI for non-desktop clientKind, got %q", sentReq.ActivationURI)

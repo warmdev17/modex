@@ -720,6 +720,50 @@ export class ModexWSClient {
     });
   }
 
+  async fetchNotificationSound(): Promise<ArrayBuffer | null> {
+    const resp = await fetch(`${this.cfg.url}/api/config/notification-sound`, {
+      headers: {
+        Authorization: `Bearer ${this.cfg.token}`,
+      },
+      cache: 'no-store',
+    });
+    if (resp.status === 404 || resp.status === 204) {
+      return null;
+    }
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new Error(text.trim() || `Sound fetch failed (${resp.status})`);
+    }
+    return resp.arrayBuffer();
+  }
+
+  async uploadNotificationSound(file: File): Promise<ClientConfigBundle> {
+    const bytes = await file.arrayBuffer();
+    const resp = await fetch(`${this.cfg.url}/api/config/notification-sound`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.cfg.token}`,
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Modex-Filename': file.name || 'custom.wav',
+      },
+      body: bytes,
+    });
+    if (!resp.ok) {
+      let msg = `Sound upload failed (${resp.status})`;
+      const text = await resp.text().catch(() => '');
+      if (text.trim()) {
+        try {
+          const parsed = JSON.parse(text) as { error?: string };
+          msg = parsed.error?.trim() || text.trim();
+        } catch {
+          msg = text.trim();
+        }
+      }
+      throw new Error(msg);
+    }
+    return (await resp.json()) as ClientConfigBundle;
+  }
+
   getSnippets(): Promise<SnippetsResponse> {
     return this.apiJson<SnippetsResponse>('/api/snippets');
   }

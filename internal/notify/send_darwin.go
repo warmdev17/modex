@@ -44,13 +44,27 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
+	playedCustom := false
+	if req.Sound {
+		if clean, ok := ValidateCustomSoundFile(req.SoundPath); ok {
+			if afplay, err := exec.LookPath("afplay"); err == nil && afplay != "" {
+				playedCustom = true
+				go func() {
+					sndCtx, sndCancel := context.WithTimeout(ctx, 6*time.Second)
+					defer sndCancel()
+					_ = exec.CommandContext(sndCtx, afplay, "-t", "6", "--", clean).Run()
+				}()
+			}
+		}
+	}
+
 	if tn := findTerminalNotifier(); tn != "" {
 		args := []string{
 			"-title", req.Title,
 			"-message", req.Body,
 			"-group", SanitizeTag(req.Tag),
 		}
-		if req.Sound {
+		if req.Sound && !playedCustom {
 			args = append(args, "-sound", "default")
 		}
 		if uri := SanitizeActivationURI(req.ActivationURI); uri != "" {
@@ -66,7 +80,7 @@ func sendOSNotification(ctx context.Context, req Request) error {
 		return ErrUnsupported
 	}
 	scriptLine := `display notification (item 2 of argv) with title (item 1 of argv)`
-	if req.Sound {
+	if req.Sound && !playedCustom {
 		scriptLine += ` sound name "Glass"`
 	}
 	cmd := exec.CommandContext(

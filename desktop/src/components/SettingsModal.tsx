@@ -97,6 +97,9 @@ interface SettingsModalProps {
   onChangeLang: (lang: Lang) => void;
   onChangeNotifications?: (next: NotificationClientConfig) => void;
   onSendTestNotification?: () => void;
+  onPreviewNotificationSound?: () => void;
+  onSelectCustomSoundPath?: (path: string) => Promise<void> | void;
+  onUploadNotificationSound?: (file: File) => Promise<void> | void;
   onAccountsChanged?: () => void;
   snippets?: PromptSnippet[];
   loadingSnippets?: boolean;
@@ -146,6 +149,9 @@ export function SettingsModal({
   onChangeLang,
   onChangeNotifications,
   onSendTestNotification,
+  onPreviewNotificationSound,
+  onSelectCustomSoundPath,
+  onUploadNotificationSound,
   onAccountsChanged,
   snippets = [],
   loadingSnippets = false,
@@ -437,6 +443,9 @@ export function SettingsModal({
               notifPrefs={notifPrefs}
               onChangeNotifications={onChangeNotifications}
               onSendTestNotification={onSendTestNotification}
+              onPreviewNotificationSound={onPreviewNotificationSound}
+              onSelectCustomSoundPath={onSelectCustomSoundPath}
+              onUploadNotificationSound={onUploadNotificationSound}
             />
           ) : tab === 'accounts' ? (
             <AccountsSection

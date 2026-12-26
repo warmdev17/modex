@@ -382,8 +382,12 @@ export function useModexStore() {
 
   const notifCtrl = useNotificationsController({
     t,
+    client,
     clientRef,
     prefsRef,
+    customSoundPath: prefs.notifications.custom_sound_path ?? '',
+    onUpdatePrefs: setPrefsTracked,
+    pushToast,
     activeHostRef: hostsCtrl.activeHostRef,
     activeHostNameRef: hostsCtrl.activeHostNameRef,
     activeThreadRef,
@@ -1608,6 +1612,9 @@ export function useModexStore() {
     openInAppNotification: notifCtrl.openInAppNotification,
     openNotificationTarget: notifCtrl.openNotificationTarget,
     sendTestNotification: notifCtrl.sendTestNotification,
+    previewNotificationSound: notifCtrl.previewNotificationSound,
+    selectCustomSoundPath: notifCtrl.selectCustomSoundPath,
+    uploadNotificationSound: notifCtrl.uploadNotificationSound,
     resetToHome,
     openThread,
     sendPrompt: threadActions.sendPrompt,

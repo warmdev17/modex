@@ -669,4 +669,24 @@ class ModexNotifierTest {
             ),
         )
     }
+
+    @Test fun `custom sound channel rotation and filename validation work cleanly`() {
+        assertEquals(ACTION_REQUIRED_CHANNEL_ID, actionChannelIdForVersion(0))
+        assertEquals(TURN_UPDATES_CHANNEL_ID, turnChannelIdForVersion(0))
+        assertEquals("${ACTION_REQUIRED_CHANNEL_ID}_c1", actionChannelIdForVersion(1))
+        assertEquals("${TURN_UPDATES_CHANNEL_ID}_c2", turnChannelIdForVersion(2))
+
+        assertTrue(isSupportedCustomSoundExtension("wav"))
+        assertTrue(isSupportedCustomSoundExtension(".MP3"))
+        assertFalse(isSupportedCustomSoundExtension("sh"))
+
+        assertEquals("wav", extractCustomSoundExtension("noti.WAV", null))
+        assertEquals("mp3", extractCustomSoundExtension("noext", "audio/mpeg"))
+        assertEquals("ogg", extractCustomSoundExtension("alert", "audio/ogg; codecs=opus"))
+        assertNull(extractCustomSoundExtension("evil.sh", "text/plain"))
+
+        assertEquals("noti.wav", sanitizeCustomSoundName("/home/user/Music/noti.wav", "wav"))
+        assertEquals("clip.mp3", sanitizeCustomSoundName("..\\foo\\clip\n.mp3", "mp3"))
+        assertEquals("custom.wav", sanitizeCustomSoundName("..", "wav"))
+    }
 }

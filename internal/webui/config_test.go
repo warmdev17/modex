@@ -202,3 +202,158 @@ func TestWebUIConfigEndpointsAuthMergeSizeLimitAndReset(t *testing.T) {
 		t.Fatalf("desktop reset failed: %+v", afterDesk.Desktop)
 	}
 }
+
+func TestWebUINotificationSoundEndpointsUploadStreamValidationAndCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfgDir := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeHub := newFakeHubConn("inst-sound")
+	defer fakeHub.Close()
+
+	srv, err := NewServer(ctx, Config{
+		ListenAddr: "127.0.0.1:0",
+		StateDir:   stateDir,
+		ConfigDir:  cfgDir,
+		AssetsDir:  t.TempDir(),
+		Workspace:  t.TempDir(),
+		Dialer: func(context.Context, string, supervisor.HubDialOptions) (HubConn, supervisor.Endpoint, error) {
+			return fakeHub, supervisor.Endpoint{Instance: "inst-sound"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	go func() { _ = srv.Serve() }()
+	defer srv.Close()
+
+	st := srv.Startup()
+	client := &http.Client{}
+
+	// 1. Auth required for GET and POST.
+	if r, err := client.Get(st.URL + "/api/config/notification-sound"); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthed GET, got %d", r.StatusCode)
+		}
+	}
+	if r, err := client.Post(st.URL+"/api/config/notification-sound", "audio/wav", bytes.NewReader([]byte("RIFF"))); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthed POST, got %d", r.StatusCode)
+		}
+	}
+
+	doReq := func(method, path string, body []byte, headers map[string]string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, st.URL+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+st.Token)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// 2. GET with no custom sound returns 404.
+	rNone := doReq(http.MethodGet, "/api/config/notification-sound", nil, nil)
+	_ = rNone.Body.Close()
+	if rNone.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when unconfigured, got %d", rNone.StatusCode)
+	}
+
+	// 3. Reject unsupported extension and >10 MiB payload.
+	rBadExt := doReq(http.MethodPost, "/api/config/notification-sound", []byte("hi"), map[string]string{
+		"X-Modex-Filename": "script.sh",
+		"Content-Type":     "text/plain",
+	})
+	_ = rBadExt.Body.Close()
+	if rBadExt.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported extension, got %d", rBadExt.StatusCode)
+	}
+	oversized := make([]byte, 10*1024*1024+1)
+	rBig := doReq(http.MethodPost, "/api/config/notification-sound", oversized, map[string]string{
+		"X-Modex-Filename": "huge.wav",
+		"Content-Type":     "audio/wav",
+	})
+	_ = rBig.Body.Close()
+	if rBig.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >10 MiB upload, got %d", rBig.StatusCode)
+	}
+
+	// 4. Upload valid .wav and stream it back with nosniff + audio/wav.
+	wavBytes := []byte("RIFFfakewavpayload")
+	rUp := doReq(http.MethodPost, "/api/config/notification-sound", wavBytes, map[string]string{
+		"X-Modex-Filename": "noti.wav",
+		"Content-Type":     "audio/wav",
+	})
+	if rUp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 uploading wav, got %d", rUp.StatusCode)
+	}
+	var uploadedBundle clientconfig.Bundle
+	if err := json.NewDecoder(rUp.Body).Decode(&uploadedBundle); err != nil {
+		t.Fatal(err)
+	}
+	_ = rUp.Body.Close()
+	managedPath := uploadedBundle.Shared.Notifications.CustomSoundPath
+	if !strings.HasSuffix(managedPath, filepath.Join("sounds", "custom.wav")) {
+		t.Fatalf("expected managed path under sounds/custom.wav, got %q", managedPath)
+	}
+
+	rGet := doReq(http.MethodGet, "/api/config/notification-sound?path=/etc/passwd", nil, nil)
+	if rGet.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 streaming custom sound, got %d", rGet.StatusCode)
+	}
+	if ct := rGet.Header.Get("Content-Type"); ct != "audio/wav" {
+		t.Fatalf("expected Content-Type audio/wav, got %q", ct)
+	}
+	if nosniff := rGet.Header.Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", nosniff)
+	}
+	var streamed bytes.Buffer
+	_, _ = streamed.ReadFrom(rGet.Body)
+	_ = rGet.Body.Close()
+	if !bytes.Equal(streamed.Bytes(), wavBytes) {
+		t.Fatalf("streamed bytes mismatch: got %q want %q", streamed.Bytes(), wavBytes)
+	}
+
+	// 5. Clearing custom_sound_path removes managed file.
+	rClear := doReq(http.MethodPut, "/api/config", []byte(`{"shared":{"notifications":{"custom_sound_path":""}}}`), map[string]string{
+		"Content-Type": "application/json",
+	})
+	_ = rClear.Body.Close()
+	if rClear.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 clearing custom sound, got %d", rClear.StatusCode)
+	}
+	if _, err := os.Stat(managedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected managed sound removed on clear, stat err=%v", err)
+	}
+
+	// 6. Clearing an external path must NEVER delete the external file.
+	extFile := filepath.Join(t.TempDir(), "user-noti.wav")
+	if err := os.WriteFile(extFile, wavBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setExt, _ := json.Marshal(map[string]any{"shared": map[string]any{"notifications": map[string]any{"custom_sound_path": extFile}}})
+	rSetExt := doReq(http.MethodPut, "/api/config", setExt, map[string]string{"Content-Type": "application/json"})
+	_ = rSetExt.Body.Close()
+	rClearExt := doReq(http.MethodPut, "/api/config", []byte(`{"shared":{"notifications":{"custom_sound_path":""}}}`), map[string]string{"Content-Type": "application/json"})
+	_ = rClearExt.Body.Close()
+	if _, err := os.Stat(extFile); err != nil {
+		t.Fatalf("external custom sound file must not be deleted on clear, err=%v", err)
+	}
+}

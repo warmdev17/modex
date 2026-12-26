@@ -1405,6 +1405,9 @@ export function App() {
             onChangeLang={(lang) => store.setPrefs((p) => ({ ...p, lang }))}
             onChangeNotifications={(notifications) => store.setPrefs((p) => ({ ...p, notifications }))}
             onSendTestNotification={() => void store.sendTestNotification()}
+            onPreviewNotificationSound={() => void store.previewNotificationSound()}
+            onSelectCustomSoundPath={(path) => store.selectCustomSoundPath(path)}
+            onUploadNotificationSound={(file) => store.uploadNotificationSound(file)}
             onAccountsChanged={() => void store.refreshAll()}
             snippets={store.snippets}
             loadingSnippets={store.loadingSnippets}

@@ -191,6 +191,7 @@ describe('Desktop Disk Config Sync', () => {
         on_turn_failed: true,
         on_decision_required: true,
         sound: true,
+        custom_sound_path: '',
         when_unfocused_only: false,
       },
     });

@@ -34,6 +34,7 @@ type Request struct {
 	Tag           string
 	Urgency       string
 	Sound         bool
+	SoundPath     string
 	ActivationURI string
 	OnClick       func()
 }
@@ -185,6 +186,7 @@ func normalizeRequest(req Request) Request {
 		Tag:           tag,
 		Urgency:       urgency,
 		Sound:         req.Sound,
+		SoundPath:     strings.TrimSpace(req.SoundPath),
 		ActivationURI: SanitizeActivationURI(req.ActivationURI),
 		OnClick:       req.OnClick,
 	}

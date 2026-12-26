@@ -6,6 +6,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -37,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
 $title = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_TITLE)
 $body  = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_BODY)
-$audio = if ($env:MODEX_NOTIFY_SOUND -eq '1') { '' } else { "<audio silent='true'/>" }
+$audio = if ($env:MODEX_NOTIFY_SOUND -eq '1' -and -not $env:MODEX_NOTIFY_SOUND_PATH) { '' } else { "<audio silent='true'/>" }
 $toastOpen = '<toast>'
 if ($env:MODEX_NOTIFY_LAUNCH_URI -and (Test-Path 'Registry::HKEY_CLASSES_ROOT\modex')) {
     $launchUri = [System.Security.SecurityElement]::Escape($env:MODEX_NOTIFY_LAUNCH_URI)
@@ -48,6 +50,9 @@ $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
 $xml.LoadXml($xmlStr)
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Modex').Show($toast)
+if ($env:MODEX_NOTIFY_SOUND -eq '1' -and $env:MODEX_NOTIFY_SOUND_PATH) {
+    try { (New-Object Media.SoundPlayer $env:MODEX_NOTIFY_SOUND_PATH).PlaySync() } catch {}
+}
 `
 
 func sendOSNotification(ctx context.Context, req Request) error {
@@ -58,8 +63,12 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	soundVal := "0"
+	soundPathEnv := ""
 	if req.Sound {
 		soundVal = "1"
+		if clean, ok := ValidateCustomSoundFile(req.SoundPath); ok && strings.EqualFold(filepath.Ext(clean), ".wav") {
+			soundPathEnv = clean
+		}
 	}
 	launchURI := SanitizeActivationURI(req.ActivationURI)
 	cmd := exec.CommandContext(
@@ -79,6 +88,7 @@ func sendOSNotification(ctx context.Context, req Request) error {
 		"MODEX_NOTIFY_TITLE="+req.Title,
 		"MODEX_NOTIFY_BODY="+req.Body,
 		"MODEX_NOTIFY_SOUND="+soundVal,
+		"MODEX_NOTIFY_SOUND_PATH="+soundPathEnv,
 		"MODEX_NOTIFY_LAUNCH_URI="+launchURI,
 	)
 	return cmd.Run()

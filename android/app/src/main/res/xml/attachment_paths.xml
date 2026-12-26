@@ -3,4 +3,5 @@
     <cache-path name="attachments" path="attachment-preview/" />
     <cache-path name="app_updates" path="app-updates/" />
     <cache-path name="transcript_exports" path="transcript-exports/" />
+    <files-path name="notification_sounds" path="notification-sounds/" />
 </paths>

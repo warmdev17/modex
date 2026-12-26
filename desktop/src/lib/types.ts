@@ -777,6 +777,7 @@ export interface NotificationClientConfig {
   on_turn_failed: boolean;
   on_decision_required: boolean;
   sound: boolean;
+  custom_sound_path?: string;
   when_unfocused_only: boolean;
 }
 

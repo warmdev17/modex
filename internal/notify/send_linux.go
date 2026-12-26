@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,7 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	args := buildNotifySendArgs(req, waitClick)
 
 	if req.Sound {
-		playLinuxNotificationSound(ctx)
+		playLinuxNotificationSound(ctx, req.SoundPath)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -104,7 +105,62 @@ func sendOSNotification(ctx context.Context, req Request) error {
 	return nil
 }
 
-func playLinuxNotificationSound(parent context.Context) {
+func buildLinuxCustomSoundCommand(soundPath string, lookPath func(string) (string, error)) (string, []string) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	ext := strings.ToLower(filepath.Ext(soundPath))
+	var candidates []struct {
+		name string
+		args []string
+	}
+	switch ext {
+	case ".wav", ".ogg", ".oga", ".flac":
+		candidates = []struct {
+			name string
+			args []string
+		}{
+			{"pw-play", []string{"--", soundPath}},
+			{"paplay", []string{"--", soundPath}},
+			{"mpv", []string{"--no-video", "--really-quiet", "--", soundPath}},
+			{"ffplay", []string{"-nodisp", "-autoexit", "-loglevel", "quiet", "--", soundPath}},
+		}
+		if strings.HasPrefix(soundPath, "/") {
+			candidates = append(candidates, struct {
+				name string
+				args []string
+			}{"canberra-gtk-play", []string{"-f", soundPath}})
+		}
+	default:
+		candidates = []struct {
+			name string
+			args []string
+		}{
+			{"pw-play", []string{"--", soundPath}},
+			{"mpv", []string{"--no-video", "--really-quiet", "--", soundPath}},
+			{"ffplay", []string{"-nodisp", "-autoexit", "-loglevel", "quiet", "--", soundPath}},
+			{"paplay", []string{"--", soundPath}},
+		}
+	}
+	for _, cand := range candidates {
+		if bin, err := lookPath(cand.name); err == nil && bin != "" {
+			return bin, cand.args
+		}
+	}
+	return "", nil
+}
+
+func playLinuxNotificationSound(parent context.Context, soundPath string) {
+	if clean, ok := ValidateCustomSoundFile(soundPath); ok {
+		if bin, args := buildLinuxCustomSoundCommand(clean, exec.LookPath); bin != "" {
+			go func() {
+				sndCtx, cancel := context.WithTimeout(parent, 6*time.Second)
+				defer cancel()
+				_ = exec.CommandContext(sndCtx, bin, args...).Run()
+			}()
+			return
+		}
+	}
 	bin, err := exec.LookPath("canberra-gtk-play")
 	if err != nil {
 		return

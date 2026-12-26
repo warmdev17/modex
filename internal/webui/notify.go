@@ -92,12 +92,17 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	soundPath := ""
+	if req.Sound && s.cfgStore != nil {
+		soundPath = s.cfgStore.LoadShared().Notifications.CustomSoundPath
+	}
 	notifyReq := notify.Request{
 		Title:         title,
 		Body:          body,
 		Tag:           notify.SanitizeTag(req.Tag),
 		Urgency:       req.Urgency,
 		Sound:         req.Sound,
+		SoundPath:     soundPath,
 		ActivationURI: activationURI,
 		OnClick: func() {
 			if s.ctx.Err() != nil {
