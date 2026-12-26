@@ -819,11 +819,10 @@ export function OrchestratorPanel({
 
                   {r.pendingGate && (
                     <div
+                      className="mx-subcard"
                       style={{
                         padding: '6px 8px',
-                        borderRadius: 'var(--mx-r-md)',
-                        background: 'var(--mx-mantle)',
-                        border: '1px solid var(--mx-warning)',
+                        borderColor: 'var(--mx-warning)',
                         fontSize: 12,
                       }}
                     >
@@ -836,14 +835,12 @@ export function OrchestratorPanel({
 
                   {r.error && (
                     <div
+                      className="mx-callout-danger"
                       style={{
                         display: 'flex',
                         alignItems: 'flex-start',
                         gap: 6,
                         padding: '6px 8px',
-                        borderRadius: 'var(--mx-r-md)',
-                        background: 'var(--mx-error-container)',
-                        color: 'var(--mx-danger)',
                         fontSize: 11.5,
                       }}
                     >

@@ -274,7 +274,6 @@ export function TopBar({
                   right: 4,
                   width: 6,
                   height: 6,
-                  border: '1.5px solid var(--mx-mantle)',
                 }}
               />
             ) : null}

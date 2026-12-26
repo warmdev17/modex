@@ -170,11 +170,11 @@ describe('subagent activity helpers and UI', () => {
     expect(screen.queryByText('completed: Worker 1')).toBeNull();
     expect(screen.queryByText('completed: Worker 2')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more completed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more done' }));
     expect(screen.getByText('completed: Worker 1')).toBeTruthy();
     expect(screen.getByText('completed: Worker 2')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Hide older completed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide older done' }));
     expect(screen.queryByText('completed: Worker 1')).toBeNull();
   });
 
@@ -212,7 +212,7 @@ describe('subagent activity helpers and UI', () => {
 
     expect(screen.getByText('Hoạt động subagent')).toBeTruthy();
     expect(screen.getByText('Đang chạy')).toBeTruthy();
-    expect(screen.getAllByText('Hoàn tất').length).toBe(5);
+    expect(screen.getAllByText('Đã xong').length).toBe(5);
     expect(screen.queryByText('Done Agent 1')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Hiện thêm 2 đã xong' }));

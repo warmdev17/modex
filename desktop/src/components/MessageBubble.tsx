@@ -191,12 +191,7 @@ export const MessageBubble = memo(function MessageBubble({
     return (
       <div
         data-message-id={msg.id}
-        className={`mx-msg-system${searchCls}`}
-        style={
-          msg.role === 'error'
-            ? { background: 'var(--mx-error-container)', borderColor: 'var(--mx-danger)', color: 'var(--mx-danger)' }
-            : undefined
-        }
+        className={`mx-msg-system${msg.role === 'error' ? ' mx-callout-danger' : ''}${searchCls}`}
       >
         {activeQuery ? renderHighlightedText(msg.text, activeQuery, searchActive) : msg.text}
       </div>

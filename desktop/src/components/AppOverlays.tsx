@@ -191,7 +191,29 @@ export function AppOverlays({
       )}
 
       {settingsOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="mx-modal-backdrop" aria-busy="true">
+              <div
+                className="mx-modal-card mx-glass-surface"
+                aria-busy="true"
+                style={{
+                  width: 'min(780px, calc(100vw - 32px))',
+                  height: 'min(540px, calc(100vh - 48px))',
+                  padding: 24,
+                  display: 'grid',
+                  gap: 14,
+                  alignContent: 'start',
+                }}
+              >
+                <Skeleton height={22} width="32%" radius={8} />
+                <Skeleton height={14} width="64%" radius={6} />
+                <Skeleton height={180} width="100%" radius={14} />
+                <Skeleton height={140} width="100%" radius={14} />
+              </div>
+            </div>
+          }
+        >
           <SettingsModal
             t={store.t}
             open={settingsOpen}

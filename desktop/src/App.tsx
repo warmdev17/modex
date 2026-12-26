@@ -56,7 +56,6 @@ function PaneSuspenseFallback({ label }: { label: string }) {
         flexDirection: 'column',
         gap: 14,
         padding: '18px 20px',
-        background: 'var(--mx-base)',
       }}
       aria-busy="true"
       aria-label={label}
@@ -153,6 +152,7 @@ export function App() {
     };
   }, []);
 
+  const chatStageRef = useRef<HTMLDivElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [transcriptSearchOpen, setTranscriptSearchOpen] = useState(false);
   const [transcriptSearchQuery, setTranscriptSearchQuery] = useState('');
@@ -728,6 +728,28 @@ export function App() {
     />
   ) : null;
 
+  useEffect(() => {
+    const stage = chatStageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const composerEl = stage.querySelector<HTMLElement>('.mx-composer-outer');
+    if (!composerEl) {
+      stage.style.removeProperty('--mx-composer-height');
+      return;
+    }
+    let lastH = 0;
+    const updateHeight = () => {
+      const h = Math.ceil(composerEl.getBoundingClientRect().height);
+      if (h > 0 && h !== lastH) {
+        lastH = h;
+        stage.style.setProperty('--mx-composer-height', `${h}px`);
+      }
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(composerEl);
+    return () => observer.disconnect();
+  }, [store.activeOrchRunId]);
+
   return (
     <div className="mx-shell">
       <TopBar
@@ -789,17 +811,15 @@ export function App() {
               : undefined
           }
         >
-          <div className="mx-chat-stage">
+          <div className="mx-chat-stage" ref={chatStageRef}>
             {showOfflineBanner && (
               store.activeHostId === 'local' &&
               !store.bridgeError &&
               (store.hubStatus.local_host_starting || store.startingLocalHost) ? (
                 <div
+                  className="mx-status-banner starting"
                   style={{
                     padding: '7px 14px',
-                    background: 'var(--mx-mantle)',
-                    borderBottom: '1px solid var(--mx-accent)',
-                    color: 'var(--mx-text)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -818,11 +838,9 @@ export function App() {
                 </div>
               ) : (
                 <div
+                  className="mx-status-banner offline"
                   style={{
                     padding: '7px 14px',
-                    background: 'var(--mx-error-container)',
-                    borderBottom: '1px solid var(--mx-danger)',
-                    color: 'var(--mx-danger)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -862,11 +880,9 @@ export function App() {
 
             {store.takeoverPrompt && (
               <div
+                className="mx-status-banner warning"
                 style={{
                   padding: '8px 14px',
-                  background: 'var(--mx-mantle)',
-                  borderBottom: '1px solid var(--mx-warning)',
-                  color: 'var(--mx-warning)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',

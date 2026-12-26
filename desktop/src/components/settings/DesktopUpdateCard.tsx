@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Download, FolderOpen, Laptop } from 'lucide-react';
 import { SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
-import type { Dict } from '../../i18n/strings';
+import type { SettingsStrings } from '../../i18n/settingsStrings';
 import { isTauriRuntime } from '../../lib/bridgeConfig';
 import { openDownloadedInstaller, openExternalUrl } from '../../lib/tauriNative';
 import type { DesktopUpdateCheck, DesktopUpdateDownloadResult } from '../../lib/types';
@@ -10,7 +10,7 @@ import type { ModexWSClient } from '../../lib/wsClient';
 import { fmtBytes } from './SettingsControls';
 
 interface DesktopUpdateCardProps {
-  t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient | null;
   initialInfo?: DesktopUpdateCheck | null;
   onChecked?: (info: DesktopUpdateCheck) => void;
@@ -23,7 +23,7 @@ function errorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, onToast }: DesktopUpdateCardProps) {
+export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, onToast }: DesktopUpdateCardProps) {
   const [info, setInfo] = useState<DesktopUpdateCheck | null>(initialInfo);
   const [selectedFormat, setSelectedFormat] = useState<string>(initialInfo?.selected_format ?? '');
   const [checking, setChecking] = useState(false);
@@ -98,7 +98,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
       });
       if (!mountedRef.current || downloadSeqRef.current !== reqId) return;
       setDownloaded(res);
-      onToast(`${t.desktopUpdateVerified}: ${res.asset_name}`);
+      onToast(`${st.desktopUpdateVerified}: ${res.asset_name}`);
     } catch (err) {
       if (!mountedRef.current || downloadSeqRef.current !== reqId) return;
       onToast(errorMessage(err, 'Desktop update download failed'), true);
@@ -107,7 +107,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
         setDownloading(false);
       }
     }
-  }, [client, downloading, info, onToast, selectedFormat, t.desktopUpdateVerified]);
+  }, [client, downloading, info, onToast, selectedFormat, st.desktopUpdateVerified]);
 
   const handleOpen = useCallback(
     async (revealOnly: boolean) => {
@@ -137,7 +137,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, minWidth: 0 }}>
           <Laptop size={15} style={{ color: 'var(--mx-accent)' }} />
-          <span>{t.desktopUpdateTitle}</span>
+          <span>{st.desktopUpdateTitle}</span>
           {info?.update_available && (
             <span className="mx-pill" style={{ height: 20, fontSize: 10.5, color: 'var(--mx-accent)', borderColor: 'var(--mx-accent)' }}>
               {info.latest_version}
@@ -151,7 +151,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
             disabled={checking || downloading || !client}
             onClick={() => void handleCheck({ force: true })}
           >
-            {checking ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : t.desktopUpdateCheck}
+            {checking ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : st.desktopUpdateCheck}
           </button>
           {info?.update_available && info.supported && (
             <button
@@ -161,7 +161,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
               onClick={() => void handleDownload()}
             >
               <Download size={12} className={downloading ? 'mx-spin' : ''} />
-              <span>{downloading ? t.desktopUpdateDownloading : t.desktopUpdateDownload}</span>
+              <span>{downloading ? st.desktopUpdateDownloading : st.desktopUpdateDownload}</span>
             </button>
           )}
         </div>
@@ -171,8 +171,8 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
         <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span>
-              {t.updateCurrentLabel}: {info.current_version} · {t.updateLatestLabel}: {info.latest_version || '—'} ·{' '}
-              {info.update_available ? t.updateAvailableLabel : t.updateUpToDateLabel}
+              {st.updateCurrentLabel}: {info.current_version} · {st.updateLatestLabel}: {info.latest_version || '—'} ·{' '}
+              {info.update_available ? st.updateAvailableLabel : st.updateUpToDateLabel}
             </span>
             {info.prerelease && (
               <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>prerelease</span>
@@ -200,7 +200,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
           )}
 
           {!info.supported && (
-            <div style={{ fontSize: 12, color: 'var(--mx-warning)' }}>{t.desktopUpdateUnsupported}</div>
+            <div style={{ fontSize: 12, color: 'var(--mx-warning)' }}>{st.desktopUpdateUnsupported}</div>
           )}
 
           {(info.asset_name || info.published_at) && (
@@ -211,12 +211,10 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
 
           {info.release_notes && (
             <pre
+              className="mx-code-well"
               style={{
                 margin: 0,
                 padding: '7px 9px',
-                borderRadius: 'var(--mx-r-md)',
-                background: 'var(--mx-mantle)',
-                border: '1px solid var(--mx-hairline)',
                 fontSize: 11.5,
                 whiteSpace: 'pre-wrap',
                 maxHeight: 130,
@@ -249,18 +247,16 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
           <SkeletonLines widths={['76%', '48%']} height={11} gap={7} />
         </div>
       ) : (
-        <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{t.desktopUpdateIdleHint}</div>
+        <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>{st.desktopUpdateIdleHint}</div>
       )}
 
       {downloaded && (
         <div
-          className="mono"
+          className="mono mx-code-well"
           style={{
             fontSize: 11.5,
             padding: '8px 10px',
-            borderRadius: 'var(--mx-r-md)',
-            background: 'var(--mx-mantle)',
-            border: '1px solid var(--mx-accent)',
+            borderColor: 'var(--mx-accent)',
             color: 'var(--mx-text)',
             display: 'flex',
             flexDirection: 'column',
@@ -270,7 +266,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)', fontWeight: 600 }}>
             <CheckCircle2 size={13} />
             <span>
-              {t.desktopUpdateVerified} · {downloaded.sha256.slice(0, 12)}… · {fmtBytes(downloaded.size)}
+              {st.desktopUpdateVerified} · {downloaded.sha256.slice(0, 12)}… · {fmtBytes(downloaded.size)}
             </span>
           </div>
           <div style={{ wordBreak: 'break-all', color: 'var(--mx-subtext)' }}>{downloaded.file_path}</div>
@@ -279,11 +275,11 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={opening} onClick={() => void handleOpen(false)}>
                 <Download size={12} />
-                <span>{t.desktopUpdateOpenInstaller}</span>
+                <span>{st.desktopUpdateOpenInstaller}</span>
               </button>
               <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={opening} onClick={() => void handleOpen(true)}>
                 <FolderOpen size={12} />
-                <span>{t.desktopUpdateRevealFolder}</span>
+                <span>{st.desktopUpdateRevealFolder}</span>
               </button>
             </div>
           )}

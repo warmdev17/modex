@@ -9,6 +9,7 @@ import { ProjectModal } from '../components/ProjectModal';
 import { SessionInspector } from '../components/SessionInspector';
 import { ExtensionsTab, formatRuntimeLabel } from '../components/settings/ExtensionsTab';
 import { ShortcutsTab } from '../components/settings/ShortcutsTab';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import {
   DEFAULT_DESKTOP_KEYBINDINGS,
@@ -21,6 +22,7 @@ describe('Desktop UI sweep polish', () => {
     const enKeys = Object.keys(stringsFor('en')).sort();
     const viKeys = Object.keys(stringsFor('vi')).sort();
     expect(viKeys).toEqual(enKeys);
+    expect(Object.keys(settingsStringsFor('vi')).sort()).toEqual(Object.keys(settingsStringsFor('en')).sort());
   });
 
   it('formats checkpoint short IDs uniquely for shared chk_ prefixes and preserves short IDs', () => {
@@ -67,6 +69,7 @@ describe('Desktop UI sweep polish', () => {
 
   it('renders localized Vietnamese copy and accessible close buttons across polished modals and panels', async () => {
     const tVi = stringsFor('vi');
+    const stVi = settingsStringsFor('vi');
 
     const { unmount: unmountSession } = render(
       <SessionInspector
@@ -142,6 +145,7 @@ describe('Desktop UI sweep polish', () => {
     const { unmount: unmountHosts } = render(
       <HostsSection
         t={tVi}
+        st={stVi}
         hosts={[]}
         activeHostId="local"
         loading={false}
@@ -155,12 +159,12 @@ describe('Desktop UI sweep polish', () => {
         onToast={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: tVi.addHost }));
-    expect(screen.getByText(tVi.hostDisplayName)).toBeTruthy();
-    expect(screen.getByText(tVi.hostPlatform)).toBeTruthy();
-    expect(screen.getByText(tVi.hostTransportMode)).toBeTruthy();
-    expect(screen.getByText(tVi.hostKeyModePath)).toBeTruthy();
-    expect(screen.getByText(tVi.hostKeyModePaste)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: stVi.addHost }));
+    expect(screen.getByText(stVi.hostDisplayName)).toBeTruthy();
+    expect(screen.getByText(stVi.hostPlatform)).toBeTruthy();
+    expect(screen.getByText(stVi.hostTransportMode)).toBeTruthy();
+    expect(screen.getByText(stVi.hostKeyModePath)).toBeTruthy();
+    expect(screen.getByText(stVi.hostKeyModePaste)).toBeTruthy();
     const cancelBtn = screen.getByRole('button', { name: tVi.cancel });
     expect(cancelBtn.className).toContain('mx-btn-outlined');
     unmountHosts();
@@ -217,6 +221,7 @@ describe('Desktop UI sweep polish', () => {
     render(
       <ExtensionsTab
         t={tVi}
+        st={stVi}
         client={mockClient}
         workspace="/tmp/ws"
         active

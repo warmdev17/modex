@@ -125,7 +125,7 @@ class TauriWebDriverTests(unittest.TestCase):
                     },
                 },
                 "overlays": {
-                    "settings": {"overflowX": 0},
+                    "settings": {"opened": True, "modalVisible": True, "overflowX": 0},
                     "search": {"overflowX": 0},
                     "inspector": {"overflowX": 0},
                 },
@@ -150,7 +150,7 @@ class TauriWebDriverTests(unittest.TestCase):
                     "reorder": {"attempted": True, "swapped": False},
                     "edit_and_clear": {"clear_clicked": True, "strip_after_clear": True},
                 },
-                "overlays": {"settings": {"overflowX": 12}},
+                "overlays": {"settings": {"opened": True, "modalVisible": False, "overflowX": 12}},
                 "audit": {"docOverflowX": 4, "missingAriaIconBtns": 2, "consoleErrors": ["boom"]},
             },
             "errors": [],
@@ -166,6 +166,7 @@ class TauriWebDriverTests(unittest.TestCase):
             "queue_reorder_failed",
             "queue_strip_remained_after_clear",
             "settings_overflow_x",
+            "settings_modal_not_rendered",
         ):
             self.assertIn(expected, reasons)
 

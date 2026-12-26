@@ -544,7 +544,7 @@ export function PreviewAnnotationOverlay({
         )}
 
         {error && (
-          <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '4px 8px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
+          <div className="mx-callout-danger" style={{ fontSize: 12, padding: '4px 8px' }}>
             {error}
           </div>
         )}

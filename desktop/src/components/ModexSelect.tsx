@@ -199,14 +199,10 @@ export function ModexSelect({
                 </span>
                 {opt.badge && (
                   <span
-                    className="mono"
+                    className="mono mx-tag-chip"
                     style={{
                       fontSize: 10,
                       padding: '1px 6px',
-                      borderRadius: 'var(--mx-r-pill)',
-                      background: 'var(--mx-mantle)',
-                      border: '1px solid var(--mx-hairline)',
-                      color: 'var(--mx-subtext)',
                     }}
                   >
                     {opt.badge}

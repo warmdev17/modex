@@ -386,7 +386,9 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         gap: 6,
         padding: '4px 6px',
         borderRadius: 'var(--mx-r-sm)',
-        background: selectedDiff?.path === f.path && selectedDiff.staged === f.staged ? 'var(--mx-surface)' : 'transparent',
+        background: selectedDiff?.path === f.path && selectedDiff.staged === f.staged
+          ? 'color-mix(in srgb, var(--mx-accent) 14%, transparent)'
+          : 'transparent',
       }}
     >
       <button
@@ -726,14 +728,12 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
               {stashes.map((s) => (
                 <div
                   key={s.ref}
+                  className="mx-subcard"
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 4,
                     padding: '6px 8px',
-                    borderRadius: 'var(--mx-r-card)',
-                    background: 'var(--mx-mantle)',
-                    border: '1px solid var(--mx-hairline)',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>

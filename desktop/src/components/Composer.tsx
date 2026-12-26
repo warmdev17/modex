@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
 import { FollowUpQueueStrip } from './FollowUpQueueStrip';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -537,10 +537,11 @@ export function Composer({
   };
 
   // Sync external draft updates (thread switch, @mention insert, send clear, rollback)
-  // without clobbering active IME composition. Include activeThreadId so switching
-  // between two threads whose saved drafts are both '' still clears localDraft.
+  // synchronously before paint without clobbering active IME composition. Include
+  // activeThreadId so switching between two threads whose saved drafts are both '' still
+  // clears localDraft.
   const prevThreadIdRef = useRef(activeThreadId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const threadChanged = activeThreadId !== prevThreadIdRef.current;
     prevThreadIdRef.current = activeThreadId;
     if (threadChanged) {
@@ -569,7 +570,8 @@ export function Composer({
   }, [activeThreadId, draftText]);
 
   // Flush any debounced draft into the outgoing thread's handler on switch/unmount.
-  useEffect(() => {
+  // Keep in useLayoutEffect so cleanup runs before the draft sync layout effect clears syncTimerRef.
+  useLayoutEffect(() => {
     return () => {
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
@@ -947,6 +949,17 @@ export function Composer({
     onSend(current);
   };
 
+  const handleEditQueuedFollowUp = (id: string) => {
+    onEditQueuedFollowUp?.(id);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+
   const rect = popupOptions.length > 0 ? textareaRef.current?.getBoundingClientRect() : null;
 
   return (
@@ -1000,7 +1013,7 @@ export function Composer({
           onDispatchNext={onDispatchNextFollowUp}
           onClear={onClearQueuedFollowUps}
           onMove={onMoveQueuedFollowUp}
-          onEdit={onEditQueuedFollowUp}
+          onEdit={onEditQueuedFollowUp ? handleEditQueuedFollowUp : undefined}
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>

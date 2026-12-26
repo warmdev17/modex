@@ -69,6 +69,8 @@ def evaluate_e2e_report(report: dict[str, Any]) -> list[str]:
         entry = overlays.get(name) or {}
         if entry.get("overflowX", 0) != 0:
             failures.append(f"{name}_overflow_x: {entry.get('overflowX')}")
+        if name == "settings" and entry.get("opened") and entry.get("modalVisible") is False:
+            failures.append("settings_modal_not_rendered")
 
     return failures
 
@@ -236,7 +238,7 @@ def run_suite(
         time.sleep(0.25)
         q_btn_state = session.execute_script(
             """
-            const qBtn = document.querySelector('button[aria-label*="Xếp hàng"], button[aria-label*="Queue after turn"]');
+            const qBtn = document.querySelector('.mx-composer-outer button[aria-label*="Xếp hàng"], .mx-composer-outer button[aria-label*="Queue after turn"]');
             if (!qBtn) return { found: false };
             const r = qBtn.getBoundingClientRect();
             if (!qBtn.disabled && r.width > 0 && r.height > 0) {
@@ -269,7 +271,7 @@ def run_suite(
             time.sleep(0.25)
             session.execute_script(
                 """
-                const qBtn = document.querySelector('button[aria-label*="Xếp hàng"], button[aria-label*="Queue after turn"]');
+                const qBtn = document.querySelector('.mx-composer-outer button[aria-label*="Xếp hàng"], .mx-composer-outer button[aria-label*="Queue after turn"]');
                 if (qBtn && !qBtn.disabled) qBtn.click();
                 """
             )
@@ -297,8 +299,12 @@ def run_suite(
                 return false;
                 """
             )
-            time.sleep(0.25)
-            reloaded = session.execute_script("return document.querySelector('textarea')?.value || '';")
+            reloaded = wait_for(
+                session,
+                "return (document.querySelector('textarea')?.value || '').trim();",
+                timeout=3.0,
+                interval=0.1,
+            ) or ""
             clear_clicked = session.execute_script(
                 """
                 const btns = Array.from(document.querySelectorAll('.mx-followup-strip button'));
@@ -358,9 +364,19 @@ def run_suite(
             return false;
             """
         )
-        time.sleep(0.6)
+        modal_visible = False
+        if opened_settings:
+            modal_visible = bool(
+                wait_for(
+                    session,
+                    'return Boolean(document.querySelector(\'.mx-modal-card:not([aria-busy="true"])\'));',
+                    timeout=5.0,
+                    interval=0.1,
+                )
+            )
         overlays["settings"] = {
             "opened": bool(opened_settings),
+            "modalVisible": modal_visible,
             "overflowX": session.execute_script(
                 "return Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);"
             ),

@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '../components/CommandPalette';
@@ -454,5 +455,65 @@ describe('useFollowUpQueue real hook integration', () => {
     expect(onMove).toHaveBeenCalledWith('q2', 'up');
     fireEvent.click(downBtns[0]);
     expect(onMove).toHaveBeenCalledWith('q1', 'down');
+  });
+
+  it('syncs edited follow-up prompt text into the Composer textarea synchronously', () => {
+    function StatefulHarness() {
+      const [drafts, setDrafts] = useState<Record<string, string>>({});
+      const activeThreadRef = useRef('s1');
+      const activeTurnIdRef = useRef('turn-1');
+      const pendingTurnRef = useRef(false);
+      const hubConnectedRef = useRef(true);
+      const decisionsRef = useRef<DecisionItem[]>([]);
+      const pendingPlanRef = useRef<PendingPlanItem | null>(null);
+      const sendPromptRef = useRef(async () => undefined);
+      const pushToastRef = useRef(() => undefined);
+      const queue = useFollowUpQueue({
+        activeThreadId: 's1',
+        activeThreadRef,
+        activeTurnIdRef,
+        pendingTurnRef,
+        hubConnectedRef,
+        decisions: [],
+        decisionsRef,
+        pendingPlan: null,
+        pendingPlanRef,
+        sendPromptRef,
+        pushToastRef,
+        onRestoreDraft: (tid, text) => setDrafts((prev) => ({ ...prev, [tid]: text })),
+        queuedToast: t.followUpQueuedToast,
+        queueFullToast: t.followUpQueueFullToast,
+      });
+      return (
+        <Composer
+          {...baseComposerProps()}
+          draftText={drafts.s1 ?? ''}
+          onChangeDraft={(next) => setDrafts((prev) => ({ ...prev, s1: next }))}
+          queuedFollowUps={queue.activeFollowUpQueue.items}
+          followUpQueuePaused={queue.activeFollowUpQueue.paused}
+          onEnqueueFollowUp={queue.enqueueFollowUp}
+          onMoveQueuedFollowUp={queue.moveQueuedFollowUp}
+          onEditQueuedFollowUp={queue.editQueuedFollowUp}
+        />
+      );
+    }
+
+    render(<StatefulHarness />);
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, { target: { value: 'first' } });
+    fireEvent.click(screen.getByRole('button', { name: t.followUpQueueAction }));
+    fireEvent.change(textarea, { target: { value: 'second' } });
+    fireEvent.click(screen.getByRole('button', { name: t.followUpQueueAction }));
+
+    const upBtns = screen.getAllByRole('button', { name: t.followUpMoveUp });
+    fireEvent.click(upBtns[1]);
+
+    const editBtns = screen.getAllByRole('button', { name: t.followUpEdit });
+    fireEvent.click(editBtns[0]);
+
+    expect(textarea.value).toBe('second');
+    const queuedTexts = Array.from(document.querySelectorAll('.mx-followup-text')).map((el) => el.textContent);
+    expect(queuedTexts).toEqual(['first']);
   });
 });

@@ -25,6 +25,7 @@ import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/n
 import type { ThemeMode } from '../theme/catalog';
 import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/useModexStore';
 import type { Dict, Lang } from '../i18n/strings';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import type {
   DesktopUpdateCheck,
   HostProfile,
@@ -167,6 +168,7 @@ export function SettingsModal({
   onToast,
 }: SettingsModalProps) {
   const notifPrefs = normalizeNotificationPrefs(notifications ?? DEFAULT_NOTIFICATION_PREFS);
+  const st = useMemo(() => settingsStringsFor(lang), [lang]);
   const effectivePrefs = useMemo<PersistedPrefs>(
     () =>
       prefs ?? {
@@ -467,6 +469,7 @@ export function SettingsModal({
             <AccountsSection
               key={activeHostId}
               t={t}
+              st={st}
               client={client}
               workspace={workspace}
               onAccountsChanged={onAccountsChanged}
@@ -477,6 +480,7 @@ export function SettingsModal({
             <ExtensionsTab
               key={`${activeHostId}:${workspace}`}
               t={t}
+              st={st}
               client={client}
               workspace={workspace}
               active={open && tab === 'extensions'}
@@ -485,6 +489,7 @@ export function SettingsModal({
           ) : tab === 'hosts' ? (
             <HostsSection
               t={t}
+              st={st}
               client={client}
               hosts={hosts}
               activeHostId={activeHostId}
@@ -506,6 +511,7 @@ export function SettingsModal({
           ) : (
             <HostDiagnosticsTab
               t={t}
+              st={st}
               client={client}
               activeHostId={activeHostId}
               diag={hostDiag}

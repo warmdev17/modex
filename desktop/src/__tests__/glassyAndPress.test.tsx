@@ -230,15 +230,31 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
     expect(document.documentElement.getAttribute('data-enhanced-effects')).toBe('false');
   });
 
-  it('guarantees opaque press shifts and WCAG contrast across all 19 themes (12 Dark + 7 Light)', () => {
+  it('guarantees opaque press shifts, 3-tier glassy aura contrast, and WCAG contrast across all 19 themes (12 Dark + 7 Light)', () => {
     const rootStyle = document.documentElement.style;
     let minPressShift = Infinity;
     let minTextContrast = Infinity;
     let minSubtextContrast = Infinity;
     let minGlassSubtextContrast = Infinity;
+    let minGlassTierTextContrast = Infinity;
+    let minGlassTierSubtextContrast = Infinity;
+    let worstGlassTierTextInfo = '';
+    let worstGlassTierSubtextInfo = '';
     let minDotContrast = Infinity;
     let minBorderContrast = Infinity;
     let minClaudeContrast = Infinity;
+
+    const glassSurfaceVars = [
+      '--mx-glass-chrome-bg',
+      '--mx-glass-card-bg',
+      '--mx-glass-card-well-bg',
+      '--mx-glass-control-bg',
+      '--mx-glass-control-hover-bg',
+      '--mx-glass-active-pill-bg',
+      '--mx-glass-surface-bg',
+      '--mx-glass-modal-bg',
+      '--mx-glass-notif-bg',
+    ];
 
     for (const spec of MODEX_THEMES) {
       const { palette, syntax } = resolveThemeAndSyntax(spec.id, 'theme');
@@ -259,6 +275,41 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
       ];
       for (const name of hexVars) {
         expect(getVar(name), `${spec.id} ${name}`).toMatch(/^#[0-9A-F]{6}$/i);
+      }
+
+      // Aura B must derive from syntax.operator (cool teal/cyan/blue), never pink planAccent.
+      const auraA = getVar('--mx-glass-aura-a');
+      const auraB = getVar('--mx-glass-aura-b');
+      const auraAParsed = parseRgba(auraA);
+      const auraBParsed = parseRgba(auraB);
+      const [accR, accG, accB] = hexToRgb(palette.accent);
+      const [opR, opG, opB] = hexToRgb(syntax.operator);
+      expect([auraAParsed.r, auraAParsed.g, auraAParsed.b], `${spec.id} aura-a RGB`).toEqual([accR, accG, accB]);
+      expect([auraBParsed.r, auraBParsed.g, auraBParsed.b], `${spec.id} aura-b RGB`).toEqual([opR, opG, opB]);
+      if (palette.planAccent.toUpperCase() !== syntax.operator.toUpperCase()) {
+        const [plR, plG, plB] = hexToRgb(palette.planAccent);
+        expect([auraBParsed.r, auraBParsed.g, auraBParsed.b], `${spec.id} aura-b != planAccent`).not.toEqual([plR, plG, plB]);
+      }
+
+      // Required 3-tier glassy tokens exist
+      for (const token of [
+        '--mx-glass-aura-c',
+        '--mx-glass-modal-chrome-bg',
+        '--mx-glass-backdrop-scrim',
+        '--mx-glass-border-top',
+        '--mx-glass-border-accent',
+        '--mx-glass-sheen',
+        '--mx-glass-btn-sheen',
+        '--mx-glass-shadow-xs',
+        '--mx-glass-blur-chrome',
+        '--mx-glass-blur-float',
+        '--mx-glass-blur-modal',
+        '--mx-glass-blur-scrim',
+        '--mx-glass-notice-bg',
+        '--mx-glass-checker',
+        '--mx-glass-error-bg',
+      ]) {
+        expect(getVar(token), `${spec.id} ${token}`).not.toBe('');
       }
 
       const notifBg = getVar('--mx-notif-bg');
@@ -290,6 +341,32 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
         minGlassSubtextContrast = Math.min(minGlassSubtextContrast, contrastRatio(palette.subtext, composited));
       }
 
+      // All 3 glass tiers composited over ambient aura peaks
+      const auraPeaks: Array<[string, string]> = [
+        ['base', palette.base],
+        ['mantle', palette.mantle],
+        ['surface', palette.surface],
+        ['accent@aura+base', compositeOverHex(auraA, palette.base)],
+        ['operator@aura+base', compositeOverHex(auraB, palette.base)],
+        ['accent@aura+surface', compositeOverHex(auraA, palette.surface)],
+      ];
+      for (const varName of glassSurfaceVars) {
+        const fgRgba = getVar(varName);
+        for (const [peakName, peakHex] of auraPeaks) {
+          const composited = compositeOverHex(fgRgba, peakHex);
+          const tr = contrastRatio(palette.text, composited);
+          const sr = contrastRatio(palette.subtext, composited);
+          if (tr < minGlassTierTextContrast) {
+            minGlassTierTextContrast = tr;
+            worstGlassTierTextInfo = `${spec.id} ${varName} over ${peakName} (${composited})`;
+          }
+          if (sr < minGlassTierSubtextContrast) {
+            minGlassTierSubtextContrast = sr;
+            worstGlassTierSubtextInfo = `${spec.id} ${varName} over ${peakName} (${composited})`;
+          }
+        }
+      }
+
       // Opaque semantic status border contrast against base & mantle >= 3.0:1
       for (const status of [palette.success, palette.warning, palette.danger]) {
         minBorderContrast = Math.min(
@@ -313,6 +390,8 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
     expect(minTextContrast).toBeGreaterThanOrEqual(7.0);
     expect(minSubtextContrast).toBeGreaterThanOrEqual(4.5);
     expect(minGlassSubtextContrast).toBeGreaterThanOrEqual(4.5);
+    expect(minGlassTierTextContrast, worstGlassTierTextInfo).toBeGreaterThanOrEqual(7.0);
+    expect(minGlassTierSubtextContrast, worstGlassTierSubtextInfo).toBeGreaterThanOrEqual(4.5);
     expect(minDotContrast).toBeGreaterThanOrEqual(3.0);
     expect(minBorderContrast).toBeGreaterThanOrEqual(3.0);
     expect(minClaudeContrast).toBeGreaterThanOrEqual(3.0);
@@ -367,8 +446,25 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
     // Glassy CSS strictly gated & honors reduced motion
     expect(glassyCss).toContain(":root[data-ui-style='glassy']");
     expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-glass-surface");
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-shell");
+    expect(glassyCss).toContain('--mx-glass-aura-a');
+    expect(glassyCss).toContain('--mx-glass-aura-b');
+    expect(glassyCss).toMatch(/:root\[data-ui-style='glassy'\]\s*\.mx-topbar\s*\{[^}]*z-index:\s*30/);
+    expect(glassyCss).toMatch(/@media\s*\(max-width:\s*960px\)[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-sidebar,[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-inspector/);
+    expect(glassyCss).toMatch(/@media\s*\(min-width:\s*961px\)[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-sidebar[\s\S]*?:root\[data-ui-style='glassy'\]\s*\.mx-inspector/);
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-card");
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-modal-card .mx-card");
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'][data-enhanced-effects='false']");
+    expect(glassyCss).toContain(":root[data-ui-style='glassy'] .mx-composer-outer");
+    expect(glassyCss).toContain('--mx-composer-height');
     expect(glassyCss).toContain(":root[data-enhanced-effects='true']");
+    expect(glassyCss).toContain(":root[data-enhanced-effects='true'] .mx-subagent-tabpanel-inner");
     expect(glassyCss).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(controlsCss).toContain('var(--mx-glass-notice-bg');
+    expect(controlsCss).toContain('var(--mx-glass-checker');
+    expect(controlsCss).not.toContain('.mx-markdown table');
+    expect(appCss).toContain('.mx-subcard {');
+    expect(appCss).toContain('.mx-empty-hint {');
     expect(brandIconsSource).toContain('fill="var(--mx-claude-brand, #D97757)"');
   });
 

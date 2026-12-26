@@ -3,11 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { LocalHostPairCard } from '../components/LocalHostPairCard';
 import { HostDiagnosticsTab } from '../components/settings/HostDiagnosticsTab';
 import { useHostDiagnostics } from '../components/settings/useHostDiagnostics';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import type { ModexWSClient } from '../lib/wsClient';
 
 function HostDiagHarness({ client }: { client: ModexWSClient }) {
   const t = stringsFor('en');
+  const st = settingsStringsFor('en');
   const diag = useHostDiagnostics({
     open: true,
     active: true,
@@ -15,7 +17,7 @@ function HostDiagHarness({ client }: { client: ModexWSClient }) {
     client,
     onToast: vi.fn(),
   });
-  return <HostDiagnosticsTab t={t} client={client} activeHostId="local" diag={diag} />;
+  return <HostDiagnosticsTab t={t} st={st} client={client} activeHostId="local" diag={diag} />;
 }
 
 describe('Local host controls and QR pairing UI', () => {
@@ -72,6 +74,7 @@ describe('Local host controls and QR pairing UI', () => {
 
   it('starts phone pairing QR rendered safely as SVG data URI img and transitions to paired', async () => {
     const t = stringsFor('en');
+  const st = settingsStringsFor('en');
     const getPhonePairStatus = vi
       .fn()
       .mockResolvedValueOnce({ status: 'idle' })
@@ -92,7 +95,7 @@ describe('Local host controls and QR pairing UI', () => {
       cancelPhonePair: vi.fn().mockResolvedValue({ status: 'cancelled' }),
     } as unknown as ModexWSClient;
 
-    render(<LocalHostPairCard t={t} client={mockClient} onToast={vi.fn()} />);
+    render(<LocalHostPairCard t={t} st={st} client={mockClient} onToast={vi.fn()} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Generate QR' }));
     const img = await screen.findByAltText('Modex pairing QR code');

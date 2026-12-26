@@ -272,14 +272,10 @@ export function ModelEffortPopover({
                     <span style={{ fontSize: 12.5, fontWeight: active ? 600 : 500 }}>{eff.label}</span>
                     {isDefaultOnly && (
                       <span
-                        className="mono"
+                        className="mono mx-tag-chip"
                         style={{
                           fontSize: 10,
                           padding: '1px 6px',
-                          borderRadius: 'var(--mx-r-pill)',
-                          background: 'var(--mx-mantle)',
-                          border: '1px solid var(--mx-hairline)',
-                          color: 'var(--mx-subtext)',
                         }}
                       >
                         default
@@ -543,14 +539,10 @@ export function ModelEffortPopover({
                             </span>
                           ) : m.isDefault && !userDefaultModel ? (
                             <span
-                              className="mono"
+                              className="mono mx-tag-chip"
                               style={{
                                 fontSize: 10,
                                 padding: '1px 6px',
-                                borderRadius: 'var(--mx-r-pill)',
-                                background: 'var(--mx-mantle)',
-                                border: '1px solid var(--mx-hairline)',
-                                color: 'var(--mx-subtext)',
                                 flexShrink: 0,
                               }}
                             >

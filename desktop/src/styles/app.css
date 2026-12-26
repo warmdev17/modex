@@ -1253,6 +1253,99 @@ textarea:focus-visible,
   font-size: 12px;
 }
 
+.mx-subagent-tabpanel {
+  min-height: 112px;
+}
+
+/* Shared flat basic-safe surfaces & feedback primitives */
+.mx-subcard {
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-md);
+  padding: 10px 12px;
+}
+
+.mx-code-well {
+  background: var(--mx-crust);
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-md);
+  padding: 8px 10px;
+}
+
+.mx-callout-danger {
+  background: var(--mx-error-container);
+  border: 1px solid var(--mx-danger);
+  border-radius: var(--mx-r-md);
+  padding: 10px 12px;
+  color: var(--mx-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mx-status-banner {
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-md);
+  padding: 8px 12px;
+  color: var(--mx-text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mx-status-banner.starting {
+  background: var(--mx-primary-container);
+  border-color: color-mix(in srgb, var(--mx-accent) 45%, var(--mx-hairline));
+  color: var(--mx-text);
+}
+
+.mx-status-banner.warning {
+  background: color-mix(in srgb, var(--mx-warning) 12%, var(--mx-mantle));
+  border-color: color-mix(in srgb, var(--mx-warning) 50%, var(--mx-hairline));
+  color: var(--mx-warning);
+}
+
+.mx-status-banner.offline {
+  background: var(--mx-error-container);
+  border-color: color-mix(in srgb, var(--mx-danger) 55%, var(--mx-hairline));
+  color: var(--mx-danger);
+}
+
+.mx-skel-bubble {
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
+  border-radius: var(--mx-r-card);
+  padding: 12px 14px;
+}
+
+.mx-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--mx-r-pill);
+  background: var(--mx-surface);
+  border: 1px solid var(--mx-hairline);
+  color: var(--mx-subtext);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mx-empty-hint {
+  padding: 20px 14px;
+  border-radius: var(--mx-r-card);
+  border: 1px dashed var(--mx-hairline);
+  background: transparent;
+  color: var(--mx-subtext);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 /* Decision Panel */
 .mx-decision-wrap {
   width: 100%;

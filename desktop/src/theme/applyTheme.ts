@@ -167,15 +167,44 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
   const notifPress = palette.isDark ? mantlePress : basePress;
   const outlineTint = lerpHex(palette.hairline, palette.overlay, palette.isDark ? 0.45 : 0.35);
   const claudeBrand = palette.isDark ? '#D97757' : '#B54925';
-  const glassChromeBg = rgba(palette.mantle, palette.isDark ? 0.76 : 0.84);
-  const glassSurfaceBg = rgba(palette.surface, palette.isDark ? 0.78 : 0.86);
-  const glassModalBg = rgba(palette.base, palette.isDark ? 0.88 : 0.92);
-  const glassNotifBg = rgba(notifBg, palette.isDark ? 0.86 : 0.90);
-  const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.12);
+  const isOled = palette.id === 'oled-black' || palette.base.toUpperCase() === '#000000';
+  const glassAuraA = rgba(palette.accent, isOled ? 0.10 : palette.isDark ? 0.14 : 0.12);
+  const glassAuraB = rgba(syntax.operator, isOled ? 0.07 : palette.isDark ? 0.10 : 0.09);
+  const glassAuraC = rgba(palette.overlay, palette.isDark ? 0.08 : 0.05);
+  const glassChromeBg = palette.isDark ? rgba(palette.mantle, 0.68) : rgba(palette.base, 0.72);
+  const glassCardBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, palette.mantle, 0.5), 0.62)
+    : rgba(palette.base, 0.78);
+  const glassCardWellBg = palette.isDark ? rgba(palette.crust, 0.56) : rgba(palette.mantle, 0.66);
+  const glassControlBg = palette.isDark ? rgba(palette.surface, 0.62) : rgba(palette.base, 0.82);
+  const glassControlHoverBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, palette.text, 0.04), 0.82)
+    : rgba(lerpHex(palette.base, '#FFFFFF', 0.35), 0.90);
+  const glassActivePillBg = palette.isDark
+    ? rgba(lerpHex(palette.surface, palette.text, 0.04), 0.86)
+    : rgba('#FFFFFF', 0.88);
+  const glassSurfaceBg = palette.isDark ? rgba(palette.surface, 0.82) : rgba(palette.base, 0.88);
+  const glassModalBg = rgba(palette.base, palette.isDark ? 0.86 : 0.90);
+  const glassModalChromeBg = rgba(palette.mantle, palette.isDark ? 0.38 : 0.42);
+  const glassNotifBg = palette.isDark ? rgba(palette.mantle, 0.84) : rgba(palette.base, 0.88);
+  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(15, 23, 42, 0.24)';
+  const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.11);
+  const glassBorderTop = palette.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.92)';
+  const glassBorderAccent = rgba(palette.accent, palette.isDark ? 0.48 : 0.42);
   const glassHighlight = palette.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.78)';
   const glassHighlightSoft = palette.isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.48)';
+  const glassSheen = palette.isDark
+    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.015) 42%, rgba(255, 255, 255, 0) 100%)'
+    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.50) 0%, rgba(255, 255, 255, 0.12) 48%, rgba(255, 255, 255, 0) 100%)';
+  const glassBtnSheen = palette.isDark
+    ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(0, 0, 0, 0.06) 100%)'
+    : 'linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.06) 50%, rgba(0, 0, 0, 0.05) 100%)';
   const glassShadow = palette.isDark ? '0 10px 30px rgba(0, 0, 0, 0.34)' : '0 10px 28px rgba(15, 23, 42, 0.12)';
   const glassShadowSm = palette.isDark ? '0 4px 14px rgba(0, 0, 0, 0.28)' : '0 4px 14px rgba(15, 23, 42, 0.10)';
+  const glassShadowXs = palette.isDark ? '0 1px 3px rgba(0, 0, 0, 0.24)' : '0 1px 3px rgba(15, 23, 42, 0.08)';
+  const glassNoticeBg = rgba(palette.warning, palette.isDark ? 0.14 : 0.12);
+  const glassChecker = palette.isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(15, 23, 42, 0.06)';
+  const glassErrorBg = rgba(errorContainer, palette.isDark ? 0.88 : 0.92);
 
   const vars: Record<string, string> = {
     '--mx-base': palette.base,
@@ -194,15 +223,37 @@ export function applyThemeVariables(palette: ModexPalette, syntax: SyntaxPalette
     '--mx-notif-hover': notifHover,
     '--mx-notif-press': notifPress,
     '--mx-claude-brand': claudeBrand,
+    '--mx-glass-aura-a': glassAuraA,
+    '--mx-glass-aura-b': glassAuraB,
+    '--mx-glass-aura-c': glassAuraC,
     '--mx-glass-chrome-bg': glassChromeBg,
+    '--mx-glass-card-bg': glassCardBg,
+    '--mx-glass-card-well-bg': glassCardWellBg,
+    '--mx-glass-control-bg': glassControlBg,
+    '--mx-glass-control-hover-bg': glassControlHoverBg,
+    '--mx-glass-active-pill-bg': glassActivePillBg,
     '--mx-glass-surface-bg': glassSurfaceBg,
     '--mx-glass-modal-bg': glassModalBg,
+    '--mx-glass-modal-chrome-bg': glassModalChromeBg,
     '--mx-glass-notif-bg': glassNotifBg,
+    '--mx-glass-backdrop-scrim': glassBackdropScrim,
     '--mx-glass-border': glassBorder,
+    '--mx-glass-border-top': glassBorderTop,
+    '--mx-glass-border-accent': glassBorderAccent,
     '--mx-glass-highlight': glassHighlight,
     '--mx-glass-highlight-soft': glassHighlightSoft,
+    '--mx-glass-sheen': glassSheen,
+    '--mx-glass-btn-sheen': glassBtnSheen,
     '--mx-glass-shadow': glassShadow,
     '--mx-glass-shadow-sm': glassShadowSm,
+    '--mx-glass-shadow-xs': glassShadowXs,
+    '--mx-glass-blur-chrome': 'blur(16px) saturate(1.28)',
+    '--mx-glass-blur-float': 'blur(20px) saturate(1.34)',
+    '--mx-glass-blur-modal': 'blur(22px) saturate(1.30)',
+    '--mx-glass-blur-scrim': 'blur(10px) saturate(1.14)',
+    '--mx-glass-notice-bg': glassNoticeBg,
+    '--mx-glass-checker': glassChecker,
+    '--mx-glass-error-bg': glassErrorBg,
     '--mx-overlay': palette.overlay,
     '--mx-hairline': palette.hairline,
     '--mx-outline': outlineTint,

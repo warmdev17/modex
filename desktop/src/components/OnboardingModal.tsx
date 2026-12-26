@@ -445,14 +445,12 @@ export function OnboardingModal({
                 {customSelectedGoals.map((goal) => (
                   <span
                     key={goal}
+                    className="mx-tag-chip"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 6,
                       padding: '4px 6px 4px 12px',
-                      borderRadius: 'var(--mx-r-pill)',
-                      background: 'var(--mx-surface)',
-                      border: '1px solid var(--mx-hairline)',
                       fontSize: 12.5,
                       color: 'var(--mx-text)',
                     }}
@@ -541,11 +539,8 @@ export function OnboardingModal({
               </div>
 
               <div
-                className="mx-sheet-row"
+                className="mx-sheet-row mx-subcard"
                 style={{
-                  background: 'var(--mx-mantle)',
-                  border: '1px solid var(--mx-hairline)',
-                  borderRadius: 'var(--mx-r-md)',
                   padding: '10px 12px',
                 }}
               >
@@ -831,14 +826,12 @@ export function OnboardingModal({
 
         {/* Zero-Trust Callout */}
         <div
+          className="mx-subcard"
           style={{
             display: 'flex',
             alignItems: 'flex-start',
             gap: 10,
             padding: '11px 13px',
-            borderRadius: 'var(--mx-r-md)',
-            background: 'var(--mx-surface)',
-            border: '1px solid var(--mx-hairline)',
           }}
         >
           <ShieldCheck size={17} style={{ color: 'var(--mx-accent)', flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
@@ -858,14 +851,12 @@ export function OnboardingModal({
               return (
                 <div
                   key={item.id}
+                  className="mx-subcard"
                   style={{
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: 10,
                     padding: '10px 12px',
-                    borderRadius: 'var(--mx-r-card)',
-                    background: 'var(--mx-mantle)',
-                    border: '1px solid var(--mx-hairline)',
                   }}
                 >
                   <AgentIcon agent={item.id} size={20} />
@@ -873,6 +864,7 @@ export function OnboardingModal({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mx-text)' }}>{item.name}</span>
                       <span
+                        className={!ready && !recommended ? 'mx-tag-chip' : undefined}
                         style={{
                           fontSize: 10.5,
                           fontWeight: 600,
@@ -882,9 +874,9 @@ export function OnboardingModal({
                             ? 'color-mix(in srgb, var(--mx-success) 16%, transparent)'
                             : recommended
                               ? 'color-mix(in srgb, var(--mx-accent) 16%, transparent)'
-                              : 'var(--mx-surface)',
+                              : undefined,
                           color: ready ? 'var(--mx-success)' : recommended ? 'var(--mx-accent)' : 'var(--mx-subtext)',
-                          border: '1px solid var(--mx-hairline)',
+                          border: ready || recommended ? '1px solid var(--mx-hairline)' : undefined,
                         }}
                       >
                         {ready
@@ -911,15 +903,13 @@ export function OnboardingModal({
               return (
                 <div
                   key={card.id}
+                  className="mx-subcard"
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
                     justifyContent: 'space-between',
                     gap: 8,
                     padding: '10px 12px',
-                    borderRadius: 'var(--mx-r-card)',
-                    background: 'var(--mx-mantle)',
-                    border: '1px solid var(--mx-hairline)',
                   }}
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

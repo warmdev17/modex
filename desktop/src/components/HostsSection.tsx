@@ -20,6 +20,7 @@ import { Skeleton, SkeletonLines } from './Skeleton';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { pickNativeFile } from '../lib/tauriNative';
 import type { Dict } from '../i18n/strings';
+import type { SettingsStrings } from '../i18n/settingsStrings';
 import type {
   HostPlatform,
   HostProfile,
@@ -32,6 +33,7 @@ import type { ModexWSClient } from '../lib/wsClient';
 
 interface HostsSectionProps {
   t: Dict;
+  st: SettingsStrings;
   client?: ModexWSClient | null;
   hosts: HostProfile[];
   activeHostId: string;
@@ -128,21 +130,22 @@ function draftFromProfile(p: HostProfile): HostDraft {
   };
 }
 
-function modeBadge(t: Dict, mode: string): string {
+function modeBadge(st: SettingsStrings, mode: string): string {
   switch (mode) {
     case 'local':
       return 'Local';
     case 'relay':
-      return t.hostModeRelay;
+      return st.hostModeRelay;
     case 'auto':
-      return t.hostModeAuto;
+      return st.hostModeAuto;
     default:
-      return t.hostModeDirect;
+      return st.hostModeDirect;
   }
 }
 
 export function HostsSection({
   t,
+  st,
   client,
   hosts,
   activeHostId,
@@ -318,12 +321,13 @@ export function HostsSection({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {client && !editing && activeHostId === 'local' && (
-        <LocalHostPairCard t={t} client={client} onToast={onToast} />
+        <LocalHostPairCard t={t} st={st} client={client} onToast={onToast} />
       )}
 
       {client && !editing && (
         <CloudAccountSection
           t={t}
+          st={st}
           client={client}
           hosts={hosts}
           activeHostId={activeHostId}
@@ -337,7 +341,7 @@ export function HostsSection({
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <p style={{ margin: 0, fontSize: 12.5, color: 'var(--mx-subtext)' }}>
-          {client ? t.cloudManualHostsHeader : t.hostsSubtitle}
+          {client ? st.cloudManualHostsHeader : t.hostsSubtitle}
         </p>
         {!editing && (
           <button
@@ -351,7 +355,7 @@ export function HostsSection({
             }}
           >
             <Plus size={13} />
-            <span>{t.addHost}</span>
+            <span>{st.addHost}</span>
           </button>
         )}
       </div>
@@ -360,7 +364,7 @@ export function HostsSection({
         <form onSubmit={(e) => void handleSave(e)} className="mx-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <strong style={{ fontSize: 13 }}>
-              {editing.id ? t.hostEditTitle.replace('{name}', editing.name) : t.addHost}
+              {editing.id ? st.hostEditTitle.replace('{name}', editing.name) : st.addHost}
             </strong>
             <button
               type="button"
@@ -383,7 +387,7 @@ export function HostsSection({
               placeholder="modex://pair/v1?..."
               value={pairUriInput}
               onChange={(e) => setPairUriInput(e.target.value)}
-              aria-label={t.importPairUri}
+              aria-label={st.importPairUri}
             />
             <button
               type="button"
@@ -392,13 +396,13 @@ export function HostsSection({
               onClick={() => void handleImportPair()}
             >
               <Link2 size={12} />
-              <span>{t.importPairUri}</span>
+              <span>{st.importPairUri}</span>
             </button>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostDisplayName}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostDisplayName}</span>
               <input
                 type="text"
                 className="mx-input"
@@ -408,8 +412,8 @@ export function HostsSection({
               />
             </label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostPlatform}</span>
-              <div className="mx-seg" role="group" aria-label={t.hostPlatform}>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostPlatform}</span>
+              <div className="mx-seg" role="group" aria-label={st.hostPlatform}>
                 {(
                   [
                     ['posix', 'Linux / macOS'],
@@ -430,13 +434,13 @@ export function HostsSection({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostTransportMode}</span>
-            <div className="mx-seg" role="group" aria-label={t.hostTransportMode} style={{ alignSelf: 'flex-start' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostTransportMode}</span>
+            <div className="mx-seg" role="group" aria-label={st.hostTransportMode} style={{ alignSelf: 'flex-start' }}>
               {(
                 [
-                  ['direct', t.hostModeDirect],
-                  ['relay', t.hostModeRelay],
-                  ['auto', t.hostModeAuto],
+                  ['direct', st.hostModeDirect],
+                  ['relay', st.hostModeRelay],
+                  ['auto', st.hostModeAuto],
                 ] as Array<['direct' | 'relay' | 'auto', string]>
               ).map(([val, label]) => (
                 <button
@@ -452,7 +456,7 @@ export function HostsSection({
           </div>
 
           {(editing.mode === 'relay' || editing.mode === 'auto') && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+            <div className="mx-subcard" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
                   <Globe size={13} style={{ color: 'var(--mx-accent)' }} />
@@ -465,12 +469,12 @@ export function HostsSection({
                   onClick={() => void handleDiscoverRelay()}
                 >
                   {discoverBusy ? <RefreshCw size={12} className="mx-spin" /> : <Server size={12} />}
-                  <span>{t.discoverRelay}</span>
+                  <span>{st.discoverRelay}</span>
                 </button>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayUrl}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostRelayUrl}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -479,7 +483,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayHostId}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostRelayHostId}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -492,7 +496,7 @@ export function HostsSection({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>
-                    {t.hostRelayToken} {editing.has_relay_token ? t.hostRelayTokenKeepHint : ''}
+                    {st.hostRelayToken} {editing.has_relay_token ? st.hostRelayTokenKeepHint : ''}
                   </span>
                   <input
                     type="password"
@@ -503,7 +507,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRelayTlsPin}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostRelayTlsPin}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -557,7 +561,7 @@ export function HostsSection({
             {editing.mode !== 'relay' && (
               <>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshHost}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostSshHost}</span>
                   <input
                     type="text"
                     className="mx-input mono"
@@ -567,7 +571,7 @@ export function HostsSection({
                   />
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshPort}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostSshPort}</span>
                   <input
                     type="number"
                     className="mx-input mono"
@@ -578,7 +582,7 @@ export function HostsSection({
               </>
             )}
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostSshUser}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostSshUser}</span>
               <input
                 type="text"
                 className="mx-input mono"
@@ -590,7 +594,7 @@ export function HostsSection({
           </div>
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostFingerprint}</span>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostFingerprint}</span>
             <input
               type="text"
               className="mx-input mono"
@@ -604,13 +608,13 @@ export function HostsSection({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--mx-subtext)' }}>
                 <KeyRound size={12} />
-                <span>{t.hostPrivateKeyLabel}</span>
+                <span>{st.hostPrivateKeyLabel}</span>
               </span>
-              <div className="mx-seg" role="group" aria-label={t.hostPrivateKeyLabel}>
+              <div className="mx-seg" role="group" aria-label={st.hostPrivateKeyLabel}>
                 {(
                   [
-                    ['path', t.hostKeyModePath],
-                    ['paste', t.hostKeyModePaste],
+                    ['path', st.hostKeyModePath],
+                    ['paste', st.hostKeyModePaste],
                   ] as Array<['path' | 'paste', string]>
                 ).map(([val, label]) => (
                   <button
@@ -638,12 +642,12 @@ export function HostsSection({
                   <button
                     type="button"
                     className="mx-btn mx-btn-icon mx-btn-outlined"
-                    title={t.browseFile}
-                    aria-label={t.browseFile}
+                    title={st.browseFile}
+                    aria-label={st.browseFile}
                     style={{ width: 34, height: 34, flexShrink: 0 }}
                     onClick={() => {
                       void pickNativeFile({
-                        title: t.browseFile,
+                        title: st.browseFile,
                         defaultPath: editing.identity_path,
                       }).then((picked) => {
                         if (picked) {
@@ -674,7 +678,7 @@ export function HostsSection({
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRemoteBin}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostRemoteBin}</span>
               <input
                 type="text"
                 className="mx-input mono"
@@ -684,7 +688,7 @@ export function HostsSection({
               />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.hostRemoteStateDir}</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.hostRemoteStateDir}</span>
               <input
                 type="text"
                 className="mx-input mono"
@@ -696,7 +700,7 @@ export function HostsSection({
           </div>
 
           {formErr && (
-            <div style={{ fontSize: 12.5, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
+            <div className="mx-callout-danger" style={{ fontSize: 12.5, padding: '6px 9px' }}>
               {formErr}
             </div>
           )}
@@ -745,10 +749,10 @@ export function HostsSection({
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: 13 }}>{h.local ? t.hostLocal : h.name}</strong>
-                        <span className="mx-host-transport-badge">{modeBadge(t, h.mode)}</span>
+                        <span className="mx-host-transport-badge">{modeBadge(st, h.mode)}</span>
                         {isActive && (
                           <span className="mx-pill" style={{ height: 20, fontSize: 10.5, borderColor: 'var(--mx-accent)', color: 'var(--mx-accent)' }}>
-                            {t.activeAccountBadge}
+                            {st.activeAccountBadge}
                           </span>
                         )}
                       </div>
@@ -818,14 +822,10 @@ export function HostsSection({
 
                 {res && (
                   <div
-                    className="mono"
+                    className={`mono ${res.ok ? 'mx-code-well' : 'mx-callout-danger'}`}
                     style={{
                       fontSize: 11.5,
                       padding: '5px 8px',
-                      borderRadius: 'var(--mx-r-md)',
-                      background: res.ok ? 'var(--mx-mantle)' : 'var(--mx-error-container)',
-                      color: res.ok ? 'var(--mx-text)' : 'var(--mx-danger)',
-                      border: `1px solid ${res.ok ? 'var(--mx-hairline)' : 'var(--mx-danger)'}`,
                     }}
                   >
                     {res.ok

@@ -958,7 +958,7 @@
 
 .mx-file-viewer-notice {
   padding: 6px 14px;
-  background: rgba(249, 226, 175, 0.12);
+  background: var(--mx-glass-notice-bg, rgba(249, 226, 175, 0.12));
   border-bottom: 1px solid var(--mx-hairline);
   color: var(--mx-warning);
   font-size: 12px;
@@ -1026,10 +1026,10 @@
 
 .mx-file-viewer-media-wrap.checker {
   background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+    linear-gradient(45deg, var(--mx-glass-checker, rgba(255, 255, 255, 0.04)) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--mx-glass-checker, rgba(255, 255, 255, 0.04)) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--mx-glass-checker, rgba(255, 255, 255, 0.04)) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--mx-glass-checker, rgba(255, 255, 255, 0.04)) 75%);
   background-size: 18px 18px;
   background-position: 0 0, 0 9px, 9px -9px, -9px 0;
 }
@@ -1139,26 +1139,6 @@
 }
 .mx-att-chip.clickable:active {
   background: var(--mx-surface-press);
-}
-
-/* Markdown wide tables */
-.mx-markdown table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 10px 0;
-  font-size: 13px;
-}
-
-.mx-markdown th,
-.mx-markdown td {
-  border: 1px solid var(--mx-hairline);
-  padding: 6px 10px;
-  text-align: left;
-}
-
-.mx-markdown th {
-  background: var(--mx-mantle);
-  font-weight: 600;
 }
 
 /* Shimmer skeletons */

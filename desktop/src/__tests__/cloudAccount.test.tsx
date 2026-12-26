@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { CloudAccountSection } from '../components/CloudAccountSection';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import type { CloudStatusResponse, HostProfile } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const t = stringsFor('en');
+const st = settingsStringsFor('en');
 
 function makeMockClient(overrides: Partial<Record<keyof ModexWSClient, unknown>> = {}): ModexWSClient {
   return {
@@ -70,6 +72,7 @@ describe('CloudAccountSection', () => {
     render(
       <CloudAccountSection
         t={t}
+        st={st}
         client={client}
         hosts={[]}
         activeHostId="local"
@@ -78,13 +81,13 @@ describe('CloudAccountSection', () => {
       />,
     );
 
-    const signInBtn = await screen.findByRole('button', { name: t.cloudSignInBrowser });
-    expect(screen.queryByText(t.cloudUsePasswordToggle)).toBeNull();
+    const signInBtn = await screen.findByRole('button', { name: st.cloudSignInBrowser });
+    expect(screen.queryByText(st.cloudUsePasswordToggle)).toBeNull();
 
     fireEvent.click(signInBtn);
     await waitFor(() => {
       expect(screen.getByText('ABCD-EFGH')).toBeTruthy();
-      expect(screen.getByText(t.cloudWaitingApproval)).toBeTruthy();
+      expect(screen.getByText(st.cloudWaitingApproval)).toBeTruthy();
     });
     expect(client.startCloudLogin).toHaveBeenCalledWith({ server_url: 'https://relay.modex.io.vn' });
 
@@ -131,6 +134,7 @@ describe('CloudAccountSection', () => {
     render(
       <CloudAccountSection
         t={t}
+        st={st}
         client={client}
         hosts={[]}
         activeHostId="local"
@@ -139,11 +143,11 @@ describe('CloudAccountSection', () => {
       />,
     );
 
-    const toggle = await screen.findByRole('button', { name: t.cloudUsePasswordToggle });
+    const toggle = await screen.findByRole('button', { name: st.cloudUsePasswordToggle });
     fireEvent.click(toggle);
-    fireEvent.change(screen.getByLabelText(t.cloudEmailPlaceholder), { target: { value: 'dev@example.com' } });
-    fireEvent.change(screen.getByLabelText(t.cloudPasswordPlaceholder), { target: { value: 'secret1234' } });
-    fireEvent.click(screen.getByRole('button', { name: t.cloudSignInPassword }));
+    fireEvent.change(screen.getByLabelText(st.cloudEmailPlaceholder), { target: { value: 'dev@example.com' } });
+    fireEvent.change(screen.getByLabelText(st.cloudPasswordPlaceholder), { target: { value: 'secret1234' } });
+    fireEvent.click(screen.getByRole('button', { name: st.cloudSignInPassword }));
 
     await waitFor(() => {
       expect(client.loginCloudPassword).toHaveBeenCalledWith({
@@ -192,6 +196,7 @@ describe('CloudAccountSection', () => {
     render(
       <CloudAccountSection
         t={t}
+        st={st}
         client={client}
         hosts={hosts}
         activeHostId="local"
@@ -218,16 +223,16 @@ describe('CloudAccountSection', () => {
       });
     });
 
-    fireEvent.click(screen.getByRole('button', { name: t.cloudLinkThisComputer }));
+    fireEvent.click(screen.getByRole('button', { name: st.cloudLinkThisComputer }));
     await waitFor(() => expect(client.startCloudHostLink).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole('button', { name: `${t.cloudUnlinkHost} Studio PC` }));
+    fireEvent.click(screen.getByRole('button', { name: `${st.cloudUnlinkHost} Studio PC` }));
     expect(onSubDialogChange).toHaveBeenCalledWith(true);
-    fireEvent.click(screen.getByRole('button', { name: t.cloudUnlinkHost }));
+    fireEvent.click(screen.getByRole('button', { name: st.cloudUnlinkHost }));
     await waitFor(() => expect(client.unlinkCloudHost).toHaveBeenCalledWith('h1'));
 
-    fireEvent.click(screen.getByRole('button', { name: t.cloudSignOut }));
-    const confirmBtns = screen.getAllByRole('button', { name: t.cloudSignOut });
+    fireEvent.click(screen.getByRole('button', { name: st.cloudSignOut }));
+    const confirmBtns = screen.getAllByRole('button', { name: st.cloudSignOut });
     fireEvent.click(confirmBtns[confirmBtns.length - 1]);
     await waitFor(() => {
       expect(client.logoutCloud).toHaveBeenCalled();
