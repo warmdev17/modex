@@ -1005,6 +1005,54 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
+        {(uploadProgress.uploading || dictating) && (
+          <div className="mx-composer-float-strip">
+            {uploadProgress.uploading && (
+              <div className="mx-upload-queue-row">
+                <div className="mx-upload-queue-chip" role="status" aria-live="polite">
+                  <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
+                  <span className="mx-upload-queue-label">
+                    {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
+                  </span>
+                  <button
+                    type="button"
+                    className="mx-upload-queue-cancel"
+                    onClick={() => uploadQueueRef.current?.cancelAll()}
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {dictating && (
+              <div className="mx-voice-bar">
+                <span className="mx-voice-dot" aria-hidden="true" />
+                <span className="mx-voice-text" aria-live="off">
+                  {stoppingVoice ? t.voiceStopping : interimTranscript || t.voiceListening}
+                </span>
+                <button
+                  type="button"
+                  className="mx-voice-lang-btn"
+                  onClick={handleCycleVoiceLang}
+                  title={t.voiceLangCycleHint}
+                  aria-label={`${t.voiceLangCycleHint}: ${voiceLangShortLabel(voiceLang, lang)}`}
+                >
+                  {voiceLangShortLabel(voiceLang, lang)}
+                </button>
+                <button
+                  type="button"
+                  className="mx-voice-stop-btn"
+                  onClick={stopDictation}
+                  title={t.voiceStop}
+                  aria-label={t.voiceStop}
+                >
+                  <ChatGlyph name="stop" size={11} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <FollowUpQueueStrip
           t={t}
           items={queuedFollowUps}
@@ -1017,24 +1065,6 @@ export function Composer({
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
-          {uploadProgress.uploading && (
-            <div className="mx-upload-queue-row">
-              <div className="mx-upload-queue-chip" role="status" aria-live="polite">
-                <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
-                <span className="mx-upload-queue-label">
-                  {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
-                </span>
-                <button
-                  type="button"
-                  className="mx-upload-queue-cancel"
-                  onClick={() => uploadQueueRef.current?.cancelAll()}
-                >
-                  {t.cancel}
-                </button>
-              </div>
-            </div>
-          )}
-
           {attachments.length > 0 && (
             <div className="mx-att-row">
               {attachments.map((att, idx) =>
@@ -1225,32 +1255,6 @@ export function Composer({
             }}
           />
 
-          {dictating && (
-            <div className="mx-voice-bar">
-              <span className="mx-voice-dot" aria-hidden="true" />
-              <span className="mx-voice-text" aria-live="off">
-                {stoppingVoice ? t.voiceStopping : interimTranscript || t.voiceListening}
-              </span>
-              <button
-                type="button"
-                className="mx-voice-lang-btn"
-                onClick={handleCycleVoiceLang}
-                title={t.voiceLangCycleHint}
-                aria-label={`${t.voiceLangCycleHint}: ${voiceLangShortLabel(voiceLang, lang)}`}
-              >
-                {voiceLangShortLabel(voiceLang, lang)}
-              </button>
-              <button
-                type="button"
-                className="mx-voice-stop-btn"
-                onClick={stopDictation}
-                title={t.voiceStop}
-                aria-label={t.voiceStop}
-              >
-                <ChatGlyph name="stop" size={11} />
-              </button>
-            </div>
-          )}
           <span
             role="status"
             aria-live="polite"
@@ -1266,8 +1270,8 @@ export function Composer({
             {stoppingVoice ? t.voiceStopping : dictating ? t.voiceListening : ''}
           </span>
 
-          <div className="mx-composer-bottom" style={{ minHeight: 34 }}>
-            <div className="mx-composer-left">
+          <div className="mx-composer-bottom" style={{ minHeight: 36 }}>
+            <div className="mx-composer-left" style={{ minWidth: 0 }}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1394,7 +1398,7 @@ export function Composer({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <button
                 type="button"
                 className={`mx-composer-circle-btn mx-voice-btn ${dictating ? 'listening' : ''} ${!speechSupported ? 'unsupported' : ''}`}

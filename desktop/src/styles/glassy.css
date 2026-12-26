@@ -317,7 +317,9 @@
 }
 
 :root[data-ui-style='glassy'] .mx-composer-card,
-:root[data-ui-style='glassy'] .mx-followup-strip {
+:root[data-ui-style='glassy'] .mx-followup-strip,
+:root[data-ui-style='glassy'] .mx-composer-float-strip .mx-upload-queue-chip,
+:root[data-ui-style='glassy'] .mx-composer-float-strip .mx-voice-bar {
   background-color: var(--mx-glass-surface-bg, var(--mx-surface));
   background-image: var(--mx-glass-sheen);
   border-color: var(--mx-glass-border, var(--mx-hairline));

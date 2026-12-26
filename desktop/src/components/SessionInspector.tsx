@@ -217,7 +217,7 @@ export function SessionInspector({
                 tabIndex={subagentFilter === id ? 0 : -1}
                 aria-selected={subagentFilter === id}
                 aria-controls="mx-subagent-tabpanel"
-                className={`mx-seg-item ${subagentFilter === id ? 'active' : ''}`}
+                className={`mx-seg-item tabular ${subagentFilter === id ? 'active' : ''}`}
                 style={{ flex: 1, minWidth: 0, justifyContent: 'center', padding: '0 4px', fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                 onClick={() => {
                   setSubagentFilter(id);

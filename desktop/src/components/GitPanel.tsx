@@ -605,7 +605,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         </div>
       )}
 
-      {loadingDiff ? (
+      {loadingDiff && !selectedDiff ? (
         <div className="mx-card mx-skeleton-card" aria-busy="true" aria-label="Loading diff" style={{ padding: 8 }}>
           <Skeleton width="52%" height={11} />
           <div className="mx-diff-box" style={{ padding: 10 }}>
@@ -613,8 +613,8 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
           </div>
         </div>
       ) : selectedDiff && (
-        <div className="mx-card" style={{ padding: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <div className="mx-card" aria-busy={loadingDiff || undefined} style={{ padding: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, opacity: loadingDiff ? 0.55 : 1, transition: 'opacity 140ms ease' }}>
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all', flex: 1 }}>
               {selectedDiff.path}
             </div>
@@ -643,94 +643,101 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
               </button>
             )}
           </div>
-          <div
-            className="mx-diff-box"
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && diffSelRange) {
-                e.preventDefault();
-                e.stopPropagation();
-                clearDiffSelection();
-              }
-            }}
-          >
-            {selectedDiffRows.map((row, i) => {
-              const selected = Boolean(diffSelRange && i >= diffSelRange.start && i <= diffSelRange.end);
-              const lineCls = [
-                'mx-diff-line',
-                row.cls,
-                onQuoteToComposer ? 'clickable' : '',
-                selected ? 'selected' : '',
-              ]
-                .filter(Boolean)
-                .join(' ');
-              const interactiveProps = onQuoteToComposer
-                ? {
-                    role: 'button' as const,
-                    tabIndex: 0,
-                    'aria-pressed': selected,
-                    onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(i, e.shiftKey),
-                    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleDiffLineClick(i, e.shiftKey);
-                      } else if (e.key === 'Escape' && diffSelRange) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        clearDiffSelection();
-                      }
-                    },
-                  }
-                : {};
-              return row.tokens === null ? (
-                <div key={i} className={lineCls} {...interactiveProps}>
-                  {row.raw}
-                </div>
-              ) : (
-                <div key={i} className={lineCls} {...interactiveProps}>
-                  {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
-                  {row.tokens.map((tok, tidx) => {
-                    const color = roleColorVar(tok.role);
-                    return (
-                      <span key={tidx} style={color ? { color } : undefined}>
-                        {tok.text}
-                      </span>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-          {onQuoteToComposer && diffSelRange && (
-            <div className="mx-quote-pill-bar inline" role="toolbar" aria-label={t.askAboutDiff}>
-              <button
-                type="button"
-                className="mx-btn mx-btn-sm mx-btn-primary mx-quote-ask-btn"
-                onClick={() => {
-                  const quote = formatDiffQuote({
-                    path: selectedDiff.path,
-                    staged: selectedDiff.staged,
-                    text: selectedDiff.text,
-                    startIdx: diffSelRange.start,
-                    endIdx: diffSelRange.end,
-                  });
+          <div className="mx-diff-box-wrap">
+            <div
+              className="mx-diff-box"
+              style={{
+                opacity: loadingDiff ? 0.55 : 1,
+                transition: 'opacity 140ms ease',
+                pointerEvents: loadingDiff ? 'none' : undefined,
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && diffSelRange) {
+                  e.preventDefault();
+                  e.stopPropagation();
                   clearDiffSelection();
-                  onQuoteToComposer(quote);
-                }}
-              >
-                {t.askAboutDiff}
-              </button>
-              <button
-                type="button"
-                className="mx-btn mx-btn-icon"
-                style={{ width: 26, height: 26 }}
-                aria-label={t.clearSelection}
-                title={t.clearSelection}
-                onClick={clearDiffSelection}
-              >
-                <X size={13} />
-              </button>
+                }
+              }}
+            >
+              {selectedDiffRows.map((row, i) => {
+                const selected = Boolean(diffSelRange && i >= diffSelRange.start && i <= diffSelRange.end);
+                const lineCls = [
+                  'mx-diff-line',
+                  row.cls,
+                  onQuoteToComposer ? 'clickable' : '',
+                  selected ? 'selected' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const interactiveProps = onQuoteToComposer
+                  ? {
+                      role: 'button' as const,
+                      tabIndex: 0,
+                      'aria-pressed': selected,
+                      onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(i, e.shiftKey),
+                      onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleDiffLineClick(i, e.shiftKey);
+                        } else if (e.key === 'Escape' && diffSelRange) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          clearDiffSelection();
+                        }
+                      },
+                    }
+                  : {};
+                return row.tokens === null ? (
+                  <div key={i} className={lineCls} {...interactiveProps}>
+                    {row.raw}
+                  </div>
+                ) : (
+                  <div key={i} className={lineCls} {...interactiveProps}>
+                    {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
+                    {row.tokens.map((tok, tidx) => {
+                      const color = roleColorVar(tok.role);
+                      return (
+                        <span key={tidx} style={color ? { color } : undefined}>
+                          {tok.text}
+                        </span>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
-          )}
+            {!loadingDiff && onQuoteToComposer && diffSelRange && (
+              <div className="mx-quote-pill-bar diff-overlay" role="toolbar" aria-label={t.askAboutDiff}>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-sm mx-btn-primary mx-quote-ask-btn"
+                  onClick={() => {
+                    const quote = formatDiffQuote({
+                      path: selectedDiff.path,
+                      staged: selectedDiff.staged,
+                      text: selectedDiff.text,
+                      startIdx: diffSelRange.start,
+                      endIdx: diffSelRange.end,
+                    });
+                    clearDiffSelection();
+                    onQuoteToComposer(quote);
+                  }}
+                >
+                  {t.askAboutDiff}
+                </button>
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26 }}
+                  aria-label={t.clearSelection}
+                  title={t.clearSelection}
+                  onClick={clearDiffSelection}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

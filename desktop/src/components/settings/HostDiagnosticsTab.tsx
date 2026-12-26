@@ -368,10 +368,12 @@ export function HostDiagnosticsTab({
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-outlined"
+              style={{ minWidth: 148 }}
               disabled={checkingUpdate || applyingUpdate || !client}
               onClick={() => void checkUpdates()}
             >
-              {checkingUpdate ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : st.hostReleaseCheckBtn}
+              {checkingUpdate && <ChatGlyph name="refresh" size={12} className="mx-spin" aria-hidden />}
+              <span>{st.hostReleaseCheckBtn}</span>
             </button>
             {updateInfo?.updateAvailable && (
               <button
@@ -388,7 +390,18 @@ export function HostDiagnosticsTab({
         </div>
 
         {updateInfo ? (
-          <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div
+            aria-busy={checkingUpdate || undefined}
+            style={{
+              fontSize: 12.5,
+              color: 'var(--mx-subtext)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              opacity: checkingUpdate ? 0.58 : 1,
+              transition: 'opacity 140ms ease',
+            }}
+          >
             <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span>
                 {st.updateCurrentLabel}: {updateInfo.currentVersion} · {st.updateLatestLabel}: {updateInfo.latestVersion} ·{' '}
@@ -462,6 +475,8 @@ export function HostDiagnosticsTab({
               padding: '7px 9px',
               borderColor: applyResult.reloadArmed ? 'var(--mx-accent)' : undefined,
               color: 'var(--mx-text)',
+              opacity: checkingUpdate ? 0.58 : 1,
+              transition: 'opacity 140ms ease',
             }}
           >
             <div>

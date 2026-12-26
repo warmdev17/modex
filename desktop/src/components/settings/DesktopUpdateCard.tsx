@@ -64,7 +64,9 @@ export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, o
         if (!mountedRef.current || checkSeqRef.current !== reqId) return;
         setInfo(res);
         setSelectedFormat(res.selected_format ?? '');
-        setDownloaded(null);
+        setDownloaded((prev) =>
+          prev && prev.version === res.latest_version && prev.format === res.selected_format ? prev : null,
+        );
         onChecked?.(res);
       } catch (err) {
         if (!mountedRef.current || checkSeqRef.current !== reqId) return;
@@ -148,10 +150,12 @@ export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, o
           <button
             type="button"
             className="mx-btn mx-btn-sm mx-btn-outlined"
+            style={{ minWidth: 176 }}
             disabled={checking || downloading || !client}
             onClick={() => void handleCheck({ force: true })}
           >
-            {checking ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : st.desktopUpdateCheck}
+            {checking && <ChatGlyph name="refresh" size={12} className="mx-spin" aria-hidden />}
+            <span>{st.desktopUpdateCheck}</span>
           </button>
           {info?.update_available && info.supported && (
             <button
@@ -168,7 +172,18 @@ export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, o
       </div>
 
       {info ? (
-        <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div
+          aria-busy={checking || undefined}
+          style={{
+            fontSize: 12.5,
+            color: 'var(--mx-subtext)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            opacity: checking ? 0.58 : 1,
+            transition: 'opacity 140ms ease',
+          }}
+        >
           <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span>
               {st.updateCurrentLabel}: {info.current_version} · {st.updateLatestLabel}: {info.latest_version || '—'} ·{' '}
@@ -261,6 +276,8 @@ export function DesktopUpdateCard({ st, client, initialInfo = null, onChecked, o
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
+            opacity: checking ? 0.58 : 1,
+            transition: 'opacity 140ms ease',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--mx-accent)', fontWeight: 600 }}>

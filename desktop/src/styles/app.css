@@ -117,6 +117,16 @@ textarea:focus-visible,
   min-width: 0;
 }
 
+.mx-topbar .mx-host-pill {
+  min-width: 156px;
+}
+
+@media (max-width: 720px) {
+  .mx-topbar .mx-host-pill {
+    min-width: 112px;
+  }
+}
+
 .mx-topbar-left {
   flex: 1;
 }
@@ -1254,7 +1264,7 @@ textarea:focus-visible,
 }
 
 .mx-subagent-tabpanel {
-  min-height: 112px;
+  min-height: 160px;
 }
 
 /* Shared flat basic-safe surfaces & feedback primitives */
@@ -2272,7 +2282,7 @@ textarea:focus-visible,
 
 .mx-kbd-btn {
   height: 28px;
-  min-width: 102px;
+  min-width: 146px;
   padding: 0 12px;
   border-radius: var(--mx-r-pill);
   border: 1px solid var(--mx-hairline);
@@ -2280,6 +2290,7 @@ textarea:focus-visible,
   color: var(--mx-text);
   font-family: var(--mx-font-mono);
   font-size: var(--mx-ui-xs);
+  white-space: nowrap;
   cursor: pointer;
   display: inline-flex;
   align-items: center;

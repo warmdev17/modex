@@ -523,69 +523,79 @@ export function Sidebar({
           </button>
         </div>
 
-        {showFilterChips && (
-          <div className="mx-sidebar-chips" role="group" aria-label={t.searchSessions}>
-            <button
-              type="button"
-              className={`mx-sidebar-chip${statusFilter === 'all' && !agentFilter ? ' active' : ''}`}
-              aria-pressed={statusFilter === 'all' && !agentFilter}
-              onClick={() => {
-                setStatusFilter('all');
-                setAgentFilter('');
-              }}
-            >
-              <span>{t.filterAll}</span>
-            </button>
-            {(runningCount > 0 || statusFilter === 'running') && (
-              <button
-                type="button"
-                className={`mx-sidebar-chip${statusFilter === 'running' ? ' active' : ''}`}
-                aria-pressed={statusFilter === 'running'}
-                onClick={() => setStatusFilter((cur) => (cur === 'running' ? 'all' : 'running'))}
-              >
-                <span>{t.filterRunning}</span>
-                <span className="mx-sidebar-chip-count">{runningCount}</span>
-              </button>
-            )}
-            {(unreadCount > 0 || statusFilter === 'unread') && (
-              <button
-                type="button"
-                className={`mx-sidebar-chip${statusFilter === 'unread' ? ' active' : ''}`}
-                aria-pressed={statusFilter === 'unread'}
-                onClick={() => setStatusFilter((cur) => (cur === 'unread' ? 'all' : 'unread'))}
-              >
-                <span>{t.filterUnread}</span>
-                <span className="mx-sidebar-chip-count">{unreadCount}</span>
-              </button>
-            )}
-            {unreadCount > 0 && onMarkAllRead && (
-              <button
-                type="button"
-                className="mx-sidebar-chip"
-                aria-label={t.markAllRead}
-                title={t.markAllRead}
-                onClick={onMarkAllRead}
-              >
-                <CheckCheck size={12} aria-hidden="true" />
-              </button>
-            )}
-            {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&
-              distinctAgents.map((agId) => {
-                const active = agentFilter === agId;
-                const label = agentLabelById.get(agId) || agId;
-                return (
+        {!showArchived && sessions.length > 0 && (
+          <div
+            className="mx-sidebar-chips"
+            style={{ minHeight: 26 }}
+            role={showFilterChips ? 'group' : undefined}
+            aria-label={showFilterChips ? t.searchSessions : undefined}
+            aria-hidden={!showFilterChips || undefined}
+          >
+            {showFilterChips && (
+              <>
+                <button
+                  type="button"
+                  className={`mx-sidebar-chip${statusFilter === 'all' && !agentFilter ? ' active' : ''}`}
+                  aria-pressed={statusFilter === 'all' && !agentFilter}
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setAgentFilter('');
+                  }}
+                >
+                  <span>{t.filterAll}</span>
+                </button>
+                {(runningCount > 0 || statusFilter === 'running') && (
                   <button
-                    key={agId}
                     type="button"
-                    className={`mx-sidebar-chip${active ? ' active' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => setAgentFilter((cur) => (cur === agId ? '' : agId))}
+                    className={`mx-sidebar-chip${statusFilter === 'running' ? ' active' : ''}`}
+                    aria-pressed={statusFilter === 'running'}
+                    onClick={() => setStatusFilter((cur) => (cur === 'running' ? 'all' : 'running'))}
                   >
-                    <AgentIcon agent={agId} size={12} />
-                    <span>{label}</span>
+                    <span>{t.filterRunning}</span>
+                    <span className="mx-sidebar-chip-count tabular">{runningCount}</span>
                   </button>
-                );
-              })}
+                )}
+                {(unreadCount > 0 || statusFilter === 'unread') && (
+                  <button
+                    type="button"
+                    className={`mx-sidebar-chip${statusFilter === 'unread' ? ' active' : ''}`}
+                    aria-pressed={statusFilter === 'unread'}
+                    onClick={() => setStatusFilter((cur) => (cur === 'unread' ? 'all' : 'unread'))}
+                  >
+                    <span>{t.filterUnread}</span>
+                    <span className="mx-sidebar-chip-count tabular">{unreadCount}</span>
+                  </button>
+                )}
+                {unreadCount > 0 && onMarkAllRead && (
+                  <button
+                    type="button"
+                    className="mx-sidebar-chip"
+                    aria-label={t.markAllRead}
+                    title={t.markAllRead}
+                    onClick={onMarkAllRead}
+                  >
+                    <CheckCheck size={12} aria-hidden="true" />
+                  </button>
+                )}
+                {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&
+                  distinctAgents.map((agId) => {
+                    const active = agentFilter === agId;
+                    const label = agentLabelById.get(agId) || agId;
+                    return (
+                      <button
+                        key={agId}
+                        type="button"
+                        className={`mx-sidebar-chip${active ? ' active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setAgentFilter((cur) => (cur === agId ? '' : agId))}
+                      >
+                        <AgentIcon agent={agId} size={12} />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+              </>
+            )}
           </div>
         )}
       </div>
@@ -690,7 +700,7 @@ export function Sidebar({
                     {filteredRuns.length > 5 && !showAllOrch && (
                       <button
                         type="button"
-                        className="mx-btn mx-btn-sm"
+                        className="mx-btn mx-btn-sm tabular"
                         style={{ width: '100%', justifyContent: 'center', marginTop: 2, color: 'var(--mx-accent)' }}
                         onClick={() => setShowAllOrch(true)}
                       >

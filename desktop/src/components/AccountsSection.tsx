@@ -511,6 +511,7 @@ export function AccountsSection({
                           <button
                             type="button"
                             className="mx-btn mx-btn-sm mx-btn-outlined"
+                            style={{ minWidth: 102 }}
                             disabled={!client || Boolean(busyKey)}
                             onClick={() => void handleStartLogin(sum.agent, acc.id)}
                           >
@@ -522,6 +523,7 @@ export function AccountsSection({
                           <button
                             type="button"
                             className="mx-btn mx-btn-sm mx-btn-primary"
+                            style={{ minWidth: 72 }}
                             disabled={!client || Boolean(busyKey)}
                             onClick={() => void handleSwitch(sum.agent, acc)}
                           >

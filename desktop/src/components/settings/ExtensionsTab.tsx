@@ -174,12 +174,14 @@ export function ExtensionsTab({ t, st, client, workspace, active, onToast }: Ext
   const mcpServers = snapshot?.mcp_servers ?? [];
   const skills = snapshot?.skills ?? [];
 
-  const filterKeys = useMemo(() => {
+  const mcpFilterKeys = useMemo(() => {
     const keys = new Set<string>();
-    if (segment === 'mcp') {
-      mcpServers.forEach((m) => keys.add(m.runtime));
-      return Array.from(keys).sort();
-    }
+    mcpServers.forEach((m) => keys.add(m.runtime));
+    return Array.from(keys).sort();
+  }, [mcpServers]);
+
+  const skillFilterKeys = useMemo(() => {
+    const keys = new Set<string>();
     skills.forEach((s) => skillScopes(s).forEach((sc) => keys.add(sc)));
     return Array.from(keys).sort((a, b) => {
       const pa = scopePriority(a);
@@ -187,7 +189,10 @@ export function ExtensionsTab({ t, st, client, workspace, active, onToast }: Ext
       if (pa !== pb) return pa - pb;
       return a.localeCompare(b);
     });
-  }, [mcpServers, segment, skills]);
+  }, [skills]);
+
+  const filterKeys = segment === 'mcp' ? mcpFilterKeys : skillFilterKeys;
+  const hasAnyFilterBar = mcpFilterKeys.length > 1 || skillFilterKeys.length > 1;
 
   const filteredMcp = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -299,7 +304,7 @@ export function ExtensionsTab({ t, st, client, workspace, active, onToast }: Ext
             type="button"
             role="tab"
             aria-selected={segment === 'mcp'}
-            className={`mx-seg-item ${segment === 'mcp' ? 'active' : ''}`}
+            className={`mx-seg-item tabular ${segment === 'mcp' ? 'active' : ''}`}
             onClick={() => setSegment('mcp')}
           >
             {`${st.extensionsMcpSegment} (${mcpEnabledCount}/${mcpServers.length})`}
@@ -308,7 +313,7 @@ export function ExtensionsTab({ t, st, client, workspace, active, onToast }: Ext
             type="button"
             role="tab"
             aria-selected={segment === 'skills'}
-            className={`mx-seg-item ${segment === 'skills' ? 'active' : ''}`}
+            className={`mx-seg-item tabular ${segment === 'skills' ? 'active' : ''}`}
             onClick={() => setSegment('skills')}
           >
             {`${st.extensionsSkillsSegment} (${skillEnabledCount}/${skills.length})`}
@@ -384,25 +389,29 @@ export function ExtensionsTab({ t, st, client, workspace, active, onToast }: Ext
             />
           </div>
 
-          {filterKeys.length > 1 && (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`mx-btn mx-btn-sm ${filterKey === 'all' ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
-                onClick={() => setFilterKey('all')}
-              >
-                {st.extensionsAllFilter}
-              </button>
-              {filterKeys.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`mx-btn mx-btn-sm ${filterKey === k ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
-                  onClick={() => setFilterKey(k)}
-                >
-                  {segment === 'mcp' ? formatRuntimeLabel(k) : formatScopeLabel(k, st)}
-                </button>
-              ))}
+          {hasAnyFilterBar && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', minHeight: 28 }}>
+              {filterKeys.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className={`mx-btn mx-btn-sm ${filterKey === 'all' ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                    onClick={() => setFilterKey('all')}
+                  >
+                    {st.extensionsAllFilter}
+                  </button>
+                  {filterKeys.map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`mx-btn mx-btn-sm ${filterKey === k ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                      onClick={() => setFilterKey(k)}
+                    >
+                      {segment === 'mcp' ? formatRuntimeLabel(k) : formatScopeLabel(k, st)}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           )}
 

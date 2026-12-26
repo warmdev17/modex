@@ -288,10 +288,21 @@
   border: 1px solid var(--mx-hairline);
 }
 
+.mx-diff-box-wrap {
+  position: relative;
+}
+
 .mx-quote-pill-bar.inline {
   position: static;
   margin-top: 6px;
   align-self: flex-end;
+}
+
+.mx-quote-pill-bar.diff-overlay {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 16;
 }
 
 .mx-quote-ask-btn {

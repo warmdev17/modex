@@ -1,4 +1,4 @@
-import { Columns2, Download, ListOrdered, Loader2, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
+import { Columns2, Download, ListOrdered, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -92,7 +92,6 @@ export function TopBar({
   loadingUsage = false,
   onRefreshUsage,
   subagents = [],
-  onOpenSubagents,
   hasMessages = false,
   transcriptSearchOpen = false,
   promptJumpOpen = false,
@@ -164,6 +163,13 @@ export function TopBar({
   const showTranscriptTools = Boolean(activeThreadId) && !activeOrchRun && hasMessages;
   const effectiveSubagents = applySubagentConnectionState(subagents, hubStatus.connected);
   const runningSubagentsCount = effectiveSubagents.filter((s) => isActiveSubagentStatus(s.status)).length;
+  const hasRunningSubagents = !activeOrchRun && Boolean(activeThreadId) && runningSubagentsCount > 0;
+  const inspectorLabel = hasRunningSubagents
+    ? `${t.inspector} (${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning})`
+    : t.inspector;
+  const inspectorTitle = hasRunningSubagents
+    ? `${t.inspector} · ${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning} (${inspectorHint})`
+    : `${t.inspector} (${inspectorHint})`;
 
   return (
     <header className="mx-topbar">
@@ -206,20 +212,6 @@ export function TopBar({
       <div className="mx-topbar-right">
         {showUsage && (
           <UsagePopover t={t} usage={usage} loading={loadingUsage} activeThreadId={activeThreadId} onRefresh={onRefreshUsage} />
-        )}
-
-        {!activeOrchRun && activeThreadId && runningSubagentsCount > 0 && onOpenSubagents && (
-          <button
-            type="button"
-            className="mx-btn mx-btn-sm mx-btn-outlined"
-            style={{ height: 32, padding: '0 10px' }}
-            onClick={onOpenSubagents}
-            title={`${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`}
-            aria-label={`${t.subagentActivity}: ${runningSubagentsCount} ${t.subagentsRunning}`}
-          >
-            <Loader2 size={13} className="mx-spin" style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-            <span className="tabular">{runningSubagentsCount}</span>
-          </button>
         )}
 
         {showTranscriptTools && onOpenTranscriptSearch && (
@@ -314,12 +306,26 @@ export function TopBar({
         <button
           type="button"
           className={`mx-btn mx-btn-icon ${inspectorOpen ? 'mx-btn-outlined' : ''}`}
+          style={{ position: 'relative' }}
           onClick={onToggleInspector}
-          title={`${t.inspector} (${inspectorHint})`}
-          aria-label={t.inspector}
+          title={inspectorTitle}
+          aria-label={inspectorLabel}
           aria-pressed={inspectorOpen}
         >
           <PanelRight size={16} />
+          {hasRunningSubagents && (
+            <span
+              className="mx-dot accent"
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: 4,
+                right: 4,
+                width: 7,
+                height: 7,
+              }}
+            />
+          )}
         </button>
 
         <button
