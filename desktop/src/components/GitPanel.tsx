@@ -362,7 +362,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
   }
 
   if (!workspace) {
-    return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>Open a workspace to inspect Git changes.</div>;
+    return <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.gitNoWorkspace}</div>;
   }
 
   if (status && !status.isRepo) {

@@ -49,6 +49,22 @@ function scopePriority(scope: string): number {
   }
 }
 
+export function formatRuntimeLabel(runtime: string): string {
+  switch (runtime) {
+    case 'antigravity':
+      return 'Antigravity';
+    case 'claude':
+    case 'claude-code':
+      return 'Claude Code';
+    case 'codex':
+      return 'Codex';
+    case 'opencode':
+      return 'OpenCode';
+    default:
+      return runtime;
+  }
+}
+
 function formatScopeLabel(scope: string, t: Dict): string {
   switch (scope) {
     case 'workspace':
@@ -391,7 +407,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                   className={`mx-btn mx-btn-sm ${filterKey === k ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
                   onClick={() => setFilterKey(k)}
                 >
-                  {segment === 'mcp' ? k : formatScopeLabel(k, t)}
+                  {segment === 'mcp' ? formatRuntimeLabel(k) : formatScopeLabel(k, t)}
                 </button>
               ))}
             </div>
@@ -428,7 +444,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mx-text)' }}>{item.name}</span>
                           <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
-                            {`${item.runtime} · ${item.scope}`}
+                            {`${formatRuntimeLabel(item.runtime)} · ${item.scope}`}
                           </span>
                           {item.has_env && (
                             <span className="mx-pill" style={{ height: 20, fontSize: 10.5, color: 'var(--mx-accent)' }}>

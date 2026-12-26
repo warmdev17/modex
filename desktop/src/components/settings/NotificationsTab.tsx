@@ -72,8 +72,8 @@ export function NotificationsTab({
       />
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.notificationsSubtitle}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)', flex: '1 1 260px', minWidth: 0 }}>{t.notificationsSubtitle}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           {!isTauriRuntime() && browserPerm !== 'unsupported' && (
             <button
               type="button"

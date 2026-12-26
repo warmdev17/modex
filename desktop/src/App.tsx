@@ -792,7 +792,7 @@ export function App() {
                     </button>
                     <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" onClick={() => void store.retryHostConnection()}>
                       <ChatGlyph name="refresh" size={12} />
-                      <span>Retry</span>
+                      <span>{store.t.retry}</span>
                     </button>
                   </div>
                 </div>

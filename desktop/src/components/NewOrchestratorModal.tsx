@@ -133,12 +133,12 @@ export function NewOrchestratorModal({
           )}
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
-            <span style={{ color: 'var(--mx-subtext)', fontWeight: 500 }}>Goal</span>
+            <span style={{ color: 'var(--mx-subtext)', fontWeight: 500 }}>{t.orchGoalLabel}</span>
             <textarea
               rows={4}
               className="mx-input"
               style={{ height: 'auto', padding: '8px 10px', resize: 'vertical', lineHeight: 1.45 }}
-              placeholder="Multi-agent pipeline goal…"
+              placeholder={t.orchGoalPlaceholder}
               value={goal}
               autoFocus
               onChange={(e) => setGoal(e.target.value)}

@@ -135,7 +135,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
   return (
     <div className="mx-card" data-testid="desktop-update-card">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, minWidth: 0 }}>
           <Laptop size={15} style={{ color: 'var(--mx-accent)' }} />
           <span>{t.desktopUpdateTitle}</span>
           {info?.update_available && (
@@ -144,7 +144,7 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
             </span>
           )}
         </span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginLeft: 'auto' }}>
           <button
             type="button"
             className="mx-btn mx-btn-sm mx-btn-outlined"
@@ -171,8 +171,8 @@ export function DesktopUpdateCard({ t, client, initialInfo = null, onChecked, on
         <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span>
-              Current: {info.current_version} · Latest: {info.latest_version || '—'} ·{' '}
-              {info.update_available ? 'Update available' : 'Up to date'}
+              {t.updateCurrentLabel}: {info.current_version} · {t.updateLatestLabel}: {info.latest_version || '—'} ·{' '}
+              {info.update_available ? t.updateAvailableLabel : t.updateUpToDateLabel}
             </span>
             {info.prerelease && (
               <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>prerelease</span>

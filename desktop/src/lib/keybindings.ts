@@ -15,6 +15,9 @@ export const DESKTOP_KEYBINDING_KEYS: readonly DesktopKeybindingAction[] = [
   'zoom_reset',
 ] as const;
 
+export const VISIBLE_DESKTOP_KEYBINDING_KEYS: DesktopKeybindingAction[] =
+  DESKTOP_KEYBINDING_KEYS.filter((k) => k !== 'toggle_detail');
+
 export const DEFAULT_DESKTOP_KEYBINDINGS: DesktopKeybindings = {
   palette: 'ctrl+k',
   toggle_sidebar: 'ctrl+b',

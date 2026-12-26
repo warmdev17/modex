@@ -340,7 +340,7 @@ export function ModelEffortPopover({
               <div className="mx-skeleton-card" aria-busy="true" style={{ padding: '8px 6px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Loader2 size={12} className="mx-spin" />
-                  <span>Loading roles…</span>
+                  <span>{t.loadingRoles}</span>
                 </div>
                 {[78, 66, 72].map((w, i) => (
                   <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -475,7 +475,7 @@ export function ModelEffortPopover({
                     type="text"
                     className="mx-input"
                     style={{ height: 30, fontSize: 12, marginBottom: 2 }}
-                    placeholder="Filter models…"
+                    placeholder={t.filterModelsPlaceholder}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />

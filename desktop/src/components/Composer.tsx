@@ -1408,13 +1408,13 @@ export function Composer({
                 )}
                 {showComposerHints && (
                   <span style={{ opacity: 0.78 }}>
-                    {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V image`}
+                    {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
                   </span>
                 )}
               </span>
               {showComposerHints && (
                 <span>
-                  {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter send · @ file · / cmd`}
+                  {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
                 </span>
               )}
             </>

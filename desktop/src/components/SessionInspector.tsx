@@ -152,7 +152,7 @@ export function SessionInspector({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="mx-card">
-        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>Session Info</div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.sessionInfoTitle}</div>
         {activeThreadId ? (
           <div style={{ display: 'grid', gridTemplateColumns: '84px 1fr', gap: '5px 8px', fontSize: 12 }}>
             <span style={{ color: 'var(--mx-subtext)' }}>{t.agentLabel}</span>
@@ -185,7 +185,7 @@ export function SessionInspector({
           </div>
         ) : (
           <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>
-            Select or start a session to inspect context, quotas, and goals.
+            {t.sessionInfoEmpty}
           </div>
         )}
       </div>
@@ -348,14 +348,14 @@ export function SessionInspector({
             ? usage.groups.map((grp) => (
                 <div key={grp.name} style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 4 }}>
                   <div style={{ fontSize: 12, fontWeight: 600 }}>{grp.name}</div>
-                  {grp.primary && <QuotaWindowBar label="5h window" window={grp.primary} />}
-                  {grp.secondary && <QuotaWindowBar label="Weekly" window={grp.secondary} />}
+                  {grp.primary && <QuotaWindowBar label={t.quotaWindow5h} window={grp.primary} />}
+                  {grp.secondary && <QuotaWindowBar label={t.quotaWindowWeekly} window={grp.secondary} />}
                 </div>
               ))
             : (usage.primary || usage.secondary) && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {usage.primary && <QuotaWindowBar label="Primary quota" window={usage.primary} />}
-                  {usage.secondary && <QuotaWindowBar label="Secondary quota" window={usage.secondary} />}
+                  {usage.primary && <QuotaWindowBar label={t.quotaWindowPrimary} window={usage.primary} />}
+                  {usage.secondary && <QuotaWindowBar label={t.quotaWindowSecondary} window={usage.secondary} />}
                 </div>
               )}
         </div>
@@ -389,7 +389,7 @@ export function SessionInspector({
               style={{ height: 32, fontSize: 12.5 }}
               value={goalDraft}
               onChange={(e) => setGoalDraft(e.target.value)}
-              placeholder="Define measurable objective…"
+              placeholder={t.goalPlaceholder}
             />
             <button
               type="button"

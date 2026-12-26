@@ -138,15 +138,15 @@ export function SnippetsTab({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>{t.snippetsSubtitle}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)', flex: '1 1 260px', minWidth: 0 }}>{t.snippetsSubtitle}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           {onRefresh && (
             <button
               type="button"
-              className="mx-btn mx-btn-icon"
+              className="mx-btn mx-btn-icon mx-btn-outlined"
               style={{ width: 28, height: 28 }}
-              title="Refresh snippets"
-              aria-label="Refresh snippets"
+              title={t.snippetsRefresh}
+              aria-label={t.snippetsRefresh}
               disabled={loading}
               onClick={() =>
                 void Promise.resolve(onRefresh({ silent: false })).catch((err) =>
@@ -229,7 +229,7 @@ export function SnippetsTab({
           {formError && <div style={{ fontSize: 12, color: 'var(--mx-danger)' }}>{formError}</div>}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="mx-btn mx-btn-sm" onClick={() => setFormOpen(false)}>
+            <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" onClick={() => setFormOpen(false)}>
               {t.cancel}
             </button>
             <button type="submit" className="mx-btn mx-btn-sm mx-btn-primary" disabled={saving}>
