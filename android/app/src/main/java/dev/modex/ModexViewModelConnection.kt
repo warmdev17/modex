@@ -209,6 +209,7 @@ internal fun ModexViewModel.restoreSavedState() {
             lastThread = data.optString("last_thread").ifBlank { data.optString("selected") }
             lastProjectParent = data.optString("last_project_parent")
             expandedProjects = readExpandedProjects(data.optJSONArray("expanded_projects"))
+            pinnedThreads = readPinnedThreads(data.optJSONArray("pinned_threads"))
             historyCache.restore(data.optJSONObject("history_cache"))
             readSidebarCache(data.optJSONObject("sidebar_cache"))?.let { sidebar ->
                 projects = sidebar.projects
@@ -330,6 +331,7 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                 val lastThreadSnap = lastThread
                 val lastProjectParentSnap = lastProjectParent
                 val expandedProjectsSnap = expandedProjects
+                val pinnedThreadsSnap = pinnedThreads
                 val handledPlansSnap = handledPlans.toList()
                 val decisionsSnap = decisions
                 val pendingSnap = pending.entries.map { (id, op) ->
@@ -351,7 +353,7 @@ internal fun ModexViewModel.schedulePersistImpl(urgent: Boolean) {
                                 .put("model_choices", modelChoicesJson(modelChoicesSnap)).put("host_choice", hostChoiceSnap.toJson()).put("selected_workspace", selectedWorkspaceSnap).put("attachment_directories", attachmentDirsJson)
                                 .put("chat_agents", chatAgentsToJson(chatAgentsSnap))
                                 .put("model_catalogue_cache", modelCatalogueCacheSnapshotToJson(catalogueCacheSnap))
-                                .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap))
+                                .put("active_turns", activeTurnsJson).put("active_turn_starts", activeTurnStartsJson).put("last_thread", lastThreadSnap).put("last_project_parent", lastProjectParentSnap).put("expanded_projects", JSONArray(expandedProjectsSnap)).put("pinned_threads", JSONArray(pinnedThreadsSnap))
                                 .apply { if (sidebarJson != null) put("sidebar_cache", sidebarJson) }
                                 .put("handled_plans", JSONArray(handledPlansSnap)).put("decisions", JSONArray(decisionsSnap))
                                 .put("pending", JSONArray().apply {
@@ -641,7 +643,7 @@ internal fun ModexViewModel.forgetImpl() {
     saved.clear(); key?.fill(0); key = null; keyLoaded = false; savedConnection = null
     attachSynced = false
     projectsListGeneration++; projectListRequests.clear()
-    threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+    threadWorkspaces = emptyMap(); selectedWorkspace = ""; titles = emptyMap(); antigravityTitleEventRequests.clear(); projects = emptyList(); projectMembership = emptyMap(); projectStatus = ""; defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
     sharedThreadPages.reset(); lastThreadsRefreshedAtMs = 0L; threadAgents = emptyMap()
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
@@ -704,7 +706,7 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
     if (previous != null && (previous.pin != value.pin || previous.user != value.user || previous.state != value.state)) {
         clearJournalStateImpl(); handledPlans = emptySet(); planSending = false; historyCache.clear(); lastThread = ""; modelChoices = emptyMap(); hostChoice = ModelChoice()
         promptDrafts.clear()
-        attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
+        attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         orchestratorState.resetState()
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()

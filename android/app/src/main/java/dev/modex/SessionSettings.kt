@@ -878,3 +878,51 @@ internal fun readExpandedProjects(
     }
     return ordered.toList().takeLast(maxEntries.coerceAtLeast(1))
 }
+
+internal const val MAX_PINNED_THREADS = 50
+
+internal fun togglePinnedThread(
+    current: List<String>,
+    threadId: String,
+    maxEntries: Int = MAX_PINNED_THREADS,
+): List<String> {
+    val id = threadId.trim()
+    if (id.isEmpty()) return current
+    return if (id in current) {
+        current.filterNot { it == id }
+    } else {
+        (listOf(id) + current.filterNot { it == id }).take(maxEntries.coerceAtLeast(1))
+    }
+}
+
+internal fun prunePinnedThreads(
+    current: List<String>,
+    removeIds: Set<String>,
+): List<String> {
+    if (current.isEmpty() || removeIds.isEmpty()) return current
+    return current.filterNot { it in removeIds }
+}
+
+internal fun retainPinnedThreads(
+    current: List<String>,
+    validIds: Set<String>,
+): List<String> {
+    if (current.isEmpty()) return emptyList()
+    return current.filter { it in validIds }
+}
+
+internal fun readPinnedThreads(
+    array: org.json.JSONArray?,
+    maxEntries: Int = MAX_PINNED_THREADS,
+): List<String> {
+    if (array == null || array.length() == 0) return emptyList()
+    val ordered = LinkedHashSet<String>()
+    for (i in 0 until array.length()) {
+        if (array.isNull(i)) continue
+        val id = array.optString(i).trim()
+        if (id.isEmpty()) continue
+        ordered.add(id)
+        if (ordered.size >= maxEntries.coerceAtLeast(1)) break
+    }
+    return ordered.toList()
+}

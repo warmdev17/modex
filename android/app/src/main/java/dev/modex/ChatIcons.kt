@@ -24,7 +24,7 @@ internal enum class ChatIcon {
     Skill, Plugin, ChevronRight, ChevronDown, Down, Stop, Error, Terminal, Settings, Activity,
     Archive, Restore, Fork, Delete, Edit, Copy, SelectText, Disconnect, Account,
     Mic, Search, Filter, Back, Forward, At, Check, Refresh, Preview, Annotate, Inspect, Undo, QrCode, Expand, Share, Wrap,
-    ModeShield, ModeBolt, ModePlan, Volume,
+    ModeShield, ModeBolt, ModePlan, Volume, Pin,
 }
 
 @Composable
@@ -303,6 +303,21 @@ internal fun ChatGlyph(
                     size = Size(7.5f * u, 13f * u),
                     style = stroke,
                 )
+            }
+            ChatIcon.Pin -> {
+                line(12f, 17f, 12f, 22f)
+                val pinHead = Path().apply {
+                    moveTo(9f * u, 3f * u)
+                    lineTo(15f * u, 3f * u)
+                    lineTo(15f * u, 9f * u)
+                    lineTo(18f * u, 13f * u)
+                    lineTo(18f * u, 16f * u)
+                    lineTo(6f * u, 16f * u)
+                    lineTo(6f * u, 13f * u)
+                    lineTo(9f * u, 9f * u)
+                    close()
+                }
+                drawPath(pinHead, color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }

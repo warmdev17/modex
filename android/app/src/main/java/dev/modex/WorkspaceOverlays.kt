@@ -438,6 +438,8 @@ internal fun WorkspaceSidebarDrawerOverlay(
             agentFilter = ui.agentFilter,
             onAgentFilter = { ui.agentFilter = it },
             expandedProjects = activeExpandedProjects,
+            pinnedThreads = sessions.pinnedThreads,
+            onTogglePinThread = sessions.onTogglePinThread,
             onToggleProject = { path ->
                 val external = sessions.onToggleProjectExpanded
                 if (external != null) external(path)
