@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -659,6 +660,28 @@ func (m *Model) activeOverlayOptions() []PickerOption {
 				Subtitle: "Request a system chime when OS notifications fire",
 				Badge:    onOff(m.sharedCfg.Notifications.Sound),
 			},
+			func() PickerOption {
+				customPath := strings.TrimSpace(m.sharedCfg.Notifications.CustomSoundPath)
+				if customPath == "" {
+					return PickerOption{
+						ID:       "reset_notif_custom_sound",
+						Title:    "Notifications: Custom sound",
+						Subtitle: "Using default system chime · set via /sound <path>",
+						Badge:    "default",
+					}
+				}
+				base := filepath.Base(customPath)
+				badge := base
+				if len(badge) > 18 {
+					badge = truncateUTF8Bytes(badge, 17) + "…"
+				}
+				return PickerOption{
+					ID:       "reset_notif_custom_sound",
+					Title:    "Notifications: Custom sound",
+					Subtitle: "Using " + base + " · select to reset to default (or use /sound <path>)",
+					Badge:    badge,
+				}
+			}(),
 			{
 				ID:       "toggle_notif_unfocused",
 				Title:    "Notifications: OS only when unfocused",
@@ -1237,6 +1260,13 @@ func (m *Model) executeOverlayChoice(chosen PickerOption) (tea.Model, tea.Cmd) {
 		case "toggle_notif_sound":
 			m.sharedCfg.Notifications.Sound = !m.sharedCfg.Notifications.Sound
 			cmd = m.saveSharedAndToast("Notification sound " + onOffWord(m.sharedCfg.Notifications.Sound))
+		case "reset_notif_custom_sound":
+			if strings.TrimSpace(m.sharedCfg.Notifications.CustomSoundPath) == "" {
+				m.setToast("Use /sound <path> to pick a custom audio file")
+			} else {
+				m.sharedCfg.Notifications.CustomSoundPath = ""
+				cmd = m.saveSharedAndToast("Notification sound reset to default")
+			}
 		case "toggle_notif_unfocused":
 			m.sharedCfg.Notifications.WhenUnfocusedOnly = !m.sharedCfg.Notifications.WhenUnfocusedOnly
 			cmd = m.saveSharedAndToast("OS unfocused-only " + onOffWord(m.sharedCfg.Notifications.WhenUnfocusedOnly))

@@ -76,6 +76,13 @@ describe('transcriptExport', () => {
     expect(sanitizeMarkdownFilename('LPT9.tar.gz')).toBe('chat-LPT9.tar.gz.md');
     expect(sanitizeMarkdownFilename('console.md')).toBe('console.md');
     expect(sanitizeMarkdownFilename('CON-notes.md')).toBe('CON-notes.md');
+    expect(sanitizeMarkdownFilename('...')).toBe('conversation.md');
+    const longReserved = sanitizeMarkdownFilename(`CON${'x'.repeat(100)}`);
+    expect(longReserved.endsWith('.md')).toBe(true);
+    expect(longReserved.length).toBeLessThanOrEqual(83);
+    const exactReservedPlusLong = sanitizeMarkdownFilename(`CON.${'a'.repeat(100)}`);
+    expect(exactReservedPlusLong.startsWith('chat-CON.')).toBe(true);
+    expect(exactReservedPlusLong.length).toBeLessThanOrEqual(83);
     expect(buildTranscriptFilename('My Chat: v2', '2026-12-25T10:20:30Z')).toBe('My-Chat-v2-2026-12-25.md');
   });
 

@@ -239,7 +239,10 @@ func resolveExportPath(rawArg, title string, exportedAt time.Time) (string, erro
 		}
 		arg = filepath.Join(home, arg[2:])
 	}
-	if base := filepath.Base(arg); base == "." || base == ".." || base == "" || base == string(filepath.Separator) {
+	if base := filepath.Base(arg); base == "." || base == ".." || base == "" || base == string(filepath.Separator) || strings.Trim(base, ".") == "" {
+		if strings.Trim(filepath.Base(arg), ".") == "" && filepath.Base(arg) != "" && filepath.Base(arg) != "." && filepath.Base(arg) != ".." {
+			return "", errors.New("export path filename cannot be dots only")
+		}
 		return "", errors.New("export path is a directory; provide a file path")
 	}
 	if info, err := os.Stat(arg); err == nil && info.IsDir() {

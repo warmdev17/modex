@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -283,6 +285,61 @@ func TestTUIOSCNotificationsFallbackAndSettingsPersistence(t *testing.T) {
 	}
 	if reloaded.cfg.OSCNotifications {
 		t.Fatal("expected OSCNotifications=false persisted to tui.json")
+	}
+}
+
+func TestTUISoundSlashCommandAndOverlayReset(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	wavPath := filepath.Join(dir, "noti.wav")
+	if err := os.WriteFile(wavPath, []byte("RIFFmock"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	txtPath := filepath.Join(dir, "bad.txt")
+	if err := os.WriteFile(txtPath, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
+	m.sharedCfg.Notifications.Sound = false
+
+	// Invalid file rejected without mutating config.
+	submitComposerLine(m, "/sound "+txtPath)
+	if !strings.Contains(m.toast, "Invalid or unreadable audio file") || m.sharedCfg.Notifications.CustomSoundPath != "" {
+		t.Fatalf("expected error toast on bad audio file, got toast=%q path=%q", m.toast, m.sharedCfg.Notifications.CustomSoundPath)
+	}
+
+	// Valid wav persists and enables Sound.
+	submitComposerLine(m, "/sound "+wavPath)
+	if m.sharedCfg.Notifications.CustomSoundPath != wavPath || !m.sharedCfg.Notifications.Sound {
+		t.Fatalf("expected valid wav persisted and sound enabled, got path=%q sound=%v", m.sharedCfg.Notifications.CustomSoundPath, m.sharedCfg.Notifications.Sound)
+	}
+	reloaded := NewModel(context.Background(), Options{Workspace: "/repo/modex", ConfigPath: cfgPath})
+	if reloaded.sharedCfg.Notifications.CustomSoundPath != wavPath {
+		t.Fatalf("expected reloaded CustomSoundPath=%q, got %q", wavPath, reloaded.sharedCfg.Notifications.CustomSoundPath)
+	}
+
+	// Settings overlay reset clears CustomSoundPath.
+	m.overlay = OverlaySettings
+	foundReset := false
+	for _, o := range m.activeOverlayOptions() {
+		if o.ID == "reset_notif_custom_sound" {
+			foundReset = true
+			if o.Badge != "noti.wav" {
+				t.Fatalf("expected badge noti.wav, got %q", o.Badge)
+			}
+			_, _ = m.executeOverlayChoice(o)
+		}
+	}
+	if !foundReset || m.sharedCfg.Notifications.CustomSoundPath != "" {
+		t.Fatalf("expected reset_notif_custom_sound to clear custom sound, found=%v path=%q", foundReset, m.sharedCfg.Notifications.CustomSoundPath)
+	}
+
+	// /sound reset also clears cleanly.
+	submitComposerLine(m, "/sound "+wavPath)
+	submitComposerLine(m, "/sound reset")
+	if m.sharedCfg.Notifications.CustomSoundPath != "" {
+		t.Fatalf("expected /sound reset to clear custom sound, got %q", m.sharedCfg.Notifications.CustomSoundPath)
 	}
 }
 

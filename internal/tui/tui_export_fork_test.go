@@ -254,6 +254,10 @@ func TestExportSlashCommandPathsGuardsAndPalette(t *testing.T) {
 	if !strings.Contains(strings.ToLower(m.toast), "directory") || m.toastToneOverride != toastToneError {
 		t.Fatalf("expected trailing-slash dir rejection error toast, toast=%q", m.toast)
 	}
+	submitComposerLine(m, "/export ...")
+	if !strings.Contains(strings.ToLower(m.toast), "dots only") || m.toastToneOverride != toastToneError {
+		t.Fatalf("expected dot-only filename rejection error toast, toast=%q", m.toast)
+	}
 	submitComposerLine(m, "/export "+filepath.Join(cwdDir, "missing-dir", "out.md"))
 	if !strings.Contains(strings.ToLower(m.toast), "export failed") || m.toastToneOverride != toastToneError {
 		t.Fatalf("expected write failure error toast for missing parent dir, toast=%q", m.toast)

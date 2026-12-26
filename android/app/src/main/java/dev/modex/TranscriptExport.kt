@@ -201,21 +201,45 @@ internal fun buildTranscriptFilename(title: String, exportedAt: String = Instant
     return sanitizeTranscriptFilename("$safeTitle$stamp.md")
 }
 
+internal const val TRANSCRIPT_EXPORT_MAX_FILES = 20
+internal const val TRANSCRIPT_EXPORT_MAX_TOTAL_BYTES = 10L * 1024L * 1024L
+
 internal fun pruneTranscriptExports(
     dir: File,
     keepFile: File? = null,
     maxAgeMs: Long = TRANSCRIPT_EXPORT_MAX_AGE_MS,
+    maxFiles: Int = TRANSCRIPT_EXPORT_MAX_FILES,
+    maxTotalBytes: Long = TRANSCRIPT_EXPORT_MAX_TOTAL_BYTES,
     nowMs: Long = System.currentTimeMillis(),
 ) {
     if (!dir.isDirectory) return
     val keepCanonical = runCatching { keepFile?.canonicalPath }.getOrNull()
     val cutoff = nowMs - maxAgeMs.coerceAtLeast(0L)
+    val survivors = mutableListOf<File>()
     dir.listFiles()?.forEach { child ->
         if (!child.isFile) return@forEach
         val childCanonical = runCatching { child.canonicalPath }.getOrNull()
-        if (keepCanonical != null && childCanonical == keepCanonical) return@forEach
-        if (child.lastModified() < cutoff) {
+        val isKept = keepCanonical != null && childCanonical == keepCanonical
+        if (!isKept && child.lastModified() < cutoff) {
             runCatching { child.delete() }
+        } else {
+            survivors += child
+        }
+    }
+    val safeMaxFiles = maxFiles.coerceAtLeast(0)
+    val safeMaxBytes = maxTotalBytes.coerceAtLeast(0L)
+    var totalCount = survivors.size
+    var totalBytes = survivors.sumOf { it.length() }
+    if (totalCount <= safeMaxFiles && totalBytes <= safeMaxBytes) return
+    val deletable = survivors
+        .filter { f -> keepCanonical == null || runCatching { f.canonicalPath }.getOrNull() != keepCanonical }
+        .sortedWith(compareBy<File>({ it.lastModified() }, { it.name }))
+    for (file in deletable) {
+        if (totalCount <= safeMaxFiles && totalBytes <= safeMaxBytes) break
+        val len = file.length()
+        if (runCatching { file.delete() }.getOrDefault(false)) {
+            totalCount -= 1
+            totalBytes -= len
         }
     }
 }

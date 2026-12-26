@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/warmdev/modex/internal/clientconfig"
 	"github.com/warmdev/modex/internal/hubclient"
+	"github.com/warmdev/modex/internal/notify"
 	"github.com/warmdev/modex/internal/theme"
 )
 
@@ -381,6 +383,31 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 			return m.handleKeysSlash(arg)
 		case "settings":
 			return m.handleSettingsSlash(arg)
+		case "sound":
+			trimmed := strings.TrimSpace(arg)
+			if trimmed == "" {
+				cur := strings.TrimSpace(m.sharedCfg.Notifications.CustomSoundPath)
+				if cur == "" {
+					m.setToast("Alert sound: default (use /sound <path> to set)")
+				} else {
+					m.setToast("Custom alert sound: " + filepath.Base(cur))
+				}
+				return m, nil
+			}
+			switch strings.ToLower(trimmed) {
+			case "default", "reset", "clear":
+				m.sharedCfg.Notifications.CustomSoundPath = ""
+				return m, m.saveSharedAndToast("Notification sound reset to default")
+			}
+			norm := clientconfig.NormalizeCustomSoundPath(trimmed)
+			clean, ok := notify.ValidateCustomSoundFile(norm)
+			if !ok {
+				m.setErrorToast("Invalid or unreadable audio file (supported: wav, mp3, ogg, m4a, flac, opus, aac, webm <= 10 MiB)")
+				return m, nil
+			}
+			m.sharedCfg.Notifications.CustomSoundPath = clean
+			m.sharedCfg.Notifications.Sound = true
+			return m, m.saveSharedAndToast("Alert sound set: " + filepath.Base(clean))
 		case "jump":
 			return m, m.jumpToLastAlert()
 		case "stop":
@@ -402,7 +429,7 @@ func (m *Model) submitComposer() (tea.Model, tea.Cmd) {
 		case "help":
 			kb := m.activeKeybinds()
 			helpMsg := fmt.Sprintf(
-				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /export · /fork · /snip · /theme · /accent · /keys · /settings · /usage",
+				"Shortcuts: %s palette · %s agent/mode · %s paste · %s vibe/tech · %s sidebar · %s copy · Esc stop · /export · /fork · /snip · /sound · /theme · /accent · /keys · /settings · /usage",
 				keyDisplayLabel(kb.Palette), keyDisplayLabel(kb.SwitchMode), keyDisplayLabel(kb.PasteClipboard),
 				keyDisplayLabel(kb.ToggleDetail), keyDisplayLabel(kb.ToggleSidebar), keyDisplayLabel(kb.CopyLast),
 			)
