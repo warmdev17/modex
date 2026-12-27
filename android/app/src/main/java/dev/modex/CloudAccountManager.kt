@@ -36,6 +36,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     var syncing by mutableStateOf(false); private set
     var error by mutableStateOf(""); private set
     var pendingOAuthServerUrl by mutableStateOf(""); private set
+    internal var sessionStoreReadable by mutableStateOf(false); private set
 
     private var devicePrivateKey: ByteArray? = null
     private var devicePublicKeyLine: String = ""
@@ -44,7 +45,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         get() = session?.serverUrl?.ifBlank { null } ?: BuildConfig.MODEX_CLOUD_URL
 
     init {
-        runCatching {
+        val loadedCleanly = runCatching {
             store.load()?.let { data ->
                 val loaded = readCloudSession(data)
                 val keyB64 = data.optString("device_private_key")
@@ -62,7 +63,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     }
                 }
             }
-        }
+        }.isSuccess
+        sessionStoreReadable = loadedCleanly
         if (session != null) {
             refresh()
         } else if (defaultServerUrl.isNotBlank()) {
@@ -303,9 +305,11 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 existingPriv?.fill(0)
                 if (gen == sessionGeneration) {
                     if (e.status == 401) {
+                        val linkedHostIds = hosts.map { it.hostId }.toSet()
                         syncing = false
                         sessionGeneration++
                         clearLocalSession()
+                        app.connections.revokeCloudHosts(current.serverUrl, linkedHostIds, current.token)
                         app.pushManager.sync()
                         error = "Your Modex Cloud session expired. Sign in again."
                     } else {
@@ -342,6 +346,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                     hostsFromCache = false
                     hasSyncedHosts = true
                     persistSessionAsync(current, devicePrivateKey?.copyOf(), devicePublicKeyLine, nextHosts, gen)
+                    app.connections.revokeCloudHostById(current.serverUrl, hostId)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -357,6 +362,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
 
     fun signOut() {
         val current = session
+        val linkedHostIds = hosts.map { it.hostId }.toSet()
         sessionGeneration++
         authJob?.cancel()
         authJob = null
@@ -367,6 +373,11 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         loading = false
         syncing = false
         clearLocalSession()
+        app.connections.revokeCloudHosts(
+            serverUrl = current?.serverUrl.orEmpty(),
+            linkedHostIds = linkedHostIds,
+            revokedToken = current?.token.orEmpty(),
+        )
         if (current != null) {
             scope.launch(Dispatchers.IO) {
                 app.pushManager.unregisterEndpointNow(current.serverUrl, current.token)

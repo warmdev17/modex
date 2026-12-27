@@ -710,6 +710,33 @@ private fun ModexViewModel.applyResponseSuccess(
                     threadListStatus = listOf(threadListStatus, warning).filter(String::isNotBlank).joinToString(" ")
                 }
             }
+            val prevRunning = runningThreads
+            page.activeIds.forEach { tid ->
+                if (!legacyIsSubagentThreadId(tid) && tid !in knownSubagentIds && !orchestratorState.isStepThread(tid)) {
+                    sessions.reconcileActivity(
+                        id = tid,
+                        active = true,
+                        turn = "",
+                        expected = sessions.activityVersion(tid),
+                    )
+                    if (!(tid == selected && historyLoading)) {
+                        observeImpl(tid)
+                    }
+                }
+            }
+            page.idleIds.forEach { tid ->
+                if (tid != selected &&
+                    tid in runningThreads &&
+                    !legacyIsSubagentThreadId(tid) &&
+                    tid !in knownSubagentIds &&
+                    !orchestratorState.isStepThread(tid)
+                ) {
+                    observeImpl(tid)
+                }
+            }
+            if (runningThreads != prevRunning) {
+                refreshLiveConnectionNotification()
+            }
         }
         "threads/start", "threads/resume", "threads/takeover", "threads/fork" -> {
             if (operation.first == "threads/fork") {

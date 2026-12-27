@@ -525,11 +525,15 @@ class ModexViewModel(application: Application, internal val storageName: String 
         }
     }
 
-    internal fun enqueueFollowUpFor(threadId: String, rawText: String): Boolean {
+    internal fun enqueueFollowUpFor(
+        threadId: String,
+        rawText: String,
+        attachments: List<Attachment> = emptyList(),
+    ): Boolean {
         val cleanId = threadId.trim()
         if (cleanId.isEmpty()) return false
         val cur = followUpQueues[cleanId] ?: ThreadFollowUpQueue()
-        val next = enqueueFollowUp(cur, rawText) ?: return false
+        val next = enqueueFollowUp(cur, rawText, attachments = attachments) ?: return false
         persistFollowUpQueues(followUpQueues + (cleanId to next))
         return true
     }
@@ -690,6 +694,15 @@ class ModexViewModel(application: Application, internal val storageName: String 
     private fun refreshAgentsCatalogue() = refreshAgentsCatalogueImpl()
     internal fun send(text: String, model: String, effort: String = "", references: List<PromptReference> = emptyList()): Boolean =
         sendImpl(text, model, effort, references)
+    internal fun sendQueuedFollowUp(item: QueuedFollowUp, model: String, effort: String = ""): Boolean =
+        sendImpl(
+            text = item.text,
+            model = model,
+            effort = effort,
+            references = emptyList(),
+            explicitAttachments = item.attachments,
+            returnTrueOnSent = true,
+        )
     fun stop() = stopImpl()
     fun refreshSessionStatus(force: Boolean = false, silent: Boolean = false) = refreshSessionStatusImpl(force, silent)
     fun refreshGoal() = refreshGoalImpl()

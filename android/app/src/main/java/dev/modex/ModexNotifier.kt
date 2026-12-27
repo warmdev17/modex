@@ -187,6 +187,12 @@ internal class InAppBannerQueue(private val maxQueued: Int = 4) {
         return current
     }
 
+    fun dismissForHost(hostKey: String): InAppNotification? {
+        if (hostKey.isBlank()) return current
+        items.removeAll { !it.isTest && it.hostKey == hostKey }
+        return current
+    }
+
     fun clear(): InAppNotification? {
         items.clear()
         return null
@@ -1433,6 +1439,50 @@ internal class ModexNotifier(private val app: ModexApplication) {
             dedup.markResolved(it.dedupKey)
             manager.cancel(it.tag, it.id)
         }
+    }
+
+    fun cancelHostNotifications(hostKey: String, profileId: String = "") {
+        val keys = listOf(hostKey.trim(), profileId.trim()).filter { it.isNotBlank() }.distinct()
+        if (keys.isEmpty()) return
+        val alertsToCancel = mutableListOf<Pair<String, Int>>()
+        synchronized(activeLock) {
+            keys.forEach { key ->
+                bannerQueue.dismissForHost(key)
+                actionStore.purgeHost(key)
+                val decPrefix = "$key|"
+                val hostDecIter = activeDecisionsByHostDec.entries.iterator()
+                while (hostDecIter.hasNext()) {
+                    val entry = hostDecIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        alertsToCancel += entry.value.tag to entry.value.id
+                        actionStore.purgeTag(entry.value.tag)
+                        hostDecIter.remove()
+                    }
+                }
+                val threadDecIter = activeDecisionsByThread.entries.iterator()
+                while (threadDecIter.hasNext()) {
+                    val entry = threadDecIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        entry.value.forEach { alert ->
+                            alertsToCancel += alert.tag to alert.id
+                            actionStore.purgeTag(alert.tag)
+                        }
+                        threadDecIter.remove()
+                    }
+                }
+                val turnIter = activeTurnAlertsByThread.entries.iterator()
+                while (turnIter.hasNext()) {
+                    val entry = turnIter.next()
+                    if (entry.key.startsWith(decPrefix)) {
+                        alertsToCancel += entry.value
+                        actionStore.purgeTag(entry.value.first)
+                        turnIter.remove()
+                    }
+                }
+            }
+        }
+        publishCurrentBanner()
+        alertsToCancel.distinct().forEach { (tag, id) -> manager.cancel(tag, id) }
     }
 
     fun cancelThreadNotifications(hostKey: String, threadId: String) {

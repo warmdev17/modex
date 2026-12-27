@@ -271,4 +271,41 @@ class FrameRouterTest {
         assertNull(parseThreadsUpdatedEvent(JSONObject("""{"thread_id":"agy:1"}""")))
         assertNull(parseThreadsUpdatedEvent(JSONObject("""{"action":"   "}""")))
     }
+
+    @Test fun parseThreadListActiveStatusAndPagePopulateActiveAndIdleSets() {
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"active"}}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"running"}}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"inProgress"}}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"in_progress"}}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"idle"}}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"completed"}}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"notLoaded"}}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"status":{"type":"systemError"}}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"status":"running"}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"status":"idle"}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"active":true}""")))
+        assertEquals(false, parseThreadListActiveStatus(JSONObject("""{"running":false}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"active_turn":{"id":"turn-1"}}""")))
+        assertEquals(true, parseThreadListActiveStatus(JSONObject("""{"active_turn":"turn-1"}""")))
+        assertNull(parseThreadListActiveStatus(JSONObject("""{"id":"oc:no-status"}""")))
+
+        val caps = BackendCapabilities.fromReady(
+            JSONObject("""{"backend":"codex","capabilities":["runtime_routing"],"runtimes":["antigravity","claude-code","opencode"]}"""),
+        )
+        val page = parseThreadListPage(
+            result = JSONObject().put(
+                "data",
+                JSONArray()
+                    .put(JSONObject().put("id", "agy:1").put("agent", "antigravity").put("status", JSONObject().put("type", "active")))
+                    .put(JSONObject().put("id", "cc:1").put("agent", "claude-code").put("status", JSONObject().put("type", "idle")))
+                    .put(JSONObject().put("id", "oc:1").put("agent", "opencode")),
+            ),
+            backendCapabilities = caps,
+            existingTitles = emptyMap(),
+            antigravityTitleEventRequests = emptyMap(),
+            requestId = 1L,
+        )
+        assertEquals(setOf("agy:1"), page.activeIds)
+        assertEquals(setOf("cc:1"), page.idleIds)
+    }
 }

@@ -489,11 +489,11 @@ internal fun PromptComposer(
     val haptic = LocalHapticFeedback.current
     val textToolbar = LocalTextToolbar.current
     val hasContent = currentText.isNotBlank() || prompt.isNotBlank() || attachments.isNotEmpty()
-    val hasQueueableText = currentText.trim().isNotEmpty() && attachments.isEmpty()
-    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    val hasQueueableContent = currentText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val queueMode = busy && !enabled && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     callbacks.queueMode = queueMode
     val sendEnabled = if (queueMode) queueEnabled else (enabled && hasContent)
-    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableText
+    val showQueueInPopover = busy && !queueMode && canQueueFollowUp && onEnqueueFollowUp != null && hasQueueableContent
     val showInlineQueueButton = showQueueInPopover && queueEnabled
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime

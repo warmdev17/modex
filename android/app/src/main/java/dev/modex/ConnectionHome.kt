@@ -349,6 +349,28 @@ internal fun ConnectionHome(
         }
     }
     val profile = manager.profiles.firstOrNull { it.id == opened }
+    LaunchedEffect(manager.profiles) {
+        val validIds = manager.profiles.map { it.id }.toSet()
+        if (opened.isNotBlank() && opened !in validIds) {
+            editor = false
+            closeHost()
+            page = "Hosts"
+        }
+        if (delete.isNotBlank() && delete !in validIds) {
+            delete = ""
+        }
+        if (manualConnectHost.isNotBlank() && manualConnectHost !in validIds) {
+            manualConnectHost = ""
+        }
+        if (settingsOrchestratorHostId.isNotBlank() && settingsOrchestratorHostId !in validIds) {
+            settingsOrchestratorHostId = ""
+        }
+    }
+    LaunchedEffect(cloud.session, cloud.sessionStoreReadable) {
+        if (cloud.session == null && cloud.sessionStoreReadable) {
+            manager.purgeOrphanedCloudManagedHosts()
+        }
+    }
     Box(Modifier.fillMaxSize()) {
     if (create) {
         val draft: NewHostDraft = viewModel()

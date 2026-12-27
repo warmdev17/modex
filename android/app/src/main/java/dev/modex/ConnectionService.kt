@@ -286,6 +286,9 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         CrashLog.install(this)
         appPrefs
         notifier.ensureChannels()
+        if (cloudAccount.session == null && cloudAccount.sessionStoreReadable) {
+            connections.purgeOrphanedCloudManagedHosts()
+        }
         installNetworkMonitor()
         Thread({
             runCatching {

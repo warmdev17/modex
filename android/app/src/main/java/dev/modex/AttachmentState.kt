@@ -490,6 +490,10 @@ internal class AttachmentState(private val scope: CoroutineScope, private val tr
         clearError()
     }
     fun sent(thread: String, paths: Set<String>) { drafts = drafts + (thread to drafts[thread].orEmpty().filter { it.path !in paths }) }
+    fun restoreDrafts(thread: String, items: List<Attachment>) {
+        if (thread.isBlank() || items.isEmpty()) return
+        items.forEach { append(thread, it, clearError = true, countQueued = true) }
+    }
     fun clearThread(thread: String) {
         drafts = drafts - thread
         lastDirectories = lastDirectories - thread

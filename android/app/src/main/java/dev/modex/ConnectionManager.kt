@@ -107,7 +107,7 @@ internal class ConnectionManager(private val app: ModexApplication) {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = ModexViewModel(app, id) as T
         })["remote:$id", ModexViewModel::class.java]
     }
-    fun add(name: String, connection: Connection, key: ByteArray): Result<String> = runCatching {
+    fun add(name: String, connection: Connection, key: ByteArray, cloudManaged: Boolean = false): Result<String> = runCatching {
         require(connection.isValid()) { INVALID_CONNECTION }
         val cleaned = name.trim()
         require(cleaned.length <= 80 && cleaned.none { it.isISOControl() }) { "Enter a valid display name." }
@@ -118,7 +118,15 @@ internal class ConnectionManager(private val app: ModexApplication) {
         try {
             credentials.save(JSONObject().put("connection", connection.toJson())
                 .put("key", Base64.encodeToString(key, Base64.NO_WRAP)))
-            check(save(profiles + HostProfile(id, cleaned.ifBlank { connection.host.ifBlank { connection.relayHostId } })))
+            check(
+                save(
+                    profiles + HostProfile(
+                        id = id,
+                        name = cleaned.ifBlank { connection.host.ifBlank { connection.relayHostId } },
+                        cloudManaged = cloudManaged,
+                    ),
+                ),
+            )
             updateHostMeta(id, connection = connection)
             app.pushManager.sync()
         } catch (failure: Exception) {
@@ -130,9 +138,12 @@ internal class ConnectionManager(private val app: ModexApplication) {
     fun findProfileByRelayHostId(relayHostId: String): HostProfile? {
         if (relayHostId.isBlank()) return null
         return profiles.firstOrNull { profile ->
-            controller(profile.id).savedConnection?.relayHostId == relayHostId
+            savedConnectionForProfile(profile.id)?.relayHostId == relayHostId
         }
     }
+    private fun savedConnectionForProfile(id: String): Connection? =
+        app.sessions[id]?.savedConnection
+            ?: runCatching { SavedHost(app, id).load()?.optJSONObject("connection")?.let(::connectionFromJson) }.getOrNull()
     fun upsertCloudHost(name: String, connection: Connection, key: ByteArray): Result<String> = runCatching {
         require(connection.isValid() && connection.relayHostId.isNotBlank()) { INVALID_CONNECTION }
         require(isUnencryptedSshKey(key)) { "Device SSH key is invalid." }
@@ -143,11 +154,50 @@ internal class ConnectionManager(private val app: ModexApplication) {
                 vm.importKey(key.copyOf())
                 require(vm.configure(connection)) { vm.error.ifBlank { INVALID_CONNECTION } }
             }
-            if (name.isNotBlank() && name.trim() != existing.name) rename(existing.id, name)
+            val nextName = name.trim().takeIf { it.isNotBlank() && it.length <= 80 && it.none { ch -> ch.isISOControl() } } ?: existing.name
+            if (nextName != existing.name || !existing.cloudManaged) {
+                save(profiles.map { if (it.id == existing.id) it.copy(name = nextName, cloudManaged = true) else it })
+            }
             existing.id
         } else {
-            add(name, connection, key).getOrThrow()
+            add(name, connection, key, cloudManaged = true).getOrThrow()
         }
+    }
+    private fun revokeMatchingProfiles(predicate: (HostProfile, Connection?) -> Boolean) {
+        if (catalogLocked) return
+        val targets = profiles.mapNotNull { profile ->
+            val conn = savedConnectionForProfile(profile.id)
+            if (predicate(profile, conn)) {
+                Triple(profile.id, hostKeyForProfile(profile.id), conn?.relayHostId.orEmpty())
+            } else null
+        }
+        if (targets.isEmpty()) return
+        val removedIds = targets.map { it.first }.toSet()
+        val removedRelayIds = targets.map { it.third }.filter { it.isNotBlank() }.toSet()
+        targets.forEach { (id, hostKey, _) ->
+            remove(id)
+            app.notifier.cancelHostNotifications(hostKey, id)
+        }
+        val pendingTarget = app.pendingNotificationTarget
+        if (pendingTarget != null && (pendingTarget.profileId in removedIds || (pendingTarget.relayHostId.isNotBlank() && pendingTarget.relayHostId in removedRelayIds))) {
+            app.pendingNotificationTarget = null
+        }
+        app.refreshConnectionNotification()
+        app.stopConnectionServiceIfIdle()
+    }
+    fun revokeCloudHosts(serverUrl: String, linkedHostIds: Set<String>, revokedToken: String) {
+        revokeMatchingProfiles { profile, conn ->
+            shouldRevokeProfileOnCloudSignOut(profile, conn, serverUrl, linkedHostIds, revokedToken)
+        }
+    }
+    fun revokeCloudHostById(serverUrl: String, hostId: String) {
+        if (hostId.isBlank()) return
+        revokeMatchingProfiles { _, conn ->
+            shouldRevokeProfileOnCloudHostUnlink(conn, serverUrl, hostId)
+        }
+    }
+    fun purgeOrphanedCloudManagedHosts() {
+        revokeMatchingProfiles { profile, _ -> profile.cloudManaged }
     }
     fun rename(id: String, name: String) {
         val cleaned = name.trim()

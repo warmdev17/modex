@@ -109,4 +109,31 @@ class FollowUpQueueTest {
         assertFalse(canAutoDispatchFollowUp(queue, idleStatus(hasPendingDecision = true)))
         assertFalse(canAutoDispatchFollowUp(queue, idleStatus(hasActivePlan = true)))
     }
+
+    @Test
+    fun enqueueSupportsAttachmentsOnlyAndSanitizesDuplicateOrOversizedLists() {
+        val shot = Attachment("/tmp/shot.png", "shot.png", "image", 1200L)
+        val attachmentOnly = enqueueFollowUp(ThreadFollowUpQueue(), "   ", nowMs = 5L, id = "att-only", attachments = listOf(shot))
+        assertNotNull(attachmentOnly)
+        assertEquals("", attachmentOnly!!.items.single().text)
+        assertEquals(listOf(shot), attachmentOnly.items.single().attachments)
+
+        val noisy = buildList {
+            add(Attachment("  ", "empty.png", "image", 10L))
+            add(Attachment("/tmp/a.png", "", "unknown", -5L, lineStart = 0, lineEnd = -2))
+            add(Attachment("/tmp/a.png", "dup.png", "image", 99L))
+            for (i in 1..(MAX_ATTACHMENTS + 3)) {
+                add(Attachment("/tmp/f$i.txt", "f$i.txt", "file", i.toLong()))
+            }
+        }
+        val queued = enqueueFollowUp(ThreadFollowUpQueue(), "inspect these", nowMs = 6L, id = "mixed", attachments = noisy)!!
+        val saved = queued.items.single().attachments
+        assertEquals(MAX_ATTACHMENTS, saved.size)
+        assertEquals("/tmp/a.png", saved.first().path)
+        assertEquals("a.png", saved.first().name)
+        assertEquals("image", saved.first().kind)
+        assertEquals(0L, saved.first().size)
+        assertNull(saved.first().lineStart)
+        assertNull(saved.first().lineEnd)
+    }
 }
