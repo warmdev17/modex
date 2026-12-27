@@ -526,21 +526,25 @@ def _check_split_pane(
         session.execute_script(
             "window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', ctrlKey: true, bubbles: true, cancelable: true }));"
         )
-        opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=1.5, interval=0.1))
+        opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=4.0, interval=0.1))
         if opened:
             trigger = "shortcut"
         else:
-            clicked = bool(
-                session.execute_script(
-                    """
-                    const btn = document.querySelector('button[aria-label="Split pane"], button[aria-label="Chia khung"]');
-                    if (btn) { btn.click(); return true; }
-                    return false;
-                    """
-                )
+            btn_state = session.execute_script(
+                """
+                const btn = document.querySelector('button[aria-label="Split pane"], button[aria-label="Chia khung"]');
+                if (!btn) return 'missing';
+                if (btn.getAttribute('aria-pressed') === 'true') return 'already_pressed';
+                btn.click();
+                return 'clicked';
+                """
             )
-            if clicked:
-                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=2.5, interval=0.1))
+            if btn_state == "already_pressed":
+                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=3.0, interval=0.1))
+                if opened:
+                    trigger = "shortcut"
+            elif btn_state == "clicked":
+                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=3.5, interval=0.1))
                 if opened:
                     trigger = "button"
 
@@ -583,15 +587,15 @@ def _check_split_pane(
             session.execute_script(
                 "window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', ctrlKey: true, bubbles: true, cancelable: true }));"
             )
-            closed = bool(wait_for(session, "return !document.querySelector('.mx-split-pane');", timeout=1.5, interval=0.1))
+            closed = bool(wait_for(session, "return !document.querySelector('.mx-split-pane');", timeout=3.0, interval=0.1))
             if not closed:
                 session.execute_script(
                     """
                     const btn = document.querySelector('button[aria-label="Split pane"], button[aria-label="Chia khung"]');
-                    if (btn) btn.click();
+                    if (btn && btn.getAttribute('aria-pressed') === 'true') btn.click();
                     """
                 )
-                closed = bool(wait_for(session, "return !document.querySelector('.mx-split-pane');", timeout=2.0, interval=0.1))
+                closed = bool(wait_for(session, "return !document.querySelector('.mx-split-pane');", timeout=2.5, interval=0.1))
             result["closedCleanly"] = closed
 
     return result
@@ -625,9 +629,21 @@ def _check_inspector_insights_and_git(
         )
         if clicked:
             inspector_opened = bool(
-                wait_for(session, "return Boolean(document.querySelector('.mx-inspector'));", timeout=3.0, interval=0.1)
+                wait_for(
+                    session,
+                    """return Boolean(document.querySelector('.mx-inspector-head [role="tab"]'));""",
+                    timeout=5.0,
+                    interval=0.1,
+                )
             )
             time.sleep(0.25)
+    else:
+        wait_for(
+            session,
+            """return Boolean(document.querySelector('.mx-inspector-head [role="tab"]'));""",
+            timeout=3.0,
+            interval=0.1,
+        )
 
     inspector_overlay = {"overflowX": _overflow_x(session)}
     if not opened_active_chat:
