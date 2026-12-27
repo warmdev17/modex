@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ListPlus, Loader2, Pin, Shield, ShieldAlert } from 'lucide-react';
 import {
   ComposerAttachmentsBar,
   ComposerUploadProgressRow,
@@ -15,7 +15,15 @@ import { ComposerHistory, type ComposerSnapshot } from '../lib/composerHistory';
 import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
-import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
+import {
+  expandSnippet,
+  loadSnippetMeta,
+  normalizeSnippetName,
+  sortSnippetsByMeta,
+  subscribeSnippetMeta,
+  type SnippetMeta,
+  type SnippetVars,
+} from '../lib/snippets';
 import {
   appendVoiceTranscript,
   cancelSpeechRecognition,
@@ -72,6 +80,8 @@ interface ComposerProps {
   attachments: AttachmentItem[];
   slashCommands: SlashCommand[];
   snippets?: PromptSnippet[];
+  activeBranch?: string;
+  pinnedSnippetNames?: ReadonlySet<string> | string[];
   transparentComposer?: boolean;
   sendOnEnter?: boolean;
   showComposerHints?: boolean;
@@ -118,6 +128,7 @@ interface AutocompleteOption {
   replaceSpanLength?: number;
   isSnippet?: boolean;
   snippetName?: string;
+  pinned?: boolean;
 }
 
 export function Composer({
@@ -147,6 +158,8 @@ export function Composer({
   attachments,
   slashCommands,
   snippets = [],
+  activeBranch = '',
+  pinnedSnippetNames,
   transparentComposer = false,
   sendOnEnter = true,
   showComposerHints = true,
@@ -228,6 +241,38 @@ export function Composer({
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const speechSupported = isSpeechRecognitionSupported();
+  const [localSnippetMeta, setLocalSnippetMeta] = useState<SnippetMeta>(() => loadSnippetMeta());
+
+  useEffect(() => {
+    if (pinnedSnippetNames !== undefined) return;
+    setLocalSnippetMeta(loadSnippetMeta());
+    return subscribeSnippetMeta(() => {
+      setLocalSnippetMeta(loadSnippetMeta());
+    });
+  }, [pinnedSnippetNames]);
+
+  const effectivePinnedSet = useMemo(() => {
+    if (pinnedSnippetNames !== undefined) {
+      return pinnedSnippetNames instanceof Set ? pinnedSnippetNames : new Set(pinnedSnippetNames);
+    }
+    return new Set(localSnippetMeta.pinned);
+  }, [localSnippetMeta.pinned, pinnedSnippetNames]);
+
+  const orderedSnippets = useMemo(() => {
+    if (pinnedSnippetNames !== undefined) {
+      return sortSnippetsByMeta(snippets, { pinned: Array.from(effectivePinnedSet), order: [] });
+    }
+    return sortSnippetsByMeta(snippets, localSnippetMeta);
+  }, [effectivePinnedSet, localSnippetMeta, pinnedSnippetNames, snippets]);
+
+  const snippetVars: SnippetVars = useMemo(
+    () => ({
+      branch: activeBranch || '',
+      workspace: workspace || '',
+      agent: activeAgent || '',
+    }),
+    [activeAgent, activeBranch, workspace],
+  );
 
   const clearVoiceTimers = () => {
     if (stopTimeoutRef.current !== null) {
@@ -652,7 +697,7 @@ export function Composer({
         if (name.includes(q)) return 2;
         return 3;
       };
-      return snippets
+      return orderedSnippets
         .filter((s) => {
           if (!q) return true;
           return (
@@ -667,10 +712,11 @@ export function Composer({
           id: `snip-${s.name}`,
           label: `/snip ${s.name}`,
           desc: s.title || s.description || s.body.replace(/\s+/g, ' ').slice(0, 72),
-          insertText: expandSnippet(s.body, ''),
+          insertText: expandSnippet(s.body, '', snippetVars),
           replaceSpanLength: snipMatch[1].length,
           isSnippet: true,
           snippetName: s.name,
+          pinned: effectivePinnedSet.has(s.name),
         }));
     }
     if (slashMatch) {
@@ -752,7 +798,7 @@ export function Composer({
         const slug = normalizeSnippetName(rawSlug);
         const found = slug ? snippets.find((s) => s.name === slug) : undefined;
         if (found) {
-          commitDraftNow(expandSnippet(found.body, expandArg));
+          commitDraftNow(expandSnippet(found.body, expandArg, snippetVars));
           onToast(`${t.snippetInsertedToast}: /${found.name}`);
           window.requestAnimationFrame(() => textareaRef.current?.focus());
           return 'consumed_keep';
@@ -875,8 +921,9 @@ export function Composer({
                 applyOption(opt);
               }}
             >
-              <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
-                {opt.label}
+              <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
+                {opt.pinned && <Pin size={11} aria-label={t.snippetPinned} style={{ flexShrink: 0 }} />}
+                <span>{opt.label}</span>
               </span>
               <span style={{ fontSize: 12, color: 'var(--mx-subtext)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {opt.desc}

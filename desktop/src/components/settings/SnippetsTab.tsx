@@ -1,10 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Edit3 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Edit3, Pin, PinOff } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Skeleton, SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
-import { MAX_SNIPPET_BODY_BYTES, expandSnippet, normalizeSnippetName, parseSnippetTagsCsv } from '../../lib/snippets';
+import {
+  MAX_SNIPPET_BODY_BYTES,
+  expandSnippet,
+  loadSnippetMeta,
+  moveSnippetInMeta,
+  normalizeSnippetName,
+  parseSnippetTagsCsv,
+  pruneSnippetMeta,
+  saveSnippetMeta,
+  sortSnippetsByMeta,
+  subscribeSnippetMeta,
+  togglePinnedInMeta,
+  type SnippetMeta,
+  type SnippetVars,
+} from '../../lib/snippets';
 import type { PromptSnippet } from '../../lib/types';
 
 export interface SnippetsTabProps {
@@ -12,6 +26,10 @@ export interface SnippetsTabProps {
   open: boolean;
   snippets: PromptSnippet[];
   loading: boolean;
+  pinnedNames?: ReadonlySet<string> | string[];
+  snippetVars?: SnippetVars;
+  onTogglePinSnippet?: (name: string) => void;
+  onMoveSnippet?: (name: string, dir: -1 | 1) => void;
   onRefresh?: (opts?: { silent?: boolean }) => Promise<void> | void;
   onSaveSnippet: (input: {
     name: string;
@@ -31,6 +49,10 @@ export function SnippetsTab({
   open,
   snippets,
   loading,
+  pinnedNames,
+  snippetVars,
+  onTogglePinSnippet,
+  onMoveSnippet,
   onRefresh,
   onSaveSnippet,
   onDeleteSnippet,
@@ -50,6 +72,64 @@ export function SnippetsTab({
   const [saving, setSaving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PromptSnippet | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [localMeta, setLocalMeta] = useState<SnippetMeta>(() => loadSnippetMeta());
+
+  const usesControlledPin = pinnedNames !== undefined;
+
+  useEffect(() => {
+    if (usesControlledPin) return;
+    setLocalMeta(loadSnippetMeta());
+    return subscribeSnippetMeta(() => {
+      setLocalMeta(loadSnippetMeta());
+    });
+  }, [usesControlledPin]);
+
+  const pinnedSet = useMemo(() => {
+    if (pinnedNames !== undefined) {
+      return pinnedNames instanceof Set ? pinnedNames : new Set(pinnedNames);
+    }
+    return new Set(localMeta.pinned);
+  }, [localMeta.pinned, pinnedNames]);
+
+  const orderedSnippets = useMemo(() => {
+    if (usesControlledPin) {
+      return sortSnippetsByMeta(snippets, { pinned: Array.from(pinnedSet), order: [] });
+    }
+    return sortSnippetsByMeta(snippets, localMeta);
+  }, [localMeta, pinnedSet, snippets, usesControlledPin]);
+
+  const groupIndexMap = useMemo(() => {
+    const pinnedList = orderedSnippets.filter((s) => pinnedSet.has(s.name));
+    const unpinnedList = orderedSnippets.filter((s) => !pinnedSet.has(s.name));
+    const map = new Map<string, { idx: number; len: number }>();
+    pinnedList.forEach((s, i) => map.set(s.name, { idx: i, len: pinnedList.length }));
+    unpinnedList.forEach((s, i) => map.set(s.name, { idx: i, len: unpinnedList.length }));
+    return map;
+  }, [orderedSnippets, pinnedSet]);
+
+  const handleTogglePin = (snippetName: string) => {
+    if (onTogglePinSnippet) {
+      onTogglePinSnippet(snippetName);
+      return;
+    }
+    setLocalMeta((prev) => {
+      const next = togglePinnedInMeta(prev, snippetName);
+      if (next !== prev) saveSnippetMeta(next);
+      return next;
+    });
+  };
+
+  const handleMove = (snippetName: string, dir: -1 | 1) => {
+    if (onMoveSnippet) {
+      onMoveSnippet(snippetName, dir);
+      return;
+    }
+    setLocalMeta((prev) => {
+      const next = moveSnippetInMeta(prev, snippets, snippetName, dir);
+      if (next !== prev) saveSnippetMeta(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!open) {
@@ -65,10 +145,11 @@ export function SnippetsTab({
     return () => onSubDialogOpenChange(false);
   }, [onSubDialogOpenChange, pendingDelete]);
 
+  const isFiltering = query.trim().length > 0;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return snippets;
-    return snippets.filter(
+    if (!q) return orderedSnippets;
+    return orderedSnippets.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
         (s.title ?? '').toLowerCase().includes(q) ||
@@ -76,7 +157,7 @@ export function SnippetsTab({
         (s.tags ?? []).some((tg) => tg.toLowerCase().includes(q)) ||
         s.body.toLowerCase().includes(q),
     );
-  }, [query, snippets]);
+  }, [orderedSnippets, query]);
 
   const openNewForm = () => {
     setEditingName(null);
@@ -186,12 +267,7 @@ export function SnippetsTab({
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
               <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetTitleLabel}</span>
-              <input
-                type="text"
-                className="mx-input"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
+              <input type="text" className="mx-input" value={title} onChange={(e) => setTitle(e.target.value)} />
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
               <span style={{ color: 'var(--mx-subtext)' }}>{t.snippetDescriptionLabel}</span>
@@ -224,6 +300,7 @@ export function SnippetsTab({
               placeholder={t.snippetBodyPlaceholder}
               onChange={(e) => setBody(e.target.value)}
             />
+            <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>{t.snippetVarsHint}</span>
           </label>
 
           {formError && <div style={{ fontSize: 12, color: 'var(--mx-danger)' }}>{formError}</div>}
@@ -268,68 +345,114 @@ export function SnippetsTab({
         </div>
       ) : (
         <div className="mx-sheet-group">
-          {filtered.map((s) => (
-            <div key={s.name} className="mx-sheet-row" style={{ alignItems: 'flex-start', gap: 10 }}>
-              <div className="mx-sheet-row-text" style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
-                    /{s.name}
-                  </span>
-                  {s.title && <span className="mx-sheet-row-title">{s.title}</span>}
-                  {s.tags?.map((tg) => (
-                    <span key={tg} className="mx-pill" style={{ height: 18, fontSize: 10.5 }}>
-                      {tg}
+          {filtered.map((s) => {
+            const isPinned = pinnedSet.has(s.name);
+            const groupPos = groupIndexMap.get(s.name) ?? { idx: 0, len: 1 };
+            const disableUp = isFiltering || groupPos.idx <= 0;
+            const disableDown = isFiltering || groupPos.idx >= groupPos.len - 1;
+            return (
+              <div key={s.name} className="mx-sheet-row" style={{ alignItems: 'flex-start', gap: 10 }}>
+                <div className="mx-sheet-row-text" style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {isPinned && (
+                      <Pin
+                        size={11}
+                        aria-label={t.snippetPinned}
+                        style={{ color: 'var(--mx-accent)', flexShrink: 0 }}
+                      />
+                    )}
+                    <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-accent)' }}>
+                      /{s.name}
                     </span>
-                  ))}
+                    {s.title && <span className="mx-sheet-row-title">{s.title}</span>}
+                    {s.tags?.map((tg) => (
+                      <span key={tg} className="mx-pill" style={{ height: 18, fontSize: 10.5 }}>
+                        {tg}
+                      </span>
+                    ))}
+                  </div>
+                  {s.description && <span className="mx-sheet-row-desc">{s.description}</span>}
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      color: 'var(--mx-subtext)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      marginTop: 2,
+                    }}
+                  >
+                    {s.body}
+                  </div>
                 </div>
-                {s.description && <span className="mx-sheet-row-desc">{s.description}</span>}
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 11.5,
-                    color: 'var(--mx-subtext)',
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    marginTop: 2,
-                  }}
-                >
-                  {s.body}
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                {onInsertSnippet && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  {onInsertSnippet && (
+                    <button
+                      type="button"
+                      className="mx-btn mx-btn-sm mx-btn-primary"
+                      onClick={() => onInsertSnippet(expandSnippet(s.body, '', snippetVars), s.name)}
+                    >
+                      {t.snippetInsert}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="mx-btn mx-btn-sm mx-btn-primary"
-                    onClick={() => onInsertSnippet(expandSnippet(s.body, ''), s.name)}
+                    className={`mx-btn mx-btn-icon mx-btn-outlined mx-snippet-pin-btn${isPinned ? ' pinned' : ''}`}
+                    style={{ width: 28, height: 28 }}
+                    title={`${isPinned ? t.snippetUnpin : t.snippetPin} /${s.name}`}
+                    aria-label={`${isPinned ? t.snippetUnpin : t.snippetPin} /${s.name}`}
+                    aria-pressed={isPinned}
+                    onClick={() => handleTogglePin(s.name)}
                   >
-                    {t.snippetInsert}
+                    {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="mx-btn mx-btn-icon mx-btn-outlined"
-                  style={{ width: 28, height: 28 }}
-                  title={`${t.editSnippet} /${s.name}`}
-                  aria-label={`${t.editSnippet} /${s.name}`}
-                  onClick={() => openEditForm(s)}
-                >
-                  <Edit3 size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="mx-btn mx-btn-icon"
-                  style={{ width: 28, height: 28, color: 'var(--mx-danger)' }}
-                  title={`${t.deleteAction} /${s.name}`}
-                  aria-label={`${t.deleteAction} /${s.name}`}
-                  onClick={() => setPendingDelete(s)}
-                >
-                  <ChatGlyph name="delete" size={13} />
-                </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 28, height: 28 }}
+                    disabled={disableUp}
+                    title={`${t.snippetMoveUp} /${s.name}`}
+                    aria-label={`${t.snippetMoveUp} /${s.name}`}
+                    onClick={() => handleMove(s.name, -1)}
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 28, height: 28 }}
+                    disabled={disableDown}
+                    title={`${t.snippetMoveDown} /${s.name}`}
+                    aria-label={`${t.snippetMoveDown} /${s.name}`}
+                    onClick={() => handleMove(s.name, 1)}
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon mx-btn-outlined"
+                    style={{ width: 28, height: 28 }}
+                    title={`${t.editSnippet} /${s.name}`}
+                    aria-label={`${t.editSnippet} /${s.name}`}
+                    onClick={() => openEditForm(s)}
+                  >
+                    <Edit3 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon"
+                    style={{ width: 28, height: 28, color: 'var(--mx-danger)' }}
+                    title={`${t.deleteAction} /${s.name}`}
+                    aria-label={`${t.deleteAction} /${s.name}`}
+                    onClick={() => setPendingDelete(s)}
+                  >
+                    <ChatGlyph name="delete" size={13} />
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -347,6 +470,13 @@ export function SnippetsTab({
           setDeleting(true);
           void onDeleteSnippet(target.name)
             .then(() => {
+              if (!usesControlledPin) {
+                setLocalMeta((prev) => {
+                  const next = pruneSnippetMeta(prev, target.name);
+                  if (next !== prev) saveSnippetMeta(next);
+                  return next;
+                });
+              }
               setPendingDelete(null);
               onToast(`${t.snippetDeletedToast}: /${target.name}`);
             })

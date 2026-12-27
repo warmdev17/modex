@@ -764,7 +764,9 @@ describe('FileViewerModal and GitPanel Quote-to-Composer', () => {
     expect(diffRows.length).toBe(3);
 
     fireEvent.click(diffRows[1]);
-    fireEvent.click(diffRows[2], { shiftKey: true });
+    await waitFor(() => expect(screen.getByRole('button', { name: VI.askAboutDiff })).toBeTruthy());
+    const updatedRows = document.querySelectorAll('.mx-diff-line');
+    fireEvent.click(updatedRows[2], { shiftKey: true });
 
     const askBtn = screen.getByRole('button', { name: VI.askAboutDiff });
     fireEvent.click(askBtn);

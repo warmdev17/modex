@@ -1,6 +1,11 @@
-import { useMemo } from 'react';
-import { BarChart3 } from 'lucide-react';
-import { computeSessionInsights } from '../lib/sessionInsights';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, Check, Copy } from 'lucide-react';
+import {
+  TOOL_CATEGORY_ORDER,
+  computeSessionInsights,
+  formatSessionInsightsMarkdown,
+  type ToolCategory,
+} from '../lib/sessionInsights';
 import type { ChatMessage, SessionUsage } from '../lib/types';
 import { fmtCompactTokens } from './UsagePopover';
 
@@ -21,6 +26,15 @@ export interface SessionInsightsLabels {
   noTurnTimings: string;
   chartAria: string;
   turnBarTitle: string;
+  copySummary: string;
+  copied: string;
+  toolBreakdown: string;
+  catRead: string;
+  catEdit: string;
+  catShell: string;
+  catSearch: string;
+  catMcp: string;
+  catOther: string;
 }
 
 const DEFAULT_LABELS: SessionInsightsLabels = {
@@ -40,6 +54,15 @@ const DEFAULT_LABELS: SessionInsightsLabels = {
   noTurnTimings: 'No turn timings recorded',
   chartAria: 'Turn duration bar chart for {count} turns',
   turnBarTitle: 'Turn {index}: {duration}',
+  copySummary: 'Copy summary',
+  copied: 'Copied',
+  toolBreakdown: 'Tool breakdown',
+  catRead: 'Read',
+  catEdit: 'Edit',
+  catShell: 'Shell',
+  catSearch: 'Search',
+  catMcp: 'MCP',
+  catOther: 'Other',
 };
 
 export interface SessionInsightsCardProps {
@@ -72,12 +95,80 @@ export function SessionInsightsCard({
   const l = useMemo<SessionInsightsLabels>(() => ({ ...DEFAULT_LABELS, ...labels }), [labels]);
   const insights = useMemo(() => computeSessionInsights(messages, usage), [messages, usage]);
   const hasData = messages.length > 0 || usage !== null;
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const recentDurations = useMemo(() => {
     const pts = insights.turnDurationsMs;
     if (pts.length <= MAX_CHART_BARS) return pts;
     return pts.slice(pts.length - MAX_CHART_BARS);
   }, [insights.turnDurationsMs]);
+
+  const catLabelMap = useMemo<Record<ToolCategory, string>>(
+    () => ({
+      read: l.catRead,
+      edit: l.catEdit,
+      shell: l.catShell,
+      search: l.catSearch,
+      mcp: l.catMcp,
+      other: l.catOther,
+    }),
+    [l.catEdit, l.catMcp, l.catOther, l.catRead, l.catSearch, l.catShell],
+  );
+
+  const nonZeroCategories = useMemo(
+    () =>
+      TOOL_CATEGORY_ORDER.filter((cat) => insights.toolCategories[cat] > 0).map((cat) => ({
+        cat,
+        label: catLabelMap[cat],
+        count: insights.toolCategories[cat],
+      })),
+    [catLabelMap, insights.toolCategories],
+  );
+
+  const handleCopySummary = () => {
+    const md = formatSessionInsightsMarkdown(insights, {
+      title,
+      context: l.context,
+      turns: l.turns,
+      avg: l.avg,
+      max: l.max,
+      tools: l.tools,
+      failed: l.failed,
+      active: l.active,
+      breakdown: l.toolBreakdown,
+      fileSingular: l.fileSingular,
+      filePlural: l.filePlural,
+      catRead: l.catRead,
+      catEdit: l.catEdit,
+      catShell: l.catShell,
+      catSearch: l.catSearch,
+      catMcp: l.catMcp,
+      catOther: l.catOther,
+    });
+    const write = typeof navigator !== 'undefined' ? navigator.clipboard?.writeText(md) : undefined;
+    if (!write) return;
+    void write
+      .then(() => {
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        setCopied(true);
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1600);
+      })
+      .catch(() => undefined);
+  };
 
   const contextColor =
     insights.contextPercent === null
@@ -96,16 +187,30 @@ export function SessionInsightsCard({
 
   return (
     <div className="mx-card" aria-label={title}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
           <BarChart3 size={13} style={{ color: 'var(--mx-accent)' }} aria-hidden="true" />
           <span>{title}</span>
         </span>
-        {insights.maxTurnDurationMs !== null && (
-          <span className="mono tabular" style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>
-            {l.max.replace('{value}', fmtDurationMs(insights.maxTurnDurationMs))}
-          </span>
-        )}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {insights.maxTurnDurationMs !== null && (
+            <span className="mono tabular" style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>
+              {l.max.replace('{value}', fmtDurationMs(insights.maxTurnDurationMs))}
+            </span>
+          )}
+          {hasData && (
+            <button
+              type="button"
+              className={`mx-insights-copy-btn${copied ? ' copied' : ''}`}
+              aria-label={copied ? l.copied : l.copySummary}
+              title={copied ? l.copied : l.copySummary}
+              onClick={handleCopySummary}
+            >
+              {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+              <span>{copied ? l.copied : l.copySummary}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {!hasData ? (
@@ -169,6 +274,33 @@ export function SessionInsightsCard({
               </span>
             </div>
           </div>
+
+          {insights.toolTotal > 0 && nonZeroCategories.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }} aria-label={l.toolBreakdown}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--mx-subtext)' }}>
+                <span>{l.toolBreakdown}</span>
+                <span className="mono tabular">{insights.toolTotal}</span>
+              </div>
+              <div className="mx-insights-cat-bar" role="presentation">
+                {nonZeroCategories.map(({ cat, count }) => (
+                  <span
+                    key={cat}
+                    className={`mx-insights-cat-seg cat-${cat}`}
+                    style={{ width: `${(count / insights.toolTotal) * 100}%` }}
+                  />
+                ))}
+              </div>
+              <div className="mx-insights-cat-chips">
+                {nonZeroCategories.map(({ cat, label, count }) => (
+                  <span key={cat} className="mx-insights-cat-chip" data-testid={`insights-cat-${cat}`}>
+                    <span className={`mx-insights-cat-dot cat-${cat}`} aria-hidden="true" />
+                    <span>{label}</span>
+                    <strong style={{ color: 'var(--mx-text)', fontWeight: 600 }}>{count}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {recentDurations.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>

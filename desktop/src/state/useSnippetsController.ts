@@ -1,5 +1,15 @@
 import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  loadSnippetMeta,
+  moveSnippetInMeta,
+  pruneSnippetMeta,
+  saveSnippetMeta,
+  sortSnippetsByMeta,
+  subscribeSnippetMeta,
+  togglePinnedInMeta,
+  type SnippetMeta,
+} from '../lib/snippets';
 import type { PromptSnippet } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -11,11 +21,43 @@ export interface UseSnippetsControllerDeps {
 const FOCUS_REFRESH_THROTTLE_MS = 3000;
 
 export function useSnippetsController({ client, clientRef }: UseSnippetsControllerDeps) {
-  const [snippets, setSnippets] = useState<PromptSnippet[]>([]);
+  const [rawSnippets, setRawSnippets] = useState<PromptSnippet[]>([]);
+  const [snippetMeta, setSnippetMeta] = useState<SnippetMeta>(() => loadSnippetMeta());
   const [loadingSnippets, setLoadingSnippets] = useState(false);
   const lastFocusRefreshRef = useRef(0);
   const refreshEpochRef = useRef(0);
   const mutSeqRef = useRef(0);
+  const rawSnippetsRef = useRef(rawSnippets);
+  rawSnippetsRef.current = rawSnippets;
+
+  useEffect(() => {
+    return subscribeSnippetMeta(() => {
+      setSnippetMeta(loadSnippetMeta());
+    });
+  }, []);
+
+  const snippets = useMemo(() => sortSnippetsByMeta(rawSnippets, snippetMeta), [rawSnippets, snippetMeta]);
+  const pinnedSnippetNames = useMemo(() => new Set(snippetMeta.pinned), [snippetMeta.pinned]);
+
+  const togglePinSnippet = useCallback((name: string) => {
+    setSnippetMeta((prev) => {
+      const next = togglePinnedInMeta(prev, name);
+      if (next !== prev) {
+        saveSnippetMeta(next);
+      }
+      return next;
+    });
+  }, []);
+
+  const moveSnippet = useCallback((name: string, dir: -1 | 1) => {
+    setSnippetMeta((prev) => {
+      const next = moveSnippetInMeta(prev, rawSnippetsRef.current, name, dir);
+      if (next !== prev) {
+        saveSnippetMeta(next);
+      }
+      return next;
+    });
+  }, []);
 
   const refreshSnippets = useCallback(
     async (opts?: { silent?: boolean; explicitClient?: ModexWSClient }) => {
@@ -26,7 +68,7 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       try {
         const res = await c.getSnippets();
         if (epoch === refreshEpochRef.current) {
-          setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+          setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
         }
       } catch (err) {
         if (!opts?.silent) {
@@ -61,7 +103,7 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       const res = await c.saveSnippet(input);
       if (mutSeq === mutSeqRef.current) {
         ++refreshEpochRef.current;
-        setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+        setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
       }
       return res.snippet;
     },
@@ -76,7 +118,14 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       const res = await c.deleteSnippet(name);
       if (mutSeq === mutSeqRef.current) {
         ++refreshEpochRef.current;
-        setSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+        setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
+        setSnippetMeta((prev) => {
+          const next = pruneSnippetMeta(prev, name);
+          if (next !== prev) {
+            saveSnippetMeta(next);
+          }
+          return next;
+        });
       }
       return res.ok;
     },
@@ -89,6 +138,10 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
   return {
     snippets,
     loadingSnippets,
+    pinnedSnippetNames,
+    snippetOrder: snippetMeta.order,
+    togglePinSnippet,
+    moveSnippet,
     refreshSnippets,
     refreshSnippetsRef,
     saveSnippet,

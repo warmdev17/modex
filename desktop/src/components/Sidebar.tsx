@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Columns2, Download, Pin, PinOff, ScanSearch, ShieldAlert, Workflow } from 'lucide-react';
-import { AgentIcon } from './icons/BrandIcons';
+import { Columns2, Download, Pin, PinOff, ScanSearch, ShieldAlert } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
+import {
+  SidebarFilterChips,
+  SidebarOrchestratorRow,
+  SidebarProjectGroup,
+  SidebarSessionRow,
+  filterSidebarProjects,
+  type SidebarStatusFilter,
+} from './SidebarHelpers';
 import { Skeleton } from './Skeleton';
 import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { Dict } from '../i18n/strings';
-import { formatOrchStatusLabel, isOrchestratorRunActive, orchStatusTone } from '../lib/parsers';
+import { isOrchestratorRunActive } from '../lib/parsers';
 import type { ModexWSClient } from '../lib/wsClient';
 import type { AgentInfo, OrchestratorRun, ProjectItem, SessionItem } from '../lib/types';
 
+export { filterSidebarProjects };
+
 const EMPTY_RUNNING_THREADS: ReadonlySet<string> = new Set();
 const EMPTY_PINNED_THREADS: string[] = [];
-
-type StatusFilter = 'all' | 'running' | 'unread';
 
 interface SidebarProps {
   t: Dict;
@@ -53,44 +60,6 @@ interface SidebarProps {
   onOpenGlobalSearch?: () => void;
   onRefresh: () => void;
   onToast: (msg: string, isError?: boolean) => void;
-}
-
-function formatRelTime(tsMs: number): string {
-  if (!tsMs) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
-  if (diffSec < 60) return 'now';
-  const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  return `${Math.floor(hr / 24)}d`;
-}
-
-function shortPath(p: string): string {
-  if (!p) return '';
-  const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts.length <= 2 ? p : `…/${parts.slice(-2).join('/')}`;
-}
-
-export function filterSidebarProjects(
-  projects: ProjectItem[],
-  groupedByProject: Map<string, SessionItem[]>,
-  opts: { query: string; hasFacetFilter: boolean },
-): ProjectItem[] {
-  const q = opts.query.trim().toLowerCase();
-  if (opts.hasFacetFilter) {
-    return projects.filter((p) => (groupedByProject.get(p.id)?.length ?? 0) > 0);
-  }
-  if (q) {
-    return projects.filter(
-      (p) =>
-        (groupedByProject.get(p.id)?.length ?? 0) > 0 ||
-        p.name.toLowerCase().includes(q) ||
-        (p.root ?? '').toLowerCase().includes(q) ||
-        (p.roots ?? []).some((r) => r.toLowerCase().includes(q)),
-    );
-  }
-  return projects;
 }
 
 export function Sidebar({
@@ -133,19 +102,11 @@ export function Sidebar({
   onToast,
 }: SidebarProps) {
   const [filter, setFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<SidebarStatusFilter>('all');
   const [agentFilter, setAgentFilter] = useState('');
   const [showAllOrch, setShowAllOrch] = useState(false);
-  const [menuState, setMenuState] = useState<{
-    session: SessionItem;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [projMenuState, setProjMenuState] = useState<{
-    project: ProjectItem;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [menuState, setMenuState] = useState<{ session: SessionItem; x: number; y: number } | null>(null);
+  const [projMenuState, setProjMenuState] = useState<{ project: ProjectItem; x: number; y: number } | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionItem | null>(null);
   const [takeoverTarget, setTakeoverTarget] = useState<SessionItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionItem | null>(null);
@@ -178,9 +139,7 @@ export function Sidebar({
   const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
   const agentLabelById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const ag of agents) {
-      map.set(ag.id, ag.label || ag.id);
-    }
+    for (const ag of agents) map.set(ag.id, ag.label || ag.id);
     return map;
   }, [agents]);
   const runningCount = useMemo(
@@ -210,8 +169,7 @@ export function Sidebar({
   const hasActiveFilter = Boolean(query) || hasFacetFilter;
 
   const filteredRuns = useMemo(() => {
-    if (showArchived) return [];
-    if (statusFilter === 'unread' || Boolean(agentFilter)) return [];
+    if (showArchived || statusFilter === 'unread' || Boolean(agentFilter)) return [];
     return orchestratorRuns.filter((r) => {
       if (statusFilter === 'running' && !isOrchestratorRunActive(r.status)) return false;
       if (!query) return true;
@@ -223,6 +181,7 @@ export function Sidebar({
       );
     });
   }, [agentFilter, orchestratorRuns, query, showArchived, statusFilter]);
+
   const filteredSessions = useMemo(() => {
     return sessions.filter((s) => {
       if (!showArchived) {
@@ -404,74 +363,26 @@ export function Sidebar({
 
   const renderSessionRow = (s: SessionItem) => {
     const active = !activeOrchRunId && s.id === activeThreadId;
-    const running = runningThreadIds.has(s.id);
-    const unread = !active && unreadThreadIds.has(s.id);
-    const pinned = pinnedSet.has(s.id);
-    const rel = formatRelTime(s.updatedAt);
     return (
-      <div
+      <SidebarSessionRow
         key={s.id}
-        className={`mx-session-row${active ? ' active' : ''}${pinned ? ' pinned' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={() => onSelectSession(s)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelectSession(s);
-          }
+        t={t}
+        session={s}
+        active={active}
+        running={runningThreadIds.has(s.id)}
+        unread={!active && unreadThreadIds.has(s.id)}
+        pinned={pinnedSet.has(s.id)}
+        menuOpen={menuState?.session.id === s.id}
+        onSelect={onSelectSession}
+        onOpenMenu={(session, rect) => {
+          setProjMenuState(null);
+          setMenuState({
+            session,
+            x: Math.min(rect.left, window.innerWidth - 210),
+            y: Math.min(rect.bottom + 4, window.innerHeight - 240),
+          });
         }}
-      >
-        <span className="mx-session-agent-wrap">
-          <AgentIcon agent={s.agent} size={16} />
-          {running && <span className="mx-session-running-dot" aria-hidden="true" />}
-        </span>
-        <div className="mx-session-meta">
-          <div className="mx-session-title-row">
-            {pinned && (
-              <Pin
-                size={11}
-                strokeWidth={2}
-                className="mx-session-pin-icon"
-                aria-label={t.pinnedBadge}
-              />
-            )}
-            <span className="mx-session-title">{s.title}</span>
-            {unread && <span className="mx-session-unread-dot" aria-label={t.filterUnread} />}
-          </div>
-          <div className="mx-session-sub">
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortPath(s.workspace)}</span>
-            {rel && <span className="tabular">· {rel}</span>}
-          </div>
-        </div>
-        {running && (
-          <span
-            className="mx-session-spinner"
-            role="status"
-            aria-label={`${s.title} — ${t.working}`}
-            title={t.working}
-          />
-        )}
-        <button
-          type="button"
-          className="mx-btn mx-btn-icon mx-session-menu-btn"
-          style={{ width: 26, height: 26 }}
-          aria-label="Session actions"
-          aria-expanded={menuState?.session.id === s.id}
-          onClick={(e) => {
-            e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            setProjMenuState(null);
-            setMenuState({
-              session: s,
-              x: Math.min(rect.left, window.innerWidth - 210),
-              y: Math.min(rect.bottom + 4, window.innerHeight - 240),
-            });
-          }}
-        >
-          <ChatGlyph name="more" size={14} />
-        </button>
-      </div>
+      />
     );
   };
 
@@ -538,79 +449,23 @@ export function Sidebar({
         </div>
 
         {!showArchived && sessions.length > 0 && (
-          <div
-            className="mx-sidebar-chips"
-            style={{ minHeight: 26 }}
-            role={showFilterChips ? 'group' : undefined}
-            aria-label={showFilterChips ? t.searchSessions : undefined}
-            aria-hidden={!showFilterChips || undefined}
-          >
-            {showFilterChips && (
-              <>
-                <button
-                  type="button"
-                  className={`mx-sidebar-chip${statusFilter === 'all' && !agentFilter ? ' active' : ''}`}
-                  aria-pressed={statusFilter === 'all' && !agentFilter}
-                  onClick={() => {
-                    setStatusFilter('all');
-                    setAgentFilter('');
-                  }}
-                >
-                  <span>{t.filterAll}</span>
-                </button>
-                {(runningCount > 0 || statusFilter === 'running') && (
-                  <button
-                    type="button"
-                    className={`mx-sidebar-chip${statusFilter === 'running' ? ' active' : ''}`}
-                    aria-pressed={statusFilter === 'running'}
-                    onClick={() => setStatusFilter((cur) => (cur === 'running' ? 'all' : 'running'))}
-                  >
-                    <span>{t.filterRunning}</span>
-                    <span className="mx-sidebar-chip-count tabular">{runningCount}</span>
-                  </button>
-                )}
-                {(unreadCount > 0 || statusFilter === 'unread') && (
-                  <button
-                    type="button"
-                    className={`mx-sidebar-chip${statusFilter === 'unread' ? ' active' : ''}`}
-                    aria-pressed={statusFilter === 'unread'}
-                    onClick={() => setStatusFilter((cur) => (cur === 'unread' ? 'all' : 'unread'))}
-                  >
-                    <span>{t.filterUnread}</span>
-                    <span className="mx-sidebar-chip-count tabular">{unreadCount}</span>
-                  </button>
-                )}
-                {unreadCount > 0 && onMarkAllRead && (
-                  <button
-                    type="button"
-                    className="mx-sidebar-chip"
-                    aria-label={t.markAllRead}
-                    title={t.markAllRead}
-                    onClick={onMarkAllRead}
-                  >
-                    <CheckCheck size={12} aria-hidden="true" />
-                  </button>
-                )}
-                {(distinctAgents.length >= 2 || Boolean(agentFilter)) &&
-                  distinctAgents.map((agId) => {
-                    const active = agentFilter === agId;
-                    const label = agentLabelById.get(agId) || agId;
-                    return (
-                      <button
-                        key={agId}
-                        type="button"
-                        className={`mx-sidebar-chip${active ? ' active' : ''}`}
-                        aria-pressed={active}
-                        onClick={() => setAgentFilter((cur) => (cur === agId ? '' : agId))}
-                      >
-                        <AgentIcon agent={agId} size={12} />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-              </>
-            )}
-          </div>
+          <SidebarFilterChips
+            t={t}
+            showFilterChips={showFilterChips}
+            statusFilter={statusFilter}
+            agentFilter={agentFilter}
+            runningCount={runningCount}
+            unreadCount={unreadCount}
+            distinctAgents={distinctAgents}
+            agentLabelById={agentLabelById}
+            onResetFilters={() => {
+              setStatusFilter('all');
+              setAgentFilter('');
+            }}
+            onToggleStatusFilter={(target) => setStatusFilter((cur) => (cur === target ? 'all' : target))}
+            onToggleAgentFilter={(agId) => setAgentFilter((cur) => (cur === agId ? '' : agId))}
+            onMarkAllRead={onMarkAllRead}
+          />
         )}
       </div>
 
@@ -658,59 +513,16 @@ export function Sidebar({
                 </div>
                 {filteredRuns.length > 0 ? (
                   <>
-                    {(showAllOrch || filteredRuns.length <= 5 ? filteredRuns : filteredRuns.slice(0, 5)).map((run) => {
-                      const isCurrent = Boolean(activeOrchRunId && run.id === activeOrchRunId);
-                      const lastAgent = run.steps[run.steps.length - 1]?.agent ?? '';
-                      const tone = orchStatusTone(run.status);
-                      const rel = formatRelTime(run.updatedAt || run.createdAt || 0);
-                      const activeRun = isOrchestratorRunActive(run.status);
-                      return (
-                        <div
-                          key={`orch-${run.id}`}
-                          className={`mx-session-row mx-orch-row ${isCurrent ? 'active' : ''}`}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => onSelectOrchestratorRun?.(run.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              onSelectOrchestratorRun?.(run.id);
-                            }
-                          }}
-                        >
-                          {lastAgent ? (
-                            <AgentIcon agent={lastAgent} size={16} />
-                          ) : (
-                            <Workflow size={16} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
-                          )}
-                          <div className="mx-session-meta">
-                            <div className="mx-session-title">{run.title || run.goal || run.id}</div>
-                            <div className="mx-session-sub">
-                              <span className={`mx-orch-status tone-${tone}`}>{formatOrchStatusLabel(run.status)}</span>
-                              {rel && <span className="tabular">· {rel}</span>}
-                            </div>
-                          </div>
-                          {activeRun && !run.status.startsWith('awaiting_') && (
-                            <span className="mx-dot accent" aria-label="Running" />
-                          )}
-                          {!activeRun && onDeleteOrchestratorRun && (
-                            <button
-                              type="button"
-                              className="mx-btn mx-btn-icon mx-session-menu-btn"
-                              style={{ width: 26, height: 26 }}
-                              aria-label={`${t.orchDeleteRun}: ${run.title || run.goal || run.id}`}
-                              title={t.orchDeleteRun}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeleteOrchTarget(run);
-                              }}
-                            >
-                              <ChatGlyph name="delete" size={13} />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {(showAllOrch || filteredRuns.length <= 5 ? filteredRuns : filteredRuns.slice(0, 5)).map((run) => (
+                      <SidebarOrchestratorRow
+                        key={`orch-${run.id}`}
+                        t={t}
+                        run={run}
+                        active={Boolean(activeOrchRunId && run.id === activeOrchRunId)}
+                        onSelect={onSelectOrchestratorRun}
+                        onRequestDelete={onDeleteOrchestratorRun ? setDeleteOrchTarget : undefined}
+                      />
+                    ))}
                     {filteredRuns.length > 5 && !showAllOrch && (
                       <button
                         type="button"
@@ -749,70 +561,25 @@ export function Sidebar({
                   const expanded = hasActiveFilter ? children.length > 0 : expandedProjects.includes(p.id);
                   const hasRunningChild = !expanded && children.some((c) => runningThreadIds.has(c.id));
                   return (
-                    <div key={p.id} className="mx-project-group">
-                      <div
-                        className="mx-project-row"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => onToggleProject(p.id)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setMenuState(null);
-                          setProjMenuState({
-                            project: p,
-                            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
-                            y: Math.max(8, Math.min(e.clientY, window.innerHeight - 80)),
-                          });
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            onToggleProject(p.id);
-                          }
-                        }}
-                      >
-                        {expanded ? <ChatGlyph name="chevronDown" size={14} /> : <ChatGlyph name="chevronRight" size={14} />}
-                        <ChatGlyph name="folder" size={14} style={{ color: 'var(--mx-accent)' }} />
-                        <span className="mx-project-name" title={p.root}>
-                          {p.name}
-                        </span>
-                        {hasRunningChild && (
-                          <span
-                            className="mx-session-spinner mx-project-spinner"
-                            role="status"
-                            aria-label={`${p.name} — ${t.working}`}
-                            title={`${p.name}: ${t.working}`}
-                          />
-                        )}
-                        <span style={{ fontSize: 11, color: 'var(--mx-subtext)' }} className="tabular">
-                          {children.length}
-                        </span>
-                        <button
-                          type="button"
-                          className="mx-btn mx-btn-icon mx-project-delete-btn"
-                          title={t.deleteProjectAction}
-                          aria-label={`${t.deleteProjectAction} ${p.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteProjTarget(p);
-                          }}
-                        >
-                          <ChatGlyph name="delete" size={12} />
-                        </button>
-                      </div>
-                      {expanded && (
-                        <div className="mx-project-children">
-                          {children.length > 0 ? (
-                            children.map(renderSessionRow)
-                          ) : (
-                            <div style={{ padding: '6px 8px', fontSize: 12, color: 'var(--mx-subtext)' }}>
-                              {t.noSessions}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                    <SidebarProjectGroup
+                      key={p.id}
+                      t={t}
+                      project={p}
+                      childrenSessions={children}
+                      expanded={expanded}
+                      hasRunningChild={hasRunningChild}
+                      onToggle={onToggleProject}
+                      onContextMenu={(project, clientX, clientY) => {
+                        setMenuState(null);
+                        setProjMenuState({
+                          project,
+                          x: Math.max(8, Math.min(clientX, window.innerWidth - 210)),
+                          y: Math.max(8, Math.min(clientY, window.innerHeight - 80)),
+                        });
+                      }}
+                      onRequestDelete={setDeleteProjTarget}
+                      renderSession={renderSessionRow}
+                    />
                   );
                 })}
               </div>

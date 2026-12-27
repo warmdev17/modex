@@ -375,6 +375,15 @@ export function SessionInspector({
             noTurnTimings: t.insightsNoTurnTimings,
             chartAria: t.insightsChartAria,
             turnBarTitle: t.insightsTurnBarTitle,
+            copySummary: t.insightsCopySummary,
+            copied: t.copied,
+            toolBreakdown: t.insightsToolBreakdown,
+            catRead: t.insightsCatRead,
+            catEdit: t.insightsCatEdit,
+            catShell: t.insightsCatShell,
+            catSearch: t.insightsCatSearch,
+            catMcp: t.insightsCatMcp,
+            catOther: t.insightsCatOther,
           }}
         />
       )}
