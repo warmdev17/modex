@@ -15,6 +15,7 @@ import {
   removeFollowUp,
   setFollowUpQueuePaused,
   shouldAutoDispatchFollowUp,
+  toggleFollowUpQueuePaused,
 } from '../lib/followUpQueue';
 import { DEFAULT_DESKTOP_KEYBINDINGS } from '../lib/keybindings';
 import { useFollowUpQueue } from '../state/useFollowUpQueue';
@@ -85,9 +86,19 @@ describe('Follow-up prompt queue engine', () => {
 
     const paused = setFollowUpQueuePaused(q, true);
     expect(paused?.paused).toBe(true);
+    expect(toggleFollowUpQueuePaused(paused)?.paused).toBe(false);
+    expect(toggleFollowUpQueuePaused(undefined)).toBeUndefined();
     const removed = removeFollowUp(paused, 'q1');
     expect(removed?.items.map((x) => x.id)).toEqual(['q2']);
     expect(removed?.paused).toBe(true);
+
+    const attOnly = enqueueFollowUp(undefined, '   ', {
+      id: 'att-1',
+      now: 3,
+      attachments: [{ name: 'shot.png', path: '/tmp/shot.png', kind: 'image' }],
+    });
+    expect(attOnly.added?.text).toBe('');
+    expect(attOnly.added?.attachments).toEqual([{ name: 'shot.png', path: '/tmp/shot.png', kind: 'image' }]);
 
     const dq = dequeueFollowUp(removed);
     expect(dq.item?.text).toBe('second');
@@ -124,37 +135,58 @@ describe('Follow-up prompt queue engine', () => {
 });
 
 describe('Composer follow-up queue UI', () => {
-  it('queues on Enter when busy without steer and rejects attachments while busy', () => {
+  it('queues on Enter when busy without steer and accepts text+attachments and attachment-only drafts', () => {
     const onEnqueue = vi.fn().mockReturnValue(true);
+    const onChangeAttachments = vi.fn();
     const onToast = vi.fn();
     const { rerender } = render(
       <Composer
         {...baseComposerProps()}
         draftText="follow up later"
         onEnqueueFollowUp={onEnqueue}
+        onChangeAttachments={onChangeAttachments}
         onToast={onToast}
       />,
     );
 
     const queueBtn = screen.getByRole('button', { name: t.followUpQueueAction });
     fireEvent.click(queueBtn);
-    expect(onEnqueue).toHaveBeenCalledWith('follow up later');
+    expect(onEnqueue).toHaveBeenCalledWith('follow up later', []);
 
+    const sampleAtt = [{ name: 'a.png', path: '/tmp/a.png', kind: 'image' as const }];
     rerender(
       <Composer
         {...baseComposerProps()}
         draftText="with file"
-        attachments={[{ name: 'a.png', path: '/tmp/a.png', kind: 'image' }]}
+        attachments={sampleAtt}
         onEnqueueFollowUp={onEnqueue}
+        onChangeAttachments={onChangeAttachments}
         onToast={onToast}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: t.followUpQueueAction }));
-    expect(onToast).toHaveBeenCalledWith(t.followUpAttachmentsHint, true);
+    expect(onEnqueue).toHaveBeenLastCalledWith('with file', sampleAtt);
+    expect(onChangeAttachments).toHaveBeenCalledWith([]);
+
+    rerender(
+      <Composer
+        {...baseComposerProps()}
+        draftText="   "
+        attachments={sampleAtt}
+        onEnqueueFollowUp={onEnqueue}
+        onChangeAttachments={onChangeAttachments}
+        onToast={onToast}
+      />,
+    );
+    const attQueueBtn = screen.getByRole('button', { name: t.followUpQueueAction }) as HTMLButtonElement;
+    expect(attQueueBtn.disabled).toBe(false);
+    fireEvent.click(attQueueBtn);
+    expect(onEnqueue).toHaveBeenLastCalledWith('', sampleAtt);
   });
 
-  it('shows queue strip actions and offers non-steering Queue button + Alt+Enter when agent supports steer', () => {
+  it('shows queue strip actions including Pause/Resume and attachment badges, plus Alt+Enter on steer-capable agents', () => {
     const onEnqueue = vi.fn().mockReturnValue(true);
+    const onTogglePause = vi.fn();
     const onEdit = vi.fn();
     const onRemove = vi.fn();
     const onClear = vi.fn();
@@ -165,9 +197,17 @@ describe('Composer follow-up queue UI', () => {
         activeAgent="codex"
         activeTurnId=""
         draftText="queue me"
-        queuedFollowUps={[{ id: 'q1', text: 'run tests after', createdAt: 1 }]}
+        queuedFollowUps={[
+          {
+            id: 'q1',
+            text: 'run tests after',
+            createdAt: 1,
+            attachments: [{ name: 'shot.png', path: '/tmp/shot.png', kind: 'image' }],
+          },
+        ]}
         followUpQueuePaused
         onEnqueueFollowUp={onEnqueue}
+        onToggleFollowUpQueuePaused={onTogglePause}
         onEditQueuedFollowUp={onEdit}
         onRemoveQueuedFollowUp={onRemove}
         onClearQueuedFollowUps={onClear}
@@ -176,7 +216,11 @@ describe('Composer follow-up queue UI', () => {
     );
 
     expect(screen.getByText(`${t.followUpQueueTitle} (1)`)).toBeTruthy();
-    expect(screen.getByText(t.followUpPaused)).toBeTruthy();
+    const resumeBtn = screen.getByRole('button', { name: t.followUpResume });
+    expect(resumeBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(resumeBtn);
+    expect(onTogglePause).toHaveBeenCalledTimes(1);
+    expect(screen.getByTitle('shot.png')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: t.followUpEdit }));
     expect(onEdit).toHaveBeenCalledWith('q1');
     fireEvent.click(screen.getByRole('button', { name: t.followUpRemove }));
@@ -197,7 +241,7 @@ describe('Composer follow-up queue UI', () => {
     );
     const textarea = screen.getAllByRole('textbox').at(-1) as HTMLTextAreaElement;
     fireEvent.keyDown(textarea, { key: 'Enter', altKey: true });
-    expect(onEnqueue).toHaveBeenCalledWith('do not steer');
+    expect(onEnqueue).toHaveBeenCalledWith('do not steer', []);
     rerender(
       <Composer
         {...baseComposerProps()}
@@ -372,11 +416,11 @@ describe('useFollowUpQueue real hook integration', () => {
     const moved = moveFollowUp(result.current.activeFollowUpQueue, result.current.activeFollowUpQueue.items[0].id, 'up');
     expect(moved).toBe(result.current.activeFollowUpQueue);
 
-    // Edit restores draft & removes item synchronously
+    // Edit restores draft & attachments & removes item synchronously
     act(() => {
       result.current.editQueuedFollowUp(result.current.activeFollowUpQueue.items[0].id);
     });
-    expect(onRestoreDraft).toHaveBeenCalledWith('s1', 'second');
+    expect(onRestoreDraft).toHaveBeenCalledWith('s1', 'second', undefined);
     expect(result.current.activeFollowUpQueue.items.map((x) => x.text)).toEqual(['first']);
 
     // Fill to MAX_FOLLOW_UP_QUEUE (10) -> only item #11 triggers full toast
@@ -422,8 +466,25 @@ describe('useFollowUpQueue real hook integration', () => {
     await act(async () => {
       vi.advanceTimersByTime(65);
     });
-    expect(sendPrompt).toHaveBeenCalledWith('auto-go');
+    expect(sendPrompt).toHaveBeenCalledWith('auto-go', []);
     expect(result.current.activeFollowUpQueue.items).toHaveLength(0);
+
+    // Pause toggle + attachment restoration on edit
+    const sampleAtt = [{ name: 'plan.png', path: '/tmp/plan.png', kind: 'image' as const }];
+    act(() => {
+      activeTurnIdRef.current = 'turn-2';
+      result.current.enqueueFollowUp('with-pic', sampleAtt);
+      result.current.toggleFollowUpPaused();
+    });
+    expect(result.current.activeFollowUpQueue.paused).toBe(true);
+    act(() => {
+      result.current.toggleFollowUpPaused();
+    });
+    expect(result.current.activeFollowUpQueue.paused).toBe(false);
+    act(() => {
+      result.current.editQueuedFollowUp(result.current.activeFollowUpQueue.items[0].id);
+    });
+    expect(onRestoreDraft).toHaveBeenLastCalledWith('s1', 'with-pic', sampleAtt);
   });
 
   it('supports Ctrl+Shift+Enter queue shortcut on steer-capable runtime and Move Up/Down buttons', () => {
@@ -445,7 +506,7 @@ describe('useFollowUpQueue real hook integration', () => {
     );
     const textarea = screen.getByRole('textbox');
     fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, shiftKey: true });
-    expect(onEnqueue).toHaveBeenCalledWith('queued via shortcut');
+    expect(onEnqueue).toHaveBeenCalledWith('queued via shortcut', []);
 
     const upBtns = screen.getAllByRole('button', { name: t.followUpMoveUp });
     const downBtns = screen.getAllByRole('button', { name: t.followUpMoveDown });

@@ -91,7 +91,8 @@ interface ComposerProps {
   onSend: (textOverride?: string) => void;
   queuedFollowUps?: QueuedFollowUp[];
   followUpQueuePaused?: boolean;
-  onEnqueueFollowUp?: (text: string) => boolean | void;
+  onEnqueueFollowUp?: (text: string, attachments?: AttachmentItem[]) => boolean | void;
+  onToggleFollowUpQueuePaused?: () => void;
   onRemoveQueuedFollowUp?: (id: string) => void;
   onMoveQueuedFollowUp?: (id: string, direction: 'up' | 'down') => void;
   onEditQueuedFollowUp?: (id: string) => void;
@@ -170,6 +171,7 @@ export function Composer({
   queuedFollowUps = [],
   followUpQueuePaused = false,
   onEnqueueFollowUp,
+  onToggleFollowUpQueuePaused,
   onRemoveQueuedFollowUp,
   onMoveQueuedFollowUp,
   onEditQueuedFollowUp,
@@ -841,15 +843,15 @@ export function Composer({
 
   const enqueueCurrentDraft = () => {
     if (!onEnqueueFollowUp || !activeThreadId) return false;
-    if (attachments.length > 0) {
-      onToast(t.followUpAttachmentsHint, true);
-      return false;
-    }
     const text = latestDraftRef.current.trim();
-    if (!text) return false;
-    const ok = onEnqueueFollowUp(text);
+    const queuedAtts = [...attachments];
+    if (!text && queuedAtts.length === 0) return false;
+    const ok = onEnqueueFollowUp(text, queuedAtts);
     if (ok !== false) {
       commitDraftNow('');
+      if (queuedAtts.length > 0) {
+        onChangeAttachments([]);
+      }
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     }
     return ok !== false;
@@ -971,6 +973,7 @@ export function Composer({
           items={queuedFollowUps}
           paused={followUpQueuePaused}
           isBusy={isBusy}
+          onTogglePause={onToggleFollowUpQueuePaused}
           onDispatchNext={onDispatchNextFollowUp}
           onClear={onClearQueuedFollowUps}
           onMove={onMoveQueuedFollowUp}
@@ -1297,7 +1300,7 @@ export function Composer({
                 <ChatGlyph name="mic" size={16} />
               </button>
 
-              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && localDraft.trim().length > 0 && (
+              {isBusy && canSteer && activeThreadId && onEnqueueFollowUp && (localDraft.trim().length > 0 || attachments.length > 0) && (
                 <button
                   type="button"
                   className="mx-composer-circle-btn"
@@ -1327,7 +1330,7 @@ export function Composer({
                 <button
                   type="button"
                   className={`mx-send-icon-btn ${isPlan ? 'send-plan' : 'send-default'}`}
-                  disabled={!localDraft.trim() || stoppingTurn || pendingTurn}
+                  disabled={(!localDraft.trim() && attachments.length === 0) || stoppingTurn || pendingTurn}
                   onClick={enqueueCurrentDraft}
                   title={t.followUpQueueAction}
                   aria-label={t.followUpQueueAction}

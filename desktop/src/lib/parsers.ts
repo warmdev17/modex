@@ -134,6 +134,32 @@ export function parseProjectsList(raw: unknown): ProjectItem[] {
   });
 }
 
+export function parseThreadActiveStatus(raw: Record<string, unknown>): boolean | undefined {
+  const statusObj = asObj(raw.status);
+  const rawType = (asStr(statusObj.type) || asStr(raw.status)).trim().toLowerCase();
+  if (rawType === 'active' || rawType === 'running' || rawType === 'inprogress' || rawType === 'in_progress') {
+    return true;
+  }
+  if (
+    rawType === 'idle' ||
+    rawType === 'completed' ||
+    rawType === 'failed' ||
+    rawType === 'interrupted' ||
+    rawType === 'notloaded' ||
+    rawType === 'not_loaded' ||
+    rawType === 'systemerror' ||
+    rawType === 'system_error'
+  ) {
+    return false;
+  }
+  if (typeof raw.active === 'boolean') return raw.active;
+  if (typeof raw.running === 'boolean') return raw.running;
+  const activeTurn = raw.active_turn;
+  if (activeTurn && typeof activeTurn === 'object') return true;
+  if (typeof activeTurn === 'string' && activeTurn.trim().length > 0) return true;
+  return undefined;
+}
+
 export function parseThreadsList(raw: unknown, fallbackAgent: string, archived = false): SessionItem[] {
   const data = asObj(raw).data;
   if (!Array.isArray(data)) return [];
@@ -145,6 +171,7 @@ export function parseThreadsList(raw: unknown, fallbackAgent: string, archived =
     const rawTitle = asStr(o.name).trim() || asStr(o.preview).trim() || 'Untitled conversation';
     const ws = asStr(o.workspace).trim() || asStr(o.cwd).trim();
     const pid = asStr(o.projectId).trim() || asStr(o.project_id).trim();
+    const active = parseThreadActiveStatus(o);
     out.push({
       id,
       agent: asStr(o.agent).trim() || fallbackAgent,
@@ -153,6 +180,7 @@ export function parseThreadsList(raw: unknown, fallbackAgent: string, archived =
       projectId: pid,
       updatedAt: normalizeTimestampMs(o.updated_at_ms, o.updated_at, o.updatedAt),
       archived,
+      ...(active !== undefined ? { active } : {}),
     });
   }
   out.sort((a, b) => {

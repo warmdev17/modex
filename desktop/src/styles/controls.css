@@ -641,9 +641,15 @@
 }
 
 .mx-send-icon-btn.stop-btn {
-  background: var(--mx-error-container);
-  border-color: var(--mx-danger);
-  color: var(--mx-danger);
+  background: var(--mx-danger);
+  border-color: transparent;
+  color: var(--mx-on-danger);
+}
+.mx-send-icon-btn.stop-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 88%, var(--mx-crust));
+}
+.mx-send-icon-btn.stop-btn:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 76%, var(--mx-crust));
 }
 .mx-send-icon-btn:active:not(:disabled) {
   opacity: 0.78;
@@ -655,7 +661,7 @@
 }
 
 .mx-voice-btn.listening {
-  border-color: var(--mx-danger);
+  border-color: transparent;
   background: var(--mx-error-container);
   color: var(--mx-danger);
 }
@@ -738,7 +744,7 @@
   height: 24px;
   padding: 0;
   border-radius: 999px;
-  border: 0.5px solid var(--mx-danger);
+  border: 0.5px solid transparent;
   background: var(--mx-error-container);
   color: var(--mx-danger);
   font-family: inherit;

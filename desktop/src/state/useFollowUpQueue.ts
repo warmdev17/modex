@@ -9,9 +9,10 @@ import {
   removeFollowUp as removeFollowUpItem,
   setFollowUpQueuePaused,
   shouldAutoDispatchFollowUp,
+  toggleFollowUpQueuePaused,
   type ThreadFollowUpQueue,
 } from '../lib/followUpQueue';
-import type { DecisionItem, PendingPlanItem } from '../lib/types';
+import type { AttachmentItem, DecisionItem, PendingPlanItem } from '../lib/types';
 
 export interface UseFollowUpQueueOptions {
   activeThreadId: string;
@@ -23,9 +24,9 @@ export interface UseFollowUpQueueOptions {
   decisionsRef: MutableRefObject<DecisionItem[]>;
   pendingPlan: PendingPlanItem | null;
   pendingPlanRef: MutableRefObject<PendingPlanItem | null>;
-  sendPromptRef: MutableRefObject<(textOverride?: string) => Promise<unknown>>;
+  sendPromptRef: MutableRefObject<(textOverride?: string, attachmentsOverride?: AttachmentItem[]) => Promise<unknown>>;
   pushToastRef: MutableRefObject<(msg: string, isError?: boolean) => void>;
-  onRestoreDraft: (threadId: string, text: string) => void;
+  onRestoreDraft: (threadId: string, text: string, attachments?: AttachmentItem[]) => void;
   queuedToast: string;
   queueFullToast: string;
   settleDelayMs?: number;
@@ -69,13 +70,13 @@ export function useFollowUpQueue({
     : EMPTY_FOLLOW_UP_QUEUE;
 
   const enqueueFollowUp = useCallback(
-    (text: string): boolean => {
+    (text: string, attachments?: AttachmentItem[]): boolean => {
       const tid = activeThreadRef.current;
       if (!tid) return false;
       const cur = followUpQueuesRef.current;
-      const res = enqueueFollowUpItem(cur[tid], text);
+      const res = enqueueFollowUpItem(cur[tid], text, { attachments });
       if (!res.added) {
-        if (text.trim()) {
+        if (text.trim() || (attachments && attachments.length > 0)) {
           pushToastRef.current(queueFullToast, true);
         }
         return false;
@@ -88,6 +89,18 @@ export function useFollowUpQueue({
     },
     [activeThreadRef, pushToastRef, queueFullToast, queuedToast],
   );
+
+  const toggleFollowUpPaused = useCallback(() => {
+    const tid = activeThreadRef.current;
+    if (!tid) return;
+    const prev = followUpQueuesRef.current;
+    const curQueue = prev[tid];
+    const nextQueue = toggleFollowUpQueuePaused(curQueue);
+    if (!nextQueue || nextQueue === curQueue) return;
+    const next = { ...prev, [tid]: nextQueue };
+    followUpQueuesRef.current = next;
+    setFollowUpQueues(next);
+  }, [activeThreadRef]);
 
   const removeQueuedFollowUp = useCallback(
     (id: string) => {
@@ -147,7 +160,7 @@ export function useFollowUpQueue({
       const item = curQueue?.items.find((x) => x.id === id);
       if (!item) return;
       removeQueuedFollowUp(id);
-      onRestoreDraft(tid, item.text);
+      onRestoreDraft(tid, item.text, item.attachments);
     },
     [activeThreadRef, onRestoreDraft, removeQueuedFollowUp],
   );
@@ -176,7 +189,7 @@ export function useFollowUpQueue({
       }
       followUpQueuesRef.current = next;
       setFollowUpQueues(next);
-      void Promise.resolve(sendPromptRef.current(dequeued.item.text)).finally(() => {
+      void Promise.resolve(sendPromptRef.current(dequeued.item.text, dequeued.item.attachments ?? [])).finally(() => {
         autoDispatchingRef.current = false;
       });
     },
@@ -275,6 +288,7 @@ export function useFollowUpQueue({
     moveQueuedFollowUp,
     clearQueuedFollowUps,
     editQueuedFollowUp,
+    toggleFollowUpPaused,
     dispatchNextFollowUp,
     handleTurnSettled,
     pruneQueues,

@@ -184,6 +184,7 @@ export function NewOrchestratorModal({
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={skipPlanner}
                 disabled={busy}
                 onChange={(e) => {
@@ -196,6 +197,7 @@ export function NewOrchestratorModal({
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                className="mx-checkbox"
                 checked={skipDeployer}
                 disabled={busy}
                 onChange={(e) => {

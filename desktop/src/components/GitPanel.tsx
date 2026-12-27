@@ -28,6 +28,15 @@ import { parseGitBranches, parseGitStashes, parseGitStatus } from '../lib/parser
 import type { GitBranch as GitBranchItem, GitFileEntry, GitStashEntry, GitStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
+interface SelectedDiffState {
+  path: string;
+  staged: boolean;
+  text: string;
+  untracked?: boolean;
+  binary?: boolean;
+  truncated?: boolean;
+}
+
 interface GitPanelProps {
   t: Dict;
   client: ModexWSClient | null;
@@ -56,14 +65,7 @@ export function GitPanel({
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(Boolean(client && workspace && activeThreadId));
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [selectedDiff, setSelectedDiff] = useState<{
-    path: string;
-    staged: boolean;
-    text: string;
-    untracked?: boolean;
-    binary?: boolean;
-    truncated?: boolean;
-  } | null>(null);
+  const [selectedDiff, setSelectedDiff] = useState<SelectedDiffState | null>(null);
   const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>('unified');
   const [diffSelAnchor, setDiffSelAnchor] = useState<number | null>(null);
   const [diffSelRange, setDiffSelRange] = useState<{ start: number; end: number } | null>(null);
@@ -133,11 +135,12 @@ export function GitPanel({
   const sameScope = (tid: string, ws: string) =>
     mountedRef.current && scopeRef.current.threadId === tid && scopeRef.current.workspace === ws;
 
-  useEffect(() => {
+  const replaceSelectedDiff = useCallback((next: SelectedDiffState | null) => {
+    setSelectedDiff(next);
     setDiffSelAnchor(null);
     setDiffSelRange(null);
     setActiveHunkIndex(null);
-  }, [selectedDiff]);
+  }, []);
 
   const clearDiffSelection = useCallback(() => {
     setDiffSelAnchor(null);
@@ -202,7 +205,7 @@ export function GitPanel({
     setHunkBusy(false);
     setLoading(Boolean(client && workspace && activeThreadId));
     setLoadingDiff(false);
-    setSelectedDiff(null);
+    replaceSelectedDiff(null);
     setDiscardTarget(null);
     setDropTarget(null);
     void loadGit();
@@ -210,7 +213,7 @@ export function GitPanel({
       loadGenRef.current++;
       opGenRef.current++;
     };
-  }, [activeThreadId, client, loadGit, workspace]);
+  }, [activeThreadId, client, loadGit, replaceSelectedDiff, workspace]);
 
   const baseParams = (): Record<string, unknown> => ({
     workspace,
@@ -237,10 +240,10 @@ export function GitPanel({
         const untracked = Boolean(res.untracked);
         const truncated = Boolean(res.truncated);
         if (opts?.clearIfEmpty && !binary && !rawDiff.trim()) {
-          setSelectedDiff(null);
+          replaceSelectedDiff(null);
           return;
         }
-        setSelectedDiff({
+        replaceSelectedDiff({
           path: f.path,
           staged: f.staged,
           text: rawDiff || (binary ? '(binary file)' : '(empty diff)'),
@@ -256,7 +259,7 @@ export function GitPanel({
         if (dGen === diffGenRef.current && sameScope(reqTid, reqWs)) setLoadingDiff(false);
       }
     },
-    [activeThreadId, client, onToast, workspace],
+    [activeThreadId, client, onToast, replaceSelectedDiff, workspace],
   );
 
   const handlePanelKeyDown = useCallback(
@@ -425,7 +428,7 @@ export function GitPanel({
           .then(() => undefined),
       'Discard failed',
       () => {
-        if (selectedDiff?.path === targetPath) setSelectedDiff(null);
+        if (selectedDiff?.path === targetPath) replaceSelectedDiff(null);
         setDiscardTarget(null);
       },
     );
@@ -441,7 +444,7 @@ export function GitPanel({
       'Commit failed',
       () => {
         setCommitMsg('');
-        setSelectedDiff(null);
+        replaceSelectedDiff(null);
       },
       'Committed',
     );
@@ -460,7 +463,7 @@ export function GitPanel({
     return runGitOp(
       () => client!.call('git/checkout', { ...baseParams(), branch: branchName }).then(() => undefined),
       'Checkout failed',
-      () => setSelectedDiff(null),
+      () => replaceSelectedDiff(null),
     );
   };
 
@@ -478,7 +481,7 @@ export function GitPanel({
       'Stash failed',
       () => {
         setStashMsg('');
-        setSelectedDiff(null);
+        replaceSelectedDiff(null);
       },
       'Saved stash',
     );
@@ -488,7 +491,7 @@ export function GitPanel({
     return runGitOp(
       () => client!.call('git/stash', { ...baseParams(), action, ref }).then(() => undefined),
       `Stash ${action} failed`,
-      () => setSelectedDiff(null),
+      () => replaceSelectedDiff(null),
       action === 'pop' ? `Popped ${ref}` : `Applied ${ref}`,
     );
   };
@@ -764,7 +767,7 @@ export function GitPanel({
             onChange={(e) => setCommitMsg(e.target.value)}
           />
           <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--mx-subtext)', cursor: 'pointer' }}>
-            <input type="checkbox" checked={signoff} onChange={(e) => setSignoff(e.target.checked)} />
+            <input type="checkbox" className="mx-checkbox" checked={signoff} onChange={(e) => setSignoff(e.target.checked)} />
             <span>{t.gitCommitSignoff}</span>
           </label>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -823,6 +826,7 @@ export function GitPanel({
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--mx-subtext)', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
+                  className="mx-checkbox"
                   checked={stashUntracked}
                   onChange={(e) => setStashUntracked(e.target.checked)}
                   disabled={locked}

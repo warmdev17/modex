@@ -200,13 +200,13 @@ describe('MarkdownView IDE extensions & modal opacity', () => {
   it('raises modal background and backdrop scrim opacity for dark and light themes', () => {
     const dark = resolveThemeAndSyntax('catppuccin-mocha', 'theme');
     applyThemeVariables(dark.palette, dark.syntax, 'vivid');
-    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-modal-bg'))).toBe(0.95);
-    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-backdrop-scrim'))).toBe(0.58);
+    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-modal-bg'))).toBe(0.72);
+    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-backdrop-scrim'))).toBe(0.42);
 
     const light = resolveThemeAndSyntax('catppuccin-latte', 'theme');
     applyThemeVariables(light.palette, light.syntax, 'vivid');
-    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-modal-bg'))).toBe(0.96);
-    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-backdrop-scrim'))).toBe(0.34);
+    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-modal-bg'))).toBe(0.78);
+    expect(parseRgbaAlpha(document.documentElement.style.getPropertyValue('--mx-glass-backdrop-scrim'))).toBe(0.22);
   });
 
   it('renders GitHub callouts with data-callout, strips marker, and keeps plain blockquotes unchanged', () => {

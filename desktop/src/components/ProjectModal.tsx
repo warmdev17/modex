@@ -166,7 +166,7 @@ export function ProjectModal({
           </label>
 
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-            <input type="checkbox" checked={initGit} onChange={(e) => setInitGit(e.target.checked)} />
+            <input type="checkbox" className="mx-checkbox" checked={initGit} onChange={(e) => setInitGit(e.target.checked)} />
             <span>{t.initGit}</span>
           </label>
         </div>
