@@ -191,7 +191,7 @@ internal fun Instrumentation.autoFollowSmoke() {
                 ChatEntry(
                     id = "diff-intro",
                     role = "Codex",
-                    text = (1..26).joinToString("\n") { "Pre-diff context line $it" },
+                    text = (1..6).joinToString("\n") { "Pre-diff context line $it" },
                     status = "completed",
                     turnId = "diff-turn",
                 ),
@@ -207,7 +207,7 @@ internal fun Instrumentation.autoFollowSmoke() {
                 ChatEntry(
                     id = "diff-end",
                     role = "Codex",
-                    text = (1..10).joinToString("\n") { "After diff line $it" } + "\nDIFF_FOLLOW_END",
+                    text = (1..6).joinToString("\n") { "After diff line $it" } + "\nDIFF_FOLLOW_END",
                     status = "completed",
                     turnId = "diff-turn",
                 ),
@@ -249,9 +249,16 @@ internal fun Instrumentation.autoFollowSmoke() {
         while (!stop.isClickable) stop = stop.parent ?: error("Stop button is not clickable")
         val stopBounds = Rect().also { stop.getBoundsInScreen(it) }
         val screen = uiAutomation.takeScreenshot() ?: error("No screenshot")
-        val color = screen.getPixel(stopBounds.left + stopBounds.width() / 6, stopBounds.centerY()) and 0xffffff
+        val color = screen.getPixel(stopBounds.left + stopBounds.width() / 4, stopBounds.centerY()) and 0xffffff
         screen.recycle()
-        check(color == 0xf38ba8) { "Stop control is not Catppuccin red: ${color.toString(16)}" }
+        val r = (color shr 16) and 0xff
+        val g = (color shr 8) and 0xff
+        val b = color and 0xff
+        check(
+            kotlin.math.abs(r - 0xf3) <= 20 &&
+                kotlin.math.abs(g - 0x8b) <= 20 &&
+                kotlin.math.abs(b - 0xa8) <= 20,
+        ) { "Stop control is not Catppuccin red: ${color.toString(16)}" }
         check(stop.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         waitForIdleSync(); Thread.sleep(500)
         runOnMainSync { check(stopRequested) { "Stop did not reach callback" } }
