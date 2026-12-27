@@ -1665,4 +1665,29 @@ class GlassyPressAndContrastTest {
         assertEquals(32f, immersive.second, 0.01f)
         assertEquals(8f, immersive.third, 0.01f)
     }
+
+    @Test
+    fun allChatIconsBuildValidLucideVectorsAndPopupUsesSingleSurface() {
+        assertEquals(55, ChatIcon.entries.size)
+        for (icon in ChatIcon.entries) {
+            val vec = chatIconVector(icon)
+            assertTrue("ChatIcon.$icon must contain vector nodes", vec.root.size > 0)
+            assertEquals(24f, vec.viewportWidth, 0.01f)
+            assertEquals(24f, vec.viewportHeight, 0.01f)
+        }
+        val mainDir = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        ).first { it.isDirectory }
+        val popupMenu = java.io.File(mainDir, "PopupMenu.kt").readText()
+        assertTrue(
+            "DropdownMenu container must be transparent so only inner Surface draws the card",
+            popupMenu.contains("containerColor = Color.Transparent"),
+        )
+        assertTrue(
+            "ModexDropdownMenu must wrap content in a single Surface",
+            popupMenu.contains("Surface(\n            shape = ModexPopoverShape,"),
+        )
+    }
 }
