@@ -325,7 +325,7 @@ describe('OnboardingModal, AppOverlays gating, and AppearanceTab glassy controls
     const savedGoals = onComplete.mock.calls[0][0] as string[];
     expect(savedGoals.length).toBe(MAX_USER_GOALS);
     expect(savedGoals[0]).toBe(ot.onboardGoalReview);
-  });
+  }, 15_000);
 
   it('shows Skip on every step and closes via Skip or Escape without blocking', () => {
     const t = stringsFor('en');

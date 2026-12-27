@@ -1057,35 +1057,21 @@ internal fun modexLiquidGlassSwitchColors(
     palette: ModexPalette,
     enhancedEffects: Boolean = true,
 ): LiquidGlassSwitchColors {
-    val checkedThumbCenter = Color(0xFFFAFBFD)
-    val checkedThumbEdge = lerp(Color(0xFFEDF2FA), palette.accent, 0.14f)
-
-    val rawAccent = palette.accent.copy(alpha = 1f)
-    val baseAccent = if (palette.isDark && rawAccent.luminance() < 0.12f) {
-        lerp(rawAccent, Color.White, 0.16f)
+    val accentGrad = modexLiquidGlassAccentGradient(palette.accent, palette.onAccent, palette)
+    val checkedTrackTop = if (enhancedEffects) accentGrad.top else palette.accent.copy(alpha = 0.96f)
+    val checkedTrackBottom = if (enhancedEffects) accentGrad.bottom else palette.accent.copy(alpha = 0.96f)
+    val darkThumbInk = palette.onAccent.luminance() < 0.35f
+    val checkedThumbCenter = if (darkThumbInk) {
+        lerp(palette.onAccent, Color(0xFF334155), 0.24f)
     } else {
-        rawAccent
+        Color(0xFFFAFBFD)
     }
-    val cardRef = if (palette.isDark) palette.surface else palette.mantle
-    val peakRef = if (palette.isDark) palette.surface else palette.base
-    val darkAnchor = if (palette.isDark) palette.crust else Color(0xFF0B1020)
-    val checkedAlpha = if (palette.isDark) 0.88f else 0.90f
-
-    var checkedTrackBottom = lerp(baseAccent, darkAnchor, 0.72f).copy(alpha = checkedAlpha)
-    var t = 0f
-    while (t <= 0.7201f) {
-        val cand = lerp(baseAccent, darkAnchor, t).copy(alpha = checkedAlpha)
-        if (contrastRatio(checkedThumbCenter, cand.compositeOver(cardRef)) >= 3.4f &&
-            contrastRatio(checkedThumbCenter, cand.compositeOver(peakRef)) >= 3.3f
-        ) {
-            checkedTrackBottom = cand
-            break
-        }
-        t += 0.04f
+    val checkedThumbEdge = if (darkThumbInk) {
+        palette.onAccent.copy(alpha = 1f)
+    } else {
+        lerp(Color(0xFFEDF2FA), palette.accent, 0.14f)
     }
-    val checkedTrackTop = lerp(checkedTrackBottom.copy(alpha = 1f), darkAnchor, 0.12f)
-        .copy(alpha = checkedTrackBottom.alpha)
-    val checkedTrackGlow = palette.accent.copy(alpha = if (enhancedEffects) 0.28f else 0.14f)
+    val checkedTrackGlow = Color.White.copy(alpha = if (enhancedEffects) 0.20f else 0.08f)
 
     val uncheckedTrackTop: Color
     val uncheckedTrackBottom: Color

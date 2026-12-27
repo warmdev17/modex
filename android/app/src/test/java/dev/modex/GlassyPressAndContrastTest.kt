@@ -1506,6 +1506,12 @@ class GlassyPressAndContrastTest {
 
                 for (enhanced in listOf(true, false)) {
                     val sw = modexLiquidGlassSwitchColors(p, enhancedEffects = enhanced)
+                    if (enhanced) {
+                        val grad = modexLiquidGlassAccentGradient(p.accent, p.onAccent, p)
+                        if (sw.checkedTrackTop != grad.top || sw.checkedTrackBottom != grad.bottom) {
+                            failures += "${spec.id}/$accentId checked track does not match primary accent button gradient"
+                        }
+                    }
                     for ((stopName, track) in listOf("top" to sw.checkedTrackTop, "bottom" to sw.checkedTrackBottom)) {
                         for ((underName, under) in listOf("card" to cardRef, "peak" to peak)) {
                             val cr = contrastRatio(sw.checkedThumbCenter, track.compositeOver(under))
@@ -1559,6 +1565,10 @@ class GlassyPressAndContrastTest {
         )
         assertTrue(java.io.File(srcDir, "SettingsScreen.kt").readText().contains("ModexSwitch("))
         assertTrue(java.io.File(srcDir, "ModexSheets.kt").readText().contains("ModexSwitch("))
+        assertFalse(
+            "ModexSwitch thumb gloss must use thumbCorner, not unclipped tHeightPx * 0.56f",
+            java.io.File(srcDir, "ModexButtons.kt").readText().contains("tHeightPx * 0.56f"),
+        )
 
         for (fileName in listOf(
             "ConnectionHome.kt",

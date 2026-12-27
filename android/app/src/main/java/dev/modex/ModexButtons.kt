@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -966,16 +967,15 @@ internal fun ModexSwitch(
             )
 
             // Soft contact shadow directly underneath the glass droplet.
-            val shadowExpand = 0.75.dp.toPx()
+            val thumbCorner = CornerRadius(tHeightPx / 2f, tHeightPx / 2f)
             val shadowOffsetY = 1.dp.toPx()
             drawRoundRect(
-                color = Color.Black.copy(alpha = if (palette.isDark) 0.30f else 0.16f),
-                topLeft = Offset(thumbX - shadowExpand, thumbY + shadowOffsetY - shadowExpand * 0.5f),
-                size = Size(tWidthPx + shadowExpand * 2f, tHeightPx + shadowExpand * 1.5f),
-                cornerRadius = CornerRadius((tHeightPx + shadowExpand * 1.5f) / 2f, (tHeightPx + shadowExpand * 1.5f) / 2f),
+                color = Color.Black.copy(alpha = if (palette.isDark) 0.28f else 0.15f),
+                topLeft = Offset(thumbX, thumbY + shadowOffsetY),
+                size = Size(tWidthPx, tHeightPx),
+                cornerRadius = thumbCorner,
             )
 
-            val thumbCorner = CornerRadius(tHeightPx / 2f, tHeightPx / 2f)
             val thumbCenterColor = lerp(colors.uncheckedThumbCenter, colors.checkedThumbCenter, clampedProgress)
             val thumbEdgeColor = lerp(colors.uncheckedThumbEdge, colors.checkedThumbEdge, clampedProgress)
             drawRoundRect(
@@ -992,23 +992,31 @@ internal fun ModexSwitch(
             )
 
             if (enhanced) {
+                val glossAlpha = if (thumbCenterColor.luminance() < 0.35f) {
+                    0.28f
+                } else if (palette.isDark) {
+                    0.52f
+                } else {
+                    0.72f
+                }
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        0.0f to Color.White.copy(alpha = if (palette.isDark) 0.65f else 0.85f),
-                        0.48f to Color.Transparent,
+                        0.0f to Color.White.copy(alpha = glossAlpha),
+                        0.42f to Color.Transparent,
                         startY = thumbY,
                         endY = thumbY + tHeightPx,
                     ),
-                    topLeft = Offset(thumbX + 1.dp.toPx(), thumbY + 1.dp.toPx()),
-                    size = Size((tWidthPx - 2.dp.toPx()).coerceAtLeast(1f), (tHeightPx * 0.56f).coerceAtLeast(1f)),
-                    cornerRadius = CornerRadius((tHeightPx * 0.56f) / 2f, (tHeightPx * 0.56f) / 2f),
+                    topLeft = Offset(thumbX, thumbY),
+                    size = Size(tWidthPx, tHeightPx),
+                    cornerRadius = thumbCorner,
                 )
             }
 
+            val thumbRimAlpha = if (thumbCenterColor.luminance() < 0.35f) 0.42f else 0.85f
             val thumbRimPx = 0.85.dp.toPx()
             drawRoundRect(
                 brush = Brush.linearGradient(
-                    0.0f to Color.White.copy(alpha = 0.85f),
+                    0.0f to Color.White.copy(alpha = thumbRimAlpha),
                     0.50f to Color.Transparent,
                     1.0f to Color.White.copy(alpha = 0.20f),
                     start = Offset(thumbX, thumbY),
