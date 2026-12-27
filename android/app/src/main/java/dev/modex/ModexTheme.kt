@@ -342,13 +342,54 @@ internal fun modexFloatingGlassOverlayColor(
     enhancedEffects = LocalModexEnhancedEffects.current,
 )
 
+internal data class ChromeEdgeFadeStops(
+    val topZeroFrac: Float,
+    val topFullFrac: Float,
+    val botFullFrac: Float,
+    val botZeroFrac: Float,
+)
+
+internal fun computeChromeEdgeFadeStops(
+    heightPx: Float,
+    topClearPx: Float,
+    bottomClearPx: Float,
+    topFadeSpanPx: Float,
+    bottomFadeLeadPx: Float,
+    bottomFadeInsetPx: Float = 0f,
+): ChromeEdgeFadeStops {
+    val clampedTop = topClearPx.coerceIn(0f, heightPx * 0.45f)
+    val clampedBottom = bottomClearPx.coerceIn(0f, heightPx * 0.45f)
+    val topZero = if (clampedTop > 0f) (clampedTop / heightPx).coerceIn(0f, 0.45f) else 0f
+    val topFull = if (clampedTop > 0f) {
+        ((clampedTop + topFadeSpanPx.coerceAtLeast(0f)) / heightPx).coerceIn(topZero, 0.50f)
+    } else {
+        0f
+    }
+    val botZero = if (clampedBottom > 0f) {
+        ((heightPx - clampedBottom + bottomFadeInsetPx) / heightPx).coerceIn(topFull, 1f)
+    } else {
+        1f
+    }
+    val botFull = if (clampedBottom > 0f) {
+        ((heightPx - clampedBottom - bottomFadeLeadPx.coerceAtLeast(0f)) / heightPx).coerceIn(topFull, botZero)
+    } else {
+        1f
+    }
+    return ChromeEdgeFadeStops(
+        topZeroFrac = topZero,
+        topFullFrac = topFull,
+        botFullFrac = botFull,
+        botZeroFrac = botZero,
+    )
+}
+
 @Composable
 internal fun Modifier.modexChromeEdgeFade(
     topClearance: Dp = 0.dp,
     bottomClearance: Dp = 0.dp,
-    topFadeSpan: Dp = 14.dp,
-    bottomFadeLead: Dp = 4.dp,
-    bottomFadeInset: Dp = 14.dp,
+    topFadeSpan: Dp = 10.dp,
+    bottomFadeLead: Dp = 10.dp,
+    bottomFadeInset: Dp = 0.dp,
 ): Modifier {
     if (LocalModexUiStyle.current != ModexUiStyle.GLASSY) return this
     if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
@@ -358,25 +399,27 @@ internal fun Modifier.modexChromeEdgeFade(
             drawContent()
             val h = size.height
             if (h <= 1f) return@drawWithContent
-            val topClearPx = topClearance.toPx().coerceIn(0f, h * 0.45f)
-            val bottomClearPx = bottomClearance.toPx().coerceIn(0f, h * 0.45f)
+            val topClearPx = topClearance.toPx()
+            val bottomClearPx = bottomClearance.toPx()
+            val s = computeChromeEdgeFadeStops(
+                heightPx = h,
+                topClearPx = topClearPx,
+                bottomClearPx = bottomClearPx,
+                topFadeSpanPx = topFadeSpan.toPx(),
+                bottomFadeLeadPx = bottomFadeLead.toPx(),
+                bottomFadeInsetPx = bottomFadeInset.toPx(),
+            )
             val stops = ArrayList<Pair<Float, Color>>(6)
-            val topFull: Float
             if (topClearPx > 0f) {
-                val topZero = ((topClearPx - 2.dp.toPx()).coerceAtLeast(0f) / h).coerceIn(0f, 0.45f)
-                topFull = ((topClearPx + topFadeSpan.toPx()) / h).coerceIn(topZero, 0.50f)
                 stops.add(0f to Color.Transparent)
-                stops.add(topZero to Color.Transparent)
-                stops.add(topFull to Color.Black)
+                stops.add(s.topZeroFrac to Color.Transparent)
+                stops.add(s.topFullFrac to Color.Black)
             } else {
-                topFull = 0f
                 stops.add(0f to Color.Black)
             }
             if (bottomClearPx > 0f) {
-                val botFull = ((h - bottomClearPx - bottomFadeLead.toPx()) / h).coerceIn(topFull, 1f)
-                val botZero = ((h - bottomClearPx + bottomFadeInset.toPx()).coerceAtMost(h) / h).coerceIn(botFull, 1f)
-                stops.add(botFull to Color.Black)
-                stops.add(botZero to Color.Transparent)
+                stops.add(s.botFullFrac to Color.Black)
+                stops.add(s.botZeroFrac to Color.Transparent)
                 stops.add(1f to Color.Transparent)
             } else {
                 stops.add(1f to Color.Black)

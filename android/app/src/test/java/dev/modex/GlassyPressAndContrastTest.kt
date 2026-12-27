@@ -1087,4 +1087,47 @@ class GlassyPressAndContrastTest {
             activityText.contains("modexGlassSurfaceColor(palette.mantle"),
         )
     }
+
+    @Test
+    fun chromeEdgeFadeMaskKeepsZeroScrolledContentBehindTopAndBottomChrome() {
+        val h = 2000f
+        val both = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 220f,
+            bottomClearPx = 300f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+            bottomFadeInsetPx = 0f,
+        )
+        assertTrue("topZero leaked into top bar: ${both.topZeroFrac * h}", both.topZeroFrac * h >= 220f - 0.01f)
+        assertTrue("topFull dimmed resting content past 10dp: ${both.topFullFrac * h}", both.topFullFrac * h <= 250.01f)
+        assertTrue("botZero leaked into bottom chrome: ${both.botZeroFrac * h}", both.botZeroFrac * h <= 1700f + 0.01f)
+        assertTrue("botFull dimmed resting content above 10dp: ${both.botFullFrac * h}", both.botFullFrac * h >= 1670f - 0.01f)
+        assertTrue(0f <= both.topZeroFrac && both.topZeroFrac <= both.topFullFrac)
+        assertTrue(both.topFullFrac <= both.botFullFrac && both.botFullFrac <= both.botZeroFrac && both.botZeroFrac <= 1f)
+
+        val topOnly = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 180f,
+            bottomClearPx = 0f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+        )
+        assertEquals(180f / h, topOnly.topZeroFrac, 0.0001f)
+        assertEquals(210f / h, topOnly.topFullFrac, 0.0001f)
+        assertEquals(1f, topOnly.botFullFrac, 0.0001f)
+        assertEquals(1f, topOnly.botZeroFrac, 0.0001f)
+
+        val bottomOnly = computeChromeEdgeFadeStops(
+            heightPx = h,
+            topClearPx = 0f,
+            bottomClearPx = 240f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+        )
+        assertEquals(0f, bottomOnly.topZeroFrac, 0.0001f)
+        assertEquals(0f, bottomOnly.topFullFrac, 0.0001f)
+        assertEquals(1730f / h, bottomOnly.botFullFrac, 0.0001f)
+        assertEquals(1760f / h, bottomOnly.botZeroFrac, 0.0001f)
+    }
 }
