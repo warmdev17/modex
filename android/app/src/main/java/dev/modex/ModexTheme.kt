@@ -358,13 +358,14 @@ internal fun computeChromeEdgeFadeStops(
     bottomFadeInsetPx: Float = 0f,
 ): ChromeEdgeFadeStops {
     val clampedTop = topClearPx.coerceIn(0f, heightPx * 0.45f)
-    val clampedBottom = bottomClearPx.coerceIn(0f, heightPx * 0.45f)
     val topZero = if (clampedTop > 0f) (clampedTop / heightPx).coerceIn(0f, 0.45f) else 0f
     val topFull = if (clampedTop > 0f) {
         ((clampedTop + topFadeSpanPx.coerceAtLeast(0f)) / heightPx).coerceIn(topZero, 0.50f)
     } else {
         0f
     }
+    val maxBottom = (heightPx - topFull * heightPx).coerceAtLeast(0f)
+    val clampedBottom = bottomClearPx.coerceIn(0f, maxBottom)
     val botZero = if (clampedBottom > 0f) {
         ((heightPx - clampedBottom + bottomFadeInsetPx) / heightPx).coerceIn(topFull, 1f)
     } else {

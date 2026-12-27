@@ -1129,6 +1129,17 @@ class GlassyPressAndContrastTest {
         assertEquals(0f, bottomOnly.topFullFrac, 0.0001f)
         assertEquals(1730f / h, bottomOnly.botFullFrac, 0.0001f)
         assertEquals(1760f / h, bottomOnly.botZeroFrac, 0.0001f)
+
+        val tallIme = computeChromeEdgeFadeStops(
+            heightPx = 2000f,
+            topClearPx = 220f,
+            bottomClearPx = 1300f,
+            topFadeSpanPx = 30f,
+            bottomFadeLeadPx = 30f,
+            bottomFadeInsetPx = 0f,
+        )
+        assertTrue("tall IME botZero clamped too low: ${tallIme.botZeroFrac * 2000f}", tallIme.botZeroFrac * 2000f <= 700.01f)
+        assertTrue("tall IME botFull > botZero", tallIme.botFullFrac <= tallIme.botZeroFrac)
     }
 
     @Test

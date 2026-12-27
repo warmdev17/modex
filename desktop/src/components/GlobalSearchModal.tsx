@@ -319,8 +319,15 @@ export function GlobalSearchModal({
           {query && (
             <button
               type="button"
-              className="mx-btn mx-btn-icon"
-              style={{ width: 26, height: 26, flexShrink: 0 }}
+              className="mx-btn mx-btn-outlined"
+              style={{
+                height: 24,
+                minHeight: 24,
+                padding: '0 8px',
+                fontSize: 11,
+                borderRadius: 999,
+                flexShrink: 0,
+              }}
               onClick={() => {
                 setQuery('');
                 inputRef.current?.focus();
@@ -328,7 +335,7 @@ export function GlobalSearchModal({
               aria-label={l.clear}
               title={l.clear}
             >
-              <X size={13} />
+              {l.clear}
             </button>
           )}
           <button
