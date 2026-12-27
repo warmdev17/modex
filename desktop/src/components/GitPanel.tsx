@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -19,9 +20,26 @@ import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatDiffQuote } from '../lib/codeQuote';
 import { parseGitBranches, parseGitStashes, parseGitStatus } from '../lib/parsers';
+import { parseSideBySideDiff, type SideBySideCell } from '../lib/sideBySideDiff';
 import { detectLanguageFromPath, roleColorVar, tokenizeCodeLine } from '../lib/syntax';
 import type { GitBranch as GitBranchItem, GitFileEntry, GitStashEntry, GitStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+const MAX_COMMIT_PROMPT_FILES = 25;
+
+function buildAgentCommitPrompt(stagedFiles: GitFileEntry[], branch?: string): string {
+  const listed = stagedFiles.slice(0, MAX_COMMIT_PROMPT_FILES).map((f) => `- ${f.status} ${f.path}`);
+  if (stagedFiles.length > MAX_COMMIT_PROMPT_FILES) {
+    listed.push(`- ...and ${stagedFiles.length - MAX_COMMIT_PROMPT_FILES} more staged files`);
+  }
+  const branchCtx = branch ? ` on branch \`${branch}\`` : '';
+  return [
+    `Inspect the staged Git changes${branchCtx} (run \`git diff --cached\` if needed) and draft a concise Conventional Commit message (subject <= 72 chars, optional bullet body explaining why). Do not run \`git commit\` yet.`,
+    '',
+    'Staged files:',
+    ...listed,
+  ].join('\n');
+}
 
 interface GitPanelProps {
   t: Dict;
@@ -31,16 +49,28 @@ interface GitPanelProps {
   onOpenFile?: (relPath: string, name: string) => void;
   onOpenInEditor?: (relPath: string) => void;
   onQuoteToComposer?: (quote: string) => void;
+  onAskAgentCommit?: (prompt: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
-export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onOpenInEditor, onQuoteToComposer, onToast }: GitPanelProps) {
+export function GitPanel({
+  t,
+  client,
+  activeThreadId,
+  workspace,
+  onOpenFile,
+  onOpenInEditor,
+  onQuoteToComposer,
+  onAskAgentCommit,
+  onToast,
+}: GitPanelProps) {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(Boolean(client && workspace && activeThreadId));
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [selectedDiff, setSelectedDiff] = useState<{ path: string; staged: boolean; text: string } | null>(null);
+  const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>('unified');
   const [diffSelAnchor, setDiffSelAnchor] = useState<number | null>(null);
   const [diffSelRange, setDiffSelRange] = useState<{ start: number; end: number } | null>(null);
   const [commitMsg, setCommitMsg] = useState('');
@@ -55,7 +85,7 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
   const opGenRef = useRef(0);
 
   const selectedDiffRows = useMemo(() => {
-    if (!selectedDiff) return [];
+    if (!selectedDiff || diffViewMode !== 'unified') return [];
     const diffLang = detectLanguageFromPath(selectedDiff.path);
     return selectedDiff.text.split('\n').map((line) => {
       const isAdd = line.startsWith('+') && !line.startsWith('+++');
@@ -70,7 +100,14 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
       const codeBody = prefix ? line.slice(1) : line;
       return { cls, raw: line, prefix, tokens: tokenizeCodeLine(codeBody, diffLang) };
     });
-  }, [selectedDiff]);
+  }, [diffViewMode, selectedDiff]);
+
+  const sideBySideRows = useMemo(() => {
+    if (!selectedDiff || diffViewMode !== 'split') return [];
+    return parseSideBySideDiff(selectedDiff.text, selectedDiff.path);
+  }, [diffViewMode, selectedDiff]);
+
+  const commitPromptHandler = onAskAgentCommit ?? onQuoteToComposer;
 
   const selectedDiffDeleted = Boolean(
     selectedDiff &&
@@ -516,6 +553,96 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
     );
   }
 
+  const renderSplitCell = (cell: SideBySideCell | undefined, side: 'left' | 'right', rowKey: string) => {
+    const borderRight = side === 'left' ? '1px solid var(--mx-hairline)' : undefined;
+    if (!cell) {
+      return (
+        <div
+          key={`${rowKey}-${side}`}
+          aria-hidden="true"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '34px 1fr',
+            borderRight,
+            background: 'color-mix(in srgb, var(--mx-surface) 35%, transparent)',
+            minWidth: 0,
+          }}
+        >
+          <span />
+          <span />
+        </div>
+      );
+    }
+    const idx = cell.sourceIndex;
+    const selected = Boolean(diffSelRange && idx >= diffSelRange.start && idx <= diffSelRange.end);
+    const cellCls = [
+      'mx-diff-line',
+      cell.kind === 'add' ? 'add' : cell.kind === 'del' ? 'del' : '',
+      onQuoteToComposer ? 'clickable' : '',
+      selected ? 'selected' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const interactiveProps = onQuoteToComposer
+      ? {
+          role: 'button' as const,
+          tabIndex: 0,
+          'aria-pressed': selected,
+          onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(idx, e.shiftKey),
+          onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleDiffLineClick(idx, e.shiftKey);
+            } else if (e.key === 'Escape' && diffSelRange) {
+              e.preventDefault();
+              e.stopPropagation();
+              clearDiffSelection();
+            }
+          },
+        }
+      : {};
+    return (
+      <div
+        key={`${rowKey}-${side}`}
+        className={cellCls}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '34px minmax(0, 1fr)',
+          gap: 6,
+          padding: '0 6px',
+          borderRight,
+          minWidth: 0,
+        }}
+        {...interactiveProps}
+      >
+        <span
+          className="tabular"
+          style={{
+            textAlign: 'right',
+            fontSize: 10.5,
+            color: 'var(--mx-subtext)',
+            opacity: 0.72,
+            userSelect: 'none',
+          }}
+        >
+          {cell.lineNo ?? ''}
+        </span>
+        <span style={{ whiteSpace: 'pre', minWidth: 0 }}>
+          {cell.tokens === null
+            ? cell.text
+            : cell.tokens.map((tok, tidx) => {
+                const color = roleColorVar(tok.role);
+                return (
+                  <span key={tidx} style={color ? { color } : undefined}>
+                    {tok.text}
+                  </span>
+                );
+              })}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="mx-card">
@@ -614,34 +741,55 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
         </div>
       ) : selectedDiff && (
         <div className="mx-card" aria-busy={loadingDiff || undefined} style={{ padding: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, opacity: loadingDiff ? 0.55 : 1, transition: 'opacity 140ms ease' }}>
-            <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all', flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', opacity: loadingDiff ? 0.55 : 1, transition: 'opacity 140ms ease' }}>
+            <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-accent)', wordBreak: 'break-all', flex: '1 1 120px', minWidth: 0 }}>
               {selectedDiff.path}
             </div>
-            {onOpenInEditor && !selectedDiffDeleted && (
-              <button
-                type="button"
-                className="mx-btn mx-btn-icon"
-                style={{ width: 24, height: 24, flexShrink: 0 }}
-                onClick={() => onOpenInEditor(selectedDiff.path)}
-                title={t.openInEditor}
-                aria-label={`${t.openInEditor} ${selectedDiff.path}`}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <div
+                className="mx-seg"
+                role="group"
+                aria-label="Diff view mode"
+                style={{ padding: 2, gap: 2, flexShrink: 0 }}
               >
-                <ExternalLink size={12} />
-              </button>
-            )}
-            {onOpenFile && !selectedDiffDeleted && (
-              <button
-                type="button"
-                className="mx-btn mx-btn-icon"
-                style={{ width: 24, height: 24, flexShrink: 0 }}
-                title={t.gitViewFile}
-                aria-label={`${t.gitViewFile} ${selectedDiff.path}`}
-                onClick={() => onOpenFile(selectedDiff.path, selectedDiff.path.split(/[\\/]/).pop() || selectedDiff.path)}
-              >
-                <Eye size={12} />
-              </button>
-            )}
+                {(['unified', 'split'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={diffViewMode === mode}
+                    className={`mx-seg-item ${diffViewMode === mode ? 'active' : ''}`}
+                    style={{ height: 22, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => setDiffViewMode(mode)}
+                  >
+                    {mode === 'unified' ? 'Unified' : 'Split'}
+                  </button>
+                ))}
+              </div>
+              {onOpenInEditor && !selectedDiffDeleted && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 24, height: 24, flexShrink: 0 }}
+                  onClick={() => onOpenInEditor(selectedDiff.path)}
+                  title={t.openInEditor}
+                  aria-label={`${t.openInEditor} ${selectedDiff.path}`}
+                >
+                  <ExternalLink size={12} />
+                </button>
+              )}
+              {onOpenFile && !selectedDiffDeleted && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 24, height: 24, flexShrink: 0 }}
+                  title={t.gitViewFile}
+                  aria-label={`${t.gitViewFile} ${selectedDiff.path}`}
+                  onClick={() => onOpenFile(selectedDiff.path, selectedDiff.path.split(/[\\/]/).pop() || selectedDiff.path)}
+                >
+                  <Eye size={12} />
+                </button>
+              )}
+            </div>
           </div>
           <div className="mx-diff-box-wrap">
             <div
@@ -659,52 +807,113 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
                 }
               }}
             >
-              {selectedDiffRows.map((row, i) => {
-                const selected = Boolean(diffSelRange && i >= diffSelRange.start && i <= diffSelRange.end);
-                const lineCls = [
-                  'mx-diff-line',
-                  row.cls,
-                  onQuoteToComposer ? 'clickable' : '',
-                  selected ? 'selected' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ');
-                const interactiveProps = onQuoteToComposer
-                  ? {
-                      role: 'button' as const,
-                      tabIndex: 0,
-                      'aria-pressed': selected,
-                      onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(i, e.shiftKey),
-                      onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleDiffLineClick(i, e.shiftKey);
-                        } else if (e.key === 'Escape' && diffSelRange) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          clearDiffSelection();
-                        }
-                      },
-                    }
-                  : {};
-                return row.tokens === null ? (
-                  <div key={i} className={lineCls} {...interactiveProps}>
-                    {row.raw}
-                  </div>
-                ) : (
-                  <div key={i} className={lineCls} {...interactiveProps}>
-                    {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
-                    {row.tokens.map((tok, tidx) => {
-                      const color = roleColorVar(tok.role);
+              {diffViewMode === 'unified' ? (
+                selectedDiffRows.map((row, i) => {
+                  const selected = Boolean(diffSelRange && i >= diffSelRange.start && i <= diffSelRange.end);
+                  const lineCls = [
+                    'mx-diff-line',
+                    row.cls,
+                    onQuoteToComposer ? 'clickable' : '',
+                    selected ? 'selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const interactiveProps = onQuoteToComposer
+                    ? {
+                        role: 'button' as const,
+                        tabIndex: 0,
+                        'aria-pressed': selected,
+                        onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(i, e.shiftKey),
+                        onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleDiffLineClick(i, e.shiftKey);
+                          } else if (e.key === 'Escape' && diffSelRange) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            clearDiffSelection();
+                          }
+                        },
+                      }
+                    : {};
+                  return row.tokens === null ? (
+                    <div key={i} className={lineCls} {...interactiveProps}>
+                      {row.raw}
+                    </div>
+                  ) : (
+                    <div key={i} className={lineCls} {...interactiveProps}>
+                      {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
+                      {row.tokens.map((tok, tidx) => {
+                        const color = roleColorVar(tok.role);
+                        return (
+                          <span key={tidx} style={color ? { color } : undefined}>
+                            {tok.text}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  );
+                })
+              ) : (
+                <div
+                  data-testid="mx-diff-split-grid"
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'minmax(240px, 1fr) minmax(240px, 1fr)',
+                    minWidth: 480,
+                  }}
+                >
+                  {sideBySideRows.map((row, i) => {
+                    if (row.type === 'hunk' || row.type === 'header') {
+                      const idx = row.sourceIndex ?? i;
+                      const selected = Boolean(diffSelRange && idx >= diffSelRange.start && idx <= diffSelRange.end);
+                      const cls = [
+                        'mx-diff-line',
+                        row.type === 'hunk' ? 'hunk' : '',
+                        onQuoteToComposer ? 'clickable' : '',
+                        selected ? 'selected' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ');
+                      const interactiveProps = onQuoteToComposer
+                        ? {
+                            role: 'button' as const,
+                            tabIndex: 0,
+                            'aria-pressed': selected,
+                            onClick: (e: React.MouseEvent<HTMLDivElement>) => handleDiffLineClick(idx, e.shiftKey),
+                            onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleDiffLineClick(idx, e.shiftKey);
+                              } else if (e.key === 'Escape' && diffSelRange) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                clearDiffSelection();
+                              }
+                            },
+                          }
+                        : {};
                       return (
-                        <span key={tidx} style={color ? { color } : undefined}>
-                          {tok.text}
-                        </span>
+                        <div
+                          key={`meta-${i}`}
+                          className={cls}
+                          style={{
+                            gridColumn: '1 / -1',
+                            color: row.type === 'hunk' ? 'var(--mx-syn-diff-hunk)' : 'var(--mx-subtext)',
+                          }}
+                          {...interactiveProps}
+                        >
+                          {row.raw}
+                        </div>
                       );
-                    })}
-                  </div>
-                );
-              })}
+                    }
+                    return [
+                      renderSplitCell(row.left, 'left', `r-${i}`),
+                      renderSplitCell(row.right, 'right', `r-${i}`),
+                    ];
+                  })}
+                </div>
+              )}
             </div>
             {!loadingDiff && onQuoteToComposer && diffSelRange && (
               <div className="mx-quote-pill-bar diff-overlay" role="toolbar" aria-label={t.askAboutDiff}>
@@ -755,17 +964,28 @@ export function GitPanel({ t, client, activeThreadId, workspace, onOpenFile, onO
             <input type="checkbox" checked={signoff} onChange={(e) => setSignoff(e.target.checked)} />
             <span>{t.gitCommitSignoff}</span>
           </label>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-primary"
-              style={{ flex: 1 }}
+              style={{ flex: '1 1 auto' }}
               disabled={locked || !commitMsg.trim() || status.stagedFiles.length === 0}
               onClick={doCommit}
             >
               <Check size={13} />
               <span>{t.gitCommitBtn}</span>
             </button>
+            {status.stagedFiles.length > 0 && commitPromptHandler && (
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                disabled={locked}
+                onClick={() => commitPromptHandler(buildAgentCommitPrompt(status.stagedFiles, status.branch))}
+              >
+                <Sparkles size={13} />
+                <span>Draft commit with Agent</span>
+              </button>
+            )}
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-outlined"

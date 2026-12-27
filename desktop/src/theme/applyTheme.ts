@@ -530,7 +530,7 @@ export function applyThemeVariables(
   };
   const modalFill: LayerFillSpec = {
     hex: palette.base,
-    alpha: palette.isDark ? 0.86 : 0.90,
+    alpha: palette.isDark ? 0.95 : 0.96,
   };
   const notifFill: LayerFillSpec = {
     hex: palette.isDark ? palette.mantle : palette.base,
@@ -570,7 +570,7 @@ export function applyThemeVariables(
   const glassModalBg = rgba(modalFill.hex, modalFill.alpha);
   const glassModalChromeBg = rgba(palette.mantle, palette.isDark ? 0.38 : 0.42);
   const glassNotifBg = rgba(notifFill.hex, notifFill.alpha);
-  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(15, 23, 42, 0.24)';
+  const glassBackdropScrim = palette.isDark ? 'rgba(0, 0, 0, 0.58)' : 'rgba(15, 23, 42, 0.34)';
   const glassBorder = palette.isDark ? rgba(palette.text, 0.14) : rgba(palette.text, 0.11);
   const glassBorderTop = palette.isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(255, 255, 255, 0.92)';
   const glassBorderAccent = rgba(palette.accent, palette.isDark ? 0.48 : 0.42);

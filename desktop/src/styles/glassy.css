@@ -930,13 +930,48 @@
   backdrop-filter: none;
 }
 
-/* Remaining Tier-2 table/inline/fold/role-group glass overrides */
+/* Remaining Tier-2 table/inline/fold/role-group/markdown extension glass overrides */
 :root[data-ui-style='glassy'] .mx-markdown th,
 :root[data-ui-style='glassy'] .mx-step-fold-row,
-:root[data-ui-style='glassy'] .mx-role-group {
+:root[data-ui-style='glassy'] .mx-role-group,
+:root[data-ui-style='glassy'] .mx-md-details,
+:root[data-ui-style='glassy'] .mx-md-table-wrap {
   background-color: var(--mx-glass-card-bg);
   background-image: var(--mx-glass-sheen);
   border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-md-details-body,
+:root[data-ui-style='glassy'] .mx-md-table-scroll {
+  background: var(--mx-glass-card-well-bg);
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-md-table-head {
+  background: color-mix(in srgb, var(--mx-crust) 46%, transparent);
+  border-bottom-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-md-table-copy-btn:not(.copied) {
+  background-color: var(--mx-glass-control-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+}
+
+:root[data-ui-style='glassy'] .mx-md-table-copy-btn:not(.copied):hover {
+  background-color: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-outline);
+}
+
+:root[data-ui-style='glassy'] .mx-md-table-copy-btn:not(.copied):active {
+  background: var(--mx-surface-press);
+}
+
+:root[data-ui-style='glassy'] .mx-md-callout {
+  background-color: color-mix(in srgb, var(--mx-callout-fg) 12%, var(--mx-glass-card-bg));
+  background-image: var(--mx-glass-sheen);
+  border-color: color-mix(in srgb, var(--mx-callout-fg) 46%, var(--mx-glass-border));
 }
 
 :root[data-ui-style='glassy'] .mx-inline-code {

@@ -59,6 +59,33 @@ function getPackageName(id: string): string | null {
 }
 
 function resolveManualChunk(id: string): string | undefined {
+  const normalized = id.replace(/\\/g, '/');
+  if (!normalized.includes('/node_modules/')) {
+    const srcIdx = normalized.lastIndexOf('/src/');
+    if (srcIdx !== -1) {
+      const rel = normalized.slice(srcIdx + 1);
+      if (rel === 'src/theme/catalog.ts' || rel === 'src/theme/applyTheme.ts') {
+        return 'theme-catalog';
+      }
+      if (rel.startsWith('src/i18n/')) {
+        return 'i18n-strings';
+      }
+      if (rel === 'src/lib/syntax.ts') {
+        return 'syntax-highlight';
+      }
+      if (
+        rel === 'src/lib/parsers.ts' ||
+        rel === 'src/lib/wsClient.ts' ||
+        rel === 'src/lib/notifications.ts'
+      ) {
+        return 'protocol-core';
+      }
+      if (rel === 'src/lib/previewModel.ts') {
+        return 'preview-model';
+      }
+    }
+    return undefined;
+  }
   const pkg = getPackageName(id);
   if (!pkg) return undefined;
   if (pkg === 'react' || pkg === 'react-dom' || pkg === 'scheduler') {

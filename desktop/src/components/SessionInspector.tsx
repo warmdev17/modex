@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, Target, Trash2 } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
+import { SessionInsightsCard } from './SessionInsightsCard';
 import { QuotaWindowBar, fmtCompactTokens } from './UsagePopover';
 import { Skeleton } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -12,8 +13,10 @@ import {
   partitionSubagents,
   permissionProfileLabel,
 } from '../lib/parsers';
-import type { AgentInfo, SessionGoal, SessionPermissionState, SessionUsage, SubagentFilter, SubagentItem } from '../lib/types';
+import type { AgentInfo, ChatMessage, SessionGoal, SessionPermissionState, SessionUsage, SubagentFilter, SubagentItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+const EMPTY_MESSAGES: ChatMessage[] = [];
 
 function subagentStatusText(status: string, t: Dict): string {
   switch (status.trim().toLowerCase()) {
@@ -56,6 +59,7 @@ interface SessionInspectorProps {
   permissionState: SessionPermissionState | null;
   agents: AgentInfo[];
   subagents?: SubagentItem[];
+  messages?: ChatMessage[];
   usage: SessionUsage | null;
   loadingUsage?: boolean;
   goal: SessionGoal | null;
@@ -76,6 +80,7 @@ export function SessionInspector({
   permissionState,
   agents,
   subagents = [],
+  messages = EMPTY_MESSAGES,
   usage,
   loadingUsage = false,
   goal,
@@ -367,6 +372,8 @@ export function SessionInspector({
               )}
         </div>
       )}
+
+      {activeThreadId && <SessionInsightsCard messages={messages} usage={usage} />}
 
       {supportsGoals && (
         <div className="mx-card">

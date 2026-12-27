@@ -1,19 +1,290 @@
-import { Suspense, createContext, lazy, memo, useContext, useMemo, useState } from 'react';
+import {
+  Children,
+  Suspense,
+  cloneElement,
+  createContext,
+  isValidElement,
+  lazy,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileCode2 } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  Info,
+  Lightbulb,
+  OctagonAlert,
+} from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import type { Dict } from '../i18n/strings';
 import { parseFileLinkHref, type ParsedFileLink } from '../lib/fileLinks';
 import { highlightReactChildren, renderHighlightedText } from '../lib/highlightMatches';
+import {
+  MAX_DETAILS_DEPTH,
+  parseCalloutHeader,
+  splitDetailsSegments,
+  tableToCsv,
+  tableToMarkdown,
+  type CalloutKind,
+} from '../lib/markdownExtensions';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { parseLocalPreviewUrl } from '../lib/previewModel';
+import { includesNormalizedSearch } from '../lib/searchNormalize';
 import { roleColorVar, tokenizeCode } from '../lib/syntax';
 import { isExternalHttpUrl, openExternalUrl } from '../lib/tauriNative';
 
 export const REMARK_PLUGINS = [remarkGfm];
 
 const MermaidDiagram = lazy(() => import('./MermaidDiagram'));
+
+const CALLOUT_ICONS: Record<CalloutKind, ComponentType<{ size?: number; className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>> = {
+  note: Info,
+  tip: Lightbulb,
+  important: AlertCircle,
+  warning: AlertTriangle,
+  caution: OctagonAlert,
+};
+
+interface MarkdownComponentsMeta {
+  copiedLabel: string;
+  searchQuery: string;
+  searchActive: boolean;
+}
+
+const COMPONENTS_META = new WeakMap<Components, MarkdownComponentsMeta>();
+
+interface ExtractedCallout {
+  kind: CalloutKind;
+  title: string;
+  body: ReactNode[];
+}
+
+function extractCalloutFromChildren(
+  children: ReactNode,
+  paragraphType: ComponentType<{ children?: ReactNode }> | null,
+): ExtractedCallout | null {
+  const nodes = Children.toArray(children);
+  const firstIdx = nodes.findIndex((node) => !(typeof node === 'string' && node.trim() === ''));
+  if (firstIdx === -1) return null;
+  const first = nodes[firstIdx];
+  if (!isValidElement<{ children?: ReactNode }>(first)) return null;
+  if (first.type !== 'p' && (!paragraphType || first.type !== paragraphType)) return null;
+
+  const pChildren = Children.toArray(first.props.children);
+  if (pChildren.length === 0 || typeof pChildren[0] !== 'string') return null;
+
+  const parsed = parseCalloutHeader(pChildren[0]);
+  if (!parsed) return null;
+
+  const remainingPChildren: ReactNode[] = [];
+  if (parsed.body.length > 0) {
+    remainingPChildren.push(parsed.body);
+  }
+  for (let i = 1; i < pChildren.length; i++) {
+    remainingPChildren.push(pChildren[i]);
+  }
+  const hasVisibleParagraphBody = remainingPChildren.some(
+    (child) => !(typeof child === 'string' && child.trim() === ''),
+  );
+
+  const body: ReactNode[] = [];
+  if (hasVisibleParagraphBody) {
+    body.push(
+      cloneElement(first as ReactElement<{ children?: ReactNode }>, undefined, ...remainingPChildren),
+    );
+  }
+  for (let i = firstIdx + 1; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (typeof node === 'string' && node.trim() === '') continue;
+    body.push(node);
+  }
+  return {
+    kind: parsed.kind,
+    title: parsed.title,
+    body,
+  };
+}
+
+function extractTableData(table: HTMLTableElement): { headers: string[]; rows: string[][] } {
+  const headerRow = table.tHead?.rows?.[0] ?? table.rows?.[0];
+  if (!headerRow) return { headers: [], rows: [] };
+  const headers = Array.from(headerRow.cells).map((cell) => (cell.textContent ?? '').trim());
+  const bodyRows: HTMLTableRowElement[] = [];
+  if (table.tHead && table.tBodies.length > 0) {
+    for (const tbody of Array.from(table.tBodies)) {
+      bodyRows.push(...Array.from(tbody.rows));
+    }
+  } else {
+    bodyRows.push(...Array.from(table.rows).slice(1));
+  }
+  const rows = bodyRows.map((tr) => Array.from(tr.cells).map((cell) => (cell.textContent ?? '').trim()));
+  return { headers, rows };
+}
+
+function MarkdownTable({
+  children,
+  copiedLabel,
+}: {
+  children: ReactNode;
+  copiedLabel: string;
+}) {
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const [copiedKind, setCopiedKind] = useState<'md' | 'csv' | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = (kind: 'md' | 'csv') => {
+    const table = tableRef.current;
+    if (!table) return;
+    const { headers, rows } = extractTableData(table);
+    const payload = kind === 'md' ? tableToMarkdown(headers, rows) : tableToCsv(headers, rows);
+    if (!payload) return;
+    const write = navigator.clipboard?.writeText(payload);
+    if (!write) return;
+    void write
+      .then(() => {
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+        }
+        setCopiedKind(kind);
+        timerRef.current = window.setTimeout(() => {
+          setCopiedKind(null);
+          timerRef.current = null;
+        }, 1600);
+      })
+      .catch(() => undefined);
+  };
+
+  const mdCopied = copiedKind === 'md';
+  const csvCopied = copiedKind === 'csv';
+
+  return (
+    <div className="mx-md-table-wrap">
+      <div className="mx-md-table-head">
+        <span className="mx-md-table-label">Table</span>
+        <div className="mx-md-table-actions">
+          <button
+            type="button"
+            className={`mx-md-table-copy-btn${mdCopied ? ' copied' : ''}`}
+            aria-label={mdCopied ? copiedLabel : 'Copy table as Markdown'}
+            onClick={() => handleCopy('md')}
+          >
+            {mdCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            <span>{mdCopied ? copiedLabel : 'Copy MD'}</span>
+          </button>
+          <button
+            type="button"
+            className={`mx-md-table-copy-btn${csvCopied ? ' copied' : ''}`}
+            aria-label={csvCopied ? copiedLabel : 'Copy table as CSV'}
+            onClick={() => handleCopy('csv')}
+          >
+            {csvCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            <span>{csvCopied ? copiedLabel : 'Copy CSV'}</span>
+          </button>
+        </div>
+      </div>
+      <div className="mx-md-table-scroll">
+        <table ref={tableRef}>{children}</table>
+      </div>
+    </div>
+  );
+}
+
+function buildSummaryComponents(searchQuery: string, searchActive: boolean): Components {
+  const q = searchQuery.trim();
+  const hl = (children: ReactNode) => (q ? highlightReactChildren(children, q, searchActive) : children);
+  return {
+    p: ({ children }) => <span>{hl(children)}</span>,
+    code: ({ children }) => <code className="mx-inline-code">{hl(children)}</code>,
+    a: ({ children }) => <span>{hl(children)}</span>,
+    strong: ({ children }) => <strong>{hl(children)}</strong>,
+    em: ({ children }) => <em>{hl(children)}</em>,
+    del: ({ children }) => <del>{hl(children)}</del>,
+  };
+}
+
+function MarkdownDetails({
+  summary,
+  body,
+  defaultOpen,
+  components,
+  depth,
+}: {
+  summary: string;
+  body: string;
+  defaultOpen: boolean;
+  components: Components;
+  depth: number;
+}) {
+  const meta = COMPONENTS_META.get(components);
+  const q = meta?.searchQuery ?? '';
+  const searchActive = meta?.searchActive ?? false;
+  const hasSearchMatch = Boolean(
+    q && (includesNormalizedSearch(summary, q) || includesNormalizedSearch(body, q)),
+  );
+  const [open, setOpen] = useState(() => defaultOpen || hasSearchMatch);
+  const prevMatchRef = useRef(hasSearchMatch);
+
+  useEffect(() => {
+    if (hasSearchMatch && !prevMatchRef.current) {
+      setOpen(true);
+    }
+    prevMatchRef.current = hasSearchMatch;
+  }, [hasSearchMatch]);
+
+  const summaryComponents = useMemo(
+    () => buildSummaryComponents(q, searchActive),
+    [q, searchActive],
+  );
+
+  return (
+    <details
+      className="mx-md-details"
+      open={open}
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+      }}
+    >
+      <summary className="mx-md-details-summary">
+        <ChevronRight size={14} className="mx-md-details-chevron" aria-hidden="true" />
+        <span className="mx-md-details-summary-text">
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            components={summaryComponents}
+            urlTransform={modexMarkdownUrlTransform}
+          >
+            {summary}
+          </ReactMarkdown>
+        </span>
+      </summary>
+      {body && (
+        <div className="mx-md-details-body">
+          <MarkdownChunk content={body} components={components} depth={depth + 1} />
+        </div>
+      )}
+    </details>
+  );
+}
 
 export function CodeBlock({
   code,
@@ -135,9 +406,13 @@ export function useModexMarkdownComponents(
   searchActive = false,
 ): Components {
   const q = searchQuery.trim();
+  const copiedLabel = t.copied || 'Copied';
   return useMemo<Components>(() => {
-    const hl = (children: React.ReactNode) =>
+    const hl = (children: ReactNode) =>
       q ? highlightReactChildren(children, q, searchActive) : children;
+    const paragraphComponent: ComponentType<{ children?: ReactNode }> | null = q
+      ? ({ children }) => <p>{hl(children)}</p>
+      : null;
     const base: Components = {
       code({ className, children }) {
         const match = /language-([^\s]+)/.exec(className || '');
@@ -162,6 +437,32 @@ export function useModexMarkdownComponents(
       },
       pre({ children }) {
         return <>{children}</>;
+      },
+      blockquote({ children }) {
+        const callout = extractCalloutFromChildren(children, paragraphComponent);
+        if (callout) {
+          const Icon = CALLOUT_ICONS[callout.kind];
+          return (
+            <aside
+              className="mx-md-callout"
+              data-callout={callout.kind}
+              role="note"
+              aria-label={callout.title}
+            >
+              <div className="mx-md-callout-head">
+                <Icon size={15} className="mx-md-callout-icon" aria-hidden="true" />
+                <span className="mx-md-callout-title">{hl(callout.title)}</span>
+              </div>
+              {callout.body.length > 0 && (
+                <div className="mx-md-callout-body">{callout.body}</div>
+              )}
+            </aside>
+          );
+        }
+        return <blockquote>{q ? hl(children) : children}</blockquote>;
+      },
+      table({ children }) {
+        return <MarkdownTable copiedLabel={copiedLabel}>{children}</MarkdownTable>;
       },
       a({ href, children }) {
         const rawHref = typeof href === 'string' ? href.trim() : '';
@@ -227,25 +528,27 @@ export function useModexMarkdownComponents(
         return <img src={raw} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 'var(--mx-r-md)' }} />;
       },
     };
-    if (!q) return base;
-    return {
-      ...base,
-      p: ({ children }) => <p>{hl(children)}</p>,
-      li: ({ children }) => <li>{hl(children)}</li>,
-      blockquote: ({ children }) => <blockquote>{hl(children)}</blockquote>,
-      h1: ({ children }) => <h1>{hl(children)}</h1>,
-      h2: ({ children }) => <h2>{hl(children)}</h2>,
-      h3: ({ children }) => <h3>{hl(children)}</h3>,
-      h4: ({ children }) => <h4>{hl(children)}</h4>,
-      h5: ({ children }) => <h5>{hl(children)}</h5>,
-      h6: ({ children }) => <h6>{hl(children)}</h6>,
-      td: ({ children }) => <td>{hl(children)}</td>,
-      th: ({ children }) => <th>{hl(children)}</th>,
-      strong: ({ children }) => <strong>{hl(children)}</strong>,
-      em: ({ children }) => <em>{hl(children)}</em>,
-      del: ({ children }) => <del>{hl(children)}</del>,
-    };
-  }, [t, onOpenPreviewLink, onOpenFileLink, q, searchActive]);
+    const result: Components = q && paragraphComponent
+      ? {
+          ...base,
+          p: paragraphComponent,
+          li: ({ children }) => <li>{hl(children)}</li>,
+          h1: ({ children }) => <h1>{hl(children)}</h1>,
+          h2: ({ children }) => <h2>{hl(children)}</h2>,
+          h3: ({ children }) => <h3>{hl(children)}</h3>,
+          h4: ({ children }) => <h4>{hl(children)}</h4>,
+          h5: ({ children }) => <h5>{hl(children)}</h5>,
+          h6: ({ children }) => <h6>{hl(children)}</h6>,
+          td: ({ children }) => <td>{hl(children)}</td>,
+          th: ({ children }) => <th>{hl(children)}</th>,
+          strong: ({ children }) => <strong>{hl(children)}</strong>,
+          em: ({ children }) => <em>{hl(children)}</em>,
+          del: ({ children }) => <del>{hl(children)}</del>,
+        }
+      : base;
+    COMPONENTS_META.set(result, { copiedLabel, searchQuery: q, searchActive });
+    return result;
+  }, [t, copiedLabel, onOpenPreviewLink, onOpenFileLink, q, searchActive]);
 }
 
 export function modexMarkdownUrlTransform(url: string): string {
@@ -259,14 +562,51 @@ export function modexMarkdownUrlTransform(url: string): string {
 export const MarkdownChunk = memo(function MarkdownChunk({
   content,
   components,
+  depth = 0,
 }: {
   content: string;
   components: Components;
+  depth?: number;
 }) {
+  const segments = useMemo(
+    () =>
+      depth < MAX_DETAILS_DEPTH
+        ? splitDetailsSegments(content)
+        : [{ type: 'markdown' as const, content }],
+    [content, depth],
+  );
+  if (segments.length === 0) return null;
+  if (segments.length === 1 && segments[0].type === 'markdown') {
+    return (
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={modexMarkdownUrlTransform}>
+        {segments[0].content}
+      </ReactMarkdown>
+    );
+  }
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={modexMarkdownUrlTransform}>
-      {content}
-    </ReactMarkdown>
+    <>
+      {segments.map((seg, idx) =>
+        seg.type === 'details' ? (
+          <MarkdownDetails
+            key={`details-${idx}`}
+            summary={seg.summary}
+            body={seg.body}
+            defaultOpen={seg.open}
+            components={components}
+            depth={depth}
+          />
+        ) : (
+          <ReactMarkdown
+            key={`md-${idx}`}
+            remarkPlugins={REMARK_PLUGINS}
+            components={components}
+            urlTransform={modexMarkdownUrlTransform}
+          >
+            {seg.content}
+          </ReactMarkdown>
+        ),
+      )}
+    </>
   );
 });
 
