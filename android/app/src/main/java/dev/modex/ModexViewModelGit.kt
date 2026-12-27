@@ -4,17 +4,40 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal val GIT_MUTATING_METHODS = setOf(
     "git/stage",
+    "git/stage_hunk",
     "git/discard",
+    "git/discard_hunk",
     "git/checkout",
     "git/stash",
     "git/commit",
     "git/push",
 )
+
+internal fun isGitHunkUnsupportedError(raw: String): Boolean {
+    val clean = raw.trim().lowercase(Locale.ROOT)
+    if (clean.isEmpty()) return false
+    return clean.contains("unsupported modex command") ||
+        clean.contains("unknown method") ||
+        clean.contains("method not found") ||
+        clean.contains("not supported")
+}
+
+private fun isEmptyDiffRefetchError(raw: String): Boolean {
+    val clean = raw.trim().lowercase(Locale.ROOT)
+    if (clean.isEmpty()) return false
+    return clean.contains("no changes") ||
+        clean.contains("not found") ||
+        clean.contains("no diff") ||
+        clean.contains("nothing to diff") ||
+        clean.contains("no such file") ||
+        clean.contains("empty diff")
+}
 
 internal val GIT_RPC_METHODS = setOf(
     "git/status",
@@ -32,8 +55,10 @@ internal data class GitRequest(
     val staged: Boolean = false,
     val paths: List<String> = emptyList(),
     val all: Boolean = false,
+    val hunkIndex: Int = -1,
     val action: String = "",
     val silent: Boolean = false,
+    val closeIfEmpty: Boolean = false,
 )
 
 internal class GitStateHolder(
@@ -222,7 +247,12 @@ internal class GitStateHolder(
         } ?: run { syncFlags(scopeThread, gen) }
     }
 
-    fun loadFileDiff(path: String, staged: Boolean) {
+    fun loadFileDiff(
+        path: String,
+        staged: Boolean,
+        preserveContent: Boolean = false,
+        closeIfEmpty: Boolean = false,
+    ) {
         val cleanPath = path.trim()
         val scopeThread = currentScopeThread()
         val isOrch = scopeThread.startsWith("orch:")
@@ -231,7 +261,7 @@ internal class GitStateHolder(
         val gen = currentGeneration()
         diffTargetPath = cleanPath
         diffTargetStaged = staged
-        activeDiff = null
+        if (!preserveContent) activeDiff = null
         diffLoading = true
         diffError = ""
         val params = withWorkspace(
@@ -242,7 +272,15 @@ internal class GitStateHolder(
             currentScopeWorkspace(),
         )
         onRequest("git/diff", params, scopeThread)?.let { id ->
-            requests[id] = GitRequest(scopeThread, gen, revision = rev, method = "git/diff", path = cleanPath, staged = staged)
+            requests[id] = GitRequest(
+                thread = scopeThread,
+                generation = gen,
+                revision = rev,
+                method = "git/diff",
+                path = cleanPath,
+                staged = staged,
+                closeIfEmpty = closeIfEmpty,
+            )
             syncFlags(scopeThread, gen)
         } ?: run { syncFlags(scopeThread, gen) }
     }
@@ -303,6 +341,73 @@ internal class GitStateHolder(
                 paths = cleanPaths,
                 all = all,
                 action = actionKey,
+            )
+            syncFlags(scopeThread, gen)
+        } ?: run { syncFlags(scopeThread, gen) }
+    }
+
+    fun stageHunk(path: String, hunkIndex: Int, unstage: Boolean) {
+        val cleanPath = path.trim()
+        val scopeThread = currentScopeThread()
+        if (!canMutate(scopeThread) || cleanPath.isEmpty() || hunkIndex < 0) return
+        val gen = currentGeneration()
+        val rev = statusRevision
+        val actionKey = if (unstage) "unstage_hunk" else "stage_hunk"
+        actionError = ""
+        actionSuccess = ""
+        mutating = true
+        mutatingAction = actionKey
+        val params = withWorkspace(
+            JSONObject()
+                .put("thread_id", scopeThread)
+                .put("path", cleanPath)
+                .put("hunk_index", hunkIndex)
+                .put("unstage", unstage),
+            currentScopeWorkspace(),
+        )
+        onRequest("git/stage_hunk", params, scopeThread)?.let { id ->
+            requests[id] = GitRequest(
+                thread = scopeThread,
+                generation = gen,
+                revision = rev,
+                method = "git/stage_hunk",
+                path = cleanPath,
+                staged = unstage,
+                hunkIndex = hunkIndex,
+                action = actionKey,
+            )
+            syncFlags(scopeThread, gen)
+        } ?: run { syncFlags(scopeThread, gen) }
+    }
+
+    fun discardHunk(path: String, hunkIndex: Int) {
+        val cleanPath = path.trim()
+        val scopeThread = currentScopeThread()
+        if (!canMutate(scopeThread) || cleanPath.isEmpty() || hunkIndex < 0) return
+        val gen = currentGeneration()
+        val rev = statusRevision
+        actionError = ""
+        actionSuccess = ""
+        mutating = true
+        mutatingAction = "discard_hunk"
+        val params = withWorkspace(
+            JSONObject()
+                .put("thread_id", scopeThread)
+                .put("path", cleanPath)
+                .put("hunk_index", hunkIndex)
+                .put("confirm", true),
+            currentScopeWorkspace(),
+        )
+        onRequest("git/discard_hunk", params, scopeThread)?.let { id ->
+            requests[id] = GitRequest(
+                thread = scopeThread,
+                generation = gen,
+                revision = rev,
+                method = "git/discard_hunk",
+                path = cleanPath,
+                staged = false,
+                hunkIndex = hunkIndex,
+                action = "discard_hunk",
             )
             syncFlags(scopeThread, gen)
         } ?: run { syncFlags(scopeThread, gen) }
@@ -500,7 +605,19 @@ internal class GitStateHolder(
         val errObj = frame.optJSONObject("error")
         if (frame.has("error") || errObj != null) {
             val errMsg = errObj?.optString("message").orEmpty()
-            val friendly = explainGitError(errMsg, method)
+            if (method == "git/diff" && req!!.closeIfEmpty && isEmptyDiffRefetchError(errMsg)) {
+                clearActiveDiff()
+                syncFlags(scopeThread, scopeGen)
+                return
+            }
+            val friendly = if ((method == "git/stage_hunk" || method == "git/discard_hunk") && isGitHunkUnsupportedError(errMsg)) {
+                trNow(
+                    "Hunk actions require a newer modex-host. Stage or discard the full file instead.",
+                    "Thao tác theo từng đoạn cần modex-host mới hơn. Hãy stage hoặc hủy sửa cả tệp.",
+                )
+            } else {
+                explainGitError(errMsg, method)
+            }
             when (method) {
                 "git/status" -> statusError = friendly
                 "git/diff" -> diffError = friendly
@@ -509,7 +626,7 @@ internal class GitStateHolder(
                 else -> {
                     actionError = friendly
                     actionSuccess = ""
-                    if ("workspace_busy" in errMsg.lowercase()) {
+                    if ("workspace_busy" in errMsg.lowercase(Locale.ROOT)) {
                         refreshStatus(silent = true)
                     }
                 }
@@ -541,7 +658,13 @@ internal class GitStateHolder(
             "git/diff" -> {
                 val parsed = readWorkspaceGitDiff(result)
                 if (parsed == null) {
-                    diffError = explainGitError("", method)
+                    if (req!!.closeIfEmpty) {
+                        clearActiveDiff()
+                    } else {
+                        diffError = explainGitError("", method)
+                    }
+                } else if (req!!.closeIfEmpty && !parsed.binary && parsed.diff.isBlank()) {
+                    clearActiveDiff()
                 } else {
                     activeDiff = parsed
                     diffError = ""
@@ -569,6 +692,65 @@ internal class GitStateHolder(
                 } else {
                     trNow("Staged changes", "Đã stage thay đổi")
                 }
+            }
+            "git/stage_hunk" -> {
+                val hasStatusPayload = result.has("is_repo") || result.optJSONObject("status") != null
+                val nextStatus = if (hasStatusPayload) {
+                    readWorkspaceGitStatus(result.optJSONObject("status") ?: result).also {
+                        status = it
+                        statusRevision++
+                    }
+                } else {
+                    refreshStatus(silent = true)
+                    null
+                }
+                statusError = ""
+                actionError = ""
+                val openPath = activeDiff?.path?.ifBlank { diffTargetPath } ?: diffTargetPath
+                val openStaged = activeDiff?.staged ?: diffTargetStaged
+                if (openPath == req!!.path) {
+                    val stillPresent = nextStatus == null || nextStatus.truncated || if (openStaged) {
+                        nextStatus.stagedFiles.any { it.path == req.path }
+                    } else {
+                        nextStatus.unstagedFiles.any { it.path == req.path }
+                    }
+                    if (stillPresent) {
+                        loadFileDiff(req.path, openStaged, preserveContent = true, closeIfEmpty = true)
+                    } else {
+                        clearActiveDiff()
+                    }
+                }
+                actionSuccess = if (req.staged) {
+                    trNow("Unstaged hunk", "Đã bỏ stage đoạn diff")
+                } else {
+                    trNow("Staged hunk", "Đã stage đoạn diff")
+                }
+            }
+            "git/discard_hunk" -> {
+                val hasStatusPayload = result.has("is_repo") || result.optJSONObject("status") != null
+                val nextStatus = if (hasStatusPayload) {
+                    readWorkspaceGitStatus(result.optJSONObject("status") ?: result).also {
+                        status = it
+                        statusRevision++
+                    }
+                } else {
+                    refreshStatus(silent = true)
+                    null
+                }
+                statusError = ""
+                actionError = ""
+                val openPath = activeDiff?.path?.ifBlank { diffTargetPath } ?: diffTargetPath
+                val openStaged = activeDiff?.staged ?: diffTargetStaged
+                if (openPath == req!!.path && !openStaged) {
+                    val stillPresent = nextStatus == null || nextStatus.truncated ||
+                        nextStatus.unstagedFiles.any { it.path == req.path }
+                    if (stillPresent) {
+                        loadFileDiff(req.path, false, preserveContent = true, closeIfEmpty = true)
+                    } else {
+                        clearActiveDiff()
+                    }
+                }
+                actionSuccess = trNow("Discarded hunk in ${req.path}", "Đã hủy đoạn diff ở ${req.path}")
             }
             "git/discard" -> {
                 status = readWorkspaceGitStatus(result)

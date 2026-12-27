@@ -69,8 +69,9 @@ internal data class BackendCapabilities(
         "threads/goal/get", "threads/goal/set", "threads/goal/clear" -> goals
         "checkpoints/list", "checkpoints/preview", "checkpoints/restore" -> checkpoints
         "git/status", "git/diff", "git/branches", "git/stashes",
-        "git/stage", "git/discard", "git/checkout", "git/stash",
-        "git/commit", "git/push" -> workspaceGit
+        "git/stage", "git/stage_hunk", "git/discard", "git/discard_hunk",
+        "git/checkout", "git/stash", "git/commit", "git/push" -> workspaceGit
+        "snippets/list", "snippets/upsert", "snippets/delete" -> true
         "preview/list", "preview/register", "preview/unregister" -> previewTunnel
         "accounts/list", "accounts/create", "accounts/switch", "accounts/delete",
         "accounts/login/start", "accounts/login/cancel" -> agentAccounts

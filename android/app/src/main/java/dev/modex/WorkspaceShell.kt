@@ -774,6 +774,8 @@ internal fun ChatWorkspace(
             orchestratorWorkspace = orchestratorWorkspace,
             selectedDecisions = selectedDecisions,
             git = git,
+            onStageHunk = activeHostVm?.let { vm -> vm::stageGitHunk },
+            onDiscardHunk = activeHostVm?.let { vm -> vm::discardGitHunk },
             onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
             onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
             onDraftReview = if (ui.currentPane == WorkspacePane.CHAT) ({ draftReviewToComposer(it) }) else null,
@@ -1738,8 +1740,12 @@ private fun WorkspaceMainScaffold(
         }
         }
         if (snippetsSheetOpen && snippetStore != null) {
+            val hostVm = activeHostVm
+            val canSyncHostSnippets = connected && hostVm?.hostSnippetsSupported == true
             PromptSnippetsSheet(
                 snippets = snippetStore.snippets,
+                hostSynced = canSyncHostSnippets,
+                onRefreshHost = if (canSyncHostSnippets && hostVm != null) ({ hostVm.refreshHostSnippets() }) else null,
                 onInsert = { item ->
                     val expanded = expandPromptSnippet(
                         body = item.body,
@@ -1750,8 +1756,19 @@ private fun WorkspaceMainScaffold(
                     onUpdatePrompt(insertSnippetIntoDraft(prompt, expanded), null)
                     snippetsSheetOpen = false
                 },
-                onSave = { name, title, body, tags -> snippetStore.upsert(name, title, body, tags) },
-                onDelete = { name -> snippetStore.delete(name) },
+                onSave = { name, title, body, tags ->
+                    snippetStore.upsert(name, title, body, tags).onSuccess { saved ->
+                        if (connected && hostVm?.hostSnippetsSupported == true) {
+                            hostVm.upsertHostSnippet(saved)
+                        }
+                    }
+                },
+                onDelete = { name ->
+                    val deleted = snippetStore.delete(name)
+                    if (deleted && connected && hostVm?.hostSnippetsSupported == true) {
+                        hostVm.deleteHostSnippet(name)
+                    }
+                },
                 onTogglePin = { name -> snippetStore.togglePin(name) },
                 onMove = { name, delta -> snippetStore.move(name, delta) },
                 onDismiss = { snippetsSheetOpen = false },

@@ -57,6 +57,10 @@ internal fun ModexViewModel.applyResponseFrame(
         gitState.applyResponse(operation.first, gitState.takeRequest(id), frame)
         return
     }
+    if (operation.first in SNIPPET_RPC_METHODS) {
+        applyHostSnippetResponse(id, operation.first, frame)
+        return
+    }
     if (operation.first in setOf("storage/status", "storage/cleanup")) {
         hostOps.applyHostStorageResponse(id, operation.first, frame)
         return

@@ -29,7 +29,9 @@ private val UNCERTAIN_WRITE_METHODS = setOf(
     "turn/start", "turn/steer", "turn/interrupt",
     "decision/respond", "plans/respond", "threads/permissions",
     "threads/goal/set", "threads/goal/clear", "checkpoints/restore",
-    "git/stage", "git/discard", "git/checkout", "git/stash", "git/commit", "git/push",
+    "git/stage", "git/stage_hunk", "git/discard", "git/discard_hunk",
+    "git/checkout", "git/stash", "git/commit", "git/push",
+    "snippets/upsert", "snippets/delete",
     "accounts/switch", "accounts/create", "accounts/delete", "orchestrator/config/set",
     "orchestrator/run/start", "orchestrator/run/approve", "orchestrator/run/retry", "orchestrator/run/followup", "orchestrator/run/cleanup", "orchestrator/run/delete",
 )
@@ -597,6 +599,7 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     agentsLoading = false
     agentsDiscovered = false
     projectCreateRequests.clear()
+    snippetRequests.clear()
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
@@ -657,6 +660,7 @@ internal fun ModexViewModel.forgetImpl() {
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
+    snippetRequests.clear(); hostSnippetsSupported = true
 }
 
 internal fun ModexViewModel.importKeyImpl(bytes: ByteArray) {
@@ -682,6 +686,8 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     pendingAutoSend = null
     projectsListGeneration++
     projectListRequests.clear()
+    snippetRequests.clear()
+    hostSnippetsSupported = true
     antigravityTitleEventRequests.clear()
     queuedAnswerRequests.clear()
     sentAttachmentPaths.clear(); steeringDrafts.clear()
@@ -717,6 +723,8 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
         promptDrafts.clear()
         attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); unreadThreads = emptySet(); recentVisitedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         orchestratorState.resetState()
+        snippetRequests.clear()
+        hostSnippetsSupported = true
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()
         hostOps.resetHostUpdateState()
@@ -863,6 +871,8 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             }
                             agentsLoading = false
                             agentsDiscovered = false
+                            snippetRequests.clear()
+                            hostSnippetsSupported = true
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
@@ -1043,6 +1053,8 @@ internal fun ModexViewModel.disconnectImpl() {
     staleConnectJob?.cancel()
     val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
     orchestratorState.resetState()
+    snippetRequests.clear()
+    hostSnippetsSupported = true
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()

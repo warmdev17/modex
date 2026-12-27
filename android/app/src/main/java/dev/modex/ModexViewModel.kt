@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -27,6 +28,12 @@ internal fun followUpQueuesPrefsName(storageName: String): String {
 }
 
 private const val FOLLOW_UP_QUEUES_KEY = "queues_json"
+
+internal val SNIPPET_RPC_METHODS = setOf(
+    "snippets/list",
+    "snippets/upsert",
+    "snippets/delete",
+)
 
 // State survives rotations, but not process death. No automatic command retries.
 class ModexViewModel(application: Application, internal val storageName: String = "host") : AndroidViewModel(application) {
@@ -392,6 +399,8 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val gitActionError: String get() = gitState.actionError
     val gitActionSuccess: String get() = gitState.actionSuccess
     val gitCommitSuccessNonce: Int get() = gitState.commitSuccessNonce
+    var hostSnippetsSupported by mutableStateOf(true); internal set
+    internal val snippetRequests = mutableMapOf<Long, String>()
     internal val previewTargets: List<PreviewTarget> get() = previewState.targets
     val previewTargetsLoading: Boolean get() = previewState.targetsLoading
     val previewTargetsError: String get() = previewState.targetsError
@@ -707,7 +716,55 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun refreshGitStashes(silent: Boolean = false) = gitState.refreshStashes(silent)
     fun stageGitFiles(paths: List<String> = emptyList(), all: Boolean = false, unstage: Boolean = false) =
         gitState.stageFiles(paths, all, unstage)
+    fun stageGitHunk(path: String, hunkIndex: Int, unstage: Boolean) =
+        gitState.stageHunk(path, hunkIndex, unstage)
+    fun discardGitHunk(path: String, hunkIndex: Int) =
+        gitState.discardHunk(path, hunkIndex)
     fun discardGitFile(path: String, untracked: Boolean) = gitState.discardFile(path, untracked)
+    fun refreshHostSnippets() {
+        if (!connected || !hostSnippetsSupported) return
+        request("snippets/list", JSONObject())?.let { id ->
+            snippetRequests[id] = "snippets/list"
+        }
+    }
+    internal fun upsertHostSnippet(snippet: PromptSnippet) {
+        if (!connected || !hostSnippetsSupported) return
+        val params = JSONObject()
+            .put("name", snippet.name)
+            .put("body", snippet.body)
+            .apply {
+                if (snippet.title.isNotEmpty()) put("title", snippet.title)
+                if (snippet.description.isNotEmpty()) put("description", snippet.description)
+                if (snippet.tags.isNotEmpty()) put("tags", JSONArray(snippet.tags))
+            }
+        request("snippets/upsert", params, snippet.name)?.let { id ->
+            snippetRequests[id] = "snippets/upsert"
+        }
+    }
+    fun deleteHostSnippet(name: String) {
+        val clean = normalizeSnippetName(name)
+        if (!connected || !hostSnippetsSupported || clean.isEmpty()) return
+        request("snippets/delete", JSONObject().put("name", clean), clean)?.let { id ->
+            snippetRequests[id] = "snippets/delete"
+        }
+    }
+    internal fun applyHostSnippetResponse(id: Long, method: String, frame: JSONObject) {
+        snippetRequests.remove(id)
+        if (!connected || method !in SNIPPET_RPC_METHODS) return
+        val errObj = frame.optJSONObject("error")
+        if (frame.has("error") || errObj != null) {
+            val errMsg = errObj?.optString("message").orEmpty()
+            if (isHostSnippetsUnsupportedError(errMsg)) {
+                hostSnippetsSupported = false
+            }
+            return
+        }
+        val result = frame.optJSONObject("result") ?: return
+        if (result.optJSONArray("snippets") == null) return
+        val hostItems = parseHostSnippetsResponse(result)
+        val store = (getApplication<Application>() as? ModexApplication)?.promptSnippets ?: return
+        store.replaceAll(mergeHostSnippetsWithLocal(hostItems, store.snippets))
+    }
     fun checkoutGitBranch(branch: String, create: Boolean = false) = gitState.checkoutBranch(branch, create)
     fun stashGitAction(
         action: String,

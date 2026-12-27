@@ -1,5 +1,7 @@
 package dev.modex
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -150,5 +152,116 @@ class V126FeaturesTest {
             assertTrue(preset.goal(isVietnamese = false).isNotBlank())
             assertTrue(preset.goal(isVietnamese = true).isNotBlank())
         }
+    }
+
+    @Test
+    fun parseHostSnippetsResponseHandlesValidMalformedAndEmptyPayloads() {
+        assertTrue(parseHostSnippetsResponse(JSONObject()).isEmpty())
+        assertTrue(parseHostSnippetsResponse(JSONObject().put("snippets", "not-an-array")).isEmpty())
+        assertTrue(parseHostSnippetsResponse(JSONObject().put("snippets", JSONArray())).isEmpty())
+
+        val payload = JSONObject().put(
+            "snippets",
+            JSONArray()
+                .put("malformed-string")
+                .put(JSONObject().put("name", "missing-body"))
+                .put(JSONObject().put("name", "blank-body").put("body", "   "))
+                .put(JSONObject().put("name", "///").put("body", "Invalid slug"))
+                .put(JSONObject().put("name", 123).put("body", "Numeric name"))
+                .put(JSONObject().put("name", "null-body").put("body", JSONObject.NULL))
+                .put(
+                    JSONObject()
+                        .put("name", "/Review_PR")
+                        .put("title", "  PR Review  ")
+                        .put("description", "  Check regressions  ")
+                        .put("body", "Review {{input}}")
+                        .put("tags", JSONArray().put("#Code").put("code").put(42).put("  ").put("git"))
+                        .put("updated_at", "2026-12-27T09:57:44Z"),
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "review_pr")
+                        .put("body", "Duplicate slug should be ignored"),
+                )
+                .put(
+                    JSONObject()
+                        .put("name", "audit")
+                        .put("body", "Audit diff")
+                        .put("updated_at", "not-a-timestamp")
+                        .put("updated_at_ms", 12345L),
+                ),
+        )
+        val parsed = parseHostSnippetsResponse(payload)
+        assertEquals(2, parsed.size)
+
+        val first = parsed[0]
+        assertEquals("review_pr", first.name)
+        assertEquals("PR Review", first.title)
+        assertEquals("Check regressions", first.description)
+        assertEquals("Review {{input}}", first.body)
+        assertEquals(listOf("code", "git"), first.tags)
+        assertTrue(first.updatedAtMs > 0L)
+        assertFalse(first.pinned)
+
+        val second = parsed[1]
+        assertEquals("audit", second.name)
+        assertEquals("Audit diff", second.body)
+        assertEquals(12345L, second.updatedAtMs)
+    }
+
+    @Test
+    fun mergeHostSnippetsWithLocalPreservesPinAndOrderAndReflectsHostChanges() {
+        val local = listOf(
+            PromptSnippet(name = "beta", title = "Old Beta", body = "old-beta", pinned = true),
+            PromptSnippet(name = "deleted-remote", title = "Gone", body = "gone", pinned = true),
+            PromptSnippet(name = "gamma", title = "Old Gamma", body = "old-gamma", pinned = false),
+            PromptSnippet(name = "alpha", title = "Old Alpha", body = "old-alpha", pinned = false),
+        )
+        val host = listOf(
+            PromptSnippet(name = "alpha", title = "New Alpha", body = "new-alpha", tags = listOf("a"), description = "desc-a"),
+            PromptSnippet(name = "delta", title = "New Delta", body = "new-delta", tags = listOf("new")),
+            PromptSnippet(name = "beta", title = "New Beta", body = "new-beta", tags = listOf("b"), description = "desc-b"),
+            PromptSnippet(name = "gamma", title = "New Gamma", body = "new-gamma"),
+        )
+
+        val merged = mergeHostSnippetsWithLocal(host, local)
+        assertEquals(listOf("beta", "gamma", "alpha", "delta"), merged.map { it.name })
+        assertTrue(merged[0].pinned)
+        assertEquals("New Beta", merged[0].title)
+        assertEquals("desc-b", merged[0].description)
+        assertEquals("new-beta", merged[0].body)
+        assertEquals(listOf("b"), merged[0].tags)
+
+        assertFalse(merged[1].pinned)
+        assertEquals("new-gamma", merged[1].body)
+        assertFalse(merged[2].pinned)
+        assertEquals("new-alpha", merged[2].body)
+        assertEquals("desc-a", merged[2].description)
+        assertFalse(merged[3].pinned)
+        assertEquals("new-delta", merged[3].body)
+
+        assertTrue(mergeHostSnippetsWithLocal(emptyList(), local).isEmpty())
+    }
+
+    @Test
+    fun computeHunkIndexByRowAssignsZeroBasedIndicesAcrossMultipleHunks() {
+        val rows = listOf(
+            DiffRow(null, DiffRowKind.HUNK, "@@ -1,3 +1,4 @@ header"),
+            DiffRow(1, DiffRowKind.CONTEXT, " a"),
+            DiffRow(2, DiffRowKind.ADD, "+b"),
+            DiffRow(null, DiffRowKind.HUNK, "@@ -10,2 +11,3 @@ mid"),
+            DiffRow(10, DiffRowKind.DEL, "-c"),
+            DiffRow(11, DiffRowKind.ADD, "+d"),
+            DiffRow(null, DiffRowKind.HUNK, "@@ -25,1 +26,2 @@ tail"),
+            DiffRow(26, DiffRowKind.ADD, "+e"),
+        )
+        val indexMap = computeHunkIndexByRow(rows)
+        assertEquals(mapOf(0 to 0, 3 to 1, 6 to 2), indexMap)
+        assertTrue(computeHunkIndexByRow(emptyList()).isEmpty())
+        assertTrue(
+            computeHunkIndexByRow(
+                listOf(DiffRow(1, DiffRowKind.CONTEXT, " line")),
+            ).isEmpty(),
+        )
     }
 }

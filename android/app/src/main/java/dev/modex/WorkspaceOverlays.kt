@@ -919,6 +919,8 @@ internal fun WorkspaceGitOverlay(
     orchestratorWorkspace: OrchestratorWorkspaceState,
     selectedDecisions: List<JSONObject>,
     git: WorkspaceGitBindings,
+    onStageHunk: ((path: String, hunkIndex: Int, unstage: Boolean) -> Unit)? = null,
+    onDiscardHunk: ((path: String, hunkIndex: Int) -> Unit)? = null,
     onQuoteToComposer: ((String) -> Unit)? = null,
     onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
     onDraftReview: ((String) -> Unit)? = null,
@@ -986,6 +988,8 @@ internal fun WorkspaceGitOverlay(
                 status = git.status,
                 onStageFiles = git.onStageFiles,
                 onDiscardFile = git.onDiscardFile,
+                onStageHunk = onStageHunk,
+                onDiscardHunk = onDiscardHunk,
                 onQuoteToComposer = if (!inOrchSheetScope && onQuoteToComposer != null) {
                     { formatted ->
                         git.onClearActiveDiff()
