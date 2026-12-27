@@ -1,6 +1,6 @@
 <resources>
     <style name="Theme.Modex" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#EFF1F5</item>
+        <item name="android:windowBackground">@drawable/modex_launch_backdrop</item>
         <item name="android:colorBackground">#EFF1F5</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

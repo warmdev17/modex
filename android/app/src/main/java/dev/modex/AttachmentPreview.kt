@@ -432,95 +432,226 @@ internal fun AttachmentViewer(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
         val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
-        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
         Surface(
             Modifier.fillMaxSize(),
             color = if (glassy) Color.Transparent else palette.base,
             contentColor = palette.text,
         ) {
-        Column(Modifier.fillMaxSize()) {
-            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ModexHeaderCircleButton(
-                        icon = ChatIcon.Back,
-                        description = tr("Close preview", "Đóng xem trước"),
-                        onClick = onDismiss,
-                    )
-                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.text)
-                        val resolvedSize = if (activeFile.size > 0L) activeFile.size else local?.takeIf(File::isFile)?.length() ?: 0L
-                        val sizeLabel = formatViewerFileSize(resolvedSize)
-                        val lineBadge = activeFile.lineStart?.takeIf { it > 0 }?.let { ls ->
-                            val le = activeFile.lineEnd?.takeIf { it >= ls } ?: ls
-                            if (le > ls) "L$ls–$le" else "L$ls"
-                        }.orEmpty()
-                        val subtitle = listOf(sizeLabel, lineBadge).filter { it.isNotBlank() }.joinToString(" · ")
-                            .ifBlank { activeFile.path.substringBeforeLast('/', "") }
-                        if (subtitle.isNotBlank()) {
-                            Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
-                        }
-                    }
-                    if (isGallery) {
-                        Surface(
-                            color = modexGlassSurfaceColor(palette.surface, palette, strong = true),
-                            shape = CircleShape,
-                            border = if (glassy) null else modexGlassBorder(palette),
-                            modifier = Modifier.padding(end = 6.dp),
+            ModexLiquidGlassScaffold(
+                defaultTopClearance = 88.dp,
+                defaultBottomClearance = 76.dp,
+                topBar = {
+                    ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                "${pagerState.currentPage + 1} / ${pages.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.subtext,
-                                modifier = Modifier
-                                    .modexGlassSheen(CircleShape, palette, strong = true)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ModexHeaderCircleButton(
+                                icon = ChatIcon.Back,
+                                description = tr("Close preview", "Đóng xem trước"),
+                                onClick = onDismiss,
                             )
-                        }
-                    }
-                    rawText?.let { textToCopy ->
-                        IconButton(onClick = {
-                            if (copyToClipboard(context, activeFile.name, textToCopy)) copied = true else notifyCopyFailed(context)
-                        }) {
-                            ChatGlyph(
-                                if (copied) ChatIcon.Check else ChatIcon.Copy,
-                                if (copied) tr("Copied file", "Đã sao chép tệp") else tr("Copy file", "Sao chép tệp"),
-                                color = if (copied) palette.accent else palette.text,
-                            )
-                        }
-                        IconButton(onClick = { wrapLines = !wrapLines }) {
-                            ChatGlyph(
-                                ChatIcon.Wrap,
-                                if (wrapLines) tr("Disable line wrap", "Tắt xuống dòng") else tr("Enable line wrap", "Bật xuống dòng"),
-                                color = if (wrapLines) palette.accent else palette.subtext,
-                            )
-                        }
-                    }
-                    local?.takeIf(File::isFile)?.let { source ->
-                        IconButton(onClick = {
-                            try {
-                                val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
-                                val sendIntent = Intent(Intent.ACTION_SEND)
-                                    .setType(attachmentMime(activeFile.name))
-                                    .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    .apply {
-                                        if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        clipData = ClipData.newRawUri(activeFile.name, uri)
-                                    }
-                                context.startActivity(Intent.createChooser(sendIntent, trNow("Share file", "Chia sẻ tệp")))
-                            } catch (_: Exception) {
-                                actionError = trNow("Could not share this file.", "Không thể chia sẻ tệp này.")
+                            Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                                Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.text)
+                                val resolvedSize = if (activeFile.size > 0L) activeFile.size else local?.takeIf(File::isFile)?.length() ?: 0L
+                                val sizeLabel = formatViewerFileSize(resolvedSize)
+                                val lineBadge = activeFile.lineStart?.takeIf { it > 0 }?.let { ls ->
+                                    val le = activeFile.lineEnd?.takeIf { it >= ls } ?: ls
+                                    if (le > ls) "L$ls–$le" else "L$ls"
+                                }.orEmpty()
+                                val subtitle = listOf(sizeLabel, lineBadge).filter { it.isNotBlank() }.joinToString(" · ")
+                                    .ifBlank { activeFile.path.substringBeforeLast('/', "") }
+                                if (subtitle.isNotBlank()) {
+                                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = palette.subtext)
+                                }
                             }
-                        }) {
-                            ChatGlyph(ChatIcon.Share, tr("Share file", "Chia sẻ tệp"), color = palette.text)
+                            if (isGallery) {
+                                Surface(
+                                    color = if (glassy) modexLiquidGlassSecondaryFill(palette, LocalModexEnhancedEffects.current) else modexGlassSurfaceColor(palette.surface, palette, strong = true),
+                                    shape = CircleShape,
+                                    border = if (glassy) null else modexGlassBorder(palette),
+                                    modifier = Modifier.padding(end = 6.dp),
+                                ) {
+                                    Text(
+                                        "${pagerState.currentPage + 1} / ${pages.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.subtext,
+                                        modifier = Modifier
+                                            .modexGlassSheen(CircleShape, palette, strong = true)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            rawText?.let { textToCopy ->
+                                IconButton(onClick = {
+                                    if (copyToClipboard(context, activeFile.name, textToCopy)) copied = true else notifyCopyFailed(context)
+                                }) {
+                                    ChatGlyph(
+                                        if (copied) ChatIcon.Check else ChatIcon.Copy,
+                                        if (copied) tr("Copied file", "Đã sao chép tệp") else tr("Copy file", "Sao chép tệp"),
+                                        color = if (copied) palette.accent else palette.text,
+                                    )
+                                }
+                                IconButton(onClick = { wrapLines = !wrapLines }) {
+                                    ChatGlyph(
+                                        ChatIcon.Wrap,
+                                        if (wrapLines) tr("Disable line wrap", "Tắt xuống dòng") else tr("Enable line wrap", "Bật xuống dòng"),
+                                        color = if (wrapLines) palette.accent else palette.subtext,
+                                    )
+                                }
+                            }
+                            local?.takeIf(File::isFile)?.let { source ->
+                                IconButton(onClick = {
+                                    try {
+                                        val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
+                                        val sendIntent = Intent(Intent.ACTION_SEND)
+                                            .setType(attachmentMime(activeFile.name))
+                                            .putExtra(Intent.EXTRA_STREAM, uri)
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            .apply {
+                                                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                clipData = ClipData.newRawUri(activeFile.name, uri)
+                                            }
+                                        context.startActivity(Intent.createChooser(sendIntent, trNow("Share file", "Chia sẻ tệp")))
+                                    } catch (_: Exception) {
+                                        actionError = trNow("Could not share this file.", "Không thể chia sẻ tệp này.")
+                                    }
+                                }) {
+                                    ChatGlyph(ChatIcon.Share, tr("Share file", "Chia sẻ tệp"), color = palette.text)
+                                }
+                            }
                         }
                     }
-                }
-            }
-                Box(Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding(), contentAlignment = Alignment.Center) {
+                },
+                bottomBar = {
+                    ModexGlassBottomBar(
+                        applyNavigationBarPadding = true,
+                        applyHorizontalCutoutPadding = true,
+                        showDivider = !glassy,
+                    ) {
+                        val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        val saveAction = {
+                            val source = local
+                            if (source != null) {
+                                val mime = attachmentMime(activeFile.name)
+                                if (Build.VERSION.SDK_INT >= 29) save(true) { saveOrReuseAttachmentInDownloads(context, source, activeFile.name) }
+                                else {
+                                    pending = PendingAttachmentExport(host, activeFile, source.absolutePath, mime)
+                                    try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(activeFile.name))) }
+                                    catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isApk) {
+                                Button(
+                                    enabled = local != null && !loading && !saving,
+                                    contentPadding = buttonPadding,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    onClick = { local?.let(::installApkFile) },
+                                ) {
+                                    Text(
+                                        tr("Install APK", "Cài đặt APK"),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    enabled = local != null && !loading && !saving && pending == null,
+                                    contentPadding = buttonPadding,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    onClick = saveAction,
+                                ) {
+                                    if (saving) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = palette.accent,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            tr("Saving…", "Đang lưu…"),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Text(
+                                            if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    enabled = local != null && !loading && !saving && pending == null,
+                                    contentPadding = buttonPadding,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    onClick = saveAction,
+                                ) {
+                                    if (saving) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = palette.onAccent,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            tr("Saving…", "Đang lưu…"),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Text(
+                                            if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    enabled = local != null && !loading && !saving,
+                                    contentPadding = buttonPadding,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    onClick = {
+                                        val source = local ?: return@OutlinedButton
+                                        try {
+                                            val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
+                                            openUri(uri, attachmentMime(activeFile.name), true)
+                                        } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
+                                    },
+                                ) {
+                                    Text(
+                                        tr("Open with", "Mở bằng"),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+            ) { scaffoldPadding ->
+                Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding(), contentAlignment = Alignment.Center) {
                     if (isGallery) {
                         HorizontalPager(
                             state = pagerState,
@@ -608,11 +739,13 @@ internal fun AttachmentViewer(
                             }
                         }
                     } else when {
-                        loading -> AttachmentPreviewSkeleton(
-                            isImage = activeFile.kind == "image" || activeFile.name.endsWith(".pdf", ignoreCase = true),
-                            contentDesc = tr("Loading ${activeFile.name}", "Đang tải ${activeFile.name}"),
-                        )
-                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
+                        loading -> Box(Modifier.padding(scaffoldPadding)) {
+                            AttachmentPreviewSkeleton(
+                                isImage = activeFile.kind == "image" || activeFile.name.endsWith(".pdf", ignoreCase = true),
+                                contentDesc = tr("Loading ${activeFile.name}", "Đang tải ${activeFile.name}"),
+                            )
+                        }
+                        loadError.isNotEmpty() && local == null -> Column(Modifier.padding(scaffoldPadding).padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
                         image != null -> {
                             var scale by remember(activeFile.path) { mutableFloatStateOf(1f) }
                             var offset by remember(activeFile.path) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
@@ -679,8 +812,9 @@ internal fun AttachmentViewer(
                                         state = codeListState,
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(
-                                            top = 12.dp,
-                                            bottom = if (onQuoteToComposer != null && quoteRange != null) 76.dp else 12.dp,
+                                            top = scaffoldPadding.calculateTopPadding() + 8.dp,
+                                            bottom = scaffoldPadding.calculateBottomPadding() +
+                                                if (onQuoteToComposer != null && quoteRange != null) 76.dp else 16.dp,
                                         ),
                                     ) {
                                         itemsIndexed(codeLines, key = { idx, _ -> idx }) { idx, lineText ->
@@ -765,7 +899,7 @@ internal fun AttachmentViewer(
                                     "Dùng Lưu hoặc Mở bằng để xem tệp này trong ứng dụng khác.",
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(scaffoldPadding).padding(24.dp)) {
                                 ChatGlyph(ChatIcon.File)
                                 Text(activeFile.name, Modifier.padding(16.dp))
                                 Text(previewError.ifBlank { fallbackPreviewMessage }, color = palette.subtext)
@@ -773,7 +907,14 @@ internal fun AttachmentViewer(
                         }
                     }
                     Column(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                bottom = scaffoldPadding.calculateBottomPadding() + 8.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -932,145 +1073,7 @@ internal fun AttachmentViewer(
                         }
                     }
                 }
-                val footerUiStyle = LocalModexUiStyle.current
-                val footerEnhanced = LocalModexEnhancedEffects.current
-                if (!glassy) {
-                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (glassy) {
-                                Modifier.background(modexGlassEdgeBarBrush(palette, footerUiStyle, footerEnhanced, fromTop = false))
-                            } else {
-                                Modifier.background(palette.mantle)
-                            },
-                        ),
-                ) {
-                    val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    val saveAction = {
-                        val source = local
-                        if (source != null) {
-                            val mime = attachmentMime(activeFile.name)
-                            if (Build.VERSION.SDK_INT >= 29) save(true) { saveOrReuseAttachmentInDownloads(context, source, activeFile.name) }
-                            else {
-                                pending = PendingAttachmentExport(host, activeFile, source.absolutePath, mime)
-                                try { saveAs.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, attachmentName(activeFile.name))) }
-                                catch (_: Exception) { pending = null; actionError = trNow("No document picker is available. Try Open with instead.", "Không có trình chọn tệp. Hãy thử Mở bằng ứng dụng khác.") }
-                            }
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isApk) {
-                            Button(
-                                enabled = local != null && !loading && !saving,
-                                contentPadding = buttonPadding,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.accent,
-                                    contentColor = palette.onAccent,
-                                ),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                onClick = { local?.let(::installApkFile) },
-                            ) {
-                                Text(
-                                    tr("Install APK", "Cài đặt APK"),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedButton(
-                                enabled = local != null && !loading && !saving && pending == null,
-                                contentPadding = buttonPadding,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                onClick = saveAction,
-                            ) {
-                                if (saving) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = palette.accent,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        tr("Saving…", "Đang lưu…"),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                } else {
-                                    Text(
-                                        if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        } else {
-                            Button(
-                                enabled = local != null && !loading && !saving && pending == null,
-                                contentPadding = buttonPadding,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.accent,
-                                    contentColor = palette.onAccent,
-                                ),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                onClick = saveAction,
-                            ) {
-                                if (saving) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = palette.onAccent,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        tr("Saving…", "Đang lưu…"),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                } else {
-                                    Text(
-                                        if (Build.VERSION.SDK_INT >= 29) tr("Save to Downloads", "Lưu vào Tải xuống") else tr("Save as…", "Lưu thành…"),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                enabled = local != null && !loading && !saving,
-                                contentPadding = buttonPadding,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                onClick = {
-                                    val source = local ?: return@OutlinedButton
-                                    try {
-                                        val uri = FileProvider.getUriForFile(context, context.packageName + ".attachments", source)
-                                        openUri(uri, attachmentMime(activeFile.name), true)
-                                    } catch (_: Exception) { actionError = trNow("No compatible app could open this file. Save it and try from Downloads.", "Không có ứng dụng phù hợp để mở tệp này. Hãy lưu và mở từ thư mục Tải xuống.") }
-                                },
-                            ) {
-                                Text(
-                                    tr("Open with", "Mở bằng"),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
             }
-        }
         }
     }
 }

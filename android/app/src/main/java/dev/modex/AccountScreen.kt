@@ -38,12 +38,16 @@ internal fun AccountScreen(
     onPrepareOAuth: (serverUrl: String) -> String?,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
     val palette = LocalModexPalette.current
     val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
     val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val effectiveBottomPadding = maxOf(contentPadding.calculateBottomPadding(), imeBottom) + 24.dp
     if (session == null) {
         var creating by rememberSaveable { mutableStateOf(false) }
         var email by rememberSaveable { mutableStateOf("") }
@@ -60,7 +64,11 @@ internal fun AccountScreen(
         }
 
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .modexSymmetricCutoutHorizontalPadding(16.dp)
+                .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ModexGlassCard(
@@ -270,7 +278,11 @@ internal fun AccountScreen(
     var confirmSignOut by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .modexSymmetricCutoutHorizontalPadding(16.dp)
+            .padding(top = contentPadding.calculateTopPadding(), bottom = effectiveBottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (error.isNotBlank()) {
@@ -305,9 +317,9 @@ internal fun AccountScreen(
                         Text(profile.email.ifBlank { profile.ownerId }, color = palette.subtext, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Surface(
-                        color = if (glassy) palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f) else MaterialTheme.colorScheme.primaryContainer,
+                        color = if (glassy) modexLiquidGlassSecondaryFill(palette, enhanced) else MaterialTheme.colorScheme.primaryContainer,
                         shape = if (glassy) CircleShape else RoundedCornerShape(8.dp),
-                        border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)) else BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                        border = if (glassy) null else BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
                     ) {
                         Box(
                             Modifier.modexGlassSheen(if (glassy) CircleShape else RoundedCornerShape(8.dp), palette, strong = false),

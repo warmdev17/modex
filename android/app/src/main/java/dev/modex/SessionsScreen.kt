@@ -642,43 +642,33 @@ internal fun SessionsScreen(
             val dockHairline = softHairline(palette)
             val innerDividerColor = if (glassy) dockHairline.copy(alpha = 0.42f) else palette.hairline
             val canDisconnectHost = onDisconnect != null && (connected || connecting)
-            Surface(
-                color = if (glassy) Color.Transparent else palette.base,
-                contentColor = palette.text,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                modifier = Modifier
+            Box(
+                Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .onSizeChanged { bottomDockHeightPx = it.height },
+                    .onSizeChanged { bottomDockHeightPx = it.height }
+                    .let { if (liquidGlassActive) it.modexLiquidGlassEdgeCurtain(fromTop = false) else it },
             ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .let {
-                            when {
-                                liquidGlassActive -> it.modexLiquidGlassEdgeCurtain(fromTop = false)
-                                glassy -> it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
-                                else -> it
-                            }
-                        },
+                Surface(
+                    color = if (glassy) Color.Transparent else palette.base,
+                    contentColor = palette.text,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (glassy && enhanced) {
-                        val centerAlpha = if (palette.isDark) 0.08f else 0.36f
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(0.75.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0f to Color.Transparent,
-                                        0.5f to Color.White.copy(alpha = centerAlpha),
-                                        1f to Color.Transparent,
-                                    ),
-                                ),
-                        )
-                    } else {
-                        HorizontalDivider(thickness = 0.5.dp, color = if (glassy) dockHairline else palette.hairline)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .let {
+                                if (glassy && !liquidGlassActive) {
+                                    it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                                } else {
+                                    it
+                                }
+                            },
+                    ) {
+                    if (!glassy) {
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                     }
                     Column(
                         Modifier
@@ -1053,6 +1043,7 @@ internal fun SessionsScreen(
                         }
                     }
                 }
+            }
             }
         }
         }

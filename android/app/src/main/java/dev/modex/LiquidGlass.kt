@@ -6,20 +6,29 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -28,6 +37,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -40,6 +50,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
@@ -47,6 +58,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -305,41 +317,71 @@ internal fun modexLiquidGlassLensTintColor(
     return if (pressed) pressedContainerColor(base, palette) else base
 }
 
+internal data class EdgeCurtainHoldFractions(
+    val holdEndTop: Float,
+    val holdStartBottom: Float,
+)
+
+internal fun computeEdgeCurtainHoldFractions(
+    barHeightPx: Float,
+    bleedPx: Float,
+    innerInsetPx: Float = 0f,
+): EdgeCurtainHoldFractions {
+    val totalH = (barHeightPx + bleedPx).coerceAtLeast(1f)
+    return if (bleedPx > 0f) {
+        EdgeCurtainHoldFractions(
+            holdEndTop = ((barHeightPx - innerInsetPx).coerceAtLeast(barHeightPx * 0.85f) / totalH)
+                .coerceIn(0.65f, 0.98f),
+            holdStartBottom = ((bleedPx + innerInsetPx).coerceAtMost(bleedPx + barHeightPx * 0.15f) / totalH)
+                .coerceIn(0.02f, 0.35f),
+        )
+    } else {
+        EdgeCurtainHoldFractions(holdEndTop = 0.85f, holdStartBottom = 0.15f)
+    }
+}
+
 internal fun modexLiquidGlassEdgeCurtainTintBrush(
     palette: ModexPalette,
     fromTop: Boolean,
     subtle: Boolean = false,
+    startY: Float = 0f,
+    endY: Float = Float.POSITIVE_INFINITY,
+    holdFrac: Float = if (fromTop) 0.82f else 0.18f,
 ): Brush = when {
-    fromTop && palette.isDark -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.36f),
-        0.64f to palette.base.copy(alpha = 0.16f),
-        1.0f to palette.base.copy(alpha = 0.0f),
-    )
-    fromTop -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.50f),
-        0.64f to palette.base.copy(alpha = 0.24f),
-        1.0f to palette.base.copy(alpha = 0.0f),
-    )
-    !subtle && palette.isDark -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.0f),
-        0.36f to palette.base.copy(alpha = 0.20f),
-        1.0f to palette.base.copy(alpha = 0.42f),
-    )
-    !subtle -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.0f),
-        0.36f to palette.base.copy(alpha = 0.28f),
-        1.0f to palette.base.copy(alpha = 0.56f),
-    )
-    palette.isDark -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.0f),
-        0.45f to palette.base.copy(alpha = 0.10f),
-        1.0f to palette.base.copy(alpha = 0.26f),
-    )
-    else -> Brush.verticalGradient(
-        0.0f to palette.base.copy(alpha = 0.0f),
-        0.45f to palette.base.copy(alpha = 0.16f),
-        1.0f to palette.base.copy(alpha = 0.36f),
-    )
+    fromTop -> {
+        val span = (1f - holdFrac).coerceAtLeast(0.01f)
+        val mid = (holdFrac + span * 0.5f).coerceIn(holdFrac, 1f)
+        Brush.verticalGradient(
+            0.0f to palette.base.copy(alpha = if (palette.isDark) 0.42f else 0.56f),
+            holdFrac to palette.base.copy(alpha = if (palette.isDark) 0.22f else 0.32f),
+            mid to palette.base.copy(alpha = if (palette.isDark) 0.08f else 0.12f),
+            1.0f to palette.base.copy(alpha = 0.0f),
+            startY = startY,
+            endY = endY,
+        )
+    }
+    !subtle -> {
+        val mid = (holdFrac * 0.5f).coerceIn(0f, holdFrac)
+        Brush.verticalGradient(
+            0.0f to palette.base.copy(alpha = 0.0f),
+            mid to palette.base.copy(alpha = if (palette.isDark) 0.08f else 0.12f),
+            holdFrac to palette.base.copy(alpha = if (palette.isDark) 0.22f else 0.32f),
+            1.0f to palette.base.copy(alpha = if (palette.isDark) 0.44f else 0.58f),
+            startY = startY,
+            endY = endY,
+        )
+    }
+    else -> {
+        val mid = (holdFrac * 0.5f).coerceIn(0f, holdFrac)
+        Brush.verticalGradient(
+            0.0f to palette.base.copy(alpha = 0.0f),
+            mid to palette.base.copy(alpha = if (palette.isDark) 0.05f else 0.08f),
+            holdFrac to palette.base.copy(alpha = if (palette.isDark) 0.12f else 0.20f),
+            1.0f to palette.base.copy(alpha = if (palette.isDark) 0.28f else 0.40f),
+            startY = startY,
+            endY = endY,
+        )
+    }
 }
 
 internal const val LIQUID_GLASS_LENS_AGSL = """
@@ -792,6 +834,7 @@ internal fun Modifier.modexLiquidGlassEdgeCurtain(
     fromTop: Boolean,
     blurRadius: Dp = 20.dp,
     subtle: Boolean = false,
+    edgeBleed: Dp = 20.dp,
 ): Modifier {
     val backdrop = LocalLiquidGlassBackdrop.current ?: return this
     if (!backdrop.active) return this
@@ -807,6 +850,7 @@ internal fun Modifier.modexLiquidGlassEdgeCurtain(
                 fromTop = fromTop,
                 blurRadius = blurRadius,
                 subtle = subtle,
+                edgeBleed = edgeBleed,
             ),
         )
 }
@@ -818,6 +862,7 @@ private data class LiquidGlassEdgeCurtainElement(
     val fromTop: Boolean,
     val blurRadius: Dp,
     val subtle: Boolean,
+    val edgeBleed: Dp,
 ) : ModifierNodeElement<LiquidGlassEdgeCurtainNode>() {
     override fun create(): LiquidGlassEdgeCurtainNode = LiquidGlassEdgeCurtainNode(
         backdrop = backdrop,
@@ -826,6 +871,7 @@ private data class LiquidGlassEdgeCurtainElement(
         fromTop = fromTop,
         blurRadius = blurRadius,
         subtle = subtle,
+        edgeBleed = edgeBleed,
     )
 
     override fun update(node: LiquidGlassEdgeCurtainNode) {
@@ -840,6 +886,7 @@ private data class LiquidGlassEdgeCurtainElement(
         node.fromTop = fromTop
         node.blurRadius = blurRadius
         node.subtle = subtle
+        node.edgeBleed = edgeBleed
         node.invalidateDraw()
     }
 
@@ -855,6 +902,7 @@ private class LiquidGlassEdgeCurtainNode(
     var fromTop: Boolean,
     var blurRadius: Dp,
     var subtle: Boolean,
+    var edgeBleed: Dp,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, LiquidGlassInvalidatable {
     private var originInRoot: Offset = Offset.Zero
     private var cachedBlurPx: Float = -1f
@@ -880,14 +928,38 @@ private class LiquidGlassEdgeCurtainNode(
     }
 
     override fun ContentDrawScope.draw() {
+        val bleedPx = if (edgeBleed > 0.dp) edgeBleed.toPx() else 0f
+        val drawTop = if (fromTop) 0f else -bleedPx
+        val drawHeight = (size.height + bleedPx).coerceAtLeast(0f)
+        val holdFracs = computeEdgeCurtainHoldFractions(
+            barHeightPx = size.height,
+            bleedPx = bleedPx,
+            innerInsetPx = 2.dp.toPx(),
+        )
+        val holdFrac = if (fromTop) holdFracs.holdEndTop else holdFracs.holdStartBottom
+        val tintBrush = modexLiquidGlassEdgeCurtainTintBrush(
+            palette = palette,
+            fromTop = fromTop,
+            subtle = subtle,
+            startY = drawTop,
+            endY = drawTop + drawHeight,
+            holdFrac = holdFrac,
+        )
+
         if (!backdrop.active || !backdrop.hasRecordedContent || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            drawRect(brush = modexLiquidGlassEdgeCurtainTintBrush(palette, fromTop, subtle))
+            if (size.width > 0f && drawHeight > 0f) {
+                drawRect(
+                    brush = tintBrush,
+                    topLeft = Offset(0f, drawTop),
+                    size = Size(size.width, drawHeight),
+                )
+            }
             drawContent()
             return
         }
         val w = size.width.roundToInt()
-        val h = size.height.roundToInt()
-        if (w <= 0 || h <= 0) {
+        val drawH = ceil(drawHeight).roundToInt()
+        if (w <= 0 || drawH <= 0) {
             drawContent()
             return
         }
@@ -895,7 +967,7 @@ private class LiquidGlassEdgeCurtainNode(
         val blurPx = blurRadius.toPx().coerceAtLeast(1f)
         val padPx = ceil(blurPx).roundToInt().coerceIn(8, 64)
         val totalW = w + padPx * 2
-        val totalH = h + padPx * 2
+        val totalH = drawH + padPx * 2
 
         if (cachedBlurEffect == null || cachedBlurPx != blurPx) {
             cachedBlurPx = blurPx
@@ -910,7 +982,7 @@ private class LiquidGlassEdgeCurtainNode(
         overlayLayer.renderEffect = cachedBlurEffect
 
         val dx = -(originInRoot.x - backdrop.sourceOriginInRoot.x) + padPx.toFloat()
-        val dy = -(originInRoot.y - backdrop.sourceOriginInRoot.y) + padPx.toFloat()
+        val dy = -(originInRoot.y + drawTop - backdrop.sourceOriginInRoot.y) + padPx.toFloat()
         overlayLayer.record(size = IntSize(totalW, totalH)) {
             drawRect(color = palette.base)
             translate(left = dx, top = dy) {
@@ -918,39 +990,219 @@ private class LiquidGlassEdgeCurtainNode(
             }
         }
 
-        val maskBrush = when {
-            fromTop -> Brush.verticalGradient(
+        val maskBrush = if (fromTop) {
+            val span = (1f - holdFrac).coerceAtLeast(0.01f)
+            Brush.verticalGradient(
                 0.0f to Color.Black,
-                0.64f to Color.Black.copy(alpha = 0.96f),
-                0.86f to Color.Black.copy(alpha = 0.45f),
+                holdFrac to Color.Black,
+                (holdFrac + span * 0.42f) to Color.Black.copy(alpha = 0.56f),
+                (holdFrac + span * 0.76f) to Color.Black.copy(alpha = 0.16f),
                 1.0f to Color.Transparent,
+                startY = drawTop,
+                endY = drawTop + drawHeight,
             )
-            !subtle -> Brush.verticalGradient(
+        } else {
+            val span = holdFrac.coerceAtLeast(0.01f)
+            Brush.verticalGradient(
                 0.0f to Color.Transparent,
-                0.14f to Color.Black.copy(alpha = 0.45f),
-                0.36f to Color.Black.copy(alpha = 0.96f),
+                (span * 0.24f) to Color.Black.copy(alpha = 0.16f),
+                (span * 0.58f) to Color.Black.copy(alpha = 0.56f),
+                holdFrac to Color.Black,
                 1.0f to Color.Black,
-            )
-            else -> Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.30f to Color.Black.copy(alpha = 0.50f),
-                0.62f to Color.Black.copy(alpha = 0.92f),
-                1.0f to Color.Black,
+                startY = drawTop,
+                endY = drawTop + drawHeight,
             )
         }
 
-        val bounds = Rect(0f, 0f, size.width, size.height)
+        val bounds = Rect(0f, drawTop, size.width, drawTop + drawHeight)
         drawContext.canvas.saveLayer(bounds, layerPaint)
         try {
-            translate(left = -padPx.toFloat(), top = -padPx.toFloat()) {
+            translate(left = -padPx.toFloat(), top = drawTop - padPx.toFloat()) {
                 drawLayer(overlayLayer)
             }
-            drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+            drawRect(
+                brush = maskBrush,
+                topLeft = Offset(0f, drawTop),
+                size = Size(size.width, drawHeight),
+                blendMode = BlendMode.DstIn,
+            )
         } finally {
             drawContext.canvas.restore()
         }
 
-        drawRect(brush = modexLiquidGlassEdgeCurtainTintBrush(palette, fromTop, subtle))
+        drawRect(
+            brush = tintBrush,
+            topLeft = Offset(0f, drawTop),
+            size = Size(size.width, drawHeight),
+        )
         drawContent()
+    }
+}
+
+internal data class LiquidGlassSwitchColors(
+    val checkedTrackTop: Color,
+    val checkedTrackBottom: Color,
+    val checkedTrackGlow: Color,
+    val checkedThumbCenter: Color,
+    val checkedThumbEdge: Color,
+    val uncheckedTrackTop: Color,
+    val uncheckedTrackBottom: Color,
+    val uncheckedThumbCenter: Color,
+    val uncheckedThumbEdge: Color,
+    val checkedRimTint: Color,
+    val uncheckedRimTint: Color,
+)
+
+internal fun modexLiquidGlassSwitchColors(
+    palette: ModexPalette,
+    enhancedEffects: Boolean = true,
+): LiquidGlassSwitchColors {
+    val checkedThumbCenter = Color(0xFFFAFBFD)
+    val checkedThumbEdge = lerp(Color(0xFFEDF2FA), palette.accent, 0.14f)
+
+    val rawAccent = palette.accent.copy(alpha = 1f)
+    val baseAccent = if (palette.isDark && rawAccent.luminance() < 0.12f) {
+        lerp(rawAccent, Color.White, 0.16f)
+    } else {
+        rawAccent
+    }
+    val cardRef = if (palette.isDark) palette.surface else palette.mantle
+    val peakRef = if (palette.isDark) palette.surface else palette.base
+    val darkAnchor = if (palette.isDark) palette.crust else Color(0xFF0B1020)
+    val checkedAlpha = if (palette.isDark) 0.88f else 0.90f
+
+    var checkedTrackBottom = lerp(baseAccent, darkAnchor, 0.72f).copy(alpha = checkedAlpha)
+    var t = 0f
+    while (t <= 0.7201f) {
+        val cand = lerp(baseAccent, darkAnchor, t).copy(alpha = checkedAlpha)
+        if (contrastRatio(checkedThumbCenter, cand.compositeOver(cardRef)) >= 3.4f &&
+            contrastRatio(checkedThumbCenter, cand.compositeOver(peakRef)) >= 3.3f
+        ) {
+            checkedTrackBottom = cand
+            break
+        }
+        t += 0.04f
+    }
+    val checkedTrackTop = lerp(checkedTrackBottom.copy(alpha = 1f), darkAnchor, 0.12f)
+        .copy(alpha = checkedTrackBottom.alpha)
+    val checkedTrackGlow = palette.accent.copy(alpha = if (enhancedEffects) 0.28f else 0.14f)
+
+    val uncheckedTrackTop: Color
+    val uncheckedTrackBottom: Color
+    val uncheckedThumbCenter: Color
+    val uncheckedThumbEdge: Color
+    if (palette.isDark) {
+        uncheckedTrackTop = lerp(palette.crust, palette.surface, 0.28f).copy(alpha = 0.80f)
+        uncheckedTrackBottom = lerp(palette.crust, palette.surface, 0.44f).copy(alpha = 0.74f)
+        uncheckedThumbCenter = lerp(palette.subtext, Color.White, 0.64f)
+        uncheckedThumbEdge = lerp(palette.subtext, Color.White, 0.36f)
+    } else {
+        var offBase = lerp(palette.crust, palette.text, 0.58f).copy(alpha = 0.82f)
+        var offT = 0.26f
+        while (offT <= 0.5801f) {
+            val cand = lerp(palette.crust, palette.text, offT).copy(alpha = 0.82f)
+            if (contrastRatio(Color.White, cand.compositeOver(palette.base)) >= 3.2f &&
+                contrastRatio(Color.White, cand.compositeOver(palette.mantle)) >= 3.2f
+            ) {
+                offBase = cand
+                break
+            }
+            offT += 0.04f
+        }
+        uncheckedTrackTop = lerp(offBase.copy(alpha = 1f), palette.text, 0.08f)
+            .copy(alpha = offBase.alpha)
+        uncheckedTrackBottom = offBase
+        uncheckedThumbCenter = Color.White
+        uncheckedThumbEdge = Color(0xFFEAEFF6)
+    }
+
+    return LiquidGlassSwitchColors(
+        checkedTrackTop = checkedTrackTop,
+        checkedTrackBottom = checkedTrackBottom,
+        checkedTrackGlow = checkedTrackGlow,
+        checkedThumbCenter = checkedThumbCenter,
+        checkedThumbEdge = checkedThumbEdge,
+        uncheckedTrackTop = uncheckedTrackTop,
+        uncheckedTrackBottom = uncheckedTrackBottom,
+        uncheckedThumbCenter = uncheckedThumbCenter,
+        uncheckedThumbEdge = uncheckedThumbEdge,
+        checkedRimTint = lerp(Color.White, palette.accent, 0.35f),
+        uncheckedRimTint = Color.White,
+    )
+}
+
+@Composable
+internal fun ModexLiquidGlassScaffold(
+    modifier: Modifier = Modifier,
+    topBar: (@Composable () -> Unit)? = null,
+    bottomBar: (@Composable () -> Unit)? = null,
+    defaultTopClearance: Dp = 56.dp,
+    defaultBottomClearance: Dp = 0.dp,
+    applyAmbientBackdrop: Boolean = true,
+    applyEdgeFade: Boolean = true,
+    content: @Composable BoxScope.(PaddingValues) -> Unit,
+) {
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val backdrop = rememberLiquidGlassBackdropState()
+    val liveBlur = glassy && backdrop.active
+    val density = LocalDensity.current
+    var topOverlayHeightPx by remember { mutableIntStateOf(0) }
+    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
+    val topClearance = when {
+        topBar == null -> 0.dp
+        topOverlayHeightPx > 0 -> with(density) { topOverlayHeightPx.toDp() }
+        else -> defaultTopClearance
+    }
+    val bottomClearance = when {
+        bottomBar == null -> 0.dp
+        bottomOverlayHeightPx > 0 -> with(density) { bottomOverlayHeightPx.toDp() }
+        else -> defaultBottomClearance
+    }
+    CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdrop) {
+        Box(modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (applyAmbientBackdrop) Modifier.modexAmbientGlassBackdrop() else Modifier)
+                    .then(if (liveBlur) Modifier.liquidGlassBackdropSource(backdrop) else Modifier),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (applyEdgeFade && glassy) {
+                                Modifier.modexChromeEdgeFade(
+                                    topClearance = topClearance,
+                                    bottomClearance = bottomClearance,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    content(PaddingValues(top = topClearance, bottom = bottomClearance))
+                }
+            }
+            if (topBar != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { topOverlayHeightPx = it.height },
+                ) {
+                    topBar()
+                }
+            }
+            if (bottomBar != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { bottomOverlayHeightPx = it.height },
+                ) {
+                    bottomBar()
+                }
+            }
+        }
     }
 }

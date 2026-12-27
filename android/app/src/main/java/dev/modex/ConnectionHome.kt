@@ -473,86 +473,17 @@ internal fun ConnectionHome(
         val uiStyle = LocalModexUiStyle.current
         val cardBase = modexGlassCardBase(palette, uiStyle)
         val iconTileBase = if (glassy) (if (palette.isDark) palette.mantle else palette.base) else palette.surface
-        Scaffold(
-            containerColor = if (glassy) Color.Transparent else palette.base,
-            contentColor = palette.text,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                Surface(color = if (glassy) Color.Transparent else palette.mantle, contentColor = palette.text, tonalElevation = 0.dp, shadowElevation = 0.dp) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .let {
-                                if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
-                                else it
-                            },
-                    ) {
-                        if (glassy && enhanced) {
-                            val centerAlpha = if (palette.isDark) 0.08f else 0.36f
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(0.75.dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            0f to Color.Transparent,
-                                            0.5f to Color.White.copy(alpha = centerAlpha),
-                                            1f to Color.Transparent,
-                                        ),
-                                    ),
-                            )
-                        } else {
-                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                        }
-                        NavigationBar(
-                            containerColor = if (glassy) Color.Transparent else palette.mantle,
-                            tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            modifier = Modifier
-                                .navigationBarsPadding()
-                                .modexSymmetricCutoutHorizontalPadding(),
-                        ) {
-                            listOf(
-                                Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
-                                Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
-                                Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
-                                Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
-                            ).forEach { (key, label, icon) ->
-                                NavigationBarItem(
-                                    selected = page == key,
-                                    onClick = { page = key },
-                                    icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
-                                    label = { Text(label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = if (glassy) {
-                                            palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f)
-                                        } else {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        },
-                                        selectedIconColor = palette.accent,
-                                        selectedTextColor = palette.accent,
-                                        unselectedIconColor = palette.subtext,
-                                        unselectedTextColor = palette.subtext,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        ) { padding ->
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = padding.calculateBottomPadding()),
-            ) {
-                val pageTitle = when (page) {
-                    "Hosts" -> tr("Hosts", "Máy chủ")
-                    "Activity" -> tr("Activity", "Hoạt động")
-                    "Account" -> tr("Account", "Tài khoản")
-                    "Settings" -> tr("Settings", "Cài đặt")
-                    else -> page
-                }
+        val pageTitle = when (page) {
+            "Hosts" -> tr("Hosts", "Máy chủ")
+            "Activity" -> tr("Activity", "Hoạt động")
+            "Account" -> tr("Account", "Tài khoản")
+            "Settings" -> tr("Settings", "Cài đặt")
+            else -> page
+        }
+        ModexLiquidGlassScaffold(
+            defaultTopClearance = 88.dp,
+            defaultBottomClearance = 80.dp,
+            topBar = {
                 ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                     Row(
                         Modifier
@@ -569,20 +500,58 @@ internal fun ConnectionHome(
                             fontWeight = FontWeight.SemiBold,
                             color = palette.text,
                         )
-                        if (page == "Hosts") FilledTonalButton(onClick = { create = true },
-                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent)) {
+                        if (page == "Hosts") FilledTonalButton(
+                            onClick = { create = true },
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                        ) {
                             ChatGlyph(ChatIcon.Attach); Spacer(Modifier.width(6.dp)); Text(tr("Add host", "Thêm máy chủ"))
                         }
                     }
                 }
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .modexSymmetricCutoutHorizontalPadding(16.dp)
-                        .padding(top = 8.dp),
+            },
+            bottomBar = {
+                ModexGlassBottomBar(
+                    applyNavigationBarPadding = true,
+                    applyHorizontalCutoutPadding = true,
+                    showDivider = !glassy,
                 ) {
-                if (manager.error.isNotBlank()) Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                    ) {
+                        listOf(
+                            Triple("Hosts", tr("Hosts", "Máy chủ"), ChatIcon.Computer),
+                            Triple("Activity", tr("Activity", "Hoạt động"), ChatIcon.Activity),
+                            Triple("Account", tr("Account", "Tài khoản"), ChatIcon.Account),
+                            Triple("Settings", tr("Settings", "Cài đặt"), ChatIcon.Settings),
+                        ).forEach { (key, label, icon) ->
+                            NavigationBarItem(
+                                selected = page == key,
+                                onClick = { page = key },
+                                icon = { BadgedBox(badge = { if (key == "Activity" && liveWaiting > 0) Badge { Text(liveWaiting.toString()) } }) { ChatGlyph(icon, label) } },
+                                label = { Text(label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = if (glassy) {
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.22f else 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    selectedIconColor = palette.accent,
+                                    selectedTextColor = palette.accent,
+                                    unselectedIconColor = palette.subtext,
+                                    unselectedTextColor = palette.subtext,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { scaffoldPadding ->
+            val tabContentPadding = PaddingValues(
+                top = scaffoldPadding.calculateTopPadding() + 10.dp,
+                bottom = scaffoldPadding.calculateBottomPadding() + 10.dp,
+            )
             when (page) {
                 "Account" -> AccountScreen(
                     session = cloud.session,
@@ -597,6 +566,7 @@ internal fun ConnectionHome(
                     onPrepareOAuth = cloud::prepareOAuth,
                     onRefresh = cloud::refresh,
                     onSignOut = cloud::signOut,
+                    contentPadding = tabContentPadding,
                 )
                 "Activity" -> ActivityList(
                     activities = activities,
@@ -604,6 +574,7 @@ internal fun ConnectionHome(
                     connectedHosts = connectedHosts,
                     cloudHosts = manager.profiles.filter { manager.controller(it.id).savedConnection?.isCloudHost() == true }.map { it.id }.toSet(),
                     loading = manager.profiles.any { manager.controller(it.id).let { c -> c.connecting || c.reconnecting } },
+                    contentPadding = tabContentPadding,
                 ) { hostId, threadId ->
                     opened = hostId; targetThread = threadId; editor = false
                     val vm = manager.controller(hostId)
@@ -621,15 +592,18 @@ internal fun ConnectionHome(
                             }
                         }
                     }
-                    SettingsContent(
-                        notificationAllowed = notificationAllowed,
-                        notificationEnabled = notificationEnabled,
-                        notificationRequested = notificationPreferences.getBoolean("requested", false),
-                        connectedHosts = connectedHostItems,
-                        onRequestNotificationPermission = ::requestNotificationPermission,
-                        onOpenNotificationSettings = ::openNotificationSettings,
-                        onReplayOnboarding = onReplayOnboarding,
-                    )
+                    Box(Modifier.fillMaxSize().modexSymmetricCutoutHorizontalPadding(16.dp)) {
+                        SettingsContent(
+                            notificationAllowed = notificationAllowed,
+                            notificationEnabled = notificationEnabled,
+                            notificationRequested = notificationPreferences.getBoolean("requested", false),
+                            connectedHosts = connectedHostItems,
+                            onRequestNotificationPermission = ::requestNotificationPermission,
+                            onOpenNotificationSettings = ::openNotificationSettings,
+                            onReplayOnboarding = onReplayOnboarding,
+                            contentPadding = tabContentPadding,
+                        )
+                    }
                 }
                 else -> {
                     val cloudSession = cloud.session
@@ -653,18 +627,24 @@ internal fun ConnectionHome(
                             error = cloud.error,
                         )
                     }
-                    if (cloudHostError.isNotBlank()) {
-                        Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
-                    }
                     if (cloudSession == null && visible.isEmpty()) Column(
                         Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                            .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 16.dp),
+                            .modexSymmetricCutoutHorizontalPadding(16.dp)
+                            .padding(
+                                top = tabContentPadding.calculateTopPadding() + 16.dp,
+                                bottom = tabContentPadding.calculateBottomPadding() + 16.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
+                        if (manager.error.isNotBlank()) {
+                            Text(manager.error, color = palette.danger, modifier = Modifier.padding(bottom = 12.dp))
+                        }
+                        if (cloudHostError.isNotBlank()) {
+                            Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 10.dp))
+                        }
                         ChatGlyph(ChatIcon.Computer, color = palette.subtext)
                         Text(tr("Your computers, anywhere", "Máy tính của bạn, ở mọi nơi"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
                         Text(tr("Sign in to Modex Cloud to link computers in one step, scan a QR code over LAN/Tailscale, or add a manual SSH host.", "Đăng nhập Modex Cloud để liên kết nhanh, quét mã QR qua LAN/Tailscale, hoặc thêm máy chủ SSH thủ công."), color = palette.subtext, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
@@ -681,7 +661,26 @@ internal fun ConnectionHome(
                             Spacer(Modifier.width(8.dp))
                             Text(tr("Pair via QR code", "Ghép nối bằng mã QR"), maxLines = 1, softWrap = false)
                         }
-                    } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                    } else LazyColumn(
+                        Modifier
+                            .fillMaxSize()
+                            .modexSymmetricCutoutHorizontalPadding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(
+                            top = tabContentPadding.calculateTopPadding(),
+                            bottom = tabContentPadding.calculateBottomPadding() + 10.dp,
+                        ),
+                    ) {
+                        if (manager.error.isNotBlank()) {
+                            item(key = "manager-error") {
+                                Text(manager.error, color = palette.danger)
+                            }
+                        }
+                        if (cloudHostError.isNotBlank()) {
+                            item(key = "cloud-host-error") {
+                                Text(cloudHostError, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         if (cloudSession != null) {
                             item(key = "cloud-header") {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1019,9 +1018,7 @@ internal fun ConnectionHome(
                     }
                 }
             }
-            }
         }
-    }
     }
     InAppNotificationOverlay(
         banner = app.notifier.activeInAppBanner,

@@ -763,53 +763,59 @@ internal fun TurnActivityFullscreenDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        val navBarBottom = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
-            ) {
-                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        IconButton(onClick = onDismiss) {
-                            ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
-                        }
-                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                            Text(
-                                target.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = palette.text,
-                            )
-                            if (target.langLabel.isNotBlank()) {
+            ModexLiquidGlassScaffold(
+                defaultTopClearance = 88.dp,
+                topBar = {
+                    ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            IconButton(onClick = onDismiss) {
+                                ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
+                            }
+                            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                                 Text(
-                                    target.langLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = palette.subtext,
+                                    target.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = palette.text,
                                 )
+                                if (target.langLabel.isNotBlank()) {
+                                    Text(
+                                        target.langLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = palette.subtext,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = {
+                                if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
+                            }) {
+                                Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
                             }
                         }
-                        TextButton(onClick = {
-                            if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
-                        }) {
-                            Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
-                        }
                     }
-                }
+                },
+            ) { scaffoldPadding ->
                 SelectionContainer {
                     Column(
                         Modifier.fillMaxSize()
                             .modexSymmetricCutoutHorizontalPadding()
                             .verticalScroll(vScroll)
                             .then(if (target.isCode) Modifier.horizontalScroll(hScroll) else Modifier)
-                            .padding(16.dp),
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = scaffoldPadding.calculateTopPadding() + 16.dp,
+                                bottom = navBarBottom + 16.dp,
+                            ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (target.commandPrefix.isNotBlank()) {
@@ -829,7 +835,6 @@ internal fun TurnActivityFullscreenDialog(
                     }
                 }
             }
-        }
         }
     }
 }

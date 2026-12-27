@@ -55,6 +55,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                splashScreen.setOnExitAnimationListener { splashView ->
+                    splashView.animate()
+                        .alpha(0f)
+                        .setDuration(180L)
+                        .withEndAction { runCatching { splashView.remove() } }
+                        .start()
+                }
+            }
+        }
         handleLaunchIntent(intent, consumeShare = savedInstanceState == null)
         val app = application as ModexApplication
         val initialSystemDark = isSystemDarkConfiguration(resources.configuration)

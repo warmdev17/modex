@@ -1,5 +1,6 @@
 package dev.modex
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,11 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -53,11 +61,64 @@ internal fun SkeletonBox(
     shape: Shape = RoundedCornerShape(6.dp),
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    if (!glassy) {
+        Box(
+            modifier
+                .height(height)
+                .clip(shape)
+                .background(palette.surface),
+        )
+        return
+    }
+    val enhanced = LocalModexEnhancedEffects.current
+    val harmony = remember(palette.accent, palette.isDark) {
+        deriveAccentHarmony(palette.accent, palette.isDark)
+    }
+    val baseTint = if (palette.isDark) {
+        lerp(palette.surface, palette.accent, 0.14f).copy(alpha = 0.56f)
+    } else {
+        lerp(palette.surface, palette.accent, 0.10f).copy(alpha = 0.68f)
+    }
+    val shimmerMod = if (enhanced) {
+        val transition = rememberInfiniteTransition(label = "skeletonAuroraShimmer")
+        val phase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "skeletonAuroraPhase",
+        )
+        val auroraMid = lerp(palette.accent, harmony.first, 0.45f)
+            .copy(alpha = if (palette.isDark) 0.30f else 0.22f)
+        val specularPeak = Color.White.copy(alpha = if (palette.isDark) 0.24f else 0.48f)
+        Modifier.drawBehind {
+            drawRect(color = baseTint)
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            val sweepStartX = -w * 0.65f + (w * 2.30f) * phase
+            drawRect(
+                brush = Brush.linearGradient(
+                    0.0f to Color.Transparent,
+                    0.32f to auroraMid,
+                    0.50f to specularPeak,
+                    0.68f to auroraMid,
+                    1.0f to Color.Transparent,
+                    start = Offset(sweepStartX, 0f),
+                    end = Offset(sweepStartX + w * 0.65f, h),
+                ),
+            )
+        }
+    } else {
+        Modifier.background(baseTint)
+    }
     Box(
         modifier
             .height(height)
             .clip(shape)
-            .background(palette.surface),
+            .then(shimmerMod),
     )
 }
 
@@ -113,12 +174,18 @@ internal fun SkeletonCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     val pulse = rememberSkeletonPulse("skeletonCard")
     val cardShape = RoundedCornerShape(16.dp)
+    val cardFill = if (glassy) {
+        modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = false)
+    } else {
+        modexGlassSurfaceColor(palette.mantle, palette, strong = false)
+    }
     Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+        color = cardFill,
         shape = cardShape,
-        border = modexGlassBorder(palette),
+        border = if (glassy) null else modexGlassBorder(palette),
         modifier = modifier.fillMaxWidth().then(
             if (contentDesc.isNotBlank()) Modifier.semantics { contentDescription = contentDesc } else Modifier,
         ),
@@ -156,10 +223,15 @@ internal fun SkeletonBubbleList(
     contentDesc: String = tr("Loading conversation", "Đang tải cuộc trò chuyện"),
 ) {
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
     val pulse = rememberSkeletonPulse("skeletonChat")
     val bubbleShape = RoundedCornerShape(16.dp)
-    val bubbleFill = modexGlassSurfaceColor(palette.mantle, palette, strong = false)
-    val bubbleBorder = modexGlassBorder(palette)
+    val bubbleFill = if (glassy) {
+        modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = false)
+    } else {
+        modexGlassSurfaceColor(palette.mantle, palette, strong = false)
+    }
+    val bubbleBorder = if (glassy) null else modexGlassBorder(palette)
     Column(
         modifier
             .fillMaxWidth()

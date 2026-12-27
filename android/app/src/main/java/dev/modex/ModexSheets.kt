@@ -604,22 +604,10 @@ internal fun SheetSwitchRow(
             }
             metadata?.invoke()
         }
-        Switch(
+        ModexSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onAccent,
-                checkedTrackColor = palette.accent,
-                uncheckedThumbColor = palette.subtext,
-                uncheckedTrackColor = controlTrackColor(palette),
-                uncheckedBorderColor = softHairline(palette),
-                disabledCheckedThumbColor = palette.onAccent.copy(alpha = 0.92f),
-                disabledCheckedTrackColor = palette.accent.copy(alpha = 0.46f),
-                disabledUncheckedThumbColor = palette.subtext.copy(alpha = 0.75f),
-                disabledUncheckedTrackColor = controlTrackColor(palette).copy(alpha = 0.72f),
-                disabledUncheckedBorderColor = softHairline(palette).copy(alpha = 0.78f),
-            ),
             modifier = Modifier.semantics { contentDescription = title },
         )
     }

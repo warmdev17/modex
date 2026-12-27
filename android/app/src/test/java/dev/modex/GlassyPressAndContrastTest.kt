@@ -653,7 +653,7 @@ class GlassyPressAndContrastTest {
                 themeSource.substringAfter("internal fun ModexGlassTopBar(").contains("contentColor = palette.text"),
         )
 
-        for (fileName in listOf("MainActivity.kt", "ConnectionHome.kt", "SessionsScreen.kt")) {
+        for (fileName in listOf("MainActivity.kt", "ConnectionHome.kt", "SessionsScreen.kt", "LiquidGlass.kt", "ModexTheme.kt")) {
             val text = java.io.File(srcDir, fileName).readText()
             val matches = Regex("""\b(Surface|Scaffold)\s*\(""").findAll(text)
             for (m in matches) {
@@ -1490,5 +1490,140 @@ class GlassyPressAndContrastTest {
                 sig.contains("LocalModexUiStyle.current == ModexUiStyle.GLASSY) {\n        null"),
             )
         }
+    }
+
+    @Test
+    fun liquidGlassSwitchPassesContrastAcross19x9ThemesAndWiresAllCallSites() {
+        val customHexes = listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")
+        val accentIds = ACCENT_PRESETS.map { it.id } + customHexes
+        val failures = mutableListOf<String>()
+
+        for (spec in MODEX_THEMES) {
+            for (accentId in accentIds) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, accentId)
+                val peak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = true, intensity = ModexBackdropIntensity.VIVID)
+                val cardRef = if (p.isDark) p.surface else p.mantle
+
+                for (enhanced in listOf(true, false)) {
+                    val sw = modexLiquidGlassSwitchColors(p, enhancedEffects = enhanced)
+                    for ((stopName, track) in listOf("top" to sw.checkedTrackTop, "bottom" to sw.checkedTrackBottom)) {
+                        for ((underName, under) in listOf("card" to cardRef, "peak" to peak)) {
+                            val cr = contrastRatio(sw.checkedThumbCenter, track.compositeOver(under))
+                            if (cr < 3.0f) {
+                                failures += "${spec.id}/$accentId enh=$enhanced checked($stopName) over $underName cr=%.2f".format(cr)
+                            }
+                        }
+                    }
+                    for ((stopName, track) in listOf("top" to sw.uncheckedTrackTop, "bottom" to sw.uncheckedTrackBottom)) {
+                        for ((underName, under) in listOf("card" to cardRef, "base" to p.base)) {
+                            val cr = contrastRatio(sw.uncheckedThumbCenter, track.compositeOver(under))
+                            if (cr < 3.0f) {
+                                failures += "${spec.id}/$accentId enh=$enhanced unchecked($stopName) over $underName cr=%.2f".format(cr)
+                            }
+                        }
+                    }
+                    val onComp = sw.checkedTrackBottom.compositeOver(cardRef)
+                    val offComp = sw.uncheckedTrackBottom.compositeOver(cardRef)
+                    val lumDelta = kotlin.math.abs(onComp.luminance() - offComp.luminance())
+                    val rgbDist = kotlin.math.abs(onComp.red - offComp.red) +
+                        kotlin.math.abs(onComp.green - offComp.green) +
+                        kotlin.math.abs(onComp.blue - offComp.blue)
+                    if (lumDelta < 0.04f && rgbDist < 0.25f) {
+                        failures += "${spec.id}/$accentId enh=$enhanced checked/unchecked tracks too similar (lumDelta=%.3f, rgbDist=%.3f)".format(lumDelta, rgbDist)
+                    }
+                }
+            }
+        }
+        assertTrue("Liquid Glass switch contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val rawSwitchCall = Regex("""(?<![A-Za-z0-9_])Switch\s*\(""")
+        val rawOffenders = mutableListOf<String>()
+        for (file in srcDir.listFiles { f -> f.extension == "kt" && f.name != "ModexButtons.kt" }.orEmpty()) {
+            file.readLines().forEachIndexed { idx, line ->
+                if (rawSwitchCall.containsMatchIn(line)) {
+                    rawOffenders += "${file.name}:${idx + 1}: ${line.trim()}"
+                }
+            }
+        }
+        assertTrue(
+            "Use ModexSwitch instead of raw Material 3 Switch:\n" + rawOffenders.joinToString("\n"),
+            rawOffenders.isEmpty(),
+        )
+        assertTrue(java.io.File(srcDir, "SettingsScreen.kt").readText().contains("ModexSwitch("))
+        assertTrue(java.io.File(srcDir, "ModexSheets.kt").readText().contains("ModexSwitch("))
+
+        for (fileName in listOf(
+            "ConnectionHome.kt",
+            "SettingsScreen.kt",
+            "HostSettings.kt",
+            "OnboardingScreen.kt",
+            "AgentConversationScreen.kt",
+            "TurnActivitySheet.kt",
+            "OrchestratorPane.kt",
+            "AttachmentPreview.kt",
+        )) {
+            val content = java.io.File(srcDir, fileName).readText()
+            assertTrue(
+                "$fileName must use ModexLiquidGlassScaffold",
+                content.contains("ModexLiquidGlassScaffold("),
+            )
+        }
+        for (fileName in listOf("ConnectionHome.kt", "HostSettings.kt", "OnboardingScreen.kt", "OrchestratorPane.kt", "AttachmentPreview.kt")) {
+            val content = java.io.File(srcDir, fileName).readText()
+            assertTrue(
+                "$fileName must use ModexGlassBottomBar",
+                content.contains("ModexGlassBottomBar("),
+            )
+        }
+    }
+
+    @Test
+    fun liquidGlassEdgeCurtainCoversFullBarHeightBeforeFeathering() {
+        val barPx = 300f
+        val bleedPx = 60f
+        val totalPx = barPx + bleedPx
+        val fracs = computeEdgeCurtainHoldFractions(barHeightPx = barPx, bleedPx = bleedPx, innerInsetPx = 6f)
+        assertTrue(
+            "Top edge curtain must hold full blur across >=95% of bar height (got ${fracs.holdEndTop * totalPx} / $barPx)",
+            fracs.holdEndTop * totalPx >= 290f,
+        )
+        assertTrue(
+            "Bottom edge curtain must reach full blur within <=5% into bar (got ${fracs.holdStartBottom * totalPx - bleedPx})",
+            (fracs.holdStartBottom * totalPx - bleedPx) <= 10f,
+        )
+    }
+
+    @Test
+    fun launchBackdropAndSkeletonUseAuroraWash() {
+        val srcCandidates = listOf(
+            java.io.File("src/main"),
+            java.io.File("app/src/main"),
+            java.io.File("android/app/src/main"),
+        )
+        val mainDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android src/main from cwd=${java.io.File(".").absolutePath}")
+        for (rel in listOf("res/drawable/modex_launch_backdrop.xml", "res/drawable-night/modex_launch_backdrop.xml")) {
+            val file = java.io.File(mainDir, rel)
+            assertTrue("$rel must exist", file.isFile)
+            assertTrue("$rel must use radial aurora gradients", file.readText().contains("android:type=\"radial\""))
+        }
+        for (rel in listOf("res/values/themes.xml", "res/values-night/themes.xml")) {
+            val file = java.io.File(mainDir, rel)
+            assertTrue(
+                "$rel must use @drawable/modex_launch_backdrop",
+                file.readText().contains("@drawable/modex_launch_backdrop"),
+            )
+        }
+        val skeletonText = java.io.File(mainDir, "java/dev/modex/ModexSkeleton.kt").readText()
+        assertTrue(skeletonText.contains("deriveAccentHarmony"))
+        assertTrue(skeletonText.contains("ModexUiStyle.GLASSY"))
     }
 }

@@ -833,6 +833,7 @@ internal fun PromptComposer(
                             fromTop = false,
                             blurRadius = 18.dp,
                             subtle = true,
+                            edgeBleed = 14.dp,
                         )
                         else -> Modifier
                     },

@@ -362,12 +362,27 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
         saveShot("hosts-fresh-dark")
 
-        // 2. Settings -> ThemePickerSheet -> Dark OLED check -> Light + GitHub Light + Pink Accent
+        // 2. Settings -> Liquid Glass Dark capture -> ThemePickerSheet -> Dark OLED check -> Light + GitHub Light + Pink Accent
         stage = "settings-theme-picker"
         clickNode("Settings tab", scroll = false) {
             it.text?.toString() == "Settings" || it.contentDescription?.toString() == "Settings"
         }
-        clickNode("Appearance & Code picker") {
+        if (captureShots) {
+            stage = "settings-liquid-glass-dark"
+            scrollToFind("Enhanced effects toggle in Settings dark") {
+                it.text?.toString() == "Enhanced effects"
+            }
+            SystemClock.sleep(300)
+            saveShot("settings-liquid-glass-dark")
+            stage = "settings-liquid-glass-dark-toggles"
+            scrollToFind("Show usage in chat header in Settings dark") {
+                it.text?.toString() == "Show usage in chat header"
+            }
+            SystemClock.sleep(300)
+            saveShot("settings-liquid-glass-dark-toggles")
+            stage = "settings-theme-picker"
+        }
+        clickNode("Appearance & Code picker", forwardFirst = false) {
             it.text?.toString()?.contains("Catppuccin Mocha") == true
         }
         waitNode("ThemePickerSheet Done button") { it.text?.toString() == "Done" }
@@ -454,6 +469,23 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
         SystemClock.sleep(250)
         saveShot("settings-light-clean")
+
+        if (captureShots) {
+            stage = "settings-liquid-glass-light"
+            runOnMainSync {
+                app.appPrefs.updateUiStyle(UI_STYLE_GLASSY)
+                app.appPrefs.updateEnhancedEffects(true)
+                app.appPrefs.updateLightThemeId("catppuccin-latte")
+                app.appPrefs.updateAccentId("theme")
+            }
+            waitForIdleSync()
+            SystemClock.sleep(350)
+            saveShot("settings-liquid-glass-light")
+            runOnMainSync {
+                app.appPrefs.updateLightThemeId("github-light")
+                app.appPrefs.updateAccentId("pink")
+            }
+        }
 
         // 3a. Short chat fixture verifying reverseLayout Alignment.Top keeps short chats at visual TOP.
         stage = "chat-short-top-aligned"

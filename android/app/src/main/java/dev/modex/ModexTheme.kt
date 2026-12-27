@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -1372,33 +1374,93 @@ internal fun ModexGlassTopBar(
     val enhanced = LocalModexEnhancedEffects.current
     val glassy = uiStyle == ModexUiStyle.GLASSY
     val liveBlur = glassy && LocalLiquidGlassBackdrop.current?.active == true
-    Surface(
-        color = if (glassy) Color.Transparent else palette.base,
-        contentColor = palette.text,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = modifier.fillMaxWidth(),
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .let { if (liveBlur) it.modexLiquidGlassEdgeCurtain(fromTop = true) else it },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .let {
-                    when {
-                        liveBlur -> it.modexLiquidGlassEdgeCurtain(fromTop = true)
-                        glassy -> it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
-                        else -> it
-                    }
-                },
+        Surface(
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .let { if (applyStatusBarPadding) it.statusBarsPadding() else it }
-                    .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
-                content = content,
-            )
-            if (showDivider && !glassy) {
-                ModexGlassTopBarDivider(palette, uiStyle, enhanced)
+                    .let {
+                        if (glassy && !liveBlur) {
+                            it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
+                        } else {
+                            it
+                        }
+                    },
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .let { if (applyStatusBarPadding) it.statusBarsPadding() else it }
+                        .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
+                    content = content,
+                )
+                if (showDivider && !glassy) {
+                    ModexGlassTopBarDivider(palette, uiStyle, enhanced)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ModexGlassBottomBar(
+    modifier: Modifier = Modifier,
+    applyNavigationBarPadding: Boolean = true,
+    applyImePadding: Boolean = false,
+    applyHorizontalCutoutPadding: Boolean = true,
+    showDivider: Boolean = true,
+    subtle: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val liveBlur = glassy && LocalLiquidGlassBackdrop.current?.active == true
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .let { if (liveBlur) it.modexLiquidGlassEdgeCurtain(fromTop = false, subtle = subtle) else it },
+    ) {
+        Surface(
+            color = if (glassy) Color.Transparent else palette.mantle,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .let {
+                        if (glassy && !liveBlur) {
+                            it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                        } else {
+                            it
+                        }
+                    },
+            ) {
+                if (showDivider && !glassy) {
+                    HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .let { if (applyNavigationBarPadding) it.navigationBarsPadding() else it }
+                        .let { if (applyImePadding) it.imePadding() else it }
+                        .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
+                    content = content,
+                )
             }
         }
     }
