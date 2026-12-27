@@ -84,7 +84,7 @@ internal fun ScrollToLatestButtonPill(
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectModexPressedAsState()
         val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
-        val baseBg = if (palette.isDark) palette.surface else palette.base
+        val baseBg = palette.surface
         val restBg = modexFloatingGlassOverlayColor(baseBg, palette)
         val containerBg = if (pressed) pressedContainerColor(restBg, palette) else restBg
         Box(
@@ -103,7 +103,6 @@ internal fun ScrollToLatestButtonPill(
             Surface(
                 color = containerBg,
                 shape = CircleShape,
-                border = modexGlassBorder(palette),
                 modifier = Modifier.size(38.dp),
             ) {
                 Box(

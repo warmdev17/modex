@@ -212,12 +212,10 @@ internal fun ModexHeaderCircleButton(
     showActivityDot: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
-    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
     val baseFill = modexGlassInnerControlColor(palette.surface, palette)
     val buttonFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
-    val buttonBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
     val iconColor = if (enabled) (tint ?: palette.text) else palette.subtext.copy(alpha = 0.5f)
     Box(
         modifier
@@ -239,8 +237,7 @@ internal fun ModexHeaderCircleButton(
                     .fillMaxSize()
                     .clip(CircleShape)
                     .background(buttonFill, CircleShape)
-                    .modexGlassSheen(CircleShape, palette, strong = false)
-                    .then(if (buttonBorder != null) Modifier.border(buttonBorder, CircleShape) else Modifier),
+                    .modexGlassSheen(CircleShape, palette, strong = false),
                 contentAlignment = Alignment.Center,
             ) {
                 ChatGlyph(

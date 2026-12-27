@@ -593,7 +593,7 @@
   height: 34px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid var(--mx-hairline);
+  border: 1px solid transparent;
   background: var(--mx-surface);
   color: var(--mx-text);
   display: inline-flex;
@@ -601,12 +601,11 @@
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease;
 }
 
 .mx-composer-circle-btn:hover:not(:disabled) {
   background: var(--mx-surface-variant);
-  border-color: var(--mx-outline);
 }
 .mx-composer-circle-btn:active:not(:disabled) {
   background: var(--mx-surface-press);

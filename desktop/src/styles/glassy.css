@@ -673,19 +673,26 @@
   background: var(--mx-primary-container-press);
 }
 
-/* Tier A: Sheer-glass inner small controls nested inside frosted glass chrome */
+/* Tier A: Borderless soft-tonal small controls nested inside frosted glass chrome */
 :root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger),
-:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined,
 :root[data-ui-style='glassy'] .mx-topbar .mx-host-pill,
 :root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening),
-:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined,
 :root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent),
 :root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon,
-:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined,
 :root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon,
 :root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon,
 :root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon,
 :root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon {
+  background-color: var(--mx-glass-inner-control-bg);
+  background-image: var(--mx-glass-sheen);
+  border: 1px solid transparent;
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+/* Explicit outlined buttons inside chrome keep their glass rim */
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined {
   background-color: var(--mx-glass-inner-control-bg);
   background-image: var(--mx-glass-sheen);
   border: 1px solid var(--mx-glass-border);
@@ -695,28 +702,33 @@
 
 :root[data-ui-style='glassy'] .mx-topbar .mx-host-pill.remote {
   background-color: color-mix(in srgb, var(--mx-accent) 16%, var(--mx-glass-inner-control-bg));
-  border-color: var(--mx-glass-border-accent);
 }
 
 :root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon[aria-pressed='true']:not(.mx-btn-primary):not(.mx-btn-danger),
-:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined.open,
 :root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent).open,
 :root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon[aria-pressed='true'] {
+  background-color: color-mix(in srgb, var(--mx-accent) 16%, var(--mx-glass-inner-control-bg));
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined.open {
   border-color: var(--mx-glass-border-accent);
 }
 
 :root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger):hover:not(:disabled),
-:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-topbar .mx-host-pill:hover,
 :root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening):hover:not(:disabled),
-:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent):hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon:hover:not(:disabled),
-:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon:hover:not(:disabled),
 :root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon:hover:not(:disabled) {
+  background-color: var(--mx-glass-inner-control-hover-bg);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:hover:not(:disabled) {
   background-color: var(--mx-glass-inner-control-hover-bg);
   border-color: var(--mx-outline);
   border-top-color: var(--mx-glass-border-top);
@@ -1050,9 +1062,19 @@
   background: var(--mx-notif-press, var(--mx-mantle-press));
 }
 
-:root[data-ui-style='glassy'] .mx-transcript-search-bar,
 :root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn,
-:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn {
+  background-color: var(--mx-glass-surface-bg, var(--mx-surface));
+  background-image: var(--mx-glass-sheen);
+  border-color: transparent;
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-bar,
 :root[data-ui-style='glassy'] .mx-msg-user-actions-pill,
 :root[data-ui-style='glassy'] .mx-lightbox-bar {
   background-color: var(--mx-glass-surface-bg, var(--mx-surface));
@@ -1071,7 +1093,10 @@
 }
 
 :root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn:hover,
-:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:hover:not(:disabled) {
+  background: var(--mx-glass-control-hover-bg);
+}
+
 :root[data-ui-style='glassy'] .mx-lightbox-bar:hover {
   background: var(--mx-glass-control-hover-bg);
   border-color: color-mix(in srgb, var(--mx-accent) 52%, var(--mx-glass-border, var(--mx-hairline)));

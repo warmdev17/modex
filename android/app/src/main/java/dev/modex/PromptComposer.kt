@@ -180,7 +180,6 @@ private fun ComposerModePill(
         palette.surface
     }
     val bg = modexGlassInnerControlColor(baseFill, palette, accent = accentTint)
-    val border = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         !enabled -> palette.subtext.copy(alpha = 0.65f)
         isError -> palette.danger
@@ -210,8 +209,7 @@ private fun ComposerModePill(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(activeBg, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(border, CircleShape),
+                .modexGlassSheen(CircleShape, palette, strong = false),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -1144,8 +1142,7 @@ internal fun PromptComposer(
                                     .size(40.dp)
                                     .clip(CircleShape)
                                     .background(attachBg, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(modexGlassBorder(palette), CircleShape),
+                                    .modexGlassSheen(CircleShape, palette, strong = false),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ChatGlyph(ChatIcon.Attach, color = palette.text)
@@ -1181,7 +1178,6 @@ internal fun PromptComposer(
                                         .clip(CircleShape)
                                         .background(modelBg, CircleShape)
                                         .modexGlassSheen(CircleShape, palette, strong = false)
-                                        .border(modexGlassBorder(palette), CircleShape)
                                         .padding(horizontal = 9.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1245,8 +1241,7 @@ internal fun PromptComposer(
                                             .size(40.dp)
                                             .clip(CircleShape)
                                             .background(micContainer, CircleShape)
-                                            .modexGlassSheen(CircleShape, palette, strong = false)
-                                            .border(modexGlassBorder(palette), CircleShape),
+                                            .modexGlassSheen(CircleShape, palette, strong = false),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         ChatGlyph(ChatIcon.Mic, color = palette.text)
@@ -1380,11 +1375,6 @@ private fun ComposerPrimaryCircleButton(
     val isFilledAction = ((queueMode || hasContent) && sendEnabled) || (!hasContent && busy)
     val restContainer = if (isFilledAction) resolvedContainer else modexGlassInnerControlColor(resolvedContainer, palette)
     val activeContainer = if (pressed && resolvedEnabled) pressedContainerColor(restContainer, palette) else restContainer
-    val circleBorder = if (isFilledAction) {
-        modexGlassActionButtonBorder(restContainer, palette)
-    } else {
-        modexGlassBorder(palette)
-    }
     @Suppress("UNCHECKED_CAST")
     Box(
         Modifier.size(48.dp)
@@ -1404,8 +1394,7 @@ private fun ComposerPrimaryCircleButton(
                     .size(40.dp)
                     .clip(CircleShape)
                     .background(activeContainer, CircleShape)
-                    .modexGlassSheen(CircleShape, palette, strong = isFilledAction)
-                    .then(if (circleBorder != null) Modifier.border(circleBorder, CircleShape) else Modifier),
+                    .modexGlassSheen(CircleShape, palette, strong = isFilledAction),
                 contentAlignment = Alignment.Center,
             ) {
                 when {
@@ -1447,7 +1436,6 @@ private fun ComposerQueueActionButton(
     val pressed by interaction.collectModexPressedAsState(enabled)
     val baseFill = modexGlassInnerControlColor(palette.surface, palette, accent = accent)
     val activeFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
-    val border = modexGlassBorder(palette, accent = accent.copy(alpha = 0.45f))
     val queueDesc = tr("Queue after turn", "Xếp hàng sau lượt này")
     Box(
         Modifier
@@ -1467,8 +1455,7 @@ private fun ComposerQueueActionButton(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(activeFill, CircleShape)
-                .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(border, CircleShape),
+                .modexGlassSheen(CircleShape, palette, strong = false),
             contentAlignment = Alignment.Center,
         ) {
             ChatGlyph(

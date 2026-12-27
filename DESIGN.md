@@ -233,6 +233,8 @@ Modex is a flat tonal-layering system (`tonalElevation = 0dp`, `shadowElevation 
 ### Named Rules
 **The Flat-Tonal Rule.** Declare containment once with tonal fill plus an optional `0.5dp` `hairline` border. Never stack Material drop shadows, colored glow halos, or nested cards inside cards.
 
+**Borderless Soft-Tonal Buttons.** Interactive buttons (`Button`, `FilledTonalButton`, `IconButton`, `FilledIconButton`), circular header/composer controls (`ModexHeaderCircleButton`, attach/model/mode/mic/queue/send/stop), floating FABs (`↓`), floating `Previous prompt` pill, and dock action pills (`Hosts`, `Filter`, `Search`) use soft tonal surface fills with **zero stroke border** across both Glassy and Basic styles (Dark and Light). Reserve `0.5dp` `hairline` borders strictly for structural containers (cards, modals, sheets, dialogs, text fields, the outer composer capsule, and explicit `OutlinedButton` secondary controls).
+
 ## Shapes
 
 Harmonious soft rounded geometry (`ModexTheme.kt` `Shapes`) scaled strictly by container role to stay concentric with Modex's circular action icons and Full-Pill controls:
@@ -249,7 +251,7 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 
 ### Buttons
 - **Shape:** Full-Pill (`CircleShape` default across `Button`, `FilledTonalButton`, and `OutlinedButton` in `ModexButtons.kt`). Raw `androidx.compose.material3.{Button,OutlinedButton,FilledTonalButton,TextButton,IconButton,FilterChip}` imports are forbidden outside `ModexButtons.kt` (enforced by `ModexDesignSystemGuardTest`).
-- **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
+- **Primary (`Button`):** `mocha-blue` container with `mocha-base` text, borderless (`border = null`), `48dp` minimum height, full-width at the bottom of creation/configuration sheets. Shifts smoothly darker on press; dims to `mocha-surface` / `mocha-subtext` when disabled; displays an inline `16dp` spinner + gerund label (`Creating…`, `Restoring…`) while loading.
 - **Secondary (`OutlinedButton`):** Tonal elevated fill via `cardControlSurfaceColor` (`base` in Light, `surface` in Dark) with `0.5dp` `softHairline` border and `mocha-blue` label (`CircleShape` Full-Pill, `48dp` minimum height). Shifts cleanly on press (`pressedContainerColor`).
 - **Picker Trigger (`ModexPickerButton`):** `mocha-mantle` fill on `base` sheets (or `cardControlSurfaceColor` inside `mantle` Settings cards) with `0.5dp` `softHairline` border and `mocha-text` label (`CircleShape` Full-Pill, `48dp` minimum height, `16dp` horizontal padding).
 - **Tertiary / Inline (`TextButton`, `IconButton`):** Transparent background; dims content alpha to `0.52f` on press with zero square flash. Destructive inline actions use `mocha-red`.

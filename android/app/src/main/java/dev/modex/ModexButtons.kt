@@ -196,11 +196,7 @@ internal fun Button(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border ?: when {
-            !enabled || !hasFill -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
+        val effectiveBorder = border
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -262,12 +258,7 @@ internal fun FilledTonalButton(
         }
         val effectiveBg = if (pressed && enabled && hasFill) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = border ?: when {
-            !enabled -> BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
-            !hasFill -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
+        val effectiveBorder = border
         ModexGlassPillButton(
             onClick = onClick,
             modifier = modifier,
@@ -278,7 +269,7 @@ internal fun FilledTonalButton(
             border = effectiveBorder,
             contentPadding = contentPadding,
             interactionSource = interaction,
-            strongSheen = enabled && isAccentSolid,
+            strongSheen = false,
             content = content,
         )
         return
@@ -441,11 +432,6 @@ internal fun IconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = when {
-            !enabled -> BorderStroke(0.75.dp, softHairline(palette).copy(alpha = 0.45f))
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -458,7 +444,6 @@ internal fun IconButton(
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = effectiveBorder,
             interactionSource = interaction,
         ) {
             Box(
@@ -515,11 +500,6 @@ internal fun FilledIconButton(
         }
         val effectiveBg = if (pressed && enabled) pressedContainerColor(glassBg, palette) else glassBg
         val effectiveContent = if (enabled) colors.contentColor else colors.disabledContentColor
-        val effectiveBorder = when {
-            !enabled -> null
-            isAccentSolid -> modexGlassActionButtonBorder(palette, rawBg, uiStyle, enhanced)
-            else -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
-        }
         androidx.compose.material3.Surface(
             onClick = onClick,
             modifier = modifier
@@ -532,7 +512,6 @@ internal fun FilledIconButton(
             contentColor = effectiveContent,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            border = effectiveBorder,
             interactionSource = interaction,
         ) {
             Box(

@@ -1,9 +1,7 @@
 package dev.modex
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -544,7 +542,6 @@ internal fun SessionsScreen(
                         val refreshPressed by refreshInteraction.collectModexPressedAsState(refreshEnabled)
                         val refreshBaseFill = modexGlassInnerControlColor(palette.surface, palette)
                         val refreshFill = if (refreshPressed && refreshEnabled) pressedContainerColor(refreshBaseFill, palette) else refreshBaseFill
-                        val refreshBorder = if (glassy) modexGlassBorder(palette) else null
                         val refreshDesc = tr("Refresh", "Làm mới")
                         Box(
                             Modifier
@@ -565,8 +562,7 @@ internal fun SessionsScreen(
                                     .size(36.dp)
                                     .clip(CircleShape)
                                     .background(refreshFill, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .then(if (refreshBorder != null) Modifier.border(refreshBorder, CircleShape) else Modifier),
+                                    .modexGlassSheen(CircleShape, palette, strong = false),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (threadListLoading) {
@@ -712,7 +708,6 @@ internal fun SessionsScreen(
                                                 .clip(CircleShape)
                                                 .background(hostsBtnFill, CircleShape)
                                                 .modexGlassSheen(CircleShape, palette, strong = false)
-                                                .border(modexGlassBorder(palette), CircleShape)
                                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                                         ) {
                                             Text(
@@ -805,11 +800,6 @@ internal fun SessionsScreen(
                             val filterInteraction = remember { MutableInteractionSource() }
                             val filterPressed by filterInteraction.collectModexPressedAsState()
                             val filterFill = if (filterPressed) pressedContainerColor(filterBase, palette) else filterBase
-                            val filterBorder = if (glassy) {
-                                modexGlassBorder(palette, accent = if (filterActive) palette.accent.copy(alpha = 0.65f) else null)
-                            } else {
-                                BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline)
-                            }
                             Box {
                                 Row(
                                     Modifier
@@ -817,7 +807,6 @@ internal fun SessionsScreen(
                                         .clip(CircleShape)
                                         .background(filterFill, CircleShape)
                                         .modexGlassSheen(CircleShape, palette, strong = false)
-                                        .border(filterBorder, CircleShape)
                                         .clickable(
                                             interactionSource = filterInteraction,
                                             indication = null,
@@ -945,11 +934,6 @@ internal fun SessionsScreen(
                             val searchInteraction = remember { MutableInteractionSource() }
                             val searchPressed by searchInteraction.collectModexPressedAsState()
                             val searchFill = if (searchPressed) pressedContainerColor(dockPillBase, palette) else dockPillBase
-                            val searchBorder = if (glassy) {
-                                modexGlassBorder(palette, accent = if (searchOpen || search.isNotBlank()) palette.accent.copy(alpha = 0.65f) else null)
-                            } else {
-                                BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline)
-                            }
                             Row(
                                 Modifier
                                     .weight(1f)
@@ -957,7 +941,6 @@ internal fun SessionsScreen(
                                     .clip(CircleShape)
                                     .background(searchFill, CircleShape)
                                     .modexGlassSheen(CircleShape, palette, strong = false)
-                                    .border(searchBorder, CircleShape)
                                     .clickable(
                                         interactionSource = searchInteraction,
                                         indication = null,

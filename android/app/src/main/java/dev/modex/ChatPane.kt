@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -572,10 +571,6 @@ internal fun ChatPane(
                                     palette.mantle
                                 }
                                 val pillBg = modexGlassSurfaceColor(basePillBg, palette, strong = false)
-                                val pillBorder = modexGlassBorder(
-                                    palette,
-                                    accent = if (isChosen) palette.accent.copy(alpha = 0.55f) else null,
-                                )
                                 Box(
                                     Modifier
                                         .heightIn(min = 48.dp)
@@ -592,7 +587,6 @@ internal fun ChatPane(
                                     Surface(
                                         shape = CircleShape,
                                         color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
-                                        border = pillBorder,
                                         modifier = Modifier.heightIn(min = 38.dp),
                                     ) {
                                         Row(
@@ -909,7 +903,7 @@ internal fun ChatPane(
                     }
                     val prevInteraction = remember { MutableInteractionSource() }
                     val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
-                    val prevBaseBg = if (palette.isDark) palette.surface else palette.base
+                    val prevBaseBg = palette.surface
                     val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
                     val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
                     Box(
@@ -946,7 +940,6 @@ internal fun ChatPane(
                             color = prevContainerBg,
                             contentColor = palette.text,
                             shape = CircleShape,
-                            border = modexGlassBorder(palette),
                             shadowElevation = 0.dp,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                         ) {
@@ -984,23 +977,17 @@ private fun LiveTurnAgentActivityPill(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
-    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState()
     val agentsDesc = tr("Agents $running", "Agent $running")
     val runningState = tr("$running running", "$running đang chạy")
-    val baseFill = if (uiStyle == ModexUiStyle.GLASSY) {
+    val baseFill = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
         androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
     } else {
         palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
     }
     val restBg = modexGlassInnerControlColor(baseFill, palette, accent = palette.accent)
     val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
-    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
-        modexGlassBorder(palette, accent = palette.accent)
-    } else {
-        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
-    }
     // 48dp minimum touch target; visual 28dp pill starts at top=4dp so its vertical center (18dp)
     // matches LiveTurnActivityRow's top=8dp / 20dp text line cleanly without adding row height.
     Box(
@@ -1027,7 +1014,6 @@ private fun LiveTurnAgentActivityPill(
                 .clip(CircleShape)
                 .background(containerColor, CircleShape)
                 .modexGlassSheen(CircleShape, palette, strong = false)
-                .border(borderStroke, CircleShape)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
