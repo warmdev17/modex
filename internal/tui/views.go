@@ -84,6 +84,12 @@ func (m *Model) renderBaseView(w, h int, accent lipgloss.Color) string {
 		if m.overlay == OverlaySnippetForm {
 			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderSnippetFormModalWithPalette(m, w, h, accent, pal))
 		}
+		if m.overlay == OverlayGlobalSearch {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderGlobalSearchModalWithPalette(m, w, h, accent, pal))
+		}
+		if m.overlay == OverlayInsights {
+			return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, renderInsightsModalWithPalette(m, w, h, accent, pal))
+		}
 		loading := m.isActiveOverlayLoading()
 		modal := renderModalOverlayStateWithPalette(m.overlayTitle(), m.ovFilter, m.activeOverlayOptions(), m.ovSelected, w, h, accent, pal, loading)
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, modal)
@@ -781,6 +787,8 @@ func (m *Model) overlayTitle() string {
 		return hubclient.SanitizeTerminalText(firstNonEmpty(m.fileViewerRelPath, "File Viewer"))
 	case OverlaySubagents:
 		return m.subagentOverlayTitle()
+	case OverlayBookmarks:
+		return m.bookmarkOverlayTitle()
 	case OverlaySettings:
 		if strings.TrimSpace(m.opts.ConfigPath) != "" {
 			return "TUI Settings · " + shortenHome(m.opts.ConfigPath)

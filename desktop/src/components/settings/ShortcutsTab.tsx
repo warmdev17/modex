@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict } from '../../i18n/strings';
@@ -19,6 +20,22 @@ interface ShortcutsTabProps {
   onResetAll: () => void;
 }
 
+const READ_ONLY_KBD_STYLE: CSSProperties = {
+  height: 28,
+  minWidth: 32,
+  padding: '0 10px',
+  borderRadius: 'var(--mx-r-pill)',
+  border: '1px solid var(--mx-hairline)',
+  background: 'var(--mx-base)',
+  color: 'var(--mx-text)',
+  fontFamily: 'var(--mx-font-mono)',
+  fontSize: 'var(--mx-ui-xs)',
+  whiteSpace: 'nowrap',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+};
+
 export function ShortcutsTab({
   t,
   keybindings,
@@ -28,8 +45,16 @@ export function ShortcutsTab({
   onResetAction,
   onResetAll,
 }: ShortcutsTabProps) {
+  const navShortcuts: Array<{ id: string; label: string; keys: string[] }> = [
+    { id: 'global_search', label: t.kbGlobalSearch, keys: [formatKeySpecLabel('ctrl+shift+f')] },
+    { id: 'transcript_search', label: t.kbTranscriptSearch, keys: [formatKeySpecLabel('ctrl+f')] },
+    { id: 'prompt_jump', label: t.kbPromptJump, keys: [formatKeySpecLabel('ctrl+g')] },
+    { id: 'git_file_nav', label: t.kbGitNextPrevFile, keys: ['j', 'k'] },
+    { id: 'git_hunk_nav', label: t.kbGitPrevNextHunk, keys: ['[', ']'] },
+  ];
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 12.5, color: 'var(--mx-subtext)', flex: '1 1 260px', minWidth: 0 }}>{t.shortcutsSubtitle}</span>
         <button
@@ -82,6 +107,37 @@ export function ShortcutsTab({
           );
         })}
       </div>
+
+      <section className="mx-sheet-section" aria-label={t.shortcutsNavSection}>
+        <div className="mx-sheet-group-header">{t.shortcutsNavSection}</div>
+        <div className="mx-sheet-group">
+          {navShortcuts.map((item) => (
+            <div key={item.id} className="mx-sheet-row">
+              <div className="mx-sheet-row-text">
+                <span className="mx-sheet-row-title">{item.label}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {item.keys.map((keyLabel, idx) => (
+                  <span key={`${item.id}-${keyLabel}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {idx > 0 && (
+                      <span aria-hidden="true" style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
+                        /
+                      </span>
+                    )}
+                    <kbd style={readOnlyKbdStyle(item.keys.length)}>{keyLabel}</kbd>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
+}
+
+function readOnlyKbdStyle(keyCount: number): CSSProperties {
+  return keyCount === 1
+    ? { ...READ_ONLY_KBD_STYLE, minWidth: 92 }
+    : READ_ONLY_KBD_STYLE;
 }

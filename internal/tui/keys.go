@@ -154,6 +154,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.searchActive {
 		return m.handleSearchKey(msg)
 	}
+	if isCtrlShiftF(msg) {
+		m.openGlobalSearch("")
+		return m, nil
+	}
 	if msg.Type == tea.KeyCtrlF && !m.isKeyBoundElsewhere("ctrl+f", "") {
 		m.openSearch("")
 		return m, nil
@@ -417,6 +421,12 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		(msg.Type == tea.KeyCtrlK && !m.isKeyBoundElsewhere("ctrl+k", "palette")) ||
 		(msg.Type == tea.KeyF1 && !m.isKeyBoundElsewhere("f1", "palette"))
 
+	if m.overlay == OverlayGlobalSearch {
+		return m.handleGlobalSearchKey(msg)
+	}
+	if m.overlay == OverlayInsights {
+		return m.handleInsightsKey(msg)
+	}
 	if m.overlay == OverlayUsage {
 		if msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter || isPaletteToggle {
 			m.overlay = OverlayNone
@@ -474,6 +484,16 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	items := m.activeOverlayOptions()
+	if m.overlay == OverlayBookmarks {
+		if msg.Type == tea.KeyCtrlX || msg.Type == tea.KeyDelete ||
+			(m.ovFilter == "" && msg.Type == tea.KeyRunes && len(msg.Runes) == 1 &&
+				(msg.Runes[0] == 'd' || msg.Runes[0] == 'D' || msg.Runes[0] == 'x' || msg.Runes[0] == 'X')) {
+			if len(items) > 0 && m.ovSelected >= 0 && m.ovSelected < len(items) {
+				m.deleteSelectedBookmark(items[m.ovSelected])
+			}
+			return m, nil
+		}
+	}
 	if m.overlay == OverlaySubagents {
 		switch msg.Type {
 		case tea.KeyTab:

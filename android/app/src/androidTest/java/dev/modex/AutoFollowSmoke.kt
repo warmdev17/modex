@@ -174,6 +174,10 @@ internal fun Instrumentation.autoFollowSmoke() {
         val swipe = "input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} ${bounds.centerY() + bounds.height() / 2} 350"
         android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(swipe)).use { it.readBytes() }
         waitForIdleSync()
+        if (find(root()) { it.contentDescription == "Scroll to latest" } == null) {
+            scroll(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            waitForIdleSync()
+        }
         jumpToLatest("STREAM_END_SECOND")
         runOnMainSync { messages = messages + (0..5).map { ChatEntry(id = "batch-$it", role = "You", text = if (it == 5) "BATCH_END" else "Batch message $it") } }
         await("BATCH_END")
@@ -219,7 +223,10 @@ internal fun Instrumentation.autoFollowSmoke() {
             ?: error("Missing TurnSummaryRow toggle")
         while (!openSummary.isClickable) openSummary = openSummary.parent ?: error("TurnSummaryRow toggle is not clickable")
         check(openSummary.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "TurnSummaryRow toggle rejected click" }
-        waitForIdleSync(); Thread.sleep(300)
+        val sheetDeadline = System.currentTimeMillis() + 3000L
+        while (!(visible("Turn activity") && visible("Sample.kt")) && System.currentTimeMillis() < sheetDeadline) {
+            Thread.sleep(100)
+        }
         check(visible("Turn activity") && visible("Sample.kt")) { "TurnActivitySheet did not show Sample.kt" }
         var doneBtn = find(root()) { it.text?.toString() == "Done" } ?: error("Missing Done button on TurnActivitySheet")
         while (!doneBtn.isClickable) doneBtn = doneBtn.parent ?: error("Done button is not clickable")

@@ -873,6 +873,10 @@ func (m *Model) pruneLocalSessions(ids []string) {
 		m.sessions = kept
 		m.clampSessionOverlaySelection()
 	}
+	for id := range drop {
+		delete(m.threadMessagesCache, id)
+	}
+	_ = m.pruneBookmarksForThreads(ids)
 	if m.lastExitedSession != nil && drop[strings.TrimSpace(m.lastExitedSession.ThreadID)] {
 		m.lastExitedSession = nil
 	}

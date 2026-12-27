@@ -1647,6 +1647,9 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
+	if m.threadID != "" && len(m.messages) > 0 {
+		m.cacheThreadMessages(m.threadID, m.messages)
+	}
 	prevEntry := m.currentSessionEntry()
 	m.pendingResume = false
 	m.resetTransientChatState()
@@ -1703,6 +1706,7 @@ func (m *Model) applyOpenedThread(msg threadOpenedMsg) tea.Cmd {
 	m.planMode = strings.EqualFold(msg.mode, "plan")
 	settleHistoricalRunningTools(msg.messages, msg.activeTurn != "")
 	m.messages = msg.messages
+	m.cacheThreadMessages(msg.threadID, msg.messages)
 	m.subagents = slices.Clone(msg.subagents)
 	m.activeTurn = msg.activeTurn
 	m.pendingTurn = false

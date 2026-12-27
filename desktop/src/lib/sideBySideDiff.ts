@@ -1,4 +1,5 @@
 import { detectLanguageFromPath, tokenizeCodeLine, type SyntaxToken } from './syntax';
+import { computeWordDiff, type WordDiffSpan } from './wordDiff';
 
 export type SideBySideCellKind = 'context' | 'del' | 'add' | 'hunk' | 'header';
 
@@ -7,6 +8,7 @@ export interface SideBySideCell {
   text: string;
   kind: SideBySideCellKind;
   tokens: SyntaxToken[] | null;
+  wordDiff?: WordDiffSpan[] | null;
   sourceIndex: number;
 }
 
@@ -76,18 +78,25 @@ export function parseSideBySideDiff(diffText: string, filePath?: string): SideBy
     return tokenizeCodeLine(text, lang);
   };
 
+  let wordDiffPairs = 0;
+  const maxWordDiffPairs = 200;
+
   const flushChanges = () => {
     if (dels.length === 0 && adds.length === 0) return;
     const count = Math.max(dels.length, adds.length);
     for (let k = 0; k < count; k += 1) {
       const del = dels[k];
       const add = adds[k];
+      const shouldWordDiff = Boolean(del && add && wordDiffPairs < maxWordDiffPairs);
+      if (shouldWordDiff) wordDiffPairs += 1;
+      const wordPair = shouldWordDiff && del && add ? computeWordDiff(del.text, add.text) : null;
       const left: SideBySideCell | undefined = del
         ? {
             lineNo: oldLine++,
             text: del.text,
             kind: 'del',
             tokens: tokenize(del.text),
+            ...(wordPair ? { wordDiff: wordPair.left } : {}),
             sourceIndex: del.idx,
           }
         : undefined;
@@ -97,6 +106,7 @@ export function parseSideBySideDiff(diffText: string, filePath?: string): SideBy
             text: add.text,
             kind: 'add',
             tokens: tokenize(add.text),
+            ...(wordPair ? { wordDiff: wordPair.right } : {}),
             sourceIndex: add.idx,
           }
         : undefined;

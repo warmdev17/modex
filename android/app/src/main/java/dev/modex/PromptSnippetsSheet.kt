@@ -34,6 +34,8 @@ internal fun PromptSnippetsSheet(
     onCopy: ((PromptSnippet) -> Unit)? = null,
     onSave: (name: String, title: String, body: String, tags: String) -> Result<PromptSnippet>,
     onDelete: (String) -> Unit,
+    onTogglePin: ((String) -> Unit)? = null,
+    onMove: ((name: String, delta: Int) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -114,6 +116,10 @@ internal fun PromptSnippetsSheet(
                     placeholder = tr("Write the reusable prompt…", "Nhập nội dung mẫu prompt…"),
                     singleLine = false,
                     maxLines = 8,
+                    supportingText = tr(
+                        "Variables: {{branch}}, {{workspace}}, {{agent}}",
+                        "Biến hỗ trợ: {{branch}}, {{workspace}}, {{agent}}",
+                    ),
                     modifier = Modifier.heightIn(min = 120.dp),
                 )
                 if (errorMsg.isNotBlank()) {
@@ -212,75 +218,147 @@ internal fun PromptSnippetsSheet(
                         }
                     }
                 } else {
+                    val pinnedGroupCount = filtered.count { it.pinned }
+                    val canReorder = onMove != null && search.isBlank()
                     SheetGroupCard {
                         filtered.forEachIndexed { idx, item ->
                             if (idx > 0) {
                                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                             }
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (onInsert != null) onInsert(item)
-                                        else onCopy?.invoke(item)
-                                    }
-                                    .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
+                            val groupStart = if (item.pinned) 0 else pinnedGroupCount
+                            val groupEnd = if (item.pinned) pinnedGroupCount - 1 else filtered.lastIndex
+                            val canMoveUp = canReorder && idx > groupStart
+                            val canMoveDown = canReorder && idx < groupEnd
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (onInsert != null) onInsert(item)
+                                            else onCopy?.invoke(item)
+                                        }
+                                        .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (item.pinned) {
+                                                ChatGlyph(
+                                                    ChatIcon.Pin,
+                                                    tr("Pinned", "Đã ghim"),
+                                                    color = palette.accent,
+                                                    glyphSize = 12.dp,
+                                                )
+                                            }
+                                            Text(
+                                                "/${item.name}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (item.title.isNotBlank()) {
+                                                Text(
+                                                    item.title,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.text,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            "/${item.name}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.accent,
-                                            maxLines = 1,
+                                            item.body,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.subtext,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (item.title.isNotBlank()) {
+                                        if (item.tags.isNotEmpty()) {
                                             Text(
-                                                item.title,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.text,
+                                                item.tags.joinToString(" · ") { "#$it" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.subtext.copy(alpha = 0.8f),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
-                                    Text(
-                                        item.body,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.subtext,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (item.tags.isNotEmpty()) {
-                                        Text(
-                                            item.tags.joinToString(" · ") { "#$it" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.subtext.copy(alpha = 0.8f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                    if (onTogglePin != null) {
+                                        IconButton(
+                                            onClick = { onTogglePin(item.name) },
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            ChatGlyph(
+                                                ChatIcon.Pin,
+                                                if (item.pinned) tr("Unpin ${item.name}", "Bỏ ghim ${item.name}")
+                                                else tr("Pin ${item.name}", "Ghim ${item.name}"),
+                                                color = if (item.pinned) palette.accent else palette.subtext,
+                                                glyphSize = 16.dp,
+                                            )
+                                        }
                                     }
                                 }
-                                IconButton(
-                                    onClick = { openEditor(item) },
-                                    modifier = Modifier.size(48.dp),
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    ChatGlyph(ChatIcon.Edit, tr("Edit ${item.name}", "Sửa ${item.name}"), color = palette.subtext, glyphSize = 16.dp)
-                                }
-                                IconButton(
-                                    onClick = { onDelete(item.name) },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    ChatGlyph(ChatIcon.Delete, tr("Delete ${item.name}", "Xóa ${item.name}"), color = palette.danger, glyphSize = 16.dp)
+                                    if (onMove != null) {
+                                        IconButton(
+                                            onClick = { onMove(item.name, -1) },
+                                            enabled = canMoveUp,
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            ChatGlyph(
+                                                ChatIcon.ChevronUp,
+                                                tr("Move ${item.name} up", "Đưa ${item.name} lên"),
+                                                color = if (canMoveUp) palette.subtext else palette.subtext.copy(alpha = 0.32f),
+                                                glyphSize = 16.dp,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onMove(item.name, +1) },
+                                            enabled = canMoveDown,
+                                            modifier = Modifier.size(48.dp),
+                                        ) {
+                                            ChatGlyph(
+                                                ChatIcon.ChevronDown,
+                                                tr("Move ${item.name} down", "Đưa ${item.name} xuống"),
+                                                color = if (canMoveDown) palette.subtext else palette.subtext.copy(alpha = 0.32f),
+                                                glyphSize = 16.dp,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { openEditor(item) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        ChatGlyph(
+                                            ChatIcon.Edit,
+                                            tr("Edit ${item.name}", "Sửa ${item.name}"),
+                                            color = palette.subtext,
+                                            glyphSize = 16.dp,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDelete(item.name) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        ChatGlyph(
+                                            ChatIcon.Delete,
+                                            tr("Delete ${item.name}", "Xóa ${item.name}"),
+                                            color = palette.danger,
+                                            glyphSize = 16.dp,
+                                        )
+                                    }
                                 }
                             }
                         }

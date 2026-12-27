@@ -328,6 +328,14 @@ export function AppOverlays({
             onAccountsChanged={() => void store.refreshAll()}
             snippets={store.snippets}
             loadingSnippets={store.loadingSnippets}
+            pinnedSnippetNames={store.pinnedSnippetNames}
+            snippetVars={{
+              branch: store.activeBranch,
+              workspace: effectiveRepoWorkspace,
+              agent: store.activeAgent,
+            }}
+            onTogglePinSnippet={store.togglePinSnippet}
+            onMoveSnippet={store.moveSnippet}
             onRefreshSnippets={store.refreshSnippets}
             onSaveSnippet={store.saveSnippet}
             onDeleteSnippet={store.deleteSnippet}

@@ -1,4 +1,9 @@
-import type { ChatMessage, SessionUsage } from './types';
+import type { ChatMessage, SessionUsage, ToolEvent } from './types';
+
+export type ToolCategory = 'read' | 'edit' | 'shell' | 'search' | 'mcp' | 'other';
+export type ToolCategoryCounts = Record<ToolCategory, number>;
+
+export const TOOL_CATEGORY_ORDER: readonly ToolCategory[] = ['read', 'edit', 'shell', 'search', 'mcp', 'other'];
 
 export interface TurnDurationPoint {
   index: number;
@@ -21,15 +26,87 @@ export interface SessionInsights {
   toolSucceeded: number;
   toolFailed: number;
   toolOther: number;
+  toolCategories: ToolCategoryCounts;
   diffAdded: number;
   diffRemoved: number;
   touchedFilesCount: number;
   touchedFiles: string[];
 }
 
+export interface SessionInsightsMarkdownLabels {
+  title: string;
+  context: string;
+  turns: string;
+  avg: string;
+  max: string;
+  tools: string;
+  succeeded: string;
+  failed: string;
+  active: string;
+  breakdown: string;
+  diff: string;
+  files: string;
+  fileSingular: string;
+  filePlural: string;
+  catRead: string;
+  catEdit: string;
+  catShell: string;
+  catSearch: string;
+  catMcp: string;
+  catOther: string;
+}
+
+const DEFAULT_MD_LABELS: SessionInsightsMarkdownLabels = {
+  title: 'Session insights',
+  context: 'Context',
+  turns: 'Turns',
+  avg: 'avg {value}',
+  max: 'max {value}',
+  tools: 'Tools',
+  succeeded: 'succeeded',
+  failed: 'failed',
+  active: 'active',
+  breakdown: 'Breakdown',
+  diff: 'Diff',
+  files: 'Files',
+  fileSingular: 'file',
+  filePlural: 'files',
+  catRead: 'Read',
+  catEdit: 'Edit',
+  catShell: 'Shell',
+  catSearch: 'Search',
+  catMcp: 'MCP',
+  catOther: 'Other',
+};
+
 const DIFF_GIT_RE = /^diff --git a\/.+ b\/(.+)$/;
 const DIFF_PLUS_HEADER_RE = /^\+\+\+ (?:b\/)?(.+)$/;
 const DIFF_HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+const MCP_TITLE_RE = /^(?:mcp__|\bmcp[:_./\s-])/i;
+const EDIT_TOOL_RE = /^(?:edit_file|write_file|apply_patch|replace_file_content|multi_replace_file_content|patch|create_file|delete_file)\b/i;
+const READ_TOOL_RE = /^(?:read_file|view_file|view_file_outline|read_resource|open_file|cat\s)/i;
+const SEARCH_TOOL_RE = /^(?:grep|ripgrep|rg\s|find_by_name|list_dir|glob|search_web|search_files|find_files)/i;
+const SHELL_TOOL_RE = /^(?:run_command|bash|sh\s|zsh\s|shell|exec|terminal)\b/i;
+
+export function classifyToolCategory(tool: Pick<ToolEvent, 'kind' | 'title'>): ToolCategory {
+  if (tool.kind === 'read') return 'read';
+  if (tool.kind === 'file') return 'edit';
+  if (tool.kind === 'command') return 'shell';
+  if (tool.kind === 'search') return 'search';
+
+  const title = (tool.title ?? '').trim().toLowerCase();
+  if (title) {
+    if (MCP_TITLE_RE.test(title) || /\bmcp\b/.test(title)) return 'mcp';
+    if (tool.kind === 'tool') {
+      if (EDIT_TOOL_RE.test(title)) return 'edit';
+      if (READ_TOOL_RE.test(title)) return 'read';
+      if (SEARCH_TOOL_RE.test(title)) return 'search';
+      if (SHELL_TOOL_RE.test(title)) return 'shell';
+    }
+  }
+  return 'other';
+}
 
 function normalizeDiffPath(raw: string): string {
   const clean = raw.trim().replace(/^"+|"+$/g, '');
@@ -169,7 +246,7 @@ function scanToolDiff(detail: string, touched: Set<string>): { added: number; re
 
 /**
  * Pure session telemetry aggregator deriving context utilization, turn counts & timings,
- * tool success/failure breakdown, diff line churn, and unique touched files from chat history.
+ * tool success/failure & category breakdown, diff line churn, and unique touched files from chat history.
  */
 export function computeSessionInsights(messages: ChatMessage[], usage: SessionUsage | null): SessionInsights {
   const contextTokens =
@@ -197,6 +274,14 @@ export function computeSessionInsights(messages: ChatMessage[], usage: SessionUs
   let toolSucceeded = 0;
   let toolFailed = 0;
   let toolOther = 0;
+  const toolCategories: ToolCategoryCounts = {
+    read: 0,
+    edit: 0,
+    shell: 0,
+    search: 0,
+    mcp: 0,
+    other: 0,
+  };
   let diffAdded = 0;
   let diffRemoved = 0;
   const touched = new Set<string>();
@@ -230,6 +315,7 @@ export function computeSessionInsights(messages: ChatMessage[], usage: SessionUs
       } else {
         toolOther += 1;
       }
+      toolCategories[classifyToolCategory(tool)] += 1;
 
       if (tool.kind === 'file') {
         recordFilePathsFromTitle(tool.title, touched);
@@ -262,9 +348,86 @@ export function computeSessionInsights(messages: ChatMessage[], usage: SessionUs
     toolSucceeded,
     toolFailed,
     toolOther,
+    toolCategories,
     diffAdded,
     diffRemoved,
     touchedFilesCount: touchedFiles.length,
     touchedFiles,
   };
+}
+
+function fmtCompactCount(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return String(Math.round(n));
+}
+
+function fmtSummaryDuration(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const secs = ms / 1000;
+  if (secs < 60) return `${secs < 10 ? secs.toFixed(1) : Math.round(secs)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = Math.round(secs % 60);
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+export function formatSessionInsightsMarkdown(
+  insights: SessionInsights,
+  labels?: Partial<SessionInsightsMarkdownLabels>,
+): string {
+  const l: SessionInsightsMarkdownLabels = { ...DEFAULT_MD_LABELS, ...labels };
+  const contextLine =
+    insights.contextPercent !== null && insights.contextTokens !== null && insights.contextWindow !== null
+      ? `${insights.contextPercent}% (${fmtCompactCount(insights.contextTokens)} / ${fmtCompactCount(insights.contextWindow)})`
+      : insights.totalTokens !== null
+        ? `${fmtCompactCount(insights.totalTokens)} tok`
+        : '—';
+
+  const timingParts: string[] = [];
+  if (insights.avgTurnDurationMs !== null) {
+    timingParts.push(l.avg.replace('{value}', fmtSummaryDuration(insights.avgTurnDurationMs)));
+  }
+  if (insights.maxTurnDurationMs !== null) {
+    timingParts.push(l.max.replace('{value}', fmtSummaryDuration(insights.maxTurnDurationMs)));
+  }
+  const turnsLine = timingParts.length > 0 ? `${insights.turnCount} (${timingParts.join(', ')})` : String(insights.turnCount);
+
+  const toolParts = [`${insights.toolSucceeded}/${insights.toolTotal} ${l.succeeded}`];
+  if (insights.toolFailed > 0) toolParts.push(`${insights.toolFailed} ${l.failed}`);
+  if (insights.toolOther > 0) toolParts.push(`${insights.toolOther} ${l.active}`);
+
+  const lines: string[] = [
+    `## ${l.title}`,
+    `- ${l.context}: ${contextLine}`,
+    `- ${l.turns}: ${turnsLine}`,
+    `- ${l.tools}: ${toolParts.join(' · ')}`,
+  ];
+
+  const catLabelMap: Record<ToolCategory, string> = {
+    read: l.catRead,
+    edit: l.catEdit,
+    shell: l.catShell,
+    search: l.catSearch,
+    mcp: l.catMcp,
+    other: l.catOther,
+  };
+  const breakdownParts = TOOL_CATEGORY_ORDER.filter((cat) => insights.toolCategories[cat] > 0).map(
+    (cat) => `${catLabelMap[cat]} ${insights.toolCategories[cat]}`,
+  );
+  if (breakdownParts.length > 0) {
+    lines.push(`- ${l.breakdown}: ${breakdownParts.join(' · ')}`);
+  }
+
+  const fileWord = insights.touchedFilesCount === 1 ? l.fileSingular : l.filePlural;
+  lines.push(`- ${l.diff}: +${insights.diffAdded} / -${insights.diffRemoved} (${insights.touchedFilesCount} ${fileWord})`);
+
+  if (insights.touchedFiles.length > 0) {
+    const shown = insights.touchedFiles.slice(0, 20).map((f) => `\`${f}\``);
+    const extra = insights.touchedFiles.length - shown.length;
+    lines.push(`- ${l.files}: ${shown.join(', ')}${extra > 0 ? `, ... (+${extra})` : ''}`);
+  }
+
+  return lines.join('\n');
 }

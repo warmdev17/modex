@@ -2,12 +2,13 @@ package dev.modex
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -17,18 +18,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 
 internal enum class WorkspaceGitTab {
     CHANGES,
@@ -59,6 +56,7 @@ internal fun WorkspaceGitSheet(
     hasPendingDecision: Boolean,
     git: WorkspaceGitBindings,
     onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
+    onDraftReview: ((String) -> Unit)? = LocalGitDraftReviewHandler.current,
     onDismiss: () -> Unit,
     initialTab: WorkspaceGitTab = WorkspaceGitTab.CHANGES,
 ) {
@@ -68,6 +66,7 @@ internal fun WorkspaceGitSheet(
     val status = git.status
 
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    var statusFilter by rememberSaveable { mutableStateOf(GitStatusFilter.ALL) }
     var commitMessage by rememberSaveable { mutableStateOf("") }
     var commitSignoff by rememberSaveable { mutableStateOf(false) }
 
@@ -351,7 +350,7 @@ internal fun WorkspaceGitSheet(
                         git.onStashAction("drop", "", stashItem.ref, false, true)
                     },
                     enabled = canWrite,
-                    colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                    colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = palette.danger.copy(alpha = if (palette.isDark) 0.22f else 0.14f),
                         contentColor = palette.danger,
                     ),
@@ -509,6 +508,8 @@ internal fun WorkspaceGitSheet(
                             when (selectedTab) {
                                 WorkspaceGitTab.CHANGES -> GitChangesTabContent(
                                     status = status,
+                                    statusFilter = statusFilter,
+                                    onStatusFilterChange = { statusFilter = it },
                                     canReadDiff = connected,
                                     canWrite = canWrite,
                                     commitMessage = commitMessage,
@@ -520,6 +521,7 @@ internal fun WorkspaceGitSheet(
                                     onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
                                     onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
                                     onDraftCommitWithAgent = onDraftCommitWithAgent,
+                                    onDraftReview = onDraftReview,
                                     onRequestPush = { showPushConfirm = true },
                                     palette = palette,
                                     hairline = hairline,
@@ -666,35 +668,10 @@ private fun GitNoticeBanner(
 }
 
 @Composable
-private fun GitStatusPill(
-    label: String,
-    color: Color,
-    palette: ModexPalette,
-    modifier: Modifier = Modifier,
-) {
-    val pillShape = RoundedCornerShape(8.dp)
-    Surface(
-        color = modexGlassSurfaceColor(palette.surface, palette),
-        shape = pillShape,
-        border = modexGlassBorder(palette, accent = color.copy(alpha = 0.55f)),
-        modifier = modifier,
-    ) {
-        Text(
-            label,
-            Modifier
-                .modexGlassSheen(pillShape, palette)
-                .padding(horizontal = 7.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
 private fun GitChangesTabContent(
     status: WorkspaceGitStatus,
+    statusFilter: GitStatusFilter,
+    onStatusFilterChange: (GitStatusFilter) -> Unit,
     canReadDiff: Boolean,
     canWrite: Boolean,
     commitMessage: String,
@@ -706,6 +683,7 @@ private fun GitChangesTabContent(
     onStageAll: (Boolean) -> Unit,
     onCommit: () -> Unit,
     onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
+    onDraftReview: ((String) -> Unit)? = null,
     onRequestPush: () -> Unit,
     palette: ModexPalette,
     hairline: Color,
@@ -719,7 +697,12 @@ private fun GitChangesTabContent(
         )
     }
 
-    if (status.stagedFiles.isEmpty() && status.unstagedFiles.isEmpty()) {
+    val hasAnyFiles = status.stagedFiles.isNotEmpty() || status.unstagedFiles.isNotEmpty()
+    val (filteredStaged, filteredUnstaged) = remember(status.stagedFiles, status.unstagedFiles, statusFilter) {
+        filterGitFileEntries(status.stagedFiles, status.unstagedFiles, statusFilter)
+    }
+
+    if (!hasAnyFiles) {
         SheetGroupCard {
             Text(
                 tr("Working tree clean — no modified or untracked files.", "Thư mục làm việc sạch — chưa có tệp thay đổi."),
@@ -728,18 +711,70 @@ private fun GitChangesTabContent(
                 color = palette.subtext,
             )
         }
+    } else {
+        val filterScroll = rememberScrollState()
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(filterScroll).padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val filters = listOf(
+                GitStatusFilter.ALL to tr("All", "Tất cả"),
+                GitStatusFilter.STAGED to tr("Staged", "Đã stage"),
+                GitStatusFilter.MODIFIED to tr("Modified", "Đã sửa"),
+                GitStatusFilter.UNTRACKED to tr("Untracked", "Tệp mới"),
+            )
+            filters.forEach { (filter, label) ->
+                val count = countGitFilesForFilter(status.stagedFiles, status.unstagedFiles, filter)
+                FilterChip(
+                    selected = statusFilter == filter,
+                    onClick = { onStatusFilterChange(filter) },
+                    label = {
+                        Text(
+                            "$label ($count)",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+        }
+
+        if (filteredStaged.isEmpty() && filteredUnstaged.isEmpty()) {
+            SheetGroupCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        tr("No files match this filter.", "Không có tệp phù hợp bộ lọc này."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { onStatusFilterChange(GitStatusFilter.ALL) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(tr("Show all", "Hiện tất cả"), color = palette.accent)
+                    }
+                }
+            }
+        }
     }
 
-    if (status.stagedFiles.isNotEmpty()) {
+    if (filteredStaged.isNotEmpty()) {
         GitFileSectionHeader(
-            title = tr("Staged (${status.stagedFiles.size})", "Đã stage (${status.stagedFiles.size})"),
+            title = tr("Staged (${filteredStaged.size})", "Đã stage (${filteredStaged.size})"),
             actionLabel = tr("Unstage all", "Bỏ stage hết"),
             enabled = canWrite,
             onAction = { onStageAll(true) },
             palette = palette,
         )
         SheetGroupCard {
-            status.stagedFiles.forEachIndexed { idx, entry ->
+            filteredStaged.forEachIndexed { idx, entry ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
                 GitFileChangeRow(
                     entry = entry,
@@ -753,16 +788,16 @@ private fun GitChangesTabContent(
         }
     }
 
-    if (status.unstagedFiles.isNotEmpty()) {
+    if (filteredUnstaged.isNotEmpty()) {
         GitFileSectionHeader(
-            title = tr("Changes (${status.unstagedFiles.size})", "Chưa stage (${status.unstagedFiles.size})"),
+            title = tr("Changes (${filteredUnstaged.size})", "Chưa stage (${filteredUnstaged.size})"),
             actionLabel = tr("Stage all", "Stage hết"),
             enabled = canWrite,
             onAction = { onStageAll(false) },
             palette = palette,
         )
         SheetGroupCard {
-            status.unstagedFiles.forEachIndexed { idx, entry ->
+            filteredUnstaged.forEachIndexed { idx, entry ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
                 GitFileChangeRow(
                     entry = entry,
@@ -851,156 +886,26 @@ private fun GitChangesTabContent(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun GitFileSectionHeader(
-    title: String,
-    actionLabel: String,
-    enabled: Boolean,
-    onAction: () -> Unit,
-    palette: ModexPalette,
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(title, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
-        TextButton(
-            onClick = onAction,
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = if (enabled) palette.accent else palette.subtext.copy(alpha = 0.45f))
-        }
-    }
-}
-
-@Composable
-private fun GitFileChangeRow(
-    entry: GitFileEntry,
-    canOpen: Boolean,
-    canToggleStage: Boolean,
-    onOpen: () -> Unit,
-    onToggleStage: () -> Unit,
-    palette: ModexPalette,
-) {
-    val fileName = entry.path.substringAfterLast('/')
-    val parentDir = entry.path.substringBeforeLast('/', "")
-    val subtitle = when {
-        entry.oldPath.isNotBlank() -> "${entry.oldPath} → ${entry.path}"
-        parentDir.isNotBlank() -> parentDir
-        else -> ""
-    }
-    val statusTint = when (entry.status) {
-        "A", "?" -> palette.success
-        "D", "U" -> palette.danger
-        "R", "C" -> palette.accent
-        else -> palette.warning
-    }
-    val toggleInteraction = remember { MutableInteractionSource() }
-    val togglePressed by toggleInteraction.collectModexPressedAsState(canToggleStage)
-    val rowInteraction = remember { MutableInteractionSource() }
-    val rowPressed by rowInteraction.collectModexPressedAsState(canOpen)
-    val rowBg = if (rowPressed && canOpen) pressedContainerColor(palette.surface, palette) else Color.Transparent
-
-    Row(
-        Modifier.fillMaxWidth()
-            .background(rowBg)
-            .clickable(
-                enabled = canOpen,
-                interactionSource = rowInteraction,
-                indication = null,
-                role = Role.Button,
-                onClick = onOpen,
-            )
-            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
-            .heightIn(min = 44.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val badgeShape = RoundedCornerShape(6.dp)
-        Surface(
-            color = statusTint.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
-            shape = badgeShape,
-            border = modexGlassBorder(palette, accent = statusTint.copy(alpha = 0.55f)),
-            modifier = Modifier.size(26.dp),
-        ) {
-            Box(Modifier.modexGlassSheen(badgeShape, palette), contentAlignment = Alignment.Center) {
-                Text(
-                    entry.status,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    fontWeight = FontWeight.Bold,
-                    color = statusTint,
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                fileName,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.subtext,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (entry.binary) {
-            Text("BIN", style = MaterialTheme.typography.labelSmall, color = palette.subtext)
-        } else if (entry.added > 0 || entry.removed > 0) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (entry.added > 0) {
-                    Text("+${entry.added}", style = MaterialTheme.typography.labelSmall, color = palette.success)
-                }
-                if (entry.removed > 0) {
-                    Text("-${entry.removed}", style = MaterialTheme.typography.labelSmall, color = palette.danger)
-                }
-            }
-        }
-        val toggleLabel = if (entry.staged) {
-            tr("Unstage ${entry.path}", "Bỏ stage ${entry.path}")
-        } else {
-            tr("Stage ${entry.path}", "Stage ${entry.path}")
-        }
-        Box(
-            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(
-                    enabled = canToggleStage,
-                    interactionSource = toggleInteraction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onToggleStage,
-                )
-                .semantics { contentDescription = toggleLabel },
-            contentAlignment = Alignment.Center,
-        ) {
-            val btnColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette)
-            val toggleShape = RoundedCornerShape(8.dp)
-            Surface(
-                color = if (togglePressed && canToggleStage) pressedContainerColor(btnColor, palette) else btnColor,
-                shape = toggleShape,
-                border = modexGlassBorder(palette),
-                modifier = Modifier.size(30.dp),
-            ) {
-                Box(Modifier.modexGlassSheen(toggleShape, palette), contentAlignment = Alignment.Center) {
+            if (onDraftReview != null) {
+                val reviewFiles = filteredStaged + filteredUnstaged
+                OutlinedButton(
+                    onClick = {
+                        onDraftReview(buildDraftChangesReviewPrompt(status.branch, reviewFiles))
+                    },
+                    enabled = reviewFiles.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    ChatGlyph(
+                        ChatIcon.Inspect,
+                        color = if (reviewFiles.isNotEmpty()) palette.accent else palette.subtext.copy(alpha = 0.45f),
+                        glyphSize = 15.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        if (entry.staged) "−" else "+",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canToggleStage) palette.accent else palette.subtext.copy(alpha = 0.45f),
+                        tr("Ask agent to review diff", "Nhờ agent review diff"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1265,309 +1170,6 @@ private fun GitStashesTabContent(
                                 Text(tr("Drop", "Xóa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun GitFileDiffSheet(
-    targetPath: String,
-    targetStaged: Boolean,
-    diff: WorkspaceGitDiff?,
-    loading: Boolean,
-    error: String,
-    actionError: String = "",
-    connected: Boolean,
-    sessionBusy: Boolean,
-    hasPendingDecision: Boolean,
-    mutating: Boolean,
-    status: WorkspaceGitStatus?,
-    onStageFiles: (List<String>, Boolean, Boolean) -> Unit,
-    onDiscardFile: (String, Boolean) -> Unit,
-    onQuoteToComposer: ((String) -> Unit)? = null,
-    onDismiss: () -> Unit,
-) {
-    val palette = LocalModexPalette.current
-    val context = LocalContext.current
-    val resolvedPath = diff?.path?.ifBlank { targetPath } ?: targetPath
-    val resolvedStaged = diff?.staged ?: targetStaged
-    val fileName = resolvedPath.substringAfterLast('/').ifBlank { tr("File diff", "Diff tệp") }
-    val parentDir = resolvedPath.substringBeforeLast('/', "")
-    val canWrite = canMutateGit(
-        connected = connected,
-        supported = true,
-        switching = false,
-        sessionBusy = sessionBusy,
-        hasPendingDecision = hasPendingDecision,
-        mutating = mutating,
-        status = status,
-    )
-
-    var copied by remember(diff?.path, diff?.staged) { mutableStateOf(false) }
-    var confirmDiscard by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
-
-    if (confirmDiscard && diff != null && !diff.staged) {
-        ModexAlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            title = {
-                Text(
-                    if (diff.untracked) tr("Delete untracked file?", "Xóa tệp mới chưa theo dõi?")
-                    else tr("Discard file changes?", "Hủy thay đổi tệp này?"),
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        diff.path,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        fontWeight = FontWeight.Medium,
-                        color = palette.text,
-                    )
-                    Text(
-                        if (diff.untracked) tr(
-                            "This untracked file will be permanently deleted from disk.",
-                            "Tệp mới này sẽ bị xóa vĩnh viễn khỏi ổ đĩa.",
-                        ) else tr(
-                            "Local edits in the working tree will be reset to HEAD/index and cannot be undone.",
-                            "Mọi chỉnh sửa chưa stage trong tệp sẽ bị hoàn tác và không khôi phục được.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.danger,
-                    )
-                }
-            },
-            confirmButton = {
-                FilledTonalButton(
-                    onClick = {
-                        confirmDiscard = false
-                        onDiscardFile(diff.path, diff.untracked)
-                    },
-                    enabled = canWrite,
-                    colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
-                        containerColor = palette.danger.copy(alpha = if (palette.isDark) 0.22f else 0.14f),
-                        contentColor = palette.danger,
-                    ),
-                ) {
-                    Text(if (diff.untracked) tr("Delete file", "Xóa tệp") else tr("Discard", "Hủy thay đổi"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDiscard = false }) {
-                    Text(tr("Cancel", "Hủy"), color = palette.subtext)
-                }
-            },
-        )
-    }
-
-    val diffText = diff?.diff.orEmpty()
-    val rows: List<DiffRow> = remember(diffText) {
-        parseUnifiedDiffRows(diffText).third
-    }
-
-    ModexBottomSheet(
-        title = fileName,
-        onDismiss = onDismiss,
-    ) {
-        if (parentDir.isNotBlank()) {
-            Text(
-                parentDir,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = palette.subtext,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val stateLabel: String
-            val stateColor = when {
-                diff?.untracked == true -> {
-                    stateLabel = tr("Untracked", "Tệp mới")
-                    palette.accent
-                }
-                resolvedStaged -> {
-                    stateLabel = tr("Staged", "Đã stage")
-                    palette.success
-                }
-                else -> {
-                    stateLabel = tr("Unstaged", "Chưa stage")
-                    palette.warning
-                }
-            }
-            GitStatusPill(stateLabel, stateColor, palette, Modifier.align(Alignment.CenterVertically))
-            if (diff != null) {
-                if (diff.binary) {
-                    GitStatusPill("BIN", palette.subtext, palette, Modifier.align(Alignment.CenterVertically))
-                } else {
-                    if (diff.added > 0) {
-                        GitStatusPill("+${diff.added}", palette.success, palette, Modifier.align(Alignment.CenterVertically))
-                    }
-                    if (diff.removed > 0) {
-                        GitStatusPill("-${diff.removed}", palette.danger, palette, Modifier.align(Alignment.CenterVertically))
-                    }
-                }
-            }
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val copyEnabled = diff?.diff?.isNotBlank() == true
-            OutlinedButton(
-                onClick = {
-                    val content = diff?.diff.orEmpty()
-                    if (content.isNotBlank() && copyToClipboard(context, "Git diff", content)) {
-                        copied = true
-                    }
-                },
-                enabled = copyEnabled,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                ChatGlyph(
-                    if (copied) ChatIcon.Check else ChatIcon.Copy,
-                    color = if (copyEnabled) palette.accent else palette.subtext.copy(alpha = 0.45f),
-                    glyphSize = 15.dp,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(if (copied) tr("Copied", "Đã chép") else tr("Copy diff", "Chép diff"))
-            }
-            Button(
-                onClick = { diff?.let { onStageFiles(listOf(it.path), false, it.staged) } },
-                enabled = canWrite && diff != null,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(
-                    if (resolvedStaged) tr("Unstage", "Bỏ stage") else tr("Stage", "Stage"),
-                )
-            }
-            if (diff != null && !diff.staged) {
-                OutlinedButton(
-                    onClick = { confirmDiscard = true },
-                    enabled = canWrite,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    border = modexGlassBorder(
-                        palette,
-                        accent = if (canWrite) palette.danger.copy(alpha = 0.6f) else null,
-                    ),
-                ) {
-                    Text(tr("Discard", "Hủy sửa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
-                }
-            }
-        }
-
-        Column(
-            Modifier.weight(1f, fill = false)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (actionError.isNotBlank()) {
-                SheetErrorBox(actionError)
-            }
-            when {
-                loading -> {
-                    val pulse = rememberSkeletonPulse("gitDiffSkeleton")
-                    val loadingDesc = tr("Loading unified diff", "Đang tải diff")
-                    val diffShape = RoundedCornerShape(10.dp)
-                    Surface(
-                        color = modexGlassSurfaceColor(palette.mantle, palette),
-                        shape = diffShape,
-                        border = modexGlassBorder(palette),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = loadingDesc },
-                    ) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .modexGlassSheen(diffShape, palette)
-                                .padding(12.dp)
-                                .graphicsLayer { alpha = pulse.value },
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SkeletonLine(0.46f, height = 11.dp)
-                            SkeletonLine(0.88f, height = 11.dp)
-                            SkeletonLine(0.74f, height = 11.dp)
-                            SkeletonLine(0.92f, height = 11.dp)
-                            SkeletonLine(0.62f, height = 11.dp)
-                            SkeletonLine(0.80f, height = 11.dp)
-                            SkeletonLine(0.54f, height = 11.dp)
-                        }
-                    }
-                }
-                error.isNotBlank() -> SheetErrorBox(error)
-                diff == null -> SheetGroupCard {
-                    Text(tr("Diff unavailable.", "Không có dữ liệu diff."), Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
-                }
-                diff.binary -> SheetGroupCard {
-                    Text(
-                        tr(
-                            "Binary file modified (+${diff.added} / -${diff.removed}). Text diff preview is not available.",
-                            "Đây là tệp nhị phân (+${diff.added} / -${diff.removed}), không thể hiển thị diff dạng văn bản.",
-                        ),
-                        Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-                rows.isEmpty() -> SheetGroupCard {
-                    Text(
-                        tr("No textual changes to display for this entry.", "Không có nội dung diff văn bản cho tệp này."),
-                        Modifier.padding(14.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-                else -> {
-                    if (onQuoteToComposer != null) {
-                        Text(
-                            tr(
-                                "Tap a diff line (or two lines for a range) to ask about it.",
-                                "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                    val diffShape = RoundedCornerShape(10.dp)
-                    Surface(
-                        color = modexGlassSurfaceColor(palette.mantle, palette),
-                        shape = diffShape,
-                        border = modexGlassBorder(palette),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.modexGlassSheen(diffShape, palette)) {
-                            DiffRowsBox(
-                                rows = rows,
-                                filePath = diff.path,
-                                diffStaged = resolvedStaged,
-                                onQuoteToComposer = onQuoteToComposer,
-                            )
-                        }
-                    }
-                    if (diff.truncated) {
-                        Text(
-                            tr("Diff output truncated on host for responsiveness.", "Diff quá dài nên host đã cắt bớt phần cuối để giữ mượt."),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
                     }
                 }
             }

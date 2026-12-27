@@ -22,6 +22,7 @@ import {
   findKeybindingConflict,
 } from '../lib/keybindings';
 import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
+import type { SnippetVars } from '../lib/snippets';
 import type { ThemeMode } from '../theme/catalog';
 import { DEFAULT_SPLIT_PANE_KEYBINDING, defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/prefs';
 import type { Dict, Lang } from '../i18n/strings';
@@ -104,6 +105,10 @@ interface SettingsModalProps {
   onAccountsChanged?: () => void;
   snippets?: PromptSnippet[];
   loadingSnippets?: boolean;
+  pinnedSnippetNames?: ReadonlySet<string> | string[];
+  snippetVars?: SnippetVars;
+  onTogglePinSnippet?: (name: string) => void;
+  onMoveSnippet?: (name: string, dir: -1 | 1) => void;
   onRefreshSnippets?: (opts?: { silent?: boolean }) => Promise<void> | void;
   onSaveSnippet?: (input: { name: string; title?: string; description?: string; body: string; tags?: string[] }) => Promise<PromptSnippet>;
   onDeleteSnippet?: (name: string) => Promise<boolean>;
@@ -157,6 +162,10 @@ export function SettingsModal({
   onAccountsChanged,
   snippets = [],
   loadingSnippets = false,
+  pinnedSnippetNames,
+  snippetVars,
+  onTogglePinSnippet,
+  onMoveSnippet,
   onRefreshSnippets,
   onSaveSnippet,
   onDeleteSnippet,
@@ -451,6 +460,10 @@ export function SettingsModal({
               open={open}
               snippets={snippets}
               loading={loadingSnippets}
+              pinnedNames={pinnedSnippetNames}
+              snippetVars={snippetVars}
+              onTogglePinSnippet={onTogglePinSnippet}
+              onMoveSnippet={onMoveSnippet}
               onRefresh={onRefreshSnippets}
               onSaveSnippet={onSaveSnippet ?? (async () => { throw new Error('Bridge unavailable'); })}
               onDeleteSnippet={onDeleteSnippet ?? (async () => false)}

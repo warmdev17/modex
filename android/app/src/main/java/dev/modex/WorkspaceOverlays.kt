@@ -913,6 +913,7 @@ internal fun WorkspaceGitOverlay(
     git: WorkspaceGitBindings,
     onQuoteToComposer: ((String) -> Unit)? = null,
     onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
+    onDraftReview: ((String) -> Unit)? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -932,6 +933,15 @@ internal fun WorkspaceGitOverlay(
             activeOrchForSheet != null && (dt == orchestratorRunNavThreadId(activeOrchForSheet.id) || dt in activeOrchForSheet.stepThreadIds)
         }
     } else selectedDecisions.isNotEmpty()
+    val effectiveDraftReview = onDraftReview ?: LocalGitDraftReviewHandler.current
+    val resolvedDraftReview: ((String) -> Unit)? = if (!inOrchSheetScope && effectiveDraftReview != null) {
+        { reviewPrompt ->
+            ui.showGit = false
+            git.onClearActiveDiff()
+            git.onClearFeedback()
+            effectiveDraftReview(reviewPrompt)
+        }
+    } else null
     if (gitAvailableHere && ui.showGit) {
         WorkspaceGitSheet(
             connected = connection.connected,
@@ -946,6 +956,7 @@ internal fun WorkspaceGitOverlay(
                     onDraftCommitWithAgent(stagedPaths)
                 }
             } else null,
+            onDraftReview = resolvedDraftReview,
             onDismiss = {
                 ui.showGit = false
                 git.onClearActiveDiff()
@@ -975,6 +986,7 @@ internal fun WorkspaceGitOverlay(
                         onQuoteToComposer(formatted)
                     }
                 } else null,
+                onDraftReview = resolvedDraftReview,
                 onDismiss = git.onClearActiveDiff,
             )
         }
