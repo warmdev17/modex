@@ -4,6 +4,7 @@ import { Skeleton, SkeletonLines } from '../Skeleton';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
 import type { Dict } from '../../i18n/strings';
+import type { SettingsStrings } from '../../i18n/settingsStrings';
 import { isTauriRuntime } from '../../lib/bridgeConfig';
 import { openExternalUrl } from '../../lib/tauriNative';
 import type { DesktopUpdateCheck } from '../../lib/types';
@@ -13,6 +14,7 @@ import type { HostDiagnosticsController } from './useHostDiagnostics';
 
 interface HostDiagnosticsTabProps {
   t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient | null;
   activeHostId?: string;
   diag: HostDiagnosticsController;
@@ -23,6 +25,7 @@ interface HostDiagnosticsTabProps {
 
 export function HostDiagnosticsTab({
   t,
+  st,
   client,
   activeHostId = 'local',
   diag,
@@ -71,7 +74,7 @@ export function HostDiagnosticsTab({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, minWidth: 0 }}>
               <Laptop size={15} style={{ color: 'var(--mx-accent)' }} />
-              <span>{t.localHostControlTitle}</span>
+              <span>{st.localHostControlTitle}</span>
               {localHostStatus && (
                 <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
                   <span
@@ -79,12 +82,12 @@ export function HostDiagnosticsTab({
                   />
                   <span>
                     {localHostStatus.stopping
-                      ? t.localHostStopping
+                      ? st.localHostStopping
                       : localHostStatus.starting
                         ? t.startingLocalHost
                         : localHostStatus.running
-                          ? t.localHostRunning
-                          : t.localHostStopped}
+                          ? st.localHostRunning
+                          : st.localHostStopped}
                   </span>
                 </span>
               )}
@@ -120,7 +123,7 @@ export function HostDiagnosticsTab({
                   onClick={() => setConfirmLocalHostAction('restart')}
                 >
                   <RotateCw size={12} className={localHostBusy === 'restart' ? 'mx-spin' : ''} />
-                  <span>{t.localHostRestart}</span>
+                  <span>{st.localHostRestart}</span>
                 </button>
               )}
               {localHostStatus?.running && (
@@ -131,7 +134,7 @@ export function HostDiagnosticsTab({
                   onClick={() => setConfirmLocalHostAction('stop')}
                 >
                   <Square size={11} />
-                  <span>{t.localHostStop}</span>
+                  <span>{st.localHostStop}</span>
                 </button>
               )}
               <button
@@ -141,7 +144,7 @@ export function HostDiagnosticsTab({
                 onClick={toggleLogs}
               >
                 <ScrollText size={12} />
-                <span>{t.localHostLogs}</span>
+                <span>{st.localHostLogs}</span>
               </button>
             </div>
           </div>
@@ -169,7 +172,7 @@ export function HostDiagnosticsTab({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--mx-subtext)' }}>
                 <span className="mono">
-                  {localHostLogs?.source ? `source: ${localHostLogs.source}` : t.localHostLogs}
+                  {localHostLogs?.source ? `source: ${localHostLogs.source}` : st.localHostLogs}
                 </span>
                 <button
                   type="button"
@@ -185,27 +188,21 @@ export function HostDiagnosticsTab({
               </div>
               {loadingLogs && !localHostLogs ? (
                 <div
-                  className="mx-skeleton-card"
+                  className="mx-skeleton-card mx-subcard"
                   aria-busy="true"
                   aria-label="Loading local host logs"
                   style={{
                     padding: '10px 12px',
-                    borderRadius: 'var(--mx-r-md)',
-                    background: 'var(--mx-mantle)',
-                    border: '1px solid var(--mx-hairline)',
                   }}
                 >
                   <SkeletonLines widths={['88%', '72%', '94%', '64%']} height={10} gap={8} />
                 </div>
               ) : (
                 <pre
-                  className="mono"
+                  className="mono mx-code-well"
                   style={{
                     margin: 0,
                     padding: '8px 10px',
-                    borderRadius: 'var(--mx-r-md)',
-                    background: 'var(--mx-mantle)',
-                    border: '1px solid var(--mx-hairline)',
                     fontSize: 11,
                     lineHeight: 1.45,
                     whiteSpace: 'pre-wrap',
@@ -216,7 +213,7 @@ export function HostDiagnosticsTab({
                 >
                   {localHostLogs && localHostLogs.lines.length > 0
                     ? localHostLogs.lines.join('\n')
-                    : t.localHostNoLogs}
+                    : st.localHostNoLogs}
                 </pre>
               )}
             </div>
@@ -227,11 +224,11 @@ export function HostDiagnosticsTab({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
             <ShieldCheck size={15} style={{ color: 'var(--mx-accent)' }} />
-            <span>{t.hostDiagnostics}</span>
+            <span>{st.hostDiagnostics}</span>
           </span>
           <button type="button" className="mx-btn mx-btn-sm mx-btn-primary" disabled={loadingDoctor || !client} onClick={() => void runDoctor()}>
             <ChatGlyph name="activity" size={13} className={loadingDoctor ? 'mx-spin' : ''} />
-            <span>{t.runDoctor}</span>
+            <span>{st.runDoctor}</span>
           </button>
         </div>
 
@@ -272,7 +269,7 @@ export function HostDiagnosticsTab({
           </div>
         ) : (
           <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
-            {t.hostDoctorEmpty}
+            {st.hostDoctorEmpty}
           </div>
         )}
       </div>
@@ -281,7 +278,7 @@ export function HostDiagnosticsTab({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
             <HardDrive size={15} style={{ color: 'var(--mx-accent)' }} />
-            <span>{t.hostStorage}</span>
+            <span>{st.hostStorage}</span>
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
@@ -296,11 +293,11 @@ export function HostDiagnosticsTab({
               <ChatGlyph name="refresh" size={12} className={loadingStorage ? 'mx-spin' : ''} />
             </button>
             <button type="button" className="mx-btn mx-btn-sm mx-btn-outlined" disabled={cleaning || !client} onClick={() => void runCleanup(true)}>
-              {t.pruneStorage}
+              {st.pruneStorage}
             </button>
             <button type="button" className="mx-btn mx-btn-sm mx-btn-danger" disabled={cleaning || !client} onClick={() => setConfirmCleanup(true)}>
               <ChatGlyph name="delete" size={12} />
-              <span>{t.applyCleanup}</span>
+              <span>{st.applyCleanup}</span>
             </button>
           </div>
         </div>
@@ -308,15 +305,15 @@ export function HostDiagnosticsTab({
         {storage ? (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, fontSize: 12, minHeight: 40 }}>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageTotal}</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{st.hostStorageTotal}</div>
               <strong className="mono tabular">{fmtBytes(storage.total_bytes)}</strong>
             </div>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageAttachments} ({storage.attachments.count})</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{st.hostStorageAttachments} ({storage.attachments.count})</div>
               <strong className="mono tabular">{fmtBytes(storage.attachments.bytes)}</strong>
             </div>
             <div>
-              <div style={{ color: 'var(--mx-subtext)' }}>{t.hostStorageCheckpoints} ({storage.checkpoints.checkpoint_count})</div>
+              <div style={{ color: 'var(--mx-subtext)' }}>{st.hostStorageCheckpoints} ({storage.checkpoints.checkpoint_count})</div>
               <strong className="mono tabular">{fmtBytes(storage.checkpoints.bytes)}</strong>
             </div>
             <div>
@@ -340,7 +337,7 @@ export function HostDiagnosticsTab({
           </div>
         ) : (
           <div style={{ fontSize: 12, color: 'var(--mx-subtext)', minHeight: 40, display: 'flex', alignItems: 'center' }}>
-            {t.hostStorageOffline}
+            {st.hostStorageOffline}
           </div>
         )}
 
@@ -354,7 +351,7 @@ export function HostDiagnosticsTab({
       </div>
 
       <DesktopUpdateCard
-        t={t}
+        st={st}
         client={client}
         initialInfo={desktopUpdate}
         onChecked={onDesktopUpdateChecked}
@@ -365,16 +362,18 @@ export function HostDiagnosticsTab({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
             <Download size={15} style={{ color: 'var(--mx-accent)' }} />
-            <span>{t.hostReleaseCheckTitle}</span>
+            <span>{st.hostReleaseCheckTitle}</span>
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
             <button
               type="button"
               className="mx-btn mx-btn-sm mx-btn-outlined"
+              style={{ minWidth: 148 }}
               disabled={checkingUpdate || applyingUpdate || !client}
               onClick={() => void checkUpdates()}
             >
-              {checkingUpdate ? <ChatGlyph name="refresh" size={12} className="mx-spin" /> : t.hostReleaseCheckBtn}
+              {checkingUpdate && <ChatGlyph name="refresh" size={12} className="mx-spin" aria-hidden />}
+              <span>{st.hostReleaseCheckBtn}</span>
             </button>
             {updateInfo?.updateAvailable && (
               <button
@@ -384,18 +383,29 @@ export function HostDiagnosticsTab({
                 onClick={() => setConfirmUpdateApply(true)}
               >
                 <Download size={12} />
-                <span>{applyingUpdate ? t.hostUpdateApplying : t.hostUpdateApply}</span>
+                <span>{applyingUpdate ? st.hostUpdateApplying : st.hostUpdateApply}</span>
               </button>
             )}
           </div>
         </div>
 
         {updateInfo ? (
-          <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div
+            aria-busy={checkingUpdate || undefined}
+            style={{
+              fontSize: 12.5,
+              color: 'var(--mx-subtext)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              opacity: checkingUpdate ? 0.58 : 1,
+              transition: 'opacity 140ms ease',
+            }}
+          >
             <div className="mono" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
               <span>
-                {t.updateCurrentLabel}: {updateInfo.currentVersion} · {t.updateLatestLabel}: {updateInfo.latestVersion} ·{' '}
-                {updateInfo.updateAvailable ? t.updateAvailableLabel : t.updateUpToDateLabel}
+                {st.updateCurrentLabel}: {updateInfo.currentVersion} · {st.updateLatestLabel}: {updateInfo.latestVersion} ·{' '}
+                {updateInfo.updateAvailable ? st.updateAvailableLabel : st.updateUpToDateLabel}
               </span>
               {updateInfo.prerelease && (
                 <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>prerelease</span>
@@ -417,12 +427,10 @@ export function HostDiagnosticsTab({
             )}
             {updateInfo.releaseNotes && (
               <pre
+                className="mx-code-well"
                 style={{
                   margin: 0,
                   padding: '7px 9px',
-                  borderRadius: 'var(--mx-r-md)',
-                  background: 'var(--mx-mantle)',
-                  border: '1px solid var(--mx-hairline)',
                   fontSize: 11.5,
                   whiteSpace: 'pre-wrap',
                   maxHeight: 130,
@@ -461,14 +469,14 @@ export function HostDiagnosticsTab({
 
         {applyResult && (
           <div
-            className="mono"
+            className="mono mx-code-well"
             style={{
               fontSize: 12,
               padding: '7px 9px',
-              borderRadius: 'var(--mx-r-md)',
-              background: 'var(--mx-mantle)',
-              border: `1px solid ${applyResult.reloadArmed ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
+              borderColor: applyResult.reloadArmed ? 'var(--mx-accent)' : undefined,
               color: 'var(--mx-text)',
+              opacity: checkingUpdate ? 0.58 : 1,
+              transition: 'opacity 140ms ease',
             }}
           >
             <div>
@@ -485,9 +493,9 @@ export function HostDiagnosticsTab({
 
       <ConfirmDialog
         open={confirmCleanup}
-        title={t.applyCleanup}
+        title={st.applyCleanup}
         message="Remove expired attachments, stale checkpoints, and orphan checkpoint repos? In-flight turns and active attachments are preserved."
-        confirmLabel={t.applyCleanup}
+        confirmLabel={st.applyCleanup}
         cancelLabel={t.cancel}
         danger
         busy={cleaning}
@@ -497,9 +505,9 @@ export function HostDiagnosticsTab({
 
       <ConfirmDialog
         open={confirmUpdateApply}
-        title={t.hostUpdateConfirmTitle}
-        message={`${t.hostUpdateConfirmMsg}${updateInfo?.latestVersion ? ` (${updateInfo.latestVersion})` : ''}`}
-        confirmLabel={applyingUpdate ? t.hostUpdateApplying : t.hostUpdateApply}
+        title={st.hostUpdateConfirmTitle}
+        message={`${st.hostUpdateConfirmMsg}${updateInfo?.latestVersion ? ` (${updateInfo.latestVersion})` : ''}`}
+        confirmLabel={applyingUpdate ? st.hostUpdateApplying : st.hostUpdateApply}
         cancelLabel={t.cancel}
         busy={applyingUpdate}
         onConfirm={() => void applyHostUpdate()}
@@ -508,9 +516,9 @@ export function HostDiagnosticsTab({
 
       <ConfirmDialog
         open={confirmLocalHostAction !== null}
-        title={confirmLocalHostAction === 'stop' ? t.localHostStopConfirmTitle : t.localHostRestartConfirmTitle}
-        message={confirmLocalHostAction === 'stop' ? t.localHostStopConfirmMsg : t.localHostRestartConfirmMsg}
-        confirmLabel={confirmLocalHostAction === 'stop' ? t.localHostStop : t.localHostRestart}
+        title={confirmLocalHostAction === 'stop' ? st.localHostStopConfirmTitle : st.localHostRestartConfirmTitle}
+        message={confirmLocalHostAction === 'stop' ? st.localHostStopConfirmMsg : st.localHostRestartConfirmMsg}
+        confirmLabel={confirmLocalHostAction === 'stop' ? st.localHostStop : st.localHostRestart}
         cancelLabel={t.cancel}
         danger={confirmLocalHostAction === 'stop'}
         busy={Boolean(localHostBusy)}

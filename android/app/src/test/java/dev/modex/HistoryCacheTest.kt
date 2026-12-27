@@ -411,4 +411,24 @@ class HistoryCacheTest {
         )
         assertFalse(jumpedIdleBottom.showPreviousPrompt)
     }
+
+    @Test fun autoBackfillTriggersOnlyForPureActivityPagesWithCursorAndBudget() {
+        val pureActivity = listOf(
+            ChatEntry(id = "r1", role = "reasoning", text = "thinking..."),
+            ChatEntry(id = "c1", role = "command", text = "ls", status = "completed"),
+            ChatEntry(id = "w1", role = "web", text = "search", status = "completed"),
+            ChatEntry(id = "f1", role = "file_change", text = "edit", status = "completed"),
+            ChatEntry(id = "a1", role = "agent_activity", text = ""),
+        )
+        assertEquals(0, countVisibleConversationEntries(pureActivity))
+        assertTrue(shouldAutoBackfillHistory(pureActivity, nextCursor = "200", remainingPages = 3))
+        assertFalse(shouldAutoBackfillHistory(pureActivity, nextCursor = "", remainingPages = 3))
+        assertFalse(shouldAutoBackfillHistory(pureActivity, nextCursor = "200", remainingPages = 0))
+
+        for (role in listOf("You", "Codex", "Assistant", "plan")) {
+            val mixed = pureActivity + ChatEntry(id = "vis-$role", role = role, text = "hello")
+            assertEquals(1, countVisibleConversationEntries(mixed))
+            assertFalse(shouldAutoBackfillHistory(mixed, nextCursor = "200", remainingPages = 3))
+        }
+    }
 }

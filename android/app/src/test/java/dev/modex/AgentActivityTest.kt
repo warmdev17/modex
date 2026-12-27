@@ -13,7 +13,7 @@ class AgentActivityTest {
         val frame = activity("invoke", "completed", """[{"id":"agy-call:one","label":"Reviewer","status":"invocationCompleted"}]""")
         val timeline = agentTimeline(updateChat(emptyList(), "item/completed", frame), "", true).single()
         assertEquals("invocationCompleted", timeline.status)
-        assertEquals(listOf("Invocation completed"), timeline.milestones)
+        assertEquals(listOf("Call done"), timeline.milestones)
     }
 
     @Test fun antigravityAndOpenCodeOpenTranscriptBackedSubagentsOnly() {
@@ -46,7 +46,7 @@ class AgentActivityTest {
         val completed = agentTimeline(state.messages, "", true)
         assertEquals(listOf("reviewer", "Agent two"), completed.map { it.label })
         assertEquals(listOf("completed", "errored"), completed.map { it.status })
-        assertEquals(listOf("Started", "Interaction", "Completed"), completed[0].milestones)
+        assertEquals(listOf("Started", "Interaction", "Done"), completed[0].milestones)
         assertEquals(listOf("Started", "Error"), completed[1].milestones)
 
         val history = readChat(JSONArray().apply { state.messages.forEach { put(it.toJson()) } })
@@ -133,7 +133,7 @@ class AgentActivityTest {
         )
         val merged = agentTimeline(chronological, "", true).single()
         assertEquals("completed", merged.status)
-        assertEquals(listOf("Started", "Completed"), merged.milestones)
+        assertEquals(listOf("Started", "Done"), merged.milestones)
 
         // When only a carried-over summary exists (older page not yet loaded), milestones still populate cleanly.
         val summaryOnly = agentTimeline(
@@ -154,15 +154,15 @@ class AgentActivityTest {
 
     @Test fun partitionAgentActivityPinsRunningNewestFirstAndFoldsOlderFinished() {
         val agents = listOf(
-            AgentTimeline("d1", "Done 1", "completed", listOf("Completed")),
+            AgentTimeline("d1", "Done 1", "completed", listOf("Done")),
             AgentTimeline("r1", "Run 1", "running", listOf("Started")),
             AgentTimeline("d2", "Done 2", "errored", listOf("Error")),
-            AgentTimeline("d3", "Done 3", "invocationCompleted", listOf("Invocation completed")),
-            AgentTimeline("d4", "Done 4", "completed", listOf("Completed")),
+            AgentTimeline("d3", "Done 3", "invocationCompleted", listOf("Call done")),
+            AgentTimeline("d4", "Done 4", "completed", listOf("Done")),
             AgentTimeline("p1", "Pending 1", "pendingInit", listOf("Starting")),
             AgentTimeline("d5", "Done 5", "unknown", listOf("Status unknown")),
-            AgentTimeline("d6", "Done 6", "completed", listOf("Completed")),
-            AgentTimeline("d7", "Done 7", "completed", listOf("Completed")),
+            AgentTimeline("d6", "Done 6", "completed", listOf("Done")),
+            AgentTimeline("d7", "Done 7", "completed", listOf("Done")),
         )
 
         val allCollapsed = partitionAgentActivity(agents, AgentActivityFilter.ALL, showAllFinished = false)

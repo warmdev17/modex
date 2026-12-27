@@ -73,8 +73,8 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
   );
 
   useEffect(() => {
-    applyThemeVariables(palette, syntax);
-  }, [palette, syntax]);
+    applyThemeVariables(palette, syntax, prefs.backdropIntensity);
+  }, [palette, syntax, prefs.backdropIntensity]);
 
   useEffect(() => {
     applyDesktopDisplaySettings({
@@ -88,10 +88,13 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
       density: prefs.density,
       sidebarPosition: prefs.sidebarPosition,
       transparentComposer: prefs.transparentComposer,
+      uiStyle: prefs.uiStyle,
+      enhancedEffects: prefs.enhancedEffects,
     });
   }, [
     prefs.chatWidth,
     prefs.density,
+    prefs.enhancedEffects,
     prefs.monoFont,
     prefs.monoFontSize,
     prefs.sidebarPosition,
@@ -99,6 +102,7 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     prefs.transparentComposer,
     prefs.uiFont,
     prefs.uiFontSize,
+    prefs.uiStyle,
     prefs.zoom,
   ]);
 
@@ -123,7 +127,9 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
         .then(({ bundle, migrated }) => {
           if (!isMounted()) return;
           setConfigDir(bundle.config_dir || '');
-          const diskPrefs = bundleToPrefs(bundle);
+          const diskPrefs = bundleToPrefs(bundle, {
+            hasLegacyLocalPrefs: Boolean(hadLegacyPrefsRef.current),
+          });
           lastSyncedPatchJsonRef.current = JSON.stringify(prefsToConfigPatch(diskPrefs));
           configHydratedRef.current = true;
           if (!migrated && !prefsDirtyBeforeHydrateRef.current) {
@@ -270,6 +276,7 @@ export function useThemeAndPrefs({ client, clientRef, pushToast }: UseThemeAndPr
     setPrefsTracked((prev) => ({
       ...prev,
       ...defaultDesktopPrefsSlice(),
+      onboardingCompleted: prev.onboardingCompleted,
     }));
     pushToast(prefsRef.current.lang === 'vi' ? 'Đã đặt lại cài đặt Desktop mặc định' : 'Desktop settings reset to defaults');
   }, [clientRef, pushToast, setPrefsTracked]);

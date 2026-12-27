@@ -383,10 +383,10 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
     expect(screen.getByTestId('state-probe').textContent).toContain(t.shortcutConflictError);
     expect(document.body.dataset.mxCapturingShortcut).toBe('true');
 
-    // Valid chord ('ctrl+\\') accepted and exits capture mode
-    fireEvent.keyDown(window, { key: '\\', code: 'Backslash', ctrlKey: true });
+    // Valid chord ('ctrl+shift+\\') accepted and exits capture mode ('ctrl+\\' is default for Split Pane)
+    fireEvent.keyDown(window, { key: '\\', code: 'Backslash', ctrlKey: true, shiftKey: true });
     expect(document.body.dataset.mxCapturingShortcut).toBeUndefined();
-    expect(screen.getByTestId('state-probe').textContent).toContain('|ctrl+\\|');
+    expect(screen.getByTestId('state-probe').textContent).toContain('|ctrl+shift+\\|');
 
     // Per-row reset restores default 'ctrl+b'
     fireEvent.click(screen.getByRole('button', { name: `${t.resetShortcut} ${t.kbToggleSidebar}` }));
@@ -648,7 +648,7 @@ describe('Wave 3 Desktop Android Parity & Full Settings', () => {
       await vi.waitFor(() => {
         const body = container.querySelector('.mx-workspace-body');
         const children = body ? Array.from(body.children) : [];
-        const mainIdx = children.findIndex((el) => el.tagName === 'MAIN');
+        const mainIdx = children.findIndex((el) => el.tagName === 'MAIN' || Boolean(el.querySelector('main')));
         const sideIdx = children.findIndex((el) => el.classList.contains('mx-sidebar') && el.classList.contains('right'));
         expect(mainIdx).toBeGreaterThanOrEqual(0);
         expect(sideIdx).toBeGreaterThan(mainIdx);

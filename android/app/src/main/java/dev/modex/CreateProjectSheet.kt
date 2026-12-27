@@ -1,7 +1,7 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -256,11 +257,19 @@ internal fun CreateProjectSheet(
                     enabled = !creating,
                     monospace = true,
                     labelAction = {
+                        val browseEnabled = connected && !creating
+                        val browseInteraction = remember { MutableInteractionSource() }
+                        val browsePressed by browseInteraction.collectModexPressedAsState(browseEnabled)
                         Box(
                             Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = connected && !creating, role = Role.Button) {
+                                .clickable(
+                                    interactionSource = browseInteraction,
+                                    indication = null,
+                                    enabled = browseEnabled,
+                                    role = Role.Button,
+                                ) {
                                     val start = parentDir.trim().takeIf { it.startsWith("/") || it.startsWith("~") || isWindowsDrivePath(it) }.orEmpty().ifBlank { "~" }
                                     onBrowseFolder(start)
                                 }
@@ -271,7 +280,8 @@ internal fun CreateProjectSheet(
                                 tr("Browse…", "Duyệt…"),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                color = if (browseEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                modifier = Modifier.alpha(if (browsePressed && browseEnabled) 0.52f else 1f),
                             )
                         }
                     },
@@ -326,11 +336,19 @@ internal fun CreateProjectSheet(
                             color = palette.subtext,
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
+                        val browseEnabled = connected && !creating
+                        val browseInteraction = remember { MutableInteractionSource() }
+                        val browsePressed by browseInteraction.collectModexPressedAsState(browseEnabled)
                         Box(
                             Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = connected && !creating, role = Role.Button) {
+                                .clickable(
+                                    interactionSource = browseInteraction,
+                                    indication = null,
+                                    enabled = browseEnabled,
+                                    role = Role.Button,
+                                ) {
                                     onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } })
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -340,20 +358,24 @@ internal fun CreateProjectSheet(
                                 tr("Browse…", "Duyệt…"),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (connected && !creating) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                color = if (browseEnabled) palette.accent else palette.subtext.copy(alpha = 0.5f),
+                                modifier = Modifier.alpha(if (browsePressed && browseEnabled) 0.52f else 1f),
                             )
                         }
                     }
                     Surface(
                         onClick = { onBrowseFolder(existingFolder.ifBlank { defaultParentDir.ifBlank { "~" } }) },
                         enabled = connected && !creating,
-                        color = palette.mantle,
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
                         shape = CircleShape,
-                        border = BorderStroke(0.5.dp, palette.hairline),
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(CircleShape, palette)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {

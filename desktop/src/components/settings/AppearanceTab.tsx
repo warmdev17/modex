@@ -1,40 +1,99 @@
+import { useEffect, useState } from 'react';
 import { ChatGlyph } from '../icons/ChatGlyph';
 import type { Dict, Lang } from '../../i18n/strings';
-import { ACCENT_PRESETS, MODEX_THEMES, type ThemeMode } from '../../theme/catalog';
+import { settingsStringsFor, type SettingsStrings } from '../../i18n/settingsStrings';
+import { normalizeBackdropIntensity, type BackdropIntensity } from '../../theme/applyTheme';
+import { ACCENT_PRESETS, MODEX_THEMES, normalizeCustomAccentHex, type ThemeMode } from '../../theme/catalog';
+import { SheetSwitchControl } from './SettingsControls';
 
 interface AppearanceTabProps {
   t: Dict;
+  st?: SettingsStrings;
   themeMode: ThemeMode;
   darkThemeId: string;
   lightThemeId: string;
   accentId: string;
   lang: Lang;
+  uiStyle?: 'glassy' | 'basic';
+  backdropIntensity?: BackdropIntensity;
+  enhancedEffects?: boolean;
   configDir?: string;
   hasResetDesktopConfig: boolean;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onSelectTheme: (id: string, isDark: boolean) => void;
   onSelectAccent: (id: string) => void;
   onChangeLang: (lang: Lang) => void;
+  onChangeUiStyle?: (style: 'glassy' | 'basic') => void;
+  onChangeBackdropIntensity?: (intensity: BackdropIntensity) => void;
+  onChangeEnhancedEffects?: (enabled: boolean) => void;
+  onReplayOnboarding?: () => void;
   onRequestResetDesktop: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
 export function AppearanceTab({
   t,
+  st,
   themeMode,
   darkThemeId,
   lightThemeId,
   accentId,
   lang,
+  uiStyle = 'glassy',
+  backdropIntensity = 'vivid',
+  enhancedEffects = true,
   configDir,
   hasResetDesktopConfig,
   onChangeThemeMode,
   onSelectTheme,
   onSelectAccent,
   onChangeLang,
+  onChangeUiStyle,
+  onChangeBackdropIntensity,
+  onChangeEnhancedEffects,
+  onReplayOnboarding,
   onRequestResetDesktop,
   onToast,
 }: AppearanceTabProps) {
+  const effectiveSt = st ?? settingsStringsFor(lang);
+  const effectiveUiStyle: 'glassy' | 'basic' = uiStyle === 'basic' ? 'basic' : 'glassy';
+  const effectiveBackdropIntensity = normalizeBackdropIntensity(backdropIntensity);
+  const effectiveEnhancedEffects = enhancedEffects !== false;
+  const activeCustomHex = normalizeCustomAccentHex(accentId);
+  const [customHexInput, setCustomHexInput] = useState<string>(activeCustomHex ?? '');
+  const [customHexDirtyInvalid, setCustomHexDirtyInvalid] = useState<boolean>(false);
+
+  useEffect(() => {
+    setCustomHexInput(activeCustomHex ?? '');
+    setCustomHexDirtyInvalid(false);
+  }, [activeCustomHex]);
+
+  const activePreset = ACCENT_PRESETS.find((p) => p.id === accentId.trim().toLowerCase());
+  const activeThemeSpec = MODEX_THEMES.find((x) => x.id === (themeMode === 'light' ? lightThemeId : darkThemeId));
+  const fallbackPickerHex =
+    activeCustomHex ??
+    (activePreset && activePreset.id !== 'theme'
+      ? themeMode === 'light'
+        ? activePreset.lightColor
+        : activePreset.darkColor
+      : activeThemeSpec?.palette.accent ?? '#89B4FA');
+  const colorPickerValue = (normalizeCustomAccentHex(fallbackPickerHex) ?? '#89B4FA').toLowerCase();
+
+  const handleCustomHexChange = (raw: string) => {
+    setCustomHexInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setCustomHexDirtyInvalid(false);
+      return;
+    }
+    const normalized = normalizeCustomAccentHex(raw);
+    if (normalized) {
+      setCustomHexDirtyInvalid(false);
+      onSelectAccent(normalized);
+    } else {
+      setCustomHexDirtyInvalid(true);
+    }
+  };
   const darkThemes = MODEX_THEMES.filter((x) => x.palette.isDark);
   const lightThemes = MODEX_THEMES.filter((x) => !x.palette.isDark);
 
@@ -125,6 +184,98 @@ export function AppearanceTab({
         </div>
       </div>
 
+      <div className="mx-sheet-section">
+        <div className="mx-sheet-group">
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{t.uiStyleLabel}</span>
+              <span className="mx-sheet-row-desc">{t.uiStyleDesc}</span>
+            </div>
+            <div className="mx-seg" role="group" aria-label={t.uiStyleLabel}>
+              {(['glassy', 'basic'] as const).map((styleVal) => (
+                <button
+                  key={styleVal}
+                  type="button"
+                  aria-pressed={effectiveUiStyle === styleVal}
+                  className={`mx-seg-item ${effectiveUiStyle === styleVal ? 'active' : ''}`}
+                  onClick={() => onChangeUiStyle?.(styleVal)}
+                >
+                  {styleVal === 'glassy' ? t.uiStyleGlassy : t.uiStyleBasic}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{effectiveSt.backdropIntensityLabel}</span>
+              <span className="mx-sheet-row-desc">{effectiveSt.backdropIntensityDesc}</span>
+              {effectiveUiStyle === 'basic' && (
+                <span className="mx-sheet-row-desc">
+                  {lang === 'vi'
+                    ? `Chỉ áp dụng cho giao diện ${t.uiStyleGlassy}.`
+                    : `${t.uiStyleGlassy} UI style only.`}
+                </span>
+              )}
+            </div>
+            <div
+              className="mx-seg"
+              role="group"
+              aria-label={effectiveSt.backdropIntensityLabel}
+              aria-disabled={effectiveUiStyle === 'basic' || undefined}
+              style={effectiveUiStyle === 'basic' ? { opacity: 0.55 } : undefined}
+            >
+              {(
+                [
+                  ['off', effectiveSt.backdropIntensityOff],
+                  ['subtle', effectiveSt.backdropIntensitySubtle],
+                  ['vivid', effectiveSt.backdropIntensityVivid],
+                ] as Array<[BackdropIntensity, string]>
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  disabled={effectiveUiStyle === 'basic'}
+                  aria-pressed={effectiveBackdropIntensity === val}
+                  className={`mx-seg-item ${effectiveBackdropIntensity === val ? 'active' : ''}`}
+                  onClick={() => onChangeBackdropIntensity?.(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mx-sheet-row">
+            <div className="mx-sheet-row-text">
+              <span className="mx-sheet-row-title">{t.enhancedEffectsLabel}</span>
+              <span className="mx-sheet-row-desc">{t.enhancedEffectsDesc}</span>
+            </div>
+            <SheetSwitchControl
+              label={t.enhancedEffectsLabel}
+              checked={effectiveEnhancedEffects}
+              onToggle={() => onChangeEnhancedEffects?.(!effectiveEnhancedEffects)}
+            />
+          </div>
+
+          {onReplayOnboarding && (
+            <div className="mx-sheet-row">
+              <div className="mx-sheet-row-text">
+                <span className="mx-sheet-row-title">{t.replayOnboardingLabel}</span>
+                <span className="mx-sheet-row-desc">{t.replayOnboardingDesc}</span>
+              </div>
+              <button
+                type="button"
+                className="mx-btn mx-btn-sm mx-btn-outlined"
+                onClick={onReplayOnboarding}
+              >
+                {t.replayOnboardingBtn}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>{t.accentColor}</span>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -158,7 +309,72 @@ export function AppearanceTab({
               </button>
             );
           })}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '2px 4px 2px 8px',
+              borderRadius: 'var(--mx-r-pill)',
+              border: `1px solid ${activeCustomHex ? 'var(--mx-accent)' : 'var(--mx-glass-border, var(--mx-hairline))'}`,
+              background: activeCustomHex
+                ? 'color-mix(in srgb, var(--mx-primary-container) 62%, transparent)'
+                : 'var(--mx-glass-control-bg, var(--mx-surface))',
+            }}
+          >
+            <input
+              type="color"
+              aria-label={effectiveSt.customAccentAria}
+              title={effectiveSt.customAccentLabel}
+              value={colorPickerValue}
+              onChange={(e) => {
+                const normalized = normalizeCustomAccentHex(e.target.value);
+                if (!normalized) return;
+                setCustomHexInput(normalized);
+                setCustomHexDirtyInvalid(false);
+                onSelectAccent(normalized);
+              }}
+              style={{
+                width: 18,
+                height: 18,
+                padding: 0,
+                border: '1px solid var(--mx-hairline)',
+                borderRadius: '50%',
+                background: 'transparent',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            />
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+              {effectiveSt.customAccentLabel}
+            </span>
+            <input
+              type="text"
+              className="mx-input mono"
+              value={customHexInput}
+              onChange={(e) => handleCustomHexChange(e.target.value)}
+              placeholder={effectiveSt.customAccentPlaceholder}
+              aria-label={effectiveSt.customAccentPlaceholder}
+              aria-invalid={customHexDirtyInvalid || undefined}
+              spellCheck={false}
+              maxLength={12}
+              style={{
+                width: 86,
+                height: 24,
+                minHeight: 24,
+                padding: '0 7px',
+                fontSize: 11.5,
+                borderRadius: 'var(--mx-r-pill)',
+                borderColor: customHexDirtyInvalid ? 'var(--mx-danger)' : undefined,
+              }}
+            />
+          </div>
         </div>
+        {customHexDirtyInvalid && (
+          <span role="alert" style={{ fontSize: 11.5, color: 'var(--mx-danger)' }}>
+            {effectiveSt.customAccentInvalid}
+          </span>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

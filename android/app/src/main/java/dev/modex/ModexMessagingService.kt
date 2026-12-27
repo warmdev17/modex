@@ -12,7 +12,8 @@ internal class ModexMessagingService : FirebaseMessagingService() {
         val app = application as? ModexApplication ?: return
         val event = parsePushNotificationMap(message.data) ?: return
         if (event.eventId.isNotBlank()) {
-            app.pushManager.recordReceivedEventId(event.eventId)
+            val baseUrl = app.pushManager.resolveBaseUrlForEvent(event)
+            app.pushManager.recordReceivedEventId(event.eventId, baseUrl)
         }
         app.notifier.onRemotePushEvent(event)
     }

@@ -220,6 +220,12 @@ Modex runs edge-to-edge on Android phones with `safeDrawingPadding()`, `navigati
 ### Named Rules
 **The No-Mystery-Icon Rule.** Never hide a primary creation or destructive action behind a bare, unlabeled generic icon (such as a plain folder icon in a top bar). Primary creation actions carry explicit labels in thumb-reachable creation menus (bottom-bar `(+)` menu with `New chat` and `New project`), empty states, contextual headers where needed (`+ Add host`), and inside related picker menus (`New project…`).
 
+**The Zero-Layout-Shift Rule (No UI Jitter / Reflow).** Transient state transitions (refreshing, checking for updates, uploading files, loading status/quota/options, copying, reconnecting, toggling notices, mounting active badges) MUST NOT shift sibling cards, inputs, buttons, or scroll viewports vertically or horizontally:
+- Keep prior content mounted (muted at `alpha ≈ 0.55f`) during refreshes instead of collapsing multi-line blocks into a shorter skeleton or unmounting CTA rows.
+- Place refresh/busy spinners inside fixed-size `48dp` icon buttons or zero-flow overlaid `2dp` progress bars inside a `Box` (never mount `LinearProgressIndicator` as a child inside `Column(spacedBy(...))`).
+- Render file uploads in-place inside the attachment chip strip (or as a non-layout-measured floating pill) — never insert an extra row between attachments and the text field.
+- Reserve stable `minWidth`/`minHeight` slots for status/button text swaps (`Checking…` ↔ `Up to date`, `Copy` ↔ `Copied`, `Checking…` ↔ `Online`, row trailing indicators) and keep active subagent badges out of compact app-bar title rows.
+
 ## Elevation & Depth
 
 Modex is a flat tonal-layering system (`tonalElevation = 0dp`, `shadowElevation = 0dp` across sheets, dialogs, cards, and toolbars). Depth and grouping come exclusively from stepping across the Mocha neutral ladder (`crust` -> `mantle` -> `base` -> `surface`) paired with crisp `0.5dp` `hairline` strokes.
@@ -278,6 +284,7 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 - **Do** put primary creation actions where users look for them with clear text labels without duplicating the same button twice on one screen (e.g., the bottom-bar `(+)` creation menu with `New chat` / `New project`, an actionable empty-projects card when empty, and `New project…` inside the `New conversation` project dropdown).
 - **Do** align path fields at full width with `Browse…` on the label row so remote paths never clip or misalign.
 - **Do** use `ModexSegmentedControl` (`CircleShape` concentric Full-Pill) for 2–3 way mode toggles and `ModexPickerButton` (`CircleShape` Full-Pill) for dropdown selectors.
+- **Do** preserve layout geometry during transient states: keep prior content mounted (`alpha ≈ 0.55f`), reserve fixed `minWidth`/`minHeight` slots for swapping labels/spinners, overlay `2dp` progress bars inside a `Box`, and render uploads in-place inside the attachment chip strip or floating pills outside measured containers.
 - **Do** verify rendered Android layouts on the emulator (`adb exec-out screencap -p`) at real phone density and inspect contrast, clipping, and alignment before shipping.
 
 ### Don't:
@@ -286,4 +293,5 @@ Every interactive component uses Modex's flat press system (`ModexButtons.kt` + 
 - **Don't** repeat identical helper text right under a dropdown (such as printing `"Outside projects"` directly below an `"Outside projects"` button).
 - **Don't** hardcode raw hex or `Mocha.*` colors when `LocalModexPalette.current` provides the semantic role.
 - **Don't** introduce Material ripple waves, colored drop shadows, nested cards, or oversized hero app bars.
+- **Don't** insert transient `LinearProgressIndicator` rows into `Column(spacedBy(...))`, stack upload/error rows between attachments and the composer input, collapse loaded blocks into shorter skeletons on refresh, or mount active subagent pills inside compact app-bar title rows.
 - **Don't** ship touch targets smaller than `48dp` or omit disabled, loading, empty, and error states.

@@ -386,14 +386,11 @@ export const ChatTranscript = memo(function ChatTranscript({
               style={{ display: 'flex', flexDirection: 'column', gap: 18, padding: '8px 0' }}
             >
               <div
-                className="mx-skeleton-card"
+                className="mx-skeleton-card mx-skel-bubble"
                 style={{
                   alignSelf: 'flex-end',
                   width: '44%',
                   maxWidth: 340,
-                  background: 'var(--mx-mantle)',
-                  border: '1px solid var(--mx-hairline)',
-                  borderRadius: 'var(--mx-r-card)',
                   padding: '12px 14px',
                 }}
               >
@@ -403,14 +400,11 @@ export const ChatTranscript = memo(function ChatTranscript({
                 <SkeletonLines widths={['36%', '94%', '88%', '64%']} height={13} gap={9} />
               </div>
               <div
-                className="mx-skeleton-card"
+                className="mx-skeleton-card mx-skel-bubble"
                 style={{
                   alignSelf: 'flex-end',
                   width: '36%',
                   maxWidth: 280,
-                  background: 'var(--mx-mantle)',
-                  border: '1px solid var(--mx-hairline)',
-                  borderRadius: 'var(--mx-r-card)',
                   padding: '12px 14px',
                 }}
               >

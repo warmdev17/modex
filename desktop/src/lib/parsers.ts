@@ -1896,6 +1896,18 @@ export function resolveActiveTurnStartedAt(readRes: Record<string, unknown>, now
   return fallback > 0 ? fallback : now;
 }
 
+/** Returns true when at least one message renders visibly outside collapsed activity steps. */
+export function hasVisibleConversationMessages(msgs: ChatMessage[]): boolean {
+  return msgs.some(
+    (m) =>
+      m.role === 'user' ||
+      m.role === 'system' ||
+      m.role === 'error' ||
+      m.text.trim().length > 0 ||
+      m.attachments.length > 0,
+  );
+}
+
 /** Extracts an optional turn start timestamp (ms) from a `turn/started` event payload. */
 export function resolveTurnStartedAtFromEvent(params: Record<string, unknown>, now = Date.now()): number {
   const elapsed = asNum(params.elapsed_ms);

@@ -1,7 +1,20 @@
 package dev.modex
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -19,37 +32,117 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun AgentActivityButton(running: Int, onClick: () -> Unit, floating: Boolean = false) {
+internal fun TopBarAgentActivityPill(
+    running: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    pillHeight: Dp = 36.dp,
+) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
+    val runningState = tr("$running running", "$running đang chạy")
+    val baseFill = if (uiStyle == ModexUiStyle.GLASSY) {
+        lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+    } else {
+        palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+    }
+    val restBg = modexGlassInnerControlColor(baseFill, palette, accent = palette.accent)
+    val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, accent = palette.accent)
+    } else {
+        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+    }
+    Box(
+        modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = clickLabel,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = clickLabel
+                stateDescription = runningState
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .height(pillHeight)
+                .clip(CircleShape)
+                .background(containerColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(borderStroke, CircleShape)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 14.dp)
+            Text(
+                running.toString(),
+                color = palette.accent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AgentActivityButton(
+    running: Int,
+    onClick: () -> Unit,
+    floating: Boolean = false,
+    compactTopBar: Boolean = false,
+) {
+    if (compactTopBar) {
+        TopBarAgentActivityPill(running = running, onClick = onClick)
+        return
+    }
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val color = if (running > 0) palette.accent else palette.subtext
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState()
     val clickLabel = tr("Show agent activity", "Xem hoạt động agent")
     val runningState = tr("$running running", "$running đang chạy")
-    val containerColor = if (floating) {
-        when {
-            pressed -> pressedContainerColor(palette.surface, palette)
-            running > 0 -> palette.mantle.copy(alpha = if (palette.isDark) 0.86f else 0.92f)
-            else -> palette.mantle.copy(alpha = 0.86f)
+    val baseFill = if (running > 0) {
+        if (uiStyle == ModexUiStyle.GLASSY) {
+            lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+        } else {
+            palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
         }
     } else {
-        when {
-            pressed -> MaterialTheme.colorScheme.primaryContainer
-            running > 0 -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
-            else -> palette.mantle
-        }
+        palette.mantle
     }
-    val borderColor = if (running > 0) {
-        palette.accent.copy(alpha = if (floating) 0.48f else 0.45f)
+    val restBg = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassSurfaceColor(baseFill, palette, strong = floating)
     } else {
-        softHairline(palette)
+        baseFill
     }
+    val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = modexGlassBorder(
+        palette,
+        accent = if (running > 0) palette.accent.copy(alpha = if (floating) 0.48f else 0.45f) else null,
+    )
     val innerPadding = if (floating) {
         Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
     } else {
@@ -65,10 +158,12 @@ internal fun AgentActivityButton(running: Int, onClick: () -> Unit, floating: Bo
         Surface(
             shape = CircleShape,
             color = containerColor,
-            border = BorderStroke(0.5.dp, borderColor),
+            border = borderStroke,
         ) {
             Row(
-                innerPadding,
+                Modifier
+                    .modexGlassSheen(CircleShape, palette, strong = floating)
+                    .then(innerPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -87,6 +182,7 @@ internal fun AgentActivitySheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val enhanced = LocalModexEnhancedEffects.current
     var filter by remember { mutableStateOf(AgentActivityFilter.ALL) }
     var showAllFinished by remember { mutableStateOf(false) }
     val partition = remember(agents, filter, showAllFinished) {
@@ -106,7 +202,7 @@ internal fun AgentActivitySheet(
             options = listOf(
                 AgentActivityFilter.ALL to tr("All (${partition.totalCount})", "Tất cả (${partition.totalCount})"),
                 AgentActivityFilter.RUNNING to tr("Running (${partition.runningCount})", "Chạy (${partition.runningCount})"),
-                AgentActivityFilter.DONE to tr("Done (${partition.doneCount})", "Xong (${partition.doneCount})"),
+                AgentActivityFilter.DONE to tr("Done (${partition.doneCount})", "Đã xong (${partition.doneCount})"),
             ),
             selected = filter,
             onSelect = { next ->
@@ -119,69 +215,114 @@ internal fun AgentActivitySheet(
         Spacer(Modifier.height(10.dp))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val listHeight = maxHeight * 0.68f
-            if (partition.visibleAgents.isEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (filter == AgentActivityFilter.RUNNING) {
-                        Text(
-                            tr("No subagents running right now", "Không có agent nào đang chạy"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.subtext,
-                        )
-                        if (partition.doneCount > 0) {
-                            OutlinedButton(onClick = {
-                                filter = AgentActivityFilter.DONE
-                                showAllFinished = false
-                            }) {
-                                Text(tr("Show completed (${partition.doneCount})", "Xem đã xong (${partition.doneCount})"))
-                            }
+            val minPaneHeight = if (agents.isNotEmpty()) minOf(220.dp, listHeight) else 0.dp
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (enhanced) {
+                            Modifier.animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .heightIn(min = minPaneHeight),
+            ) {
+                AnimatedContent(
+                    targetState = filter,
+                    transitionSpec = {
+                        if (!enhanced) {
+                            ContentTransform(
+                                targetContentEnter = EnterTransition.None,
+                                initialContentExit = ExitTransition.None,
+                                sizeTransform = null,
+                            )
+                        } else {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 12 else -fullWidth / 12 }
+                            val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 12 else fullWidth / 12 }
+                            ContentTransform(
+                                targetContentEnter = fadeIn(tween(180)) + slideInHorizontally(tween(180), initialOffsetX = enterOffset),
+                                initialContentExit = fadeOut(tween(120)) + slideOutHorizontally(tween(120), targetOffsetX = exitOffset),
+                                sizeTransform = null,
+                            )
                         }
-                    } else if (filter == AgentActivityFilter.DONE) {
-                        Text(
-                            tr("No finished subagents yet", "Chưa có agent nào đã xong"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.subtext,
-                        )
-                    } else {
-                        Text(
-                            tr("No subagent activity yet", "Chưa có hoạt động agent nào"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.subtext,
-                        )
+                    },
+                    label = "agentActivityFilter",
+                ) { activeFilter ->
+                    val activePartition = remember(agents, activeFilter, showAllFinished) {
+                        partitionAgentActivity(agents, activeFilter, showAllFinished)
                     }
-                }
-            } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
-                    items(partition.visibleAgents, key = { it.id }) { agent ->
-                        HorizontalDivider(color = palette.hairline)
-                        AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
-                    }
-                    if (partition.hiddenCount > 0 || partition.canCollapse) {
-                        item(key = "__subagent_fold_toggle__") {
-                            HorizontalDivider(color = palette.hairline)
-                            OutlinedButton(
-                                onClick = { showAllFinished = !showAllFinished },
-                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
-                            ) {
+                    if (activePartition.visibleAgents.isEmpty()) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (activeFilter == AgentActivityFilter.RUNNING) {
                                 Text(
-                                    if (partition.hiddenCount > 0) {
-                                        tr(
-                                            "Show ${partition.hiddenCount} more completed",
-                                            "Hiện thêm ${partition.hiddenCount} đã xong",
-                                        )
-                                    } else {
-                                        tr("Hide older completed", "Ẩn bớt đã xong")
-                                    },
+                                    tr("No subagents running right now", "Không có agent nào đang chạy"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.subtext,
+                                )
+                                if (activePartition.doneCount > 0) {
+                                    OutlinedButton(onClick = {
+                                        filter = AgentActivityFilter.DONE
+                                        showAllFinished = false
+                                    }) {
+                                        Text(tr("Show done (${activePartition.doneCount})", "Xem đã xong (${activePartition.doneCount})"))
+                                    }
+                                }
+                            } else if (activeFilter == AgentActivityFilter.DONE) {
+                                Text(
+                                    tr("No finished subagents yet", "Chưa có agent nào đã xong"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.subtext,
+                                )
+                            } else {
+                                Text(
+                                    tr("No subagent activity yet", "Chưa có hoạt động agent nào"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.subtext,
                                 )
                             }
                         }
-                    }
-                    if (hasOlder) item {
-                        TextButton(onClick = onLoadOlder, enabled = !loading) {
-                            Text(if (loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight), contentPadding = PaddingValues(bottom = 8.dp)) {
+                            items(activePartition.visibleAgents, key = { it.id }) { agent ->
+                                HorizontalDivider(color = softHairline(palette))
+                                AgentActivityRow(agent, onOpenAgent?.takeIf { canOpenAgent(agent) }?.let { open -> { open(agent) } })
+                            }
+                            if (activePartition.hiddenCount > 0 || activePartition.canCollapse) {
+                                item(key = "__subagent_fold_toggle__") {
+                                    HorizontalDivider(color = softHairline(palette))
+                                    OutlinedButton(
+                                        onClick = { showAllFinished = !showAllFinished },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+                                    ) {
+                                        Text(
+                                            if (activePartition.hiddenCount > 0) {
+                                                tr(
+                                                    "Show ${activePartition.hiddenCount} more done",
+                                                    "Hiện thêm ${activePartition.hiddenCount} đã xong",
+                                                )
+                                            } else {
+                                                tr("Hide older done", "Ẩn bớt đã xong")
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (hasOlder) item {
+                                TextButton(onClick = onLoadOlder, enabled = !loading) {
+                                    Text(if (loading) tr("Loading earlier activity…", "Đang tải hoạt động cũ hơn…") else tr("Load earlier activity", "Tải hoạt động cũ hơn"))
+                                }
+                            }
                         }
                     }
                 }

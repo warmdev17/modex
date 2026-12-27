@@ -15,8 +15,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -41,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,6 +52,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -139,14 +145,83 @@ private val PendingAttachmentExportStateSaver = listSaver<MutableState<PendingAt
 )
 
 @Composable
+private fun AttachmentPreviewSkeleton(
+    isImage: Boolean,
+    contentDesc: String,
+) {
+    val palette = LocalModexPalette.current
+    val pulse = rememberSkeletonPulse("attachmentPreviewSkeleton")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isImage) {
+            val frameShape = RoundedCornerShape(14.dp)
+            Surface(
+                color = modexGlassSurfaceColor(palette.mantle, palette),
+                shape = frameShape,
+                border = modexGlassBorder(palette),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.72f)
+                    .padding(horizontal = 24.dp),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .modexGlassSheen(frameShape, palette)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .graphicsLayer { alpha = pulse.value }
+                        .background(palette.surface),
+                )
+            }
+        } else {
+            val lineWidths = remember {
+                listOf(0.56f, 0.84f, 0.72f, 0.90f, 0.44f, 0.78f, 0.66f, 0.88f, 0.52f, 0.74f, 0.60f, 0.40f)
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 18.dp)
+                    .graphicsLayer { alpha = pulse.value },
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                lineWidths.forEach { width ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SkeletonBox(Modifier.width(28.dp), height = 11.dp, shape = CircleShape)
+                        Box(Modifier.weight(1f)) {
+                            SkeletonLine(width, height = 11.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File, onOpen: () -> Unit, onRemove: (() -> Unit)? = null) {
     val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, file.path, file.kind) {
         if (file.kind == "image") value = runCatching { imagePreview(load(file), 384) }.getOrNull()
     }
     val palette = LocalModexPalette.current
+    val tileShape = RoundedCornerShape(10.dp)
     Box {
-        Surface(onClick = onOpen, shape = RoundedCornerShape(10.dp), color = palette.surface, modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp)) {
-            Column {
+        Surface(
+            onClick = onOpen,
+            shape = tileShape,
+            color = modexGlassSurfaceColor(palette.surface, palette),
+            border = modexGlassBorder(palette),
+            modifier = Modifier.width(if (file.kind == "image") 128.dp else 184.dp),
+        ) {
+            Column(Modifier.modexGlassSheen(tileShape, palette)) {
                 if (file.kind == "image") Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
                     val previewDesc = tr("Preview ${file.name}", "Xem trước ${file.name}")
                     image?.let { Image(it, previewDesc, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) } ?: ChatGlyph(ChatIcon.Image)
@@ -157,7 +232,7 @@ internal fun AttachmentTile(file: Attachment, load: suspend (Attachment) -> File
                 }
             }
         }
-        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = palette.mantle.copy(alpha = 0.92f), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
+        if (onRemove != null) IconButton(onClick = onRemove, colors = IconButtonDefaults.iconButtonColors(containerColor = modexGlassSurfaceColor(palette.mantle, palette, strong = true), contentColor = palette.text), modifier = Modifier.align(Alignment.TopEnd).size(48.dp).padding(6.dp)) { ChatGlyph(ChatIcon.Close, tr("Remove ${file.name}", "Gỡ ${file.name}")) }
     }
 }
 
@@ -175,6 +250,7 @@ internal fun AttachmentViewer(
     load: suspend (Attachment) -> File,
     host: String = "",
     gallery: List<Attachment> = emptyList(),
+    onQuoteToComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val pages = remember(file, gallery) {
@@ -201,6 +277,7 @@ internal fun AttachmentViewer(
     var text by remember(activeFile.path) { mutableStateOf<AnnotatedString?>(null) }
     var copied by remember(activeFile.path) { mutableStateOf(false) }
     var wrapLines by rememberSaveable { mutableStateOf(true) }
+    var quoteRange by remember(activeFile.path) { mutableStateOf<Pair<Int, Int>?>(null) }
     val codeListState = rememberLazyListState()
     var loadError by remember(activeFile.path) { mutableStateOf("") }
     var previewError by remember(activeFile.path) { mutableStateOf("") }
@@ -354,8 +431,15 @@ internal fun AttachmentViewer(
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(
+            Modifier.fillMaxSize(),
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+        ) {
+        Column(Modifier.fillMaxSize()) {
+            ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -366,7 +450,7 @@ internal fun AttachmentViewer(
                         onClick = onDismiss,
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        Text(activeFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.text)
                         val resolvedSize = if (activeFile.size > 0L) activeFile.size else local?.takeIf(File::isFile)?.length() ?: 0L
                         val sizeLabel = formatViewerFileSize(resolvedSize)
                         val lineBadge = activeFile.lineStart?.takeIf { it > 0 }?.let { ls ->
@@ -381,15 +465,18 @@ internal fun AttachmentViewer(
                     }
                     if (isGallery) {
                         Surface(
-                            color = palette.surface,
+                            color = modexGlassSurfaceColor(palette.surface, palette, strong = true),
                             shape = CircleShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.padding(end = 6.dp),
                         ) {
                             Text(
                                 "${pagerState.currentPage + 1} / ${pages.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.subtext,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette, strong = true)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
@@ -432,8 +519,8 @@ internal fun AttachmentViewer(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            }
+                Box(Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding(), contentAlignment = Alignment.Center) {
                     if (isGallery) {
                         HorizontalPager(
                             state = pagerState,
@@ -513,12 +600,18 @@ internal fun AttachmentViewer(
                                         TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) }
                                     }
                                 } else {
-                                    CircularProgressIndicator()
+                                    AttachmentPreviewSkeleton(
+                                        isImage = pageFile.kind == "image" || pageFile.name.endsWith(".pdf", ignoreCase = true),
+                                        contentDesc = tr("Loading ${pageFile.name}", "Đang tải ${pageFile.name}"),
+                                    )
                                 }
                             }
                         }
                     } else when {
-                        loading -> CircularProgressIndicator()
+                        loading -> AttachmentPreviewSkeleton(
+                            isImage = activeFile.kind == "image" || activeFile.name.endsWith(".pdf", ignoreCase = true),
+                            contentDesc = tr("Loading ${activeFile.name}", "Đang tải ${activeFile.name}"),
+                        )
                         loadError.isNotEmpty() && local == null -> Column(Modifier.padding(24.dp)) { Text(loadError, color = palette.subtext); TextButton(onClick = { revision++ }) { Text(tr("Retry", "Thử lại")) } }
                         image != null -> {
                             var scale by remember(activeFile.path) { mutableFloatStateOf(1f) }
@@ -572,6 +665,7 @@ internal fun AttachmentViewer(
                             val hlStart = activeFile.lineStart?.takeIf { it > 0 } ?: 0
                             val hlEnd = if (hlStart > 0) (activeFile.lineEnd?.takeIf { it >= hlStart } ?: hlStart) else 0
                             val hlBg = palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.14f)
+                            val selBg = palette.accent.copy(alpha = if (palette.isDark) 0.25f else 0.20f)
                             val hlStripe = palette.accent
                             LaunchedEffect(activeFile.path, hlStart, codeLines.size) {
                                 if (hlStart in 1..codeLines.size) {
@@ -584,17 +678,27 @@ internal fun AttachmentViewer(
                                     LazyColumn(
                                         state = codeListState,
                                         modifier = Modifier.fillMaxSize(),
-                                        contentPadding = PaddingValues(vertical = 12.dp),
+                                        contentPadding = PaddingValues(
+                                            top = 12.dp,
+                                            bottom = if (onQuoteToComposer != null && quoteRange != null) 76.dp else 12.dp,
+                                        ),
                                     ) {
                                         itemsIndexed(codeLines, key = { idx, _ -> idx }) { idx, lineText ->
                                             val lineNo = idx + 1
+                                            val isSelected = quoteRange?.let { lineNo in it.first..it.second } == true
                                             val isHighlighted = hlStart > 0 && lineNo in hlStart..hlEnd
+                                            val lineBg = if (isSelected) selBg else if (isHighlighted) hlBg else Color.Transparent
+                                            val gutterDesc = if (isSelected) {
+                                                tr("Line $lineNo selected. Tap to adjust quote range.", "Đã chọn dòng $lineNo. Chạm để chỉnh đoạn trích dẫn.")
+                                            } else {
+                                                tr("Quote from line $lineNo", "Trích dẫn từ dòng $lineNo")
+                                            }
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .drawBehind {
-                                                        if (isHighlighted) {
-                                                            drawRect(color = hlBg)
+                                                        if (lineBg != Color.Transparent) {
+                                                            drawRect(color = lineBg)
                                                             drawRect(
                                                                 color = hlStripe,
                                                                 topLeft = Offset.Zero,
@@ -607,13 +711,25 @@ internal fun AttachmentViewer(
                                             ) {
                                                 Text(
                                                     text = lineNo.toString(),
-                                                    color = if (isHighlighted) palette.accent else palette.subtext.copy(alpha = 0.6f),
+                                                    color = if (isSelected || isHighlighted) palette.accent else palette.subtext.copy(alpha = 0.6f),
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontFamily = FontFamily.Monospace,
                                                     textAlign = TextAlign.End,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    modifier = Modifier.width(gutterWidth).padding(end = 10.dp),
+                                                    modifier = Modifier
+                                                        .width(gutterWidth)
+                                                        .let { base ->
+                                                            if (onQuoteToComposer != null) {
+                                                                base
+                                                                    .clip(RoundedCornerShape(4.dp))
+                                                                    .clickable(role = Role.Button) {
+                                                                        quoteRange = toggleQuoteSelection(quoteRange, lineNo)
+                                                                    }
+                                                                    .semantics { contentDescription = gutterDesc }
+                                                            } else base
+                                                        }
+                                                        .padding(end = 10.dp),
                                                 )
                                                 Text(
                                                     text = lineText,
@@ -661,11 +777,78 @@ internal fun AttachmentViewer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (actionError.isNotBlank()) {
+                        val activeQuoteRange = quoteRange
+                        val activeRawText = rawText
+                        if (onQuoteToComposer != null && activeQuoteRange != null && activeRawText != null) {
+                            val rangeText = if (activeQuoteRange.first == activeQuoteRange.second) {
+                                "L${activeQuoteRange.first}"
+                            } else {
+                                "L${activeQuoteRange.first}–L${activeQuoteRange.second}"
+                            }
                             Surface(
-                                color = palette.mantle,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                shape = CircleShape,
+                                border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                            ) {
+                                Row(
+                                    Modifier
+                                        .modexGlassSheen(CircleShape, palette, strong = true)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val formatted = formatCodeQuote(
+                                                path = activeFile.path,
+                                                startLine = activeQuoteRange.first,
+                                                endLine = activeQuoteRange.second,
+                                                text = activeRawText,
+                                            )
+                                            if (formatted.isNotBlank()) {
+                                                quoteRange = null
+                                                onQuoteToComposer(formatted)
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.accent,
+                                            contentColor = contrastInkFor(palette.accent),
+                                        ),
+                                        elevation = null,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            tr("Ask about $rangeText", "Hỏi về $rangeText"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { quoteRange = null },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            tr("Clear", "Bỏ chọn"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.subtext,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (actionError.isNotBlank()) {
+                            val errShape = RoundedCornerShape(12.dp)
+                            Surface(
+                                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                                shape = errShape,
+                                border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
                                 tonalElevation = 0.dp,
                                 shadowElevation = 0.dp,
                                 modifier = Modifier.fillMaxWidth(),
@@ -674,7 +857,9 @@ internal fun AttachmentViewer(
                                     actionError,
                                     color = palette.danger,
                                     style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .modexGlassSheen(errShape, palette, strong = true)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                 )
                             }
                         }
@@ -685,16 +870,21 @@ internal fun AttachmentViewer(
                         ) {
                             val activeToast = toast ?: lastToast
                             if (activeToast != null) {
+                                val toastShape = RoundedCornerShape(12.dp)
                                 Surface(
-                                    color = if (palette.isDark) palette.surface else palette.mantle,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f)),
+                                    color = modexGlassSurfaceColor(if (palette.isDark) palette.surface else palette.mantle, palette, strong = true),
+                                    shape = toastShape,
+                                    border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)),
                                     tonalElevation = 0.dp,
                                     shadowElevation = 0.dp,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(
-                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .modexGlassSheen(toastShape, palette, strong = true)
+                                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -743,7 +933,7 @@ internal fun AttachmentViewer(
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-                Surface(color = palette.mantle) {
+                Surface(color = modexGlassSurfaceColor(palette.mantle, palette, strong = true)) {
                     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     val saveAction = {
                         val source = local
@@ -759,6 +949,7 @@ internal fun AttachmentViewer(
                     }
                     Row(
                         Modifier.fillMaxWidth()
+                            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -866,6 +1057,7 @@ internal fun AttachmentViewer(
                     }
                 }
             }
+        }
         }
     }
 }

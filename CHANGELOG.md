@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.123] - 2026-12-27
+
+### Added
+- **Opt-in 3-tier Glassy UI & first-run Welcome onboarding (Android & Desktop):** Added `Glassy` (default) / `Basic` flat toggle plus `Enhanced effects` setting and a 3-step Welcome guide (goals, theme/font/style picker, starter skill/agent hints) across Android (`OnboardingScreen.kt`, `ModexTheme.kt`), Desktop (`OnboardingModal.tsx`, `glassy.css`), and Go shared config (`internal/clientconfig`).
+- **Sculpted Diagonal Twin-Wave accent Aurora backdrop & custom `#RRGGBB` accents:** Added `Off` / `Subtle` / `Vivid` backdrop wash, custom hex accent override with WCAG `>= 4.5:1` multi-pool clamping, Plan-mode pink crossfade, and 16s working breathe across Android (`ModexTheme.kt`), Desktop (`applyTheme.ts`, `catalog.ts`, `glassy.css`), and Go (`internal/theme`, `internal/clientconfig`).
+- **Zero-dependency native Mermaid diagram viewers:** Added Desktop SVG rendering with standalone CSS var export and pan/zoom (`MermaidDiagram.tsx`) plus Android Compose `Canvas` diagrams with fullscreen pinch-zoom (`MermaidParser.kt`, `MermaidDiagramView.kt`).
+- **Quote-to-Composer & Desktop Split-Pane (`Ctrl+\`):** Added quote-to-composer actions from code viewers and Git diffs on Android (`AttachmentPreview`, `GitFileDiffSheet`) and Desktop (`FileViewerModal`, `GitPanel`), plus lazy-loaded `SplitChatPaneHost` (`Ctrl+\`) with symmetric `40px` glassy headers, single crisp divider, and detached floating secondary composer card.
+- **Android persistent follow-up queue & live turn notification:** Persisted per-host FIFO queues across restarts/host switches (`Pause/Resume`, inline Queue button, sidebar badge) and added an ongoing live turn chronometer notification with 200ms coalesced `Stop` action in `ConnectionService` / `ModexNotifier.kt`.
+- **Zero-Layout-Shift design rule:** Documented the normative **Zero-Layout-Shift Rule** in `DESIGN.md` and `AGENTS.md` to eliminate transient UI jumps during loading, refreshing, uploading, and status changes.
+
+### Changed
+- **Seamless frosted edge bars, lifted composer & unified `ActivityList` cards (Android):** Replaced 89%-opaque dark `mantle` slabs on `ModexGlassTopBar`, Home `NavigationBar`, `SessionsScreen` bottom dock, and `PromptComposer` with feather-soft translucent `base` gradient edge veils and a lifted frosted capsule; added `Modifier.modexChromeEdgeFade` `DstIn` alpha dissolve preventing sharp ghost text behind Glassy bars; unified `ActivityList` onto `ModexGlassCard` + `44.dp` recessed glass icon tile matching `Hosts` / `Account` / `Settings`; softened dark sheen glare and top-bar dividers.
+- **Zero-layout-shift sweep & subagent relocation (Android & Desktop):** Moved Android live subagent indicator out of the title bar into inline `LiveTurn` `[~ N]` pill + `7.dp` dot on `...`, replaced `InputChip` with concentric `12.dp` attachment chips and in-place upload chip, tightened Desktop's frosted mode pill (`78×24px`) and unconditionally reserved a `24px` `.mx-composer-pulse` slot, stabilized update/filter/inspector/git button widths across Desktop & Android, and bumped `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1023 → +1031` (`versionCode 1064 > 1063`).
+
+### Fixed
+- **Antigravity parallel subagent cross-wire & blinking retention:** Fixed `firstUnclaimed` early-poll cross-wiring in `internal/antigravity/subagents.go` and retained live subagents across `WORKING` states, reconcile passes, and history loads on Android.
+- **Android dark-glass black text, bottom-sheet border & dead `...` (`More`) clicks:** Provided `LocalContentColor provides palette.text` in `ModexTheme`, switched `ModexSheets` to a 3-sided top/left/right rim, keyed drawer state on `host`, replaced local `::` function references (Kotlin Strong Skipping `AdaptedFunctionReference` stale capture) with explicit lambdas, and tightened `restoreComposerKeyboard` IME races.
+- **Pure-activity history auto-backfill & Desktop E2E hardening:** Added bounded auto-backfill (up to 7–8 pages with `seenCursors` guard) across Android & Desktop so long tool-heavy turns never render blank, switched Desktop `Composer` draft sync to `useLayoutEffect`, persisted in-app notification deduplication across restarts, and hardened `scripts/e2e_desktop.py` for collapsed sidebars and draft cleanup.
+
 ## [v0.1.0-dev.122] - 2026-12-26
 
 ### Added

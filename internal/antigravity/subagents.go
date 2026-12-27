@@ -26,6 +26,11 @@ const (
 	maxSubagentWatchDuration     = 15 * time.Minute
 	subagentStaleRunningAfter    = 5 * time.Minute
 	defaultSubagentStartupGrace  = 30 * time.Second
+	subagentResolveTimeout       = 3 * time.Second
+	subagentResolveInitialPoll   = 25 * time.Millisecond
+	subagentResolveMaxPoll       = 200 * time.Millisecond
+	maxDeferredSubagents         = 128
+	maxDeferredSubagentAge       = 2 * time.Minute
 )
 
 type parentTranscriptScanCacheEntry struct {
@@ -41,6 +46,7 @@ type subagentRef struct {
 	ParentID     string
 	ParentNative string
 	ParentTurn   string
+	ToolCallID   string
 	Workspace    string
 	Role         string
 	BrainDir     string
@@ -231,29 +237,129 @@ func unquoteArg(raw string) string {
 	return raw
 }
 
-func extractCreatedSubagentID(content string) string {
-	const marker = "Created the following subagent:"
-	idx := strings.Index(content, marker)
-	if idx < 0 {
+func stripSingleBullet(s string) string {
+	if len(s) >= 2 && (s[0] == '-' || s[0] == '*') && (s[1] == ' ' || s[1] == '\t') {
+		return strings.TrimLeft(s[2:], " \t")
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i > 0 && i+1 < len(s) && s[i] == '.' && (s[i+1] == ' ' || s[i+1] == '\t') {
+		return strings.TrimLeft(s[i+2:], " \t")
+	}
+	return s
+}
+
+func skipSubagentSeparator(s string, allowComma bool) string {
+	chars := " \t\r\n"
+	if allowComma {
+		chars = " \t\r\n,"
+	}
+	trimmed := strings.TrimLeft(s, chars)
+	// Strip at most one markdown ("- ", "* ") or numbered ("1. ", "2. ") bullet prefix per item.
+	if after := stripSingleBullet(trimmed); after != trimmed {
+		return after
+	}
+	return trimmed
+}
+
+const maxSubagentIntroBytes = 120
+
+func skipOptionalSubagentIntro(raw string) string {
+	trimmed := skipSubagentSeparator(raw, false)
+	if trimmed == "" || trimmed[0] == '{' || trimmed[0] == '[' {
+		return trimmed
+	}
+	// Tolerate at most one short non-JSON intro line directly after the marker and directly before '{'/'['.
+	// Never skip across a blank line or skip lines containing JSON delimiters.
+	s := strings.TrimLeft(raw, " \t")
+	if strings.HasPrefix(s, "\r\n") {
+		s = s[2:]
+	} else if strings.HasPrefix(s, "\n") {
+		s = s[1:]
+	}
+	s = strings.TrimLeft(s, " \t")
+	if s == "" || s[0] == '\n' || s[0] == '\r' {
 		return ""
 	}
-	rest := content[idx+len(marker):]
-	start := strings.IndexByte(rest, '{')
-	if start < 0 {
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
 		return ""
 	}
-	dec := json.NewDecoder(strings.NewReader(rest[start:]))
-	var payload struct {
-		ConversationID string `json:"conversationId"`
-	}
-	if err := dec.Decode(&payload); err != nil {
+	line := strings.TrimSpace(s[:nl])
+	if line == "" || len(line) > maxSubagentIntroBytes || strings.ContainsAny(line, "{}[]") {
 		return ""
 	}
-	id := strings.ToLower(strings.TrimSpace(payload.ConversationID))
-	if !validSubagentUUID(id) {
+	after := strings.TrimLeft(s[nl+1:], " \t")
+	if after == "" || after[0] == '\n' || after[0] == '\r' {
 		return ""
 	}
-	return id
+	after = stripSingleBullet(after)
+	if after != "" && (after[0] == '{' || after[0] == '[') {
+		return after
+	}
+	return ""
+}
+
+func extractCreatedSubagentIDs(content string) []string {
+	markers := []string{
+		"Created the following subagents:",
+		"Created the following subagent:",
+	}
+	bestIdx := -1
+	bestLen := 0
+	for _, marker := range markers {
+		if idx := strings.Index(content, marker); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestLen = len(marker)
+		}
+	}
+	if bestIdx < 0 {
+		return nil
+	}
+	rest := skipOptionalSubagentIntro(content[bestIdx+bestLen:])
+	if rest == "" {
+		return nil
+	}
+	var ids []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if validSubagentUUID(id) && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if rest[0] == '[' {
+		dec := json.NewDecoder(strings.NewReader(rest))
+		var items []struct {
+			ConversationID string `json:"conversationId"`
+		}
+		if err := dec.Decode(&items); err != nil {
+			return nil
+		}
+		for _, item := range items {
+			add(item.ConversationID)
+		}
+		return ids
+	}
+	for rest != "" && rest[0] == '{' {
+		dec := json.NewDecoder(strings.NewReader(rest))
+		var payload struct {
+			ConversationID string `json:"conversationId"`
+		}
+		if err := dec.Decode(&payload); err != nil {
+			break
+		}
+		add(payload.ConversationID)
+		off := int(dec.InputOffset())
+		if off <= 0 || off > len(rest) {
+			break
+		}
+		rest = skipSubagentSeparator(rest[off:], true)
+	}
+	return ids
 }
 
 func extractSystemMessagePrompt(content string) string {
@@ -545,41 +651,39 @@ func scanParentTranscript(brainDirs []string, parentNative string) ([]discovered
 				queue = append(queue, pendingCall{role: cleanSingleLabel(role), prompt: unquoteArg(tc.Args["Prompt"])})
 			}
 		case "GENERIC":
-			childID := extractCreatedSubagentID(step.Content)
-			if childID == "" {
-				continue
-			}
-			role := "Antigravity subagent"
-			prompt := ""
-			if len(queue) > 0 {
-				matchIdx := 0
-				if len(queue) > 1 {
-					if childPrompt := firstChildPrompt(brainDir, childID); childPrompt != "" {
-						for i, cand := range queue {
-							if cand.prompt != "" && cand.prompt == childPrompt {
-								matchIdx = i
-								break
+			for _, childID := range extractCreatedSubagentIDs(step.Content) {
+				role := "Antigravity subagent"
+				prompt := ""
+				if len(queue) > 0 {
+					matchIdx := 0
+					if len(queue) > 1 {
+						if childPrompt := firstChildPrompt(brainDir, childID); childPrompt != "" {
+							for i, cand := range queue {
+								if cand.prompt != "" && cand.prompt == childPrompt {
+									matchIdx = i
+									break
+								}
 							}
 						}
 					}
+					role = queue[matchIdx].role
+					prompt = queue[matchIdx].prompt
+					queue = append(queue[:matchIdx], queue[matchIdx+1:]...)
 				}
-				role = queue[matchIdx].role
-				prompt = queue[matchIdx].prompt
-				queue = append(queue[:matchIdx], queue[matchIdx+1:]...)
-			}
-			if idx, exists := seen[childID]; exists {
-				if role != "" && found[idx].Role == "Antigravity subagent" {
-					found[idx].Role = role
+				if idx, exists := seen[childID]; exists {
+					if role != "" && found[idx].Role == "Antigravity subagent" {
+						found[idx].Role = role
+					}
+					continue
 				}
-				continue
+				seen[childID] = len(found)
+				found = append(found, discoveredSubagent{
+					Native:   childID,
+					Role:     role,
+					Prompt:   prompt,
+					BrainDir: brainDir,
+				})
 			}
-			seen[childID] = len(found)
-			found = append(found, discoveredSubagent{
-				Native:   childID,
-				Role:     role,
-				Prompt:   prompt,
-				BrainDir: brainDir,
-			})
 		case "SYSTEM_MESSAGE":
 			for _, s := range extractSystemSenders(step.Content) {
 				replied[s] = true
@@ -987,9 +1091,201 @@ func subagentEventItem(m message) map[string]any {
 	}
 }
 
-func (r *Router) hasParentTranscriptLocked(parentNative string) bool {
-	_, p := findTranscript(r.effectiveBrainDirsLocked(), parentNative)
-	return p != ""
+type deferredSubagentMeta struct {
+	Role       string   `json:"r,omitempty"`
+	TurnID     string   `json:"t"`
+	ToolCallID string   `json:"c"`
+	Claimed    []string `json:"cl,omitempty"`
+	AddedAt    int64    `json:"at"`
+	Dispatched bool     `json:"d,omitempty"`
+	Resolved   bool     `json:"res,omitempty"`
+}
+
+func isGenericSubagentRole(role string) bool {
+	return role == "" || role == "Antigravity subagent"
+}
+
+func (r *Router) markDeferredResolvedLocked(c *chat, turnID, toolCallID string) {
+	if c == nil || len(c.deferredSubagents) == 0 || turnID == "" || toolCallID == "" {
+		return
+	}
+	key := deferredSubagentKey(turnID, toolCallID)
+	raw, ok := c.deferredSubagents[key]
+	if !ok {
+		return
+	}
+	meta, ok := decodeDeferredSubagent(raw)
+	if !ok || meta.Resolved {
+		return
+	}
+	meta.Resolved = true
+	c.deferredSubagents[key] = encodeDeferredSubagent(meta)
+}
+
+func (r *Router) otherDeferredAwaitingRoleLocked(c *chat, turnID, toolCallID, role string) bool {
+	if c == nil || len(c.deferredSubagents) == 0 {
+		return false
+	}
+	want := ""
+	if strings.TrimSpace(role) != "" {
+		want = cleanSingleLabel(role)
+	}
+	if isGenericSubagentRole(want) {
+		return false
+	}
+	selfKey := deferredSubagentKey(turnID, toolCallID)
+	now := time.Now()
+	for k, raw := range c.deferredSubagents {
+		if k == selfKey {
+			continue
+		}
+		meta, ok := decodeDeferredSubagent(raw)
+		if !ok || meta.Resolved || meta.AddedAt <= 0 || now.Sub(time.Unix(0, meta.AddedAt)) > maxDeferredSubagentAge {
+			continue
+		}
+		if strings.TrimSpace(meta.Role) != "" && strings.EqualFold(cleanSingleLabel(meta.Role), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func deferredSubagentKey(turnID, toolCallID string) string {
+	return strconv.Itoa(len(turnID)) + ":" + turnID + ":" + toolCallID
+}
+
+func encodeDeferredSubagent(m deferredSubagentMeta) string {
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func decodeDeferredSubagent(raw string) (deferredSubagentMeta, bool) {
+	var m deferredSubagentMeta
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return deferredSubagentMeta{}, false
+	}
+	return m, true
+}
+
+func snapshotClaimedSubagents(c *chat) map[string]bool {
+	if len(c.claimedSubagents) == 0 {
+		return nil
+	}
+	snap := make(map[string]bool, len(c.claimedSubagents))
+	for native, ok := range c.claimedSubagents {
+		if ok {
+			snap[native] = true
+		}
+	}
+	return snap
+}
+
+func claimedSlice(c *chat) []string {
+	if len(c.claimedSubagents) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(c.claimedSubagents))
+	for native, ok := range c.claimedSubagents {
+		if ok {
+			out = append(out, native)
+		}
+	}
+	return out
+}
+
+func claimedSet(natives []string) map[string]bool {
+	if len(natives) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(natives))
+	for _, native := range natives {
+		out[native] = true
+	}
+	return out
+}
+
+func (r *Router) canHaveParentTranscriptLocked(parentNative string) bool {
+	return validSubagentUUID(parentNative) && len(r.effectiveBrainDirsLocked()) > 0
+}
+
+func (r *Router) recordDeferredSubagentLocked(c *chat, turnID, toolCallID, role string, dispatched bool) {
+	if c.deferredSubagents == nil {
+		c.deferredSubagents = map[string]string{}
+	}
+	now := time.Now()
+	for k, raw := range c.deferredSubagents {
+		meta, ok := decodeDeferredSubagent(raw)
+		if !ok || meta.AddedAt <= 0 || now.Sub(time.Unix(0, meta.AddedAt)) > maxDeferredSubagentAge {
+			delete(c.deferredSubagents, k)
+		}
+	}
+	key := deferredSubagentKey(turnID, toolCallID)
+	if _, exists := c.deferredSubagents[key]; !exists {
+		for len(c.deferredSubagents) >= maxDeferredSubagents {
+			evictKey := ""
+			evictDispatched := false
+			var evictAt int64
+			for k, raw := range c.deferredSubagents {
+				meta, ok := decodeDeferredSubagent(raw)
+				if !ok {
+					evictKey = k
+					break
+				}
+				better := evictKey == "" ||
+					(meta.Dispatched && !evictDispatched) ||
+					(meta.Dispatched == evictDispatched && (meta.AddedAt < evictAt || (meta.AddedAt == evictAt && k < evictKey)))
+				if better {
+					evictKey = k
+					evictDispatched = meta.Dispatched
+					evictAt = meta.AddedAt
+				}
+			}
+			if evictKey == "" {
+				break
+			}
+			delete(c.deferredSubagents, evictKey)
+		}
+	}
+	c.deferredSubagents[key] = encodeDeferredSubagent(deferredSubagentMeta{
+		Role:       role,
+		TurnID:     turnID,
+		ToolCallID: toolCallID,
+		Claimed:    claimedSlice(c),
+		AddedAt:    now.UnixNano(),
+		Dispatched: dispatched,
+	})
+}
+
+func (r *Router) finishDeferredSubagentsLocked(c *chat, turn, outcomeStatus string) {
+	if len(c.deferredSubagents) == 0 {
+		return
+	}
+	now := time.Now()
+	flushPending := outcomeStatus == "interrupted" || outcomeStatus == "failed"
+	terminalStatus := "unknown"
+	if outcomeStatus == "interrupted" {
+		terminalStatus = "interrupted"
+	}
+	for key, raw := range c.deferredSubagents {
+		meta, ok := decodeDeferredSubagent(raw)
+		if !ok {
+			delete(c.deferredSubagents, key)
+			continue
+		}
+		if flushPending && meta.TurnID == turn && !meta.Dispatched {
+			delete(c.deferredSubagents, key)
+			target := newInvocationTarget(meta.Role, meta.TurnID, meta.ToolCallID, len(c.messages))
+			target.Status = terminalStatus
+			c.emitInvocation(meta.TurnID, "completed", target)
+			continue
+		}
+		if meta.AddedAt <= 0 || now.Sub(time.Unix(0, meta.AddedAt)) > maxDeferredSubagentAge {
+			delete(c.deferredSubagents, key)
+		}
+	}
+	if len(c.deferredSubagents) == 0 {
+		c.deferredSubagents = nil
+	}
 }
 
 func (r *Router) registerSubagentLocked(c *chat, sub discoveredSubagent, parentTurn string) subagentRef {
@@ -1014,6 +1310,9 @@ func (r *Router) registerSubagentLocked(c *chat, sub discoveredSubagent, parentT
 		if ref.ParentTurn == "" {
 			ref.ParentTurn = prev.ParentTurn
 		}
+		if ref.ToolCallID == "" {
+			ref.ToolCallID = prev.ToolCallID
+		}
 	}
 	r.subagents[subID] = ref
 	if c.claimedSubagents == nil {
@@ -1028,75 +1327,208 @@ func (r *Router) updateInvocationLocked(c *chat, u acp.Update) {
 		c.updateInvocation(u)
 		return
 	}
+	if u.ToolCallID == "" {
+		return
+	}
+	// Check deferred subagents keyed by (turnID, toolCallID) before gating on c.active so late
+	// tool_call_update events arriving after finishLocked still resolve for their original turn.
+	if u.TurnID != "" && len(c.deferredSubagents) > 0 {
+		key := deferredSubagentKey(u.TurnID, u.ToolCallID)
+		if raw, deferred := c.deferredSubagents[key]; deferred {
+			meta, ok := decodeDeferredSubagent(raw)
+			if !ok || meta.TurnID != u.TurnID {
+				delete(c.deferredSubagents, key)
+				return
+			}
+			if meta.Dispatched {
+				return
+			}
+			status := invocationStatus(u.Status)
+			roleUpdated := u.Role != "" && meta.Role == ""
+			if roleUpdated {
+				meta.Role = u.Role
+			}
+			if !invocationEnded(status) {
+				if roleUpdated {
+					c.deferredSubagents[key] = encodeDeferredSubagent(meta)
+				}
+				return
+			}
+			if r.closing || c.Deleted {
+				return
+			}
+			meta.Dispatched = true
+			if status != "invocationCompleted" {
+				meta.Resolved = true
+				c.deferredSubagents[key] = encodeDeferredSubagent(meta)
+				target := newInvocationTarget(meta.Role, meta.TurnID, meta.ToolCallID, len(c.messages))
+				target.Status = status
+				c.emitInvocation(meta.TurnID, "completed", target)
+				return
+			}
+			c.deferredSubagents[key] = encodeDeferredSubagent(meta)
+			brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
+			parentID, parentNative := c.ID, c.Native
+			claimed := claimedSet(meta.Claimed)
+			r.subagentWG.Add(1)
+			go func() {
+				defer r.subagentWG.Done()
+				r.resolveLiveSubagent(brainDirs, parentID, parentNative, meta.TurnID, meta.ToolCallID, meta.Role, claimed)
+			}()
+			return
+		}
+	}
 	if c.active == "" || c.active != u.TurnID {
 		return
 	}
-	// If this invocation was deferred for local transcript UUID resolution, handle its completion.
-	if role, deferred := c.deferredSubagents[u.ToolCallID]; deferred {
+	if u.Kind == "tool_call" && u.Subagent && r.canHaveParentTranscriptLocked(c.Native) {
 		status := invocationStatus(u.Status)
 		if !invocationEnded(status) {
+			r.recordDeferredSubagentLocked(c, u.TurnID, u.ToolCallID, u.Role, false)
 			return
 		}
-		delete(c.deferredSubagents, u.ToolCallID)
 		if status != "invocationCompleted" {
-			target := newInvocationTarget(role, u.TurnID, u.ToolCallID, len(c.messages))
-			target.Status = status
-			c.emitInvocation(u.TurnID, "completed", target)
+			c.updateInvocation(u)
 			return
 		}
-		if r.closing {
+		if r.closing || c.Deleted {
 			return
 		}
+		claimed := snapshotClaimedSubagents(c)
+		r.recordDeferredSubagentLocked(c, u.TurnID, u.ToolCallID, u.Role, true)
 		brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
-		parentID, parentNative, turnID, toolCallID := c.ID, c.Native, u.TurnID, u.ToolCallID
+		parentID, parentNative, turnID, toolCallID, role := c.ID, c.Native, u.TurnID, u.ToolCallID, u.Role
 		r.subagentWG.Add(1)
 		go func() {
 			defer r.subagentWG.Done()
-			r.resolveLiveSubagent(brainDirs, parentID, parentNative, turnID, toolCallID, role)
+			r.resolveLiveSubagent(brainDirs, parentID, parentNative, turnID, toolCallID, role, claimed)
 		}()
 		return
-	}
-	if u.Kind == "tool_call" && u.Subagent && r.hasParentTranscriptLocked(c.Native) {
-		status := invocationStatus(u.Status)
-		if !invocationEnded(status) {
-			if c.deferredSubagents == nil {
-				c.deferredSubagents = map[string]string{}
-			}
-			c.deferredSubagents[u.ToolCallID] = u.Role
-			return
-		}
 	}
 	c.updateInvocation(u)
 }
 
-func (r *Router) resolveLiveSubagent(brainDirs []string, parentID, parentNative, turnID, toolCallID, fallbackRole string) {
-	var matched *discoveredSubagent
-	for attempt := 0; attempt < 6; attempt++ {
+func (r *Router) matchClaimedByReconcileLocked(c *chat, turnID, toolCallID, fallbackRole string, claimedAtAdd map[string]bool, allowGeneric bool) (subagentRef, bool) {
+	wantRole := ""
+	if strings.TrimSpace(fallbackRole) != "" {
+		wantRole = cleanSingleLabel(fallbackRole)
+	}
+	var generic subagentRef
+	hasGeneric := false
+	for native, claimed := range c.claimedSubagents {
+		if !claimed || claimedAtAdd[native] {
+			continue
+		}
+		ref, ok := r.subagents[subagentPrefix+native]
+		if !ok || ref.ToolCallID != "" {
+			continue
+		}
+		if ref.ParentTurn != "" && ref.ParentTurn != turnID {
+			continue
+		}
+		if wantRole != "" && strings.EqualFold(ref.Role, wantRole) {
+			return ref, true
+		}
+		if allowGeneric && (isGenericSubagentRole(wantRole) || isGenericSubagentRole(ref.Role)) {
+			if r.otherDeferredAwaitingRoleLocked(c, turnID, toolCallID, ref.Role) {
+				continue
+			}
+			if !hasGeneric || ref.Native < generic.Native {
+				generic = ref
+				hasGeneric = true
+			}
+		}
+	}
+	return generic, hasGeneric
+}
+
+func chatActivityIsLiveLocked(c *chat, subID string) bool {
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		act := c.messages[i].Activity
+		if c.messages[i].Role != "agent_activity" || act == nil {
+			continue
+		}
+		for _, tgt := range act.Targets {
+			if tgt.ID == subID {
+				return act.Live
+			}
+		}
+	}
+	return false
+}
+
+func (r *Router) bindClaimedByReconcileLocked(c *chat, ref subagentRef, turnID, toolCallID string) {
+	ref.ToolCallID = toolCallID
+	if ref.ParentTurn == "" {
+		ref.ParentTurn = turnID
+	}
+	r.subagents[ref.ID] = ref
+	if chatActivityIsLiveLocked(c, ref.ID) {
+		r.ensureSubagentWatcherLocked(ref)
+	}
+}
+
+func (r *Router) resolveLiveSubagent(brainDirs []string, parentID, parentNative, turnID, toolCallID, fallbackRole string, claimedAtAdd map[string]bool) {
+	deadline := time.Now().Add(subagentResolveTimeout)
+	poll := subagentResolveInitialPoll
+	wantRole := ""
+	if strings.TrimSpace(fallbackRole) != "" {
+		wantRole = cleanSingleLabel(fallbackRole)
+	}
+	genericWant := isGenericSubagentRole(wantRole)
+	for {
 		if r.ctx.Err() != nil {
 			return
 		}
+		// Avoid scanParentSubagentsCached here: child firstChildPrompt lookups are not part of the
+		// parent transcript (path, size, modTime) cache key and could pin a stale FIFO role match.
 		subs, _ := scanParentSubagents(brainDirs, parentNative)
+		finalAttempt := time.Until(deadline) <= 0
+		var matched *discoveredSubagent
+		var ref subagentRef
+		var parentActive bool
 		r.mu.Lock()
 		c := r.chats[parentID]
 		if c == nil || c.Deleted || r.closing {
 			r.mu.Unlock()
 			return
 		}
+		firstUnclaimed := -1
 		for i := range subs {
-			if !c.claimedSubagents[subs[i].Native] {
+			if c.claimedSubagents[subs[i].Native] {
+				continue
+			}
+			if wantRole != "" && strings.EqualFold(subs[i].Role, wantRole) {
 				s := subs[i]
 				matched = &s
 				break
 			}
-		}
-		if matched != nil {
-			if matched.Role == "" || matched.Role == "Antigravity subagent" {
-				if fallbackRole != "" {
-					matched.Role = cleanSingleLabel(fallbackRole)
-				}
+			if (genericWant || finalAttempt) && firstUnclaimed < 0 &&
+				!r.otherDeferredAwaitingRoleLocked(c, turnID, toolCallID, subs[i].Role) {
+				firstUnclaimed = i
 			}
-			ref := r.registerSubagentLocked(c, *matched, turnID)
-			parentActive := c.active != ""
+		}
+		if matched == nil && firstUnclaimed >= 0 {
+			s := subs[firstUnclaimed]
+			matched = &s
+		}
+		if matched == nil {
+			if claimedRef, ok := r.matchClaimedByReconcileLocked(c, turnID, toolCallID, fallbackRole, claimedAtAdd, false); ok {
+				r.bindClaimedByReconcileLocked(c, claimedRef, turnID, toolCallID)
+				r.markDeferredResolvedLocked(c, turnID, toolCallID)
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+		} else {
+			if isGenericSubagentRole(matched.Role) && fallbackRole != "" {
+				matched.Role = cleanSingleLabel(fallbackRole)
+			}
+			ref = r.registerSubagentLocked(c, *matched, turnID)
+			ref.ToolCallID = toolCallID
+			r.subagents[ref.ID] = ref
+			r.markDeferredResolvedLocked(c, turnID, toolCallID)
+			parentActive = c.active != ""
 			r.mu.Unlock()
 
 			_, status, active := readSubagentTranscript(ref.BrainDir, ref.Native, matched.ParentReplied, parentActive)
@@ -1110,7 +1542,7 @@ func (r *Router) resolveLiveSubagent(brainDirs []string, parentID, parentNative,
 				action = "completed"
 			}
 			r.mu.Lock()
-			if cur := r.chats[parentID]; cur != nil && !cur.Deleted {
+			if cur := r.chats[parentID]; cur != nil && !cur.Deleted && !r.closing {
 				cur.emitInvocation(turnID, action, target)
 				if active {
 					r.ensureSubagentWatcherLocked(ref)
@@ -1119,21 +1551,52 @@ func (r *Router) resolveLiveSubagent(brainDirs []string, parentID, parentNative,
 			r.mu.Unlock()
 			return
 		}
-		r.mu.Unlock()
+
+		if finalAttempt {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			// Run one final scan with finalAttempt=true once the resolve deadline expires.
+			continue
+		}
+		wait := poll
+		if wait > remaining {
+			wait = remaining
+		}
+		poll *= 2
+		if poll > subagentResolveMaxPoll {
+			poll = subagentResolveMaxPoll
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-r.ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(75 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
-	// Fallback: if transcript never recorded a conversationId, preserve legacy agy-call visibility.
+	// Fallback: re-check reconcileParentSubagents claims before emitting legacy agy-call visibility.
 	r.mu.Lock()
-	if cur := r.chats[parentID]; cur != nil && !cur.Deleted {
+	if cur := r.chats[parentID]; cur != nil && !cur.Deleted && !r.closing {
+		if claimedRef, ok := r.matchClaimedByReconcileLocked(cur, turnID, toolCallID, fallbackRole, claimedAtAdd, true); ok {
+			r.bindClaimedByReconcileLocked(cur, claimedRef, turnID, toolCallID)
+			r.markDeferredResolvedLocked(cur, turnID, toolCallID)
+			r.mu.Unlock()
+			return
+		}
+		r.markDeferredResolvedLocked(cur, turnID, toolCallID)
 		target := newInvocationTarget(fallbackRole, turnID, toolCallID, len(cur.messages))
 		target.Status = "invocationCompleted"
 		cur.emitInvocation(turnID, "completed", target)
 	}
 	r.mu.Unlock()
+}
+
+type reconciledSubagentState struct {
+	sub    discoveredSubagent
+	status string
+	active bool
 }
 
 func (r *Router) reconcileParentSubagents(c *chat) {
@@ -1144,7 +1607,8 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 	}
 	brainDirs := append([]string(nil), r.effectiveBrainDirsLocked()...)
 	parentNative := c.Native
-	parentActive := c.active != ""
+	parentTurn := c.active
+	parentActive := parentTurn != ""
 	r.mu.Unlock()
 
 	subs, _, steps := scanParentTranscript(brainDirs, parentNative)
@@ -1160,12 +1624,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 	if len(subs) == 0 {
 		return
 	}
-	type subState struct {
-		sub    discoveredSubagent
-		status string
-		active bool
-	}
-	states := make([]subState, 0, len(subs))
+	states := make([]reconciledSubagentState, 0, len(subs))
 	for _, s := range subs {
 		_, st, act, missing := readSubagentTranscriptState(s.BrainDir, s.Native, s.ParentReplied, parentActive)
 		if missing && !s.ParentReplied && parentActive {
@@ -1174,13 +1633,21 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 		} else if st == "unknown" && s.ParentReplied {
 			st = "completed"
 		}
-		states = append(states, subState{sub: s, status: st, active: act})
+		states = append(states, reconciledSubagentState{sub: s, status: st, active: act})
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.applyReconciledSubagentsLocked(c, parentTurn, states)
+}
+
+func (r *Router) applyReconciledSubagentsLocked(c *chat, parentTurn string, states []reconciledSubagentState) {
 	if c.Deleted || r.closing {
 		return
+	}
+	tagTurn := ""
+	if c.active == parentTurn {
+		tagTurn = parentTurn
 	}
 	alreadyPresent := map[string]int{}
 	legacyIndices := []int{}
@@ -1199,7 +1666,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 
 	usedLegacy := map[int]bool{}
 	for _, st := range states {
-		ref := r.registerSubagentLocked(c, st.sub, c.active)
+		ref := r.registerSubagentLocked(c, st.sub, tagTurn)
 		if idx, ok := alreadyPresent[st.sub.Native]; ok {
 			item := c.messages[idx].Activity
 			item.Targets[0].Label = ref.Role
@@ -1265,7 +1732,7 @@ func (r *Router) reconcileParentSubagents(c *chat) {
 				Targets: []invocationTarget{{ID: ref.ID, Label: ref.Role, Status: st.status, Openable: true}},
 				Live:    st.active,
 			}
-			c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: c.active, Activity: &item})
+			c.messages = append(c.messages, message{ID: id, Role: "agent_activity", Turn: tagTurn, Activity: &item})
 		}
 		if st.active {
 			r.ensureSubagentWatcherLocked(ref)

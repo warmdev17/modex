@@ -23,8 +23,9 @@ import {
 } from '../lib/keybindings';
 import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
 import type { ThemeMode } from '../theme/catalog';
-import { defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/useModexStore';
+import { DEFAULT_SPLIT_PANE_KEYBINDING, defaultDesktopPrefsSlice, type PersistedPrefs } from '../state/prefs';
 import type { Dict, Lang } from '../i18n/strings';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import type {
   DesktopUpdateCheck,
   HostProfile,
@@ -109,6 +110,7 @@ interface SettingsModalProps {
   onInsertSnippet?: (body: string, snippetName: string) => void;
   desktopUpdate?: DesktopUpdateCheck | null;
   onDesktopUpdateChecked?: (info: DesktopUpdateCheck) => void;
+  onReplayOnboarding?: () => void;
   onClose: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -161,10 +163,12 @@ export function SettingsModal({
   onInsertSnippet,
   desktopUpdate = null,
   onDesktopUpdateChecked,
+  onReplayOnboarding,
   onClose,
   onToast,
 }: SettingsModalProps) {
   const notifPrefs = normalizeNotificationPrefs(notifications ?? DEFAULT_NOTIFICATION_PREFS);
+  const st = useMemo(() => settingsStringsFor(lang), [lang]);
   const effectivePrefs = useMemo<PersistedPrefs>(
     () =>
       prefs ?? {
@@ -206,6 +210,8 @@ export function SettingsModal({
           return t.kbToggleTerminal;
         case 'toggle_preview':
           return t.kbTogglePreview;
+        case 'toggle_split_pane':
+          return st.kbToggleSplitPane;
         case 'toggle_mode':
           return t.kbToggleMode;
         case 'toggle_detail':
@@ -218,7 +224,7 @@ export function SettingsModal({
           return t.kbZoomReset;
       }
     },
-    [t],
+    [st, t],
   );
 
   useEffect(() => {
@@ -376,17 +382,36 @@ export function SettingsModal({
           {tab === 'appearance' ? (
             <AppearanceTab
               t={t}
+              st={st}
               themeMode={themeMode}
               darkThemeId={darkThemeId}
               lightThemeId={lightThemeId}
               accentId={accentId}
               lang={lang}
+              uiStyle={effectivePrefs.uiStyle}
+              backdropIntensity={effectivePrefs.backdropIntensity}
+              enhancedEffects={effectivePrefs.enhancedEffects}
               configDir={configDir}
               hasResetDesktopConfig={Boolean(onResetDesktopConfig)}
               onChangeThemeMode={onChangeThemeMode}
               onSelectTheme={onSelectTheme}
               onSelectAccent={onSelectAccent}
               onChangeLang={onChangeLang}
+              onChangeUiStyle={(uiStyle) => onUpdatePrefs?.((prev) => ({ ...prev, uiStyle }))}
+              onChangeBackdropIntensity={(backdropIntensity) =>
+                onUpdatePrefs?.((prev) => ({ ...prev, backdropIntensity }))
+              }
+              onChangeEnhancedEffects={(enhancedEffects) =>
+                onUpdatePrefs?.((prev) => ({ ...prev, enhancedEffects }))
+              }
+              onReplayOnboarding={
+                onReplayOnboarding
+                  ? () => {
+                      onClose();
+                      onReplayOnboarding();
+                    }
+                  : undefined
+              }
               onRequestResetDesktop={() => setConfirmResetDesktop(true)}
               onToast={onToast}
             />
@@ -413,7 +438,10 @@ export function SettingsModal({
                 setCapturingAction(null);
                 onUpdatePrefs?.((prev) => ({
                   ...prev,
-                  keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
+                  keybindings: {
+                    ...DEFAULT_DESKTOP_KEYBINDINGS,
+                    toggle_split_pane: DEFAULT_SPLIT_PANE_KEYBINDING,
+                  },
                 }));
               }}
             />
@@ -451,6 +479,7 @@ export function SettingsModal({
             <AccountsSection
               key={activeHostId}
               t={t}
+              st={st}
               client={client}
               workspace={workspace}
               onAccountsChanged={onAccountsChanged}
@@ -461,6 +490,7 @@ export function SettingsModal({
             <ExtensionsTab
               key={`${activeHostId}:${workspace}`}
               t={t}
+              st={st}
               client={client}
               workspace={workspace}
               active={open && tab === 'extensions'}
@@ -469,6 +499,7 @@ export function SettingsModal({
           ) : tab === 'hosts' ? (
             <HostsSection
               t={t}
+              st={st}
               client={client}
               hosts={hosts}
               activeHostId={activeHostId}
@@ -490,6 +521,7 @@ export function SettingsModal({
           ) : (
             <HostDiagnosticsTab
               t={t}
+              st={st}
               client={client}
               activeHostId={activeHostId}
               diag={hostDiag}

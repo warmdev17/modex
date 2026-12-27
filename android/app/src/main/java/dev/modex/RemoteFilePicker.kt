@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,7 +66,13 @@ internal fun RemoteFilePicker(
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
+        val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(
+            Modifier.fillMaxSize(),
+            color = if (glassy) Color.Transparent else palette.base,
+            contentColor = palette.text,
+        ) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) { ChatGlyph(ChatIcon.Close, tr("Close file browser", "Đóng trình duyệt tệp")) }
@@ -75,16 +82,18 @@ internal fun RemoteFilePicker(
                         style = MaterialTheme.typography.titleMedium,
                     )
                 }
+                val crumbShape = RoundedCornerShape(10.dp)
                 Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(8.dp),
+                    color = modexGlassSurfaceColor(palette.mantle, palette),
+                    shape = crumbShape,
+                    border = modexGlassBorder(palette),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     val currentPath = directory?.path ?: initialPath
                     val crumbs = currentPath.trim('/').split('/').filter(String::isNotEmpty)
                     val breadcrumbScroll = rememberScrollState()
                     LaunchedEffect(currentPath) { breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue) }
-                    Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.modexGlassSheen(crumbShape, palette).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).horizontalScroll(breadcrumbScroll), verticalAlignment = Alignment.CenterVertically) {
                             if (directory != null && isWindowsDrivePath(currentPath)) {
                                 val normalized = currentPath.replace('\\', '/')
@@ -247,6 +256,7 @@ internal fun RemoteFilePicker(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (folderMode) tr("Use this folder", "Chọn thư mục này") else tr("Attach (${chosen.size})", "Đính kèm (${chosen.size})")) }
             }
+        }
         }
     }
     if (newFolder) ModexAlertDialog(

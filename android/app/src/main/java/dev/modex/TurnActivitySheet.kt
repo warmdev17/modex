@@ -311,13 +311,18 @@ private fun TurnActivityTimelineRow(
                                 ),
                             )
                         }
+                        val thoughtShape = RoundedCornerShape(14.dp)
                         Surface(
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                            shape = thoughtShape,
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(thoughtShape, palette, strong = false),
+                            ) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -527,13 +532,18 @@ internal fun TurnCodeBox(
 ) {
     val palette = LocalModexPalette.current
     val vScroll = rememberScrollState()
+    val codeBoxShape = RoundedCornerShape(14.dp)
     Surface(
-        color = palette.crust,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.crust, palette, strong = true),
+        shape = codeBoxShape,
+        border = modexGlassBorder(palette),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(codeBoxShape, palette, strong = true),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -718,43 +728,50 @@ internal fun TurnActivityFullscreenDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    IconButton(onClick = onDismiss) {
-                        ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(
-                            target.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = palette.text,
-                        )
-                        if (target.langLabel.isNotBlank()) {
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+            ) {
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IconButton(onClick = onDismiss) {
+                            ChatGlyph(ChatIcon.Close, tr("Close fullscreen view", "Đóng toàn màn hình"), color = palette.text)
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                target.langLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = palette.subtext,
+                                target.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = palette.text,
                             )
+                            if (target.langLabel.isNotBlank()) {
+                                Text(
+                                    target.langLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.subtext,
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
+                        }) {
+                            Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
                         }
                     }
-                    TextButton(onClick = {
-                        if (copyToClipboard(context, target.langLabel, target.copyText)) copied = true else notifyCopyFailed(context)
-                    }) {
-                        Text(if (copied) tr("Copied", "Đã chép") else tr("Copy", "Sao chép"))
-                    }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
                 SelectionContainer {
                     Column(
                         Modifier.fillMaxSize()
+                            .modexSymmetricCutoutHorizontalPadding()
                             .verticalScroll(vScroll)
                             .then(if (target.isCode) Modifier.horizontalScroll(hScroll) else Modifier)
                             .padding(16.dp),
@@ -777,6 +794,7 @@ internal fun TurnActivityFullscreenDialog(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -90,3 +90,92 @@ func TestResolveModesFallbackAndPlanCollisionAvoidance(t *testing.T) {
 		t.Fatalf("expected PlanAccent away from red accent, got plan=%q accent=%q", redDracula.Palette.PlanAccent, redDracula.Palette.Accent)
 	}
 }
+
+func TestNormalizeCustomAccentHex(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "#12ab3f", want: "#12AB3F"},
+		{raw: "#ABCDEF", want: "#ABCDEF"},
+		{raw: "  #00ff88  ", want: "#00FF88"},
+		{raw: "\t#a1b2c3", want: "#A1B2C3"},
+	}
+	for _, tc := range valid {
+		got, ok := NormalizeCustomAccentHex(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("NormalizeCustomAccentHex(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"#fff",
+		"#FFF",
+		"#12345",
+		"#1234567",
+		"#12345678",
+		"123456",
+		"#gggggg",
+		"#12 345",
+		"#12 3456",
+		"#123456\n",
+		"\n#123456",
+		"#12\n3456",
+		"#123456\r",
+		"#123456\x00",
+		"cyan",
+		"theme",
+		"##123456",
+	}
+	for _, raw := range invalid {
+		if got, ok := NormalizeCustomAccentHex(raw); ok || got != "" {
+			t.Fatalf("NormalizeCustomAccentHex(%q) = (%q, %v), want (\"\", false)", raw, got, ok)
+		}
+	}
+}
+
+func TestResolveCustomAccentHexAndPlanCollision(t *testing.T) {
+	greenDark := Resolve("dark", "catppuccin-mocha", "catppuccin-latte", " #22c55e ", true)
+	if greenDark.AccentID != "#22C55E" || greenDark.Palette.Accent != "#22C55E" {
+		t.Fatalf("expected custom accent #22C55E, got id=%q accent=%q", greenDark.AccentID, greenDark.Palette.Accent)
+	}
+	if greenDark.Palette.OnAccent != ContrastInkFor("#22C55E") {
+		t.Fatalf("unexpected OnAccent %q for #22C55E", greenDark.Palette.OnAccent)
+	}
+	if greenDark.Palette.PlanAccent != "#F5C2E7" {
+		t.Fatalf("expected default PlanAccent kept for #22C55E, got %q", greenDark.Palette.PlanAccent)
+	}
+
+	blueLight := Resolve("light", "catppuccin-mocha", "github-light", "#1d4ed8", false)
+	if blueLight.AccentID != "#1D4ED8" || blueLight.Palette.Accent != "#1D4ED8" || blueLight.Palette.OnAccent != "#FFFFFF" {
+		t.Fatalf("unexpected light custom resolve: %+v", blueLight.Palette)
+	}
+
+	pinkDark := Resolve("dark", "catppuccin-mocha", "catppuccin-latte", "#f472b6", true)
+	if pinkDark.AccentID != "#F472B6" || pinkDark.Palette.Accent != "#F472B6" {
+		t.Fatalf("expected pink custom accent #F472B6, got id=%q accent=%q", pinkDark.AccentID, pinkDark.Palette.Accent)
+	}
+	if pinkDark.Palette.PlanAccent == "#F5C2E7" ||
+		HueDeltaDegrees(pinkDark.Palette.PlanAccent, pinkDark.Palette.Accent) < 55 ||
+		colorRGBDistance(pinkDark.Palette.PlanAccent, pinkDark.Palette.Accent) < 0.45 {
+		t.Fatalf("expected PlanAccent to avoid pink custom collision, got plan=%q accent=%q", pinkDark.Palette.PlanAccent, pinkDark.Palette.Accent)
+	}
+
+	roseLight := Resolve("light", "catppuccin-mocha", "catppuccin-latte", "#e11d48", false)
+	if roseLight.AccentID != "#E11D48" || roseLight.Palette.Accent != "#E11D48" {
+		t.Fatalf("expected rose custom accent #E11D48, got id=%q accent=%q", roseLight.AccentID, roseLight.Palette.Accent)
+	}
+	if HueDeltaDegrees(roseLight.Palette.PlanAccent, roseLight.Palette.Accent) < 55 ||
+		colorRGBDistance(roseLight.Palette.PlanAccent, roseLight.Palette.Accent) < 0.45 {
+		t.Fatalf("expected PlanAccent to avoid rose custom collision, got plan=%q accent=%q", roseLight.Palette.PlanAccent, roseLight.Palette.Accent)
+	}
+
+	for _, bad := range []string{"#fff", "#12345678", "#123456\n"} {
+		fb := Resolve("dark", "catppuccin-mocha", "catppuccin-latte", bad, true)
+		if fb.AccentID != "theme" || fb.Palette.Accent != "#89B4FA" {
+			t.Fatalf("expected fallback for %q, got id=%q accent=%q", bad, fb.AccentID, fb.Palette.Accent)
+		}
+	}
+}

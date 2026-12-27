@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -59,6 +61,26 @@ internal data class InAppNotification(
 
 internal fun inAppBannerAutoDismissMs(kind: String): Long =
     if (kind == PUSH_KIND_DECISION_REQUIRED) 8_000L else 5_000L
+
+internal fun inAppBannerBaseSurfaceColor(palette: ModexPalette): Color =
+    if (!palette.isDark) palette.base else palette.mantle
+
+internal fun inAppBannerBorderColor(statusColor: Color, palette: ModexPalette): Color {
+    val bannerSurface = inAppBannerBaseSurfaceColor(palette)
+    val minTarget = 3.05f
+    val opaque = statusColor.copy(alpha = 1f)
+    fun passes(candidate: Color): Boolean =
+        contrastRatio(candidate, bannerSurface) >= minTarget &&
+            contrastRatio(candidate, palette.base) >= minTarget &&
+            contrastRatio(candidate, palette.mantle) >= minTarget
+    if (passes(opaque)) return opaque
+    val target = if (palette.isDark) Color.White else Color.Black
+    for (step in 1..20) {
+        val candidate = lerp(opaque, target, step * 0.04f)
+        if (passes(candidate)) return candidate
+    }
+    return lerp(opaque, target, 0.85f)
+}
 
 @Composable
 internal fun InAppNotificationOverlay(
@@ -94,15 +116,19 @@ internal fun InAppNotificationOverlay(
             PUSH_KIND_TURN_FAILED -> palette.danger
             else -> palette.success
         }
+        val baseSurface = inAppBannerBaseSurfaceColor(palette)
+        val containerColor = modexFloatingGlassOverlayColor(baseSurface, palette)
+        val borderColor = inAppBannerBorderColor(statusColor, palette)
         var dragAccumulated by remember(item.id) { mutableFloatStateOf(0f) }
         var dismissedThisGesture by remember(item.id) { mutableStateOf(false) }
 
+        val bannerShape = RoundedCornerShape(16.dp)
         Surface(
             onClick = { if (isActive) onOpen(item) },
             enabled = isActive,
-            color = palette.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.7f)),
+            color = containerColor,
+            shape = bannerShape,
+            border = BorderStroke(1.dp, borderColor),
             modifier = Modifier
                 .fillMaxWidth()
                 .pointerInput(item.id, dismissSwipeThresholdPx) {
@@ -129,6 +155,7 @@ internal fun InAppNotificationOverlay(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .modexGlassSheen(bannerShape, palette, strong = true)
                     .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -137,9 +164,12 @@ internal fun InAppNotificationOverlay(
                     AgentLogo(item.agent, size = 22.dp)
                     Box(
                         Modifier
-                            .size(8.dp)
+                            .size(11.dp)
                             .clip(CircleShape)
-                            .background(statusColor),
+                            .background(baseSurface)
+                            .padding(1.5.dp)
+                            .clip(CircleShape)
+                            .background(borderColor),
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

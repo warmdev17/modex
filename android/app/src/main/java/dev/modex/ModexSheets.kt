@@ -3,6 +3,9 @@ package dev.modex
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,25 +19,37 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -48,16 +63,32 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun modexOutlinedTextFieldColors(): TextFieldColors {
+internal fun modexOutlinedTextFieldColors(
+    transparentContainer: Boolean = false,
+): TextFieldColors {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val fill = when {
+        transparentContainer -> Color.Transparent
+        glassy -> modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+        else -> palette.mantle
+    }
+    val disabledFill = when {
+        transparentContainer -> Color.Transparent
+        glassy -> fill.copy(alpha = (fill.alpha * 0.65f).coerceAtLeast(0.45f))
+        else -> palette.mantle.copy(alpha = 0.6f)
+    }
+    val unfocusedBorder = if (glassy) softHairline(palette) else palette.hairline
     return OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = palette.mantle,
-        unfocusedContainerColor = palette.mantle,
-        disabledContainerColor = palette.mantle.copy(alpha = 0.6f),
-        errorContainerColor = palette.mantle,
+        focusedContainerColor = fill,
+        unfocusedContainerColor = fill,
+        disabledContainerColor = disabledFill,
+        errorContainerColor = fill,
         focusedBorderColor = palette.accent,
-        unfocusedBorderColor = palette.hairline,
-        disabledBorderColor = palette.hairline.copy(alpha = 0.5f),
+        unfocusedBorderColor = unfocusedBorder,
+        disabledBorderColor = unfocusedBorder.copy(alpha = 0.5f),
         errorBorderColor = palette.danger,
         focusedTextColor = palette.text,
         unfocusedTextColor = palette.text,
@@ -75,6 +106,7 @@ internal fun modexOutlinedTextFieldColors(): TextFieldColors {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ModexAlertDialog(
     onDismissRequest: () -> Unit,
@@ -86,23 +118,95 @@ internal fun ModexAlertDialog(
     titleContentColor: Color = LocalModexPalette.current.text,
 ) {
     val palette = LocalModexPalette.current
-    AlertDialog(
-        onDismissRequest = onDismissRequest,
-        containerColor = palette.base,
-        titleContentColor = titleContentColor,
-        textContentColor = palette.text,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(20.dp),
-        icon = icon,
-        title = {
-            ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
-                title()
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val dialogShape = RoundedCornerShape(20.dp)
+    if (uiStyle == ModexUiStyle.BASIC) {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            containerColor = palette.base,
+            titleContentColor = titleContentColor,
+            textContentColor = palette.text,
+            tonalElevation = 0.dp,
+            shape = dialogShape,
+            icon = icon,
+            title = {
+                ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
+                    title()
+                }
+            },
+            text = text,
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+        )
+        return
+    }
+    BasicAlertDialog(onDismissRequest = onDismissRequest) {
+        SyncDialogSystemBars(palette, clearDimBehind = false)
+        androidx.compose.material3.Surface(
+            color = modexGlassSurfaceColor(palette.base, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            shape = dialogShape,
+            border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 280.dp, max = 560.dp)
+                    .modexGlassSheen(
+                        shape = dialogShape,
+                        palette = palette,
+                        uiStyle = uiStyle,
+                        enhancedEffects = enhanced,
+                        strong = true,
+                    )
+                    .padding(24.dp),
+            ) {
+                if (icon != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 16.dp),
+                    ) {
+                        icon()
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .align(if (icon != null) Alignment.CenterHorizontally else Alignment.Start)
+                        .padding(bottom = 16.dp),
+                ) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides titleContentColor) {
+                        ProvideTextStyle(MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)) {
+                            title()
+                        }
+                    }
+                }
+                if (text != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(bottom = 24.dp),
+                    ) {
+                        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides palette.text) {
+                            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                text()
+                            }
+                        }
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
             }
-        },
-        text = text,
-        confirmButton = confirmButton,
-        dismissButton = dismissButton,
-    )
+        }
+    }
 }
 
 /** Shared flat circular top-bar button meeting the 48 dp touch-target rule. */
@@ -113,13 +217,20 @@ internal fun ModexHeaderCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tint: Color? = null,
     buttonSize: Dp = 48.dp,
     circleSize: Dp = 40.dp,
     glyphSize: Dp = 20.dp,
+    showActivityDot: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
+    val baseFill = modexGlassInnerControlColor(palette.surface, palette)
+    val buttonFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
+    val buttonBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
+    val iconColor = if (enabled) (tint ?: palette.text) else palette.subtext.copy(alpha = 0.5f)
     Box(
         modifier
             .size(buttonSize)
@@ -134,16 +245,31 @@ internal fun ModexHeaderCircleButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = if (pressed && enabled) pressedContainerColor(palette.surface, palette) else palette.surface,
-            shape = CircleShape,
-            modifier = Modifier.size(circleSize),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(circleSize)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(buttonFill, CircleShape)
+                    .modexGlassSheen(CircleShape, palette, strong = false)
+                    .then(if (buttonBorder != null) Modifier.border(buttonBorder, CircleShape) else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
                 ChatGlyph(
                     icon,
-                    color = if (enabled) palette.text else palette.subtext.copy(alpha = 0.5f),
+                    color = iconColor,
                     glyphSize = glyphSize,
+                )
+            }
+            if (showActivityDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 1.dp, y = (-1).dp)
+                        .size(10.dp)
+                        .background(palette.base, CircleShape)
+                        .padding(1.5.dp)
+                        .background(palette.accent, CircleShape),
                 )
             }
         }
@@ -162,14 +288,23 @@ internal fun <T> ModexSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
     val inset = 4.dp
     val horizontalPad = if (compact) 8.dp else 10.dp
     val labelStyle = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
     val hairline = softHairline(palette)
+    val trackColor = modexGlassSurfaceColor(controlTrackColor(palette), palette, uiStyle, strong = false, enhancedEffects = enhanced)
+    val trackBorder = when {
+        glassy -> modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+        palette.isDark && palette.crust == palette.base -> BorderStroke(0.5.dp, hairline)
+        else -> null
+    }
     Surface(
-        color = controlTrackColor(palette),
+        color = trackColor,
         shape = CircleShape,
-        border = if (palette.isDark && palette.crust == palette.base) BorderStroke(0.5.dp, hairline) else null,
+        border = trackBorder,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -185,19 +320,38 @@ internal fun <T> ModexSegmentedControl(
                 val customTint = if (isSelected) selectedAccent?.invoke(value) else null
                 val interaction = remember(value) { MutableInteractionSource() }
                 val pressed by interaction.collectModexPressedAsState(enabled)
-                val baseThumbColor = when {
+                val targetThumbColor = when {
                     !isSelected -> Color.Transparent
                     customTint != null -> customTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                    else -> controlThumbColor(palette)
+                    else -> modexGlassSurfaceColor(
+                        controlThumbColor(palette),
+                        palette,
+                        uiStyle,
+                        strong = true,
+                        enhancedEffects = enhanced,
+                    )
                 }
+                val animatedThumbColor by animateColorAsState(
+                    targetValue = targetThumbColor,
+                    animationSpec = if (enhanced) tween(durationMillis = 160) else snap(),
+                    label = "segmentedThumbColor",
+                )
                 val pillColor = when {
                     pressed && enabled && !isSelected -> palette.surface.copy(alpha = 0.45f)
-                    pressed && enabled -> pressedContainerColor(baseThumbColor, palette)
-                    else -> baseThumbColor
+                    pressed && enabled -> pressedContainerColor(animatedThumbColor, palette)
+                    else -> animatedThumbColor
                 }
                 val pillBorder = when {
-                    customTint != null -> BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
-                    isSelected -> BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    customTint != null -> if (glassy) {
+                        modexGlassBorder(palette, uiStyle, accent = customTint.copy(alpha = 0.65f), enhancedEffects = enhanced)
+                    } else {
+                        BorderStroke(0.5.dp, customTint.copy(alpha = 0.55f))
+                    }
+                    isSelected -> if (glassy) {
+                        modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+                    } else {
+                        BorderStroke(0.5.dp, hairline.copy(alpha = 0.75f))
+                    }
                     else -> null
                 }
                 Box(
@@ -222,6 +376,13 @@ internal fun <T> ModexSegmentedControl(
                             .fillMaxSize()
                             .clip(CircleShape)
                             .background(pillColor, CircleShape)
+                            .then(
+                                if (isSelected && glassy) {
+                                    Modifier.modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhanced, strong = true)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .then(if (pillBorder != null) Modifier.border(pillBorder, CircleShape) else Modifier)
                             .padding(horizontal = horizontalPad, vertical = 8.dp),
                     ) {
@@ -261,6 +422,7 @@ internal fun ModexTextField(
     supportingText: String? = null,
     labelAction: (@Composable () -> Unit)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     showLabel: Boolean = true,
 ) {
     val palette = LocalModexPalette.current
@@ -287,6 +449,12 @@ internal fun ModexTextField(
                 labelAction?.invoke()
             }
         }
+        val fieldShape = RoundedCornerShape(14.dp)
+        val uiStyle = LocalModexUiStyle.current
+        val enhanced = LocalModexEnhancedEffects.current
+        val glassy = uiStyle == ModexUiStyle.GLASSY
+        val fieldFill = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+            .let { if (enabled) it else it.copy(alpha = (it.alpha * 0.65f).coerceAtLeast(0.45f)) }
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
@@ -303,10 +471,24 @@ internal fun ModexTextField(
             maxLines = maxLines,
             enabled = enabled,
             isError = isError,
-            shape = RoundedCornerShape(14.dp),
-            colors = modexOutlinedTextFieldColors(),
+            shape = fieldShape,
+            colors = modexOutlinedTextFieldColors(transparentContainer = glassy),
             keyboardOptions = keyboardOptions,
-            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = label },
+            keyboardActions = keyboardActions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (glassy) {
+                        Modifier
+                            .clip(fieldShape)
+                            .background(fieldFill, fieldShape)
+                            .modexGlassSheen(fieldShape, palette, uiStyle, enhancedEffects = enhanced, strong = false)
+                    } else {
+                        Modifier
+                    },
+                )
+                .blockSidebarSwipe()
+                .semantics { contentDescription = label },
         )
         if (!supportingText.isNullOrBlank()) {
             Text(
@@ -331,19 +513,31 @@ internal fun ModexPickerButton(
     containerColor: Color = LocalModexPalette.current.mantle,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
     val visuallyEnabled = enabled || keepVisualEnabled
     val hairline = softHairline(palette)
+    val pickerFill = modexGlassSurfaceColor(containerColor, palette, uiStyle, strong = false, enhancedEffects = enhanced)
+    val pickerBorder = if (uiStyle == ModexUiStyle.GLASSY) {
+        if (visuallyEnabled) modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
+        else BorderStroke(0.75.dp, hairline.copy(alpha = 0.45f))
+    } else {
+        BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f))
+    }
     Surface(
         onClick = onClick,
         enabled = enabled,
-        color = containerColor,
+        color = pickerFill,
         contentColor = if (visuallyEnabled) palette.text else palette.subtext,
         shape = CircleShape,
-        border = BorderStroke(0.5.dp, if (visuallyEnabled) hairline else hairline.copy(alpha = 0.45f)),
+        border = pickerBorder,
         modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(CircleShape, palette, uiStyle, enhancedEffects = enhanced, strong = false)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -435,6 +629,47 @@ internal fun ModexBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val topCornerRadius = 22.dp
+    val sheetShape = RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius)
+    val sheetContainerColor = modexGlassSurfaceColor(palette.base, palette, strong = true)
+    val sheetGlassBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
+    val sheetRimModifier = if (sheetGlassBorder != null) {
+        Modifier.drawWithContent {
+            drawContent()
+            val strokePx = sheetGlassBorder.width.toPx()
+            if (strokePx <= 0f || size.width <= 0f || size.height <= 0f) return@drawWithContent
+            val half = strokePx / 2f
+            val radius = (topCornerRadius.toPx() - half)
+                .coerceAtLeast(0f)
+                .coerceAtMost(minOf(size.width, size.height) / 2f)
+            val left = half
+            val top = half
+            val right = size.width - half
+            val diameter = radius * 2f
+            val path = Path().apply {
+                moveTo(left, size.height)
+                lineTo(left, top + radius)
+                arcTo(
+                    rect = Rect(left, top, left + diameter, top + diameter),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false,
+                )
+                lineTo(right - radius, top)
+                arcTo(
+                    rect = Rect(right - diameter, top, right, top + diameter),
+                    startAngleDegrees = 270f,
+                    sweepAngleDegrees = 90f,
+                    forceMoveTo = false,
+                )
+                lineTo(right, size.height)
+            }
+            drawPath(path = path, brush = sheetGlassBorder.brush, style = Stroke(width = strokePx))
+        }
+    } else {
+        Modifier
+    }
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { dismissible || it != SheetValue.Hidden },
@@ -443,40 +678,71 @@ internal fun ModexBottomSheet(
         onDismissRequest = { if (dismissible) onDismiss() },
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
-        containerColor = palette.base,
+        containerColor = sheetContainerColor,
         contentColor = palette.text,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
-        },
+        shape = sheetShape,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        dragHandle = null,
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = false)
         Column(
-            Modifier.fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .modexSymmetricCutoutHorizontalPadding(16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                leading?.invoke()
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() },
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(
+                    shape = sheetShape,
+                    palette = palette,
+                    uiStyle = uiStyle,
+                    enhancedEffects = LocalModexEnhancedEffects.current,
+                    strong = true,
                 )
-                trailing?.invoke()
+                .then(sheetRimModifier),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (dismissible) {
+                            Modifier.semantics {
+                                dismiss {
+                                    onDismiss()
+                                    true
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                BottomSheetDefaults.DragHandle(color = palette.overlay, width = 36.dp, height = 4.dp)
             }
-            content()
+            Column(
+                Modifier.fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .modexSymmetricCutoutHorizontalPadding(16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    leading?.invoke()
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    trailing?.invoke()
+                }
+                content()
+            }
         }
     }
 }
@@ -484,18 +750,31 @@ internal fun ModexBottomSheet(
 @Composable
 internal fun SheetErrorBox(message: String, modifier: Modifier = Modifier) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val boxShape = RoundedCornerShape(14.dp)
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, uiStyle, accent = palette.danger.copy(alpha = 0.55f), enhancedEffects = enhanced)
+    } else {
+        BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f))
+    }
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = false, enhancedEffects = enhanced),
+        shape = boxShape,
+        border = borderStroke,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
-            message,
-            Modifier.padding(12.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.danger,
-        )
+        Box(
+            modifier = Modifier.modexGlassSheen(boxShape, palette, uiStyle, enhancedEffects = enhanced, strong = false),
+            propagateMinConstraints = true,
+        ) {
+            Text(
+                message,
+                Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.danger,
+            )
+        }
     }
 }
 
@@ -514,10 +793,10 @@ internal fun SheetGroupCard(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        Surface(
-            color = if (palette.isDark) palette.surface else palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = if (palette.isDark) palette.surface else palette.mantle,
+            strong = false,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth(), content = content)
@@ -628,108 +907,148 @@ internal fun AddToMessageSheet(
     onWorkspaceFile: () -> Unit,
     onSkills: () -> Unit,
     onCommands: () -> Unit,
+    onSnippets: (() -> Unit)? = null,
+    queueActionAvailable: Boolean = false,
+    queueActionEnabled: Boolean = false,
+    onQueueAfterTurn: (() -> Unit)? = null,
+    onSuppressKeyboardRestore: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     val appLang = LocalAppLanguage.current
+    fun dismissForAction(action: () -> Unit) {
+        onSuppressKeyboardRestore()
+        onDismiss()
+        action()
+    }
     ModexBottomSheet(title = tr("Add to message", "Thêm vào tin nhắn"), onDismiss = onDismiss) {
-        SheetGroupCard(label = tr("Attach", "Đính kèm")) {
-            if (clipboardHasImage) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SheetGroupCard(label = tr("Attach", "Đính kèm")) {
+                if (clipboardHasImage) {
+                    SheetActionRow(
+                        icon = ChatIcon.Image,
+                        title = tr("Paste image", "Dán ảnh"),
+                        subtitle = tr("From clipboard", "Từ bộ nhớ tạm"),
+                        enabled = attachEnabled,
+                        onClick = { onDismiss(); onPasteClipboard() },
+                    )
+                    HorizontalDivider(color = palette.hairline)
+                }
                 SheetActionRow(
                     icon = ChatIcon.Image,
-                    title = tr("Paste image", "Dán ảnh"),
-                    subtitle = tr("From clipboard", "Từ bộ nhớ tạm"),
+                    title = tr("Photos & videos", "Ảnh & video"),
+                    subtitle = tr("Images or videos from this phone", "Ảnh hoặc video trên điện thoại này"),
                     enabled = attachEnabled,
-                    onClick = { onDismiss(); onPasteClipboard() },
+                    onClick = { dismissForAction(onPhotos) },
                 )
                 HorizontalDivider(color = palette.hairline)
-            }
-            SheetActionRow(
-                icon = ChatIcon.Image,
-                title = tr("Photos & videos", "Ảnh & video"),
-                subtitle = tr("Images or videos from this phone", "Ảnh hoặc video trên điện thoại này"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onPhotos() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetActionRow(
-                icon = ChatIcon.Phone,
-                title = tr("From this phone", "Từ điện thoại này"),
-                subtitle = tr("Documents or files", "Tài liệu hoặc tệp"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onPhoneFiles() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetActionRow(
-                icon = ChatIcon.Computer,
-                title = tr("From connected computer", "Từ máy tính đang kết nối"),
-                subtitle = tr("Browse remote folders over SFTP", "Duyệt thư mục từ xa qua SFTP"),
-                enabled = attachEnabled,
-                onClick = { onDismiss(); onRemoteFiles() },
-            )
-            HorizontalDivider(color = palette.hairline)
-            SheetSwitchRow(
-                title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
-                subtitle = tr("Off auto-compresses photos & videos before upload", "Tắt để tự nén ảnh và video trước khi tải lên"),
-                checked = sendOriginalMedia,
-                onCheckedChange = onToggleSendOriginalMedia,
-                enabled = attachEnabled,
-            )
-        }
-        if (workspaceFilesEnabled || commandsAvailable || referencesAvailable) {
-            SheetGroupCard(label = tr("Insert", "Chèn")) {
-                var added = false
-                if (workspaceFilesEnabled) {
-                    SheetActionRow(
-                        icon = ChatIcon.At,
-                        title = tr("Workspace file", "Tệp workspace"),
-                        subtitle = tr("Search and attach a project file with @", "Tìm và đính kèm tệp dự án bằng @"),
-                        enabled = attachEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onWorkspaceFile() },
-                    )
-                    added = true
-                }
-                if (commandsAvailable || referencesAvailable) {
-                    if (added) HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Skill,
-                        title = tr("Skills", "Kỹ năng"),
-                        subtitle = if (commandsAvailable) tr("Spawns / to pick a skill", "Gõ / để chọn kỹ năng") else tr("Insert skills & plugins", "Chèn kỹ năng & plugin"),
-                        enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onSkills() },
-                    )
-                    added = true
-                }
-                if (commandsAvailable) {
-                    if (added) HorizontalDivider(color = palette.hairline)
-                    SheetActionRow(
-                        icon = ChatIcon.Terminal,
-                        title = tr("Commands", "Lệnh"),
-                        subtitle = tr("Slash commands for this session", "Lệnh gạch chéo cho phiên này"),
-                        enabled = commandsEnabled,
-                        showChevron = true,
-                        onClick = { onDismiss(); onCommands() },
-                    )
-                }
-            }
-        }
-        if (onVoice != null) {
-            SheetGroupCard(label = tr("Voice", "Giọng nói")) {
                 SheetActionRow(
-                    icon = ChatIcon.Mic,
-                    title = tr("Voice input", "Nhập giọng nói"),
-                    subtitle = tr("Speak to append to your prompt", "Nói để thêm vào lời nhắc"),
-                    onClick = { onDismiss(); onVoice() },
+                    icon = ChatIcon.Phone,
+                    title = tr("From this phone", "Từ điện thoại này"),
+                    subtitle = tr("Documents or files", "Tài liệu hoặc tệp"),
+                    enabled = attachEnabled,
+                    onClick = { dismissForAction(onPhoneFiles) },
                 )
-                if (onCycleVoiceLanguage != null) {
-                    HorizontalDivider(color = palette.hairline)
+                HorizontalDivider(color = palette.hairline)
+                SheetActionRow(
+                    icon = ChatIcon.Computer,
+                    title = tr("From connected computer", "Từ máy tính đang kết nối"),
+                    subtitle = tr("Browse remote folders over SFTP", "Duyệt thư mục từ xa qua SFTP"),
+                    enabled = attachEnabled,
+                    onClick = { dismissForAction(onRemoteFiles) },
+                )
+                HorizontalDivider(color = palette.hairline)
+                SheetSwitchRow(
+                    title = tr("Send original media (HD)", "Gửi ảnh & video gốc (HD)"),
+                    subtitle = tr("Off auto-compresses photos & videos before upload", "Tắt để tự nén ảnh và video trước khi tải lên"),
+                    checked = sendOriginalMedia,
+                    onCheckedChange = onToggleSendOriginalMedia,
+                    enabled = attachEnabled,
+                )
+            }
+            if (workspaceFilesEnabled || commandsAvailable || referencesAvailable || onSnippets != null) {
+                SheetGroupCard(label = tr("Insert", "Chèn")) {
+                    var added = false
+                    if (workspaceFilesEnabled) {
+                        SheetActionRow(
+                            icon = ChatIcon.At,
+                            title = tr("Workspace file", "Tệp workspace"),
+                            subtitle = tr("Search and attach a project file with @", "Tìm và đính kèm tệp dự án bằng @"),
+                            enabled = attachEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onWorkspaceFile) },
+                        )
+                        added = true
+                    }
+                    if (commandsAvailable || referencesAvailable) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Skill,
+                            title = tr("Skills", "Kỹ năng"),
+                            subtitle = if (commandsAvailable) tr("Spawns / to pick a skill", "Gõ / để chọn kỹ năng") else tr("Insert skills & plugins", "Chèn kỹ năng & plugin"),
+                            enabled = if (commandsAvailable) commandsEnabled else referenceEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onSkills) },
+                        )
+                        added = true
+                    }
+                    if (commandsAvailable) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.Terminal,
+                            title = tr("Commands", "Lệnh"),
+                            subtitle = tr("Slash commands for this session", "Lệnh gạch chéo cho phiên này"),
+                            enabled = commandsEnabled,
+                            showChevron = true,
+                            onClick = { dismissForAction(onCommands) },
+                        )
+                        added = true
+                    }
+                    if (onSnippets != null) {
+                        if (added) HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            icon = ChatIcon.File,
+                            title = tr("Snippets", "Mẫu prompt"),
+                            subtitle = tr("Insert a saved prompt snippet", "Chèn mẫu prompt đã lưu"),
+                            showChevron = true,
+                            onClick = { dismissForAction(onSnippets) },
+                        )
+                    }
+                }
+            }
+            if (queueActionAvailable && onQueueAfterTurn != null) {
+                SheetGroupCard(label = tr("Follow-up", "Tin nhắn nối tiếp")) {
                     SheetActionRow(
-                        title = tr("Voice language", "Ngôn ngữ giọng nói"),
-                        subtitle = voiceLanguage.displayLabel(appLang),
-                        onClick = onCycleVoiceLanguage,
+                        icon = ChatIcon.Queue,
+                        title = tr("Queue after turn", "Xếp hàng sau lượt này"),
+                        subtitle = tr("Send automatically once this turn finishes", "Tự gửi ngay khi lượt hiện tại hoàn tất"),
+                        enabled = queueActionEnabled,
+                        onClick = { onDismiss(); onQueueAfterTurn() },
                     )
+                }
+            }
+            if (onVoice != null) {
+                SheetGroupCard(label = tr("Voice", "Giọng nói")) {
+                    SheetActionRow(
+                        icon = ChatIcon.Mic,
+                        title = tr("Voice input", "Nhập giọng nói"),
+                        subtitle = tr("Speak to append to your prompt", "Nói để thêm vào lời nhắc"),
+                        onClick = { dismissForAction(onVoice) },
+                    )
+                    if (onCycleVoiceLanguage != null) {
+                        HorizontalDivider(color = palette.hairline)
+                        SheetActionRow(
+                            title = tr("Voice language", "Ngôn ngữ giọng nói"),
+                            subtitle = voiceLanguage.displayLabel(appLang),
+                            onClick = onCycleVoiceLanguage,
+                        )
+                    }
                 }
             }
         }
@@ -755,13 +1074,22 @@ internal fun WorkspaceFilePicker(
             query.isBlank() || ref.name.contains(query, true) || ref.title.contains(query, true)
         }.take(6)
     } else emptyList()
+    val pickerShape = RoundedCornerShape(20.dp)
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val rowBg = if (uiStyle == ModexUiStyle.GLASSY) Color.Transparent else palette.mantle
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+        shape = pickerShape,
+        border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(pickerShape, palette, uiStyle, enhancedEffects = enhanced, strong = true)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     tr("WORKSPACE FILES", "TỆP WORKSPACE"),
@@ -797,7 +1125,7 @@ internal fun WorkspaceFilePicker(
                     val attachFileDesc = tr("Attach workspace file ${file.relative}", "Đính kèm tệp workspace ${file.relative}")
                     Surface(
                         onClick = { onSelectFile(file) },
-                        color = palette.mantle,
+                        color = rowBg,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = attachFileDesc },
                     ) {
@@ -836,7 +1164,7 @@ internal fun WorkspaceFilePicker(
                     items(filteredRefs, key = { "${it.kind}:${it.path}" }) { ref ->
                         Surface(
                             onClick = { onSelectReference(ref) },
-                            color = palette.mantle,
+                            color = rowBg,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -1057,42 +1385,42 @@ internal fun SessionConfigDrawer(
         if (modeNeedsAttention) modeExpanded = true
     }
     fun number(value: Long?) = value?.let(java.text.NumberFormat.getIntegerInstance()::format) ?: unavailableLabel
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(openNonce) {
+        keyboard?.hide()
+        withFrameNanos { }
+        keyboard?.hide()
+    }
     BackHandler(enabled = backEnabled) { onDismiss() }
-    Surface(
-        color = palette.base,
-        contentColor = palette.text,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionMenuDesc },
+    val glassyDrawer = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    Box(
+        Modifier
+            .fillMaxSize()
+            .modexAmbientGlassBackdrop()
+            .semantics { contentDescription = sessionMenuDesc },
     ) {
-        Column(
-            Modifier.fillMaxSize().modexScreenContentInsets(),
+        Surface(
+            color = if (glassyDrawer) Color.Transparent else palette.base,
+            contentColor = palette.text,
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AgentLogo(agentId, size = 20.dp)
-                Text(
-                    agentLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                TextButton(onClick = onDismiss) {
-                    Text(tr("Done", "Xong"), color = palette.accent)
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = hairline)
-            Column(
-                Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            val density = LocalDensity.current
+            var topBarHeightPx by remember { mutableIntStateOf(0) }
+            val topClearance = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else 56.dp
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
+                        .modexSymmetricCutoutHorizontalPadding()
+                        .modexChromeEdgeFade(
+                            topClearance = topClearance,
+                            bottomClearance = 0.dp,
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, top = topClearance + 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 if (selected.isNotBlank()) {
                     SheetGroupCard {
                         SheetActionRow(
@@ -1571,6 +1899,34 @@ internal fun SessionConfigDrawer(
                             destructive = true,
                             onClick = { onDismiss(); onDisconnect() },
                         )
+                    }
+                }
+                }
+                ModexGlassTopBar(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .onSizeChanged { topBarHeightPx = it.height },
+                    applyStatusBarPadding = true,
+                    applyHorizontalCutoutPadding = true,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AgentLogo(agentId, size = 20.dp)
+                        Text(
+                            agentLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        TextButton(onClick = onDismiss) {
+                            Text(tr("Done", "Xong"), color = palette.accent)
+                        }
                     }
                 }
             }

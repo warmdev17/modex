@@ -116,6 +116,7 @@ type DesktopKeybindings struct {
 	ToggleInspector string `json:"toggle_inspector"`
 	ToggleTerminal  string `json:"toggle_terminal"`
 	TogglePreview   string `json:"toggle_preview"`
+	ToggleSplitPane string `json:"toggle_split_pane"`
 	ToggleMode      string `json:"toggle_mode"`
 	ToggleDetail    string `json:"toggle_detail"`
 	ZoomIn          string `json:"zoom_in"`
@@ -147,6 +148,11 @@ type DesktopConfig struct {
 	CloseToTray         bool               `json:"close_to_tray"`
 	ExpandedProjects    []string           `json:"expanded_projects"`
 	PinnedThreads       []string           `json:"pinned_threads,omitempty"`
+	UIStyle             string             `json:"ui_style"`
+	BackdropIntensity   string             `json:"backdrop_intensity"`
+	EnhancedEffects     bool               `json:"enhanced_effects"`
+	OnboardingCompleted bool               `json:"onboarding_completed"`
+	UserGoals           []string           `json:"user_goals,omitempty"`
 	Keybindings         DesktopKeybindings `json:"keybindings"`
 }
 
@@ -228,6 +234,7 @@ func DefaultDesktopKeybindings() DesktopKeybindings {
 		ToggleInspector: "ctrl+i",
 		ToggleTerminal:  "ctrl+`",
 		TogglePreview:   "ctrl+shift+l",
+		ToggleSplitPane: `ctrl+\`,
 		ToggleMode:      "ctrl+m",
 		ToggleDetail:    "ctrl+d",
 		ZoomIn:          "ctrl+=",
@@ -260,6 +267,11 @@ func DefaultDesktopConfig() DesktopConfig {
 		ShowComposerHints:   true,
 		CloseToTray:         true,
 		ExpandedProjects:    []string{},
+		UIStyle:             "glassy",
+		BackdropIntensity:   "vivid",
+		EnhancedEffects:     true,
+		OnboardingCompleted: false,
+		UserGoals:           []string{},
 		Keybindings:         DefaultDesktopKeybindings(),
 	}
 }
@@ -286,6 +298,8 @@ func (c SharedConfig) Normalize() SharedConfig {
 	}
 	if preset, ok := theme.AccentByID(c.Accent); ok {
 		c.Accent = preset.ID
+	} else if hex, ok := theme.NormalizeCustomAccentHex(c.Accent); ok {
+		c.Accent = hex
 	} else {
 		c.Accent = def.Accent
 	}
@@ -402,6 +416,18 @@ func (c DesktopConfig) Normalize() DesktopConfig {
 	}
 	c.ExpandedProjects = cleanStringSlice(c.ExpandedProjects, 200)
 	c.PinnedThreads = cleanStringSlice(c.PinnedThreads, 50)
+	if strings.EqualFold(strings.TrimSpace(c.UIStyle), "basic") {
+		c.UIStyle = "basic"
+	} else {
+		c.UIStyle = "glassy"
+	}
+	switch strings.ToLower(strings.TrimSpace(c.BackdropIntensity)) {
+	case "off", "subtle", "vivid":
+		c.BackdropIntensity = strings.ToLower(strings.TrimSpace(c.BackdropIntensity))
+	default:
+		c.BackdropIntensity = def.BackdropIntensity
+	}
+	c.UserGoals = cleanUserGoals(c.UserGoals, 12, 64)
 	c.Keybindings = c.Keybindings.Normalize()
 	return c
 }
@@ -414,6 +440,7 @@ func (k DesktopKeybindings) Normalize() DesktopKeybindings {
 	k.ToggleInspector = normalizeOrDefault(k.ToggleInspector, def.ToggleInspector)
 	k.ToggleTerminal = normalizeOrDefault(k.ToggleTerminal, def.ToggleTerminal)
 	k.TogglePreview = normalizeOrDefault(k.TogglePreview, def.TogglePreview)
+	k.ToggleSplitPane = normalizeOrDefault(k.ToggleSplitPane, def.ToggleSplitPane)
 	k.ToggleMode = normalizeOrDefault(k.ToggleMode, def.ToggleMode)
 	k.ToggleDetail = normalizeOrDefault(k.ToggleDetail, def.ToggleDetail)
 	k.ZoomIn = normalizeOrDefault(k.ZoomIn, def.ZoomIn)
@@ -568,6 +595,35 @@ func cleanStringSlice(in []string, maxLen int) []string {
 		}
 	}
 	return out
+}
+
+func cleanUserGoals(in []string, maxLen, maxRunes int) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	bounded := make([]string, len(in))
+	for i, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if maxRunes > 0 {
+			trimmed = strings.TrimSpace(truncateRunes(trimmed, maxRunes))
+		}
+		bounded[i] = trimmed
+	}
+	return cleanStringSlice(bounded, maxLen)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 const maxDefaultModels = 16

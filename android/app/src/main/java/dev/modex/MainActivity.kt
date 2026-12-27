@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -26,16 +27,25 @@ internal fun isSystemDarkConfiguration(configuration: Configuration): Boolean =
     (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
 class MainActivity : ComponentActivity() {
-    private fun applyThemeEdgeToEdge(palette: ModexPalette) {
+    private fun applyThemeEdgeToEdge(palette: ModexPalette, uiStyle: ModexUiStyle) {
+        val glassy = uiStyle == ModexUiStyle.GLASSY
+        val statusScrim = if (glassy) Color.Transparent.toArgb() else palette.base.toArgb()
+        val navScrim = if (glassy) Color.Transparent.toArgb() else palette.mantle.toArgb()
         val statusBar = if (palette.isDark) {
-            SystemBarStyle.dark(palette.base.toArgb())
+            SystemBarStyle.dark(statusScrim)
         } else {
-            SystemBarStyle.light(palette.base.toArgb(), palette.mantle.toArgb())
+            SystemBarStyle.light(
+                statusScrim,
+                if (glassy) Color.Transparent.toArgb() else palette.mantle.toArgb(),
+            )
         }
         val navBar = if (palette.isDark) {
-            SystemBarStyle.dark(palette.mantle.toArgb())
+            SystemBarStyle.dark(navScrim)
         } else {
-            SystemBarStyle.light(palette.mantle.toArgb(), palette.surface.toArgb())
+            SystemBarStyle.light(
+                navScrim,
+                if (glassy) Color.Transparent.toArgb() else palette.surface.toArgb(),
+            )
         }
         enableEdgeToEdge(statusBarStyle = statusBar, navigationBarStyle = navBar)
     }
@@ -49,7 +59,8 @@ class MainActivity : ComponentActivity() {
             app.appPrefs.activeThemeId(initialSystemDark),
             app.appPrefs.accentId,
         ).first
-        applyThemeEdgeToEdge(initialPalette)
+        val initialUiStyle = uiStyleToEnum(app.appPrefs.uiStyle)
+        applyThemeEdgeToEdge(initialPalette, initialUiStyle)
         setContent {
             val config = LocalConfiguration.current
             val systemLocale = config.locales[0] ?: Locale.getDefault()
@@ -57,15 +68,54 @@ class MainActivity : ComponentActivity() {
             val systemDark = isSystemDarkConfiguration(config)
             val activeThemeId = app.appPrefs.activeThemeId(systemDark)
             val (activePalette, activeSyntax) = resolveThemeAndSyntax(activeThemeId, app.appPrefs.accentId)
+            val activeUiStyle = uiStyleToEnum(app.appPrefs.uiStyle)
+            val activeEnhancedEffects = app.appPrefs.enhancedEffects
+            val activeBackdropIntensity = backdropIntensityToEnum(app.appPrefs.backdropIntensity)
+            var replayOnboarding by rememberSaveable { mutableStateOf(false) }
             SideEffect {
-                applyThemeEdgeToEdge(activePalette)
+                applyThemeEdgeToEdge(activePalette, activeUiStyle)
+            }
+            LaunchedEffect(resolvedLanguage, app.appPrefs.accentId) {
+                app.refreshConnectionNotification()
             }
             CompositionLocalProvider(
                 LocalAppLanguage provides resolvedLanguage,
                 LocalVoiceLanguage provides app.appPrefs.voiceLanguage,
             ) {
-                ModexTheme(palette = activePalette, syntax = activeSyntax) {
-                    Surface(Modifier.fillMaxSize()) { ConnectionHome() }
+                ModexTheme(
+                    palette = activePalette,
+                    syntax = activeSyntax,
+                    uiStyle = activeUiStyle,
+                    enhancedEffects = activeEnhancedEffects,
+                    backdropIntensity = activeBackdropIntensity,
+                ) {
+                    val glassy = activeUiStyle == ModexUiStyle.GLASSY
+                    Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+                        Surface(
+                            Modifier.fillMaxSize(),
+                            color = if (glassy) Color.Transparent else activePalette.base,
+                            contentColor = activePalette.text,
+                        ) {
+                            if (!app.appPrefs.onboardingCompleted || replayOnboarding) {
+                                OnboardingScreen(
+                                    appPrefs = app.appPrefs,
+                                    snippetStore = app.promptSnippets,
+                                    isReplay = replayOnboarding,
+                                    onComplete = { finalGoals ->
+                                        app.appPrefs.updateUserGoals(finalGoals)
+                                        app.appPrefs.updateOnboardingCompleted(true)
+                                        replayOnboarding = false
+                                    },
+                                    onSkip = {
+                                        app.appPrefs.updateOnboardingCompleted(true)
+                                        replayOnboarding = false
+                                    },
+                                )
+                            } else {
+                                ConnectionHome(onReplayOnboarding = { replayOnboarding = true })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -297,6 +347,7 @@ internal fun HostWorkspace(
     remotePreview?.let { file -> AttachmentViewer(file, vm::attachmentFile) { remotePreview = null } }
     if ((vm.connected || vm.connecting || vm.savedConnection != null) && !connectionSettings) {
         ChatWorkspace(
+            activeHostVm = vm,
             connection = WorkspaceConnectionBindings(
                 host = hostName,
                 connected = vm.connected,

@@ -95,6 +95,7 @@ describe('default model and agent prefs', () => {
           toggle_inspector: 'ctrl+i',
           toggle_terminal: 'ctrl+`',
           toggle_preview: 'ctrl+shift+l',
+          toggle_split_pane: 'ctrl+\\',
           toggle_mode: 'ctrl+m',
           toggle_detail: 'ctrl+d',
           zoom_in: 'ctrl+=',

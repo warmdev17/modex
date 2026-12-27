@@ -52,13 +52,19 @@ internal fun PlanReviewCard(
     val palette = LocalModexPalette.current
     val canChoose = enabled && !pending
     val primaryColor = if (antigravity) palette.planAccent else palette.accent
+    val planShape = RoundedCornerShape(16.dp)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = palette.mantle,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(if (antigravity) 1.dp else 0.5.dp, if (antigravity) palette.planAccent.copy(alpha = 0.45f) else palette.hairline),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+        shape = planShape,
+        border = if (antigravity) BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.45f)) else modexGlassBorder(palette),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier
+                .modexGlassSheen(planShape, palette, strong = false)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChatGlyph(ChatIcon.File, color = primaryColor)
                 Text(tr("Implement this plan?", "Thực thi kế hoạch này?"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -71,7 +77,12 @@ internal fun PlanReviewCard(
                 Triple("stay", tr("Stay in Plan mode", "Giữ nguyên chế độ Plan"), ChatIcon.Edit),
             ).forEach { (action, label, icon) ->
                 val primary = canChoose && action == "implement"
-                val baseColor = if (primary) primaryColor else palette.surface
+                val baseColor = if (primary) primaryColor else modexGlassSurfaceColor(palette.surface, palette, strong = false)
+                val pillBorder = if (primary) {
+                    modexGlassActionButtonBorder(primaryColor, palette)
+                } else {
+                    modexGlassBorder(palette)
+                }
                 Surface(
                     onClick = { onAction(action) },
                     enabled = canChoose,
@@ -79,9 +90,14 @@ internal fun PlanReviewCard(
                     color = baseColor,
                     contentColor = if (primary) contrastInkFor(primaryColor) else if (canChoose) palette.text else palette.subtext,
                     shape = CircleShape,
+                    border = pillBorder,
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .modexGlassSheen(CircleShape, palette, strong = primary)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -96,13 +112,17 @@ internal fun PlanReviewCard(
                     onClick = onRunWithOrchestrator,
                     enabled = canRunOrchestrator,
                     modifier = Modifier.fillMaxWidth(),
-                    color = palette.surface,
+                    color = modexGlassSurfaceColor(palette.surface, palette, strong = false),
                     contentColor = if (canRunOrchestrator) palette.accent else palette.subtext,
                     shape = CircleShape,
-                    border = BorderStroke(0.5.dp, if (canRunOrchestrator) palette.accent.copy(alpha = 0.45f) else palette.hairline),
+                    border = modexGlassBorder(palette, accent = if (canRunOrchestrator) palette.accent.copy(alpha = 0.45f) else null),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .modexGlassSheen(CircleShape, palette, strong = false)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {

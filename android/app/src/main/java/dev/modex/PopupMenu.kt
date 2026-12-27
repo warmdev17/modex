@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -57,18 +56,29 @@ internal fun ModexDropdownMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val baseBg = if (palette.isDark) palette.surface else palette.base
+    val menuBg = modexGlassSurfaceColor(baseBg, palette, uiStyle, strong = true, enhancedEffects = enhanced)
+    val menuBorder = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         offset = offset,
         shape = ModexPopoverShape,
-        containerColor = if (palette.isDark) palette.surface else palette.base,
+        containerColor = menuBg,
         tonalElevation = 0.dp,
         shadowElevation = 6.dp,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
-        content = content,
-    )
+        border = menuBorder,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(ModexPopoverShape, palette, uiStyle, enhancedEffects = enhanced, strong = true),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -144,10 +154,13 @@ internal fun ModexPopoverActionRow(
         selected -> activeAccent
         else -> palette.text
     }
-    val menuBg = if (palette.isDark) palette.surface else palette.base
+    val baseMenuBg = if (palette.isDark) palette.surface else palette.base
+    val menuBg = modexGlassSurfaceColor(baseMenuBg, palette, strong = true)
+    val selectedBg = activeAccent.copy(alpha = if (palette.isDark) 0.14f else 0.10f)
     val rowBg = when {
+        pressed && enabled && selected -> pressedContainerColor(selectedBg, palette)
         pressed && enabled -> pressedContainerColor(menuBg, palette)
-        selected -> activeAccent.copy(alpha = if (palette.isDark) 0.14f else 0.10f)
+        selected -> selectedBg
         else -> Color.Transparent
     }
     Row(

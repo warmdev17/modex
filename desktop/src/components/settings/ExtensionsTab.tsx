@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { AgentIcon } from '../icons/BrandIcons';
 import { Skeleton, SkeletonLines } from '../Skeleton';
 import type { Dict } from '../../i18n/strings';
+import type { SettingsStrings } from '../../i18n/settingsStrings';
 import type {
   HostExtensionsSnapshot,
   HostMcpServer,
@@ -16,6 +17,7 @@ type Segment = 'mcp' | 'skills';
 
 interface ExtensionsTabProps {
   t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient | null;
   workspace: string;
   active: boolean;
@@ -65,16 +67,16 @@ export function formatRuntimeLabel(runtime: string): string {
   }
 }
 
-function formatScopeLabel(scope: string, t: Dict): string {
+function formatScopeLabel(scope: string, st: SettingsStrings): string {
   switch (scope) {
     case 'workspace':
-      return t.extensionsWorkspaceScope;
+      return st.extensionsWorkspaceScope;
     case 'workspace-codex':
-      return `${t.extensionsWorkspaceScope} · Codex`;
+      return `${st.extensionsWorkspaceScope} · Codex`;
     case 'workspace-claude':
-      return `${t.extensionsWorkspaceScope} · Claude`;
+      return `${st.extensionsWorkspaceScope} · Claude`;
     case 'shared':
-      return t.extensionsSharedScope;
+      return st.extensionsSharedScope;
     case 'codex':
       return 'Codex';
     case 'claude':
@@ -88,7 +90,7 @@ function formatScopeLabel(scope: string, t: Dict): string {
   }
 }
 
-export function ExtensionsTab({ t, client, workspace, active, onToast }: ExtensionsTabProps) {
+export function ExtensionsTab({ t, st, client, workspace, active, onToast }: ExtensionsTabProps) {
   const [segment, setSegment] = useState<Segment>('mcp');
   const [snapshot, setSnapshot] = useState<HostExtensionsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -172,12 +174,14 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
   const mcpServers = snapshot?.mcp_servers ?? [];
   const skills = snapshot?.skills ?? [];
 
-  const filterKeys = useMemo(() => {
+  const mcpFilterKeys = useMemo(() => {
     const keys = new Set<string>();
-    if (segment === 'mcp') {
-      mcpServers.forEach((m) => keys.add(m.runtime));
-      return Array.from(keys).sort();
-    }
+    mcpServers.forEach((m) => keys.add(m.runtime));
+    return Array.from(keys).sort();
+  }, [mcpServers]);
+
+  const skillFilterKeys = useMemo(() => {
+    const keys = new Set<string>();
     skills.forEach((s) => skillScopes(s).forEach((sc) => keys.add(sc)));
     return Array.from(keys).sort((a, b) => {
       const pa = scopePriority(a);
@@ -185,7 +189,10 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
       if (pa !== pb) return pa - pb;
       return a.localeCompare(b);
     });
-  }, [mcpServers, segment, skills]);
+  }, [skills]);
+
+  const filterKeys = segment === 'mcp' ? mcpFilterKeys : skillFilterKeys;
+  const hasAnyFilterBar = mcpFilterKeys.length > 1 || skillFilterKeys.length > 1;
 
   const filteredMcp = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -289,7 +296,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', lineHeight: 1.45 }}>{t.extensionsSubtitle}</div>
+      <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)', lineHeight: 1.45 }}>{st.extensionsSubtitle}</div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <div className="mx-seg" role="tablist" aria-label={t.extensionsTab}>
@@ -297,19 +304,19 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
             type="button"
             role="tab"
             aria-selected={segment === 'mcp'}
-            className={`mx-seg-item ${segment === 'mcp' ? 'active' : ''}`}
+            className={`mx-seg-item tabular ${segment === 'mcp' ? 'active' : ''}`}
             onClick={() => setSegment('mcp')}
           >
-            {`${t.extensionsMcpSegment} (${mcpEnabledCount}/${mcpServers.length})`}
+            {`${st.extensionsMcpSegment} (${mcpEnabledCount}/${mcpServers.length})`}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={segment === 'skills'}
-            className={`mx-seg-item ${segment === 'skills' ? 'active' : ''}`}
+            className={`mx-seg-item tabular ${segment === 'skills' ? 'active' : ''}`}
             onClick={() => setSegment('skills')}
           >
-            {`${t.extensionsSkillsSegment} (${skillEnabledCount}/${skills.length})`}
+            {`${st.extensionsSkillsSegment} (${skillEnabledCount}/${skills.length})`}
           </button>
         </div>
         <button
@@ -329,25 +336,19 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
         <div className="mx-empty-hint">{t.hostOfflineBanner}</div>
       ) : unsupported ? (
         <div
+          className="mx-callout-danger"
           style={{
             padding: 12,
-            borderRadius: 'var(--mx-r-md)',
-            border: '0.5px solid var(--mx-danger)',
-            background: 'var(--mx-error-container)',
-            color: 'var(--mx-danger)',
             fontSize: 12.5,
           }}
         >
-          {t.extensionsUnsupported}
+          {st.extensionsUnsupported}
         </div>
       ) : error ? (
         <div
+          className="mx-callout-danger"
           style={{
             padding: 12,
-            borderRadius: 'var(--mx-r-md)',
-            border: '0.5px solid var(--mx-danger)',
-            background: 'var(--mx-error-container)',
-            color: 'var(--mx-danger)',
             fontSize: 12.5,
           }}
         >
@@ -358,15 +359,12 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
           {[0, 1, 2].map((idx) => (
             <div
               key={idx}
-              className="mx-skeleton-card"
+              className="mx-skeleton-card mx-subcard"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 12,
                 padding: '10px 12px',
-                borderRadius: 'var(--mx-r-card)',
-                background: 'var(--mx-mantle)',
-                border: '0.5px solid var(--mx-hairline)',
               }}
             >
               <Skeleton circle width={18} height={18} />
@@ -383,33 +381,37 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
             <input
               type="text"
               className="mx-input"
-              aria-label={t.extensionsSearchPlaceholder}
-              placeholder={t.extensionsSearchPlaceholder}
+              aria-label={st.extensionsSearchPlaceholder}
+              placeholder={st.extensionsSearchPlaceholder}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ flex: 1, minWidth: 180 }}
             />
           </div>
 
-          {filterKeys.length > 1 && (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`mx-btn mx-btn-sm ${filterKey === 'all' ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
-                onClick={() => setFilterKey('all')}
-              >
-                {t.extensionsAllFilter}
-              </button>
-              {filterKeys.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`mx-btn mx-btn-sm ${filterKey === k ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
-                  onClick={() => setFilterKey(k)}
-                >
-                  {segment === 'mcp' ? formatRuntimeLabel(k) : formatScopeLabel(k, t)}
-                </button>
-              ))}
+          {hasAnyFilterBar && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', minHeight: 28 }}>
+              {filterKeys.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className={`mx-btn mx-btn-sm ${filterKey === 'all' ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                    onClick={() => setFilterKey('all')}
+                  >
+                    {st.extensionsAllFilter}
+                  </button>
+                  {filterKeys.map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`mx-btn mx-btn-sm ${filterKey === k ? 'mx-btn-primary' : 'mx-btn-outlined'}`}
+                      onClick={() => setFilterKey(k)}
+                    >
+                      {segment === 'mcp' ? formatRuntimeLabel(k) : formatScopeLabel(k, st)}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           )}
 
@@ -421,7 +423,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
 
           {segment === 'mcp' ? (
             filteredMcp.length === 0 ? (
-              <div className="mx-empty-hint">{t.extensionsEmptyMcp}</div>
+              <div className="mx-empty-hint">{st.extensionsEmptyMcp}</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {filteredMcp.map((item) => {
@@ -429,14 +431,12 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                   return (
                     <div
                       key={item.id}
+                      className="mx-subcard"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: 12,
                         padding: '10px 12px',
-                        borderRadius: 'var(--mx-r-card)',
-                        background: 'var(--mx-surface)',
-                        border: '0.5px solid var(--mx-hairline)',
                       }}
                     >
                       <AgentIcon agent={item.runtime === 'claude' ? 'claude-code' : item.runtime} size={16} />
@@ -448,7 +448,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                           </span>
                           {item.has_env && (
                             <span className="mx-pill" style={{ height: 20, fontSize: 10.5, color: 'var(--mx-accent)' }}>
-                              {t.extensionsEnvConfiguredBadge}
+                              {st.extensionsEnvConfiguredBadge}
                             </span>
                           )}
                         </div>
@@ -476,7 +476,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
               </div>
             )
           ) : filteredSkills.length === 0 ? (
-            <div className="mx-empty-hint">{t.extensionsEmptySkills}</div>
+            <div className="mx-empty-hint">{st.extensionsEmptySkills}</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {filteredSkills.map((item) => {
@@ -484,25 +484,23 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
                 return (
                   <div
                     key={item.id}
+                    className="mx-subcard"
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       gap: 12,
                       padding: '10px 12px',
-                      borderRadius: 'var(--mx-r-card)',
-                      background: 'var(--mx-surface)',
-                      border: '0.5px solid var(--mx-hairline)',
                     }}
                   >
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mx-text)' }}>{item.name}</span>
                         <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
-                          {skillScopes(item).map((sc) => formatScopeLabel(sc, t)).join(' · ')}
+                          {skillScopes(item).map((sc) => formatScopeLabel(sc, st)).join(' · ')}
                         </span>
                         {item.symlink && !item.immutable_reason?.toLowerCase().includes('symlink') && (
                           <span className="mx-pill" style={{ height: 20, fontSize: 10.5 }}>
-                            {t.extensionsSymlinkBadge}
+                            {st.extensionsSymlinkBadge}
                           </span>
                         )}
                       </div>
@@ -543,7 +541,7 @@ export function ExtensionsTab({ t, client, workspace, active, onToast }: Extensi
             </div>
           )}
 
-          <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', marginTop: 2 }}>{t.extensionsApplyNote}</div>
+          <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', marginTop: 2 }}>{st.extensionsApplyNote}</div>
         </>
       )}
     </div>

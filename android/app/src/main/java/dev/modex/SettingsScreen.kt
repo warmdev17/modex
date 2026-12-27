@@ -5,9 +5,9 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -77,13 +78,14 @@ internal fun SettingsOverlayScreen(
     connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
     Box(
         Modifier
             .fillMaxSize()
-            .background(palette.base)
+            .modexAmbientGlassBackdrop()
             // Block sibling hit-testing into HostWorkspace without consuming child Main-pass scroll/tap events.
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -130,6 +132,7 @@ internal fun SettingsOverlayScreen(
                 connectedHosts = connectedHosts,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenNotificationSettings = onOpenNotificationSettings,
+                onReplayOnboarding = onReplayOnboarding,
             )
         }
     }
@@ -144,6 +147,7 @@ internal fun SettingsContent(
     connectedHosts: List<ConnectedHostSettingsItem> = emptyList(),
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ModexApplication
@@ -153,12 +157,10 @@ internal fun SettingsContent(
     val notifPrefs = notifier.prefs
     val pushStatus = app.pushManager.pushStatus
     val palette = LocalModexPalette.current
+    val glassy = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val scope = rememberCoroutineScope()
-    var testNoticeKind by remember { mutableStateOf("") }
-    var customSoundNotice by remember { mutableStateOf("") }
-    var customSoundError by remember { mutableStateOf(false) }
     var snippetsSheetOpen by remember { mutableStateOf(false) }
-    var snippetsNotice by remember { mutableStateOf("") }
 
     val soundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -166,13 +168,19 @@ internal fun SettingsContent(
             val prepared = withContext(Dispatchers.IO) { notifier.prepareCustomSound(uri) }
             val result = prepared.mapCatching { notifier.commitCustomSound(it).getOrThrow() }
             result.onSuccess { name ->
-                customSoundError = false
-                customSoundNotice = trNow("Using $name", "Đang dùng $name", ModexI18n.current())
+                Toast.makeText(
+                    context,
+                    trNow("Using $name", "Đang dùng $name", ModexI18n.current()),
+                    Toast.LENGTH_SHORT,
+                ).show()
                 notifier.previewAlertSound()
             }.onFailure { err ->
-                customSoundError = true
-                customSoundNotice = err.message?.takeIf { it.isNotBlank() }
-                    ?: trNow("Could not load selected audio", "Không tải được file âm thanh", ModexI18n.current())
+                Toast.makeText(
+                    context,
+                    err.message?.takeIf { it.isNotBlank() }
+                        ?: trNow("Could not load selected audio", "Không tải được file âm thanh", ModexI18n.current()),
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -194,12 +202,12 @@ internal fun SettingsContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 0. Connected Host section (Host-scoped Agents & Orchestrator)
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).padding(vertical = 8.dp)) {
                 val sectionTitle = when (connectedHosts.size) {
                     0 -> tr("Connected host", "Máy chủ đang kết nối")
                     1 -> tr("Connected host · ${connectedHosts[0].hostName}", "Máy chủ đang kết nối · ${connectedHosts[0].hostName}")
@@ -260,7 +268,7 @@ internal fun SettingsContent(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .background(if (rowPressed && item.supported) pressedContainerColor(palette.mantle, palette) else Color.Transparent)
+                                .background(if (rowPressed && item.supported) pressedContainerColor(cardBase, palette) else Color.Transparent)
                                 .clickable(
                                     interactionSource = rowInteraction,
                                     indication = null,
@@ -302,10 +310,10 @@ internal fun SettingsContent(
         }
 
         // 1. Language card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -352,15 +360,21 @@ internal fun SettingsContent(
         val activeTheme = themeSpecById(appPrefs.activeThemeId(systemDark))
         val darkSpec = darkThemeSpecById(appPrefs.darkThemeId)
         val lightSpec = lightThemeSpecById(appPrefs.lightThemeId)
-        val activeAccent = accentPresetById(appPrefs.accentId)
-        Surface(
-            color = palette.mantle,
+        val customAccentHex = normalizeCustomAccentHex(appPrefs.accentId)
+        val activeAccentLabel = if (customAccentHex != null) {
+            customAccentHex
+        } else {
+            val activeAccent = accentPresetById(appPrefs.accentId)
+            trNow(activeAccent.nameEn, activeAccent.nameVi, lang)
+        }
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 26.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 26.dp).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -372,17 +386,25 @@ internal fun SettingsContent(
                         modifier = Modifier.weight(1f),
                     )
                     if (appPrefs.themeMode == ThemeMode.SYSTEM) {
+                        val badgeFill = if (glassy) {
+                            modexGlassSurfaceColor(if (palette.isDark) palette.mantle else palette.base, palette, strong = false)
+                        } else {
+                            controlTrackColor(palette)
+                        }
                         Surface(
-                            color = controlTrackColor(palette),
+                            color = badgeFill,
                             shape = CircleShape,
+                            border = if (glassy) modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)) else null,
                             modifier = Modifier.heightIn(min = 24.dp),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
                             ) {
                                 Text(
-                                    trNow(activeAccent.nameEn, activeAccent.nameVi, lang),
+                                    activeAccentLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.subtext,
                                     maxLines = 1,
@@ -400,9 +422,10 @@ internal fun SettingsContent(
                     ),
                     selected = appPrefs.themeMode,
                     onSelect = appPrefs::updateThemeMode,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 if (appPrefs.themeMode == ThemeMode.SYSTEM) {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             tr("Dark theme", "Giao diện tối"),
                             style = MaterialTheme.typography.labelMedium,
@@ -428,7 +451,7 @@ internal fun SettingsContent(
                         )
                     }
                 } else {
-                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · ${trNow(activeAccent.nameEn, activeAccent.nameVi, lang)}"
+                    val themeSummaryLabel = "${trNow(activeTheme.nameEn, activeTheme.nameVi, lang)} · $activeAccentLabel"
                     ModexPickerButton(
                         text = themeSummaryLabel,
                         leading = { ThemeFourDotSwatch(spec = activeTheme, accentId = appPrefs.accentId) },
@@ -436,6 +459,81 @@ internal fun SettingsContent(
                         onClick = {
                             themePickerSlot = if (appPrefs.themeMode == ThemeMode.DARK) ThemeEditSlot.DARK else ThemeEditSlot.LIGHT
                         },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("UI style", "Phong cách giao diện"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                    )
+                    ModexSegmentedControl(
+                        options = listOf(
+                            UI_STYLE_GLASSY to tr("Glassy", "Kính mờ"),
+                            UI_STYLE_BASIC to tr("Basic", "Cơ bản"),
+                        ),
+                        selected = appPrefs.uiStyle,
+                        onSelect = appPrefs::updateUiStyle,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    SheetSwitchRow(
+                        title = tr("Enhanced effects", "Hiệu ứng nâng cao"),
+                        subtitle = tr(
+                            "Frosted rims and top specular highlights in Glassy mode",
+                            "Viền kính mờ và ánh sáng cạnh trên khi bật Kính mờ",
+                        ),
+                        checked = appPrefs.enhancedEffects,
+                        enabled = appPrefs.uiStyle == UI_STYLE_GLASSY,
+                        onCheckedChange = appPrefs::updateEnhancedEffects,
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                val isGlassyStyle = appPrefs.uiStyle == UI_STYLE_GLASSY
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            tr("Backdrop wash", "Nền loang"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isGlassyStyle) palette.text else palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!isGlassyStyle) {
+                            Text(
+                                tr("Glassy UI style only.", "Chỉ dùng cho Kính mờ."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    ModexSegmentedControl(
+                        options = listOf(
+                            BACKDROP_INTENSITY_OFF to tr("Off", "Tắt"),
+                            BACKDROP_INTENSITY_SUBTLE to tr("Subtle", "Tinh tế"),
+                            BACKDROP_INTENSITY_VIVID to tr("Vivid", "Sống động"),
+                        ),
+                        selected = appPrefs.backdropIntensity,
+                        enabled = isGlassyStyle,
+                        compact = true,
+                        onSelect = appPrefs::updateBackdropIntensity,
                     )
                 }
             }
@@ -456,10 +554,10 @@ internal fun SettingsContent(
         }
 
         // 1c. Chat display toggle (single clean Antigravity Remote experience; header usage off by default)
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsToggleRow(
@@ -486,10 +584,10 @@ internal fun SettingsContent(
 
         // 2. Notifications card (Heads-up + In-App Banners + collapsible diagnostics)
         var showNotifDiagnostics by rememberSaveable { mutableStateOf(false) }
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -603,8 +701,11 @@ internal fun SettingsContent(
                             onClick = {
                                 runCatching { soundPicker.launch(arrayOf("audio/*")) }
                                     .onFailure {
-                                        customSoundError = true
-                                        customSoundNotice = trNow("No audio picker available", "Không mở được trình chọn file", ModexI18n.current())
+                                        Toast.makeText(
+                                            context,
+                                            trNow("No audio picker available", "Không mở được trình chọn file", ModexI18n.current()),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
                                     }
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -616,21 +717,17 @@ internal fun SettingsContent(
                             TextButton(
                                 onClick = {
                                     notifier.resetCustomSound()
-                                    customSoundError = false
-                                    customSoundNotice = trNow("Reset to Modex default", "Đã đặt lại về mặc định Modex", ModexI18n.current())
+                                    Toast.makeText(
+                                        context,
+                                        trNow("Reset to Modex default", "Đã đặt lại về mặc định Modex", ModexI18n.current()),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(tr("Reset", "Đặt lại"), maxLines = 1)
                             }
                         }
-                    }
-                    if (customSoundNotice.isNotBlank()) {
-                        Text(
-                            customSoundNotice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (customSoundError) palette.danger else palette.subtext,
-                        )
                     }
                 }
                 SettingsToggleRow(
@@ -669,11 +766,19 @@ internal fun SettingsContent(
                     },
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                val diagnosticsInteraction = remember { MutableInteractionSource() }
+                val diagnosticsPressed by diagnosticsInteraction.collectModexPressedAsState(true)
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .clickable { showNotifDiagnostics = !showNotifDiagnostics },
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = diagnosticsInteraction,
+                            indication = null,
+                            role = Role.Button,
+                        ) { showNotifDiagnostics = !showNotifDiagnostics }
+                        .alpha(if (diagnosticsPressed) 0.52f else 1f),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -695,10 +800,7 @@ internal fun SettingsContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                testNoticeKind = ""
-                                notifier.sendTestInAppNotification()
-                            },
+                            onClick = { notifier.sendTestInAppNotification() },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
@@ -707,7 +809,20 @@ internal fun SettingsContent(
                         OutlinedButton(
                             onClick = {
                                 val posted = notifier.sendTestSystemNotification()
-                                testNoticeKind = if (posted) "sent" else "denied"
+                                val msg = if (posted) {
+                                    trNow(
+                                        "Sent a heads-up alert. Enable Floating notifications in Channel settings if hidden.",
+                                        "Đã gửi thông báo nổi. Bật Thông báo nổi trong Cài đặt kênh nếu chưa hiện.",
+                                        ModexI18n.current(),
+                                    )
+                                } else {
+                                    trNow(
+                                        "Notification permission is off. Tap Enable notifications above first.",
+                                        "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
+                                        ModexI18n.current(),
+                                    )
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -732,29 +847,15 @@ internal fun SettingsContent(
                             Text(tr("Channel settings", "Cài đặt kênh"))
                         }
                     }
-                    val testNotice = when (testNoticeKind) {
-                        "sent" -> tr(
-                            "Sent a heads-up alert. Enable Floating notifications in Channel settings if hidden.",
-                            "Đã gửi thông báo nổi. Bật Thông báo nổi trong Cài đặt kênh nếu chưa hiện.",
-                        )
-                        "denied" -> tr(
-                            "Notification permission is off. Tap Enable notifications above first.",
-                            "Chưa cấp quyền thông báo. Hãy bấm Bật thông báo ở trên trước.",
-                        )
-                        else -> ""
-                    }
-                    if (testNotice.isNotBlank()) {
-                        Text(testNotice, style = MaterialTheme.typography.bodySmall, color = palette.accent)
-                    }
                 }
             }
         }
 
         // 3. Connection & Preview card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -806,10 +907,10 @@ internal fun SettingsContent(
         }
 
         // 3b. Prompt snippets card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -834,14 +935,11 @@ internal fun SettingsContent(
                         )
                     }
                     OutlinedButton(
-                        onClick = { snippetsNotice = ""; snippetsSheetOpen = true },
+                        onClick = { snippetsSheetOpen = true },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(tr("Manage", "Quản lý"))
                     }
-                }
-                if (snippetsNotice.isNotBlank()) {
-                    Text(snippetsNotice, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                 }
             }
         }
@@ -851,7 +949,11 @@ internal fun SettingsContent(
                 onCopy = { item ->
                     val clip = context.getSystemService(android.content.ClipboardManager::class.java)
                     clip?.setPrimaryClip(android.content.ClipData.newPlainText(item.name, item.body))
-                    snippetsNotice = trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current())
+                    Toast.makeText(
+                        context,
+                        trNow("Copied /${item.name}", "Đã sao chép /${item.name}", ModexI18n.current()),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                     snippetsSheetOpen = false
                 },
                 onSave = { name, title, body, tags -> app.promptSnippets.upsert(name, title, body, tags) },
@@ -875,17 +977,18 @@ internal fun SettingsContent(
         )
 
         // 5. Privacy & About card
-        Surface(
-            color = palette.mantle,
+        ModexGlassCard(
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            baseColor = cardBase,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     tr("Privacy", "Quyền riêng tư"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.text,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Text(
                     tr(
@@ -894,6 +997,7 @@ internal fun SettingsContent(
                     ),
                     color = palette.subtext,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 val version = remember {
                     runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
@@ -904,7 +1008,21 @@ internal fun SettingsContent(
                     "Modex $version",
                     color = palette.subtext,
                     style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    SheetActionRow(
+                        icon = ChatIcon.Refresh,
+                        title = tr("Replay welcome guide", "Xem lại hướng dẫn chào mừng"),
+                        subtitle = tr(
+                            "Revisit style, goals, and starter setup",
+                            "Xem lại phong cách, mục tiêu và thiết lập ban đầu",
+                        ),
+                        showChevron = true,
+                        onClick = onReplayOnboarding,
+                    )
+                }
             }
         }
     }

@@ -352,8 +352,10 @@ class JournalState(instance: String? = null, cursor: Long = 0) {
         if (hubMode && frame.optBoolean("ephemeral")) return null
         if (hubMode && frame.optBoolean("snapshot")) {
             val message = frame.optJSONObject("message") ?: return null
-            apply(message)
-            return message
+            val taggedMessage = JSONObject(message.toString()).put("_modex_snapshot", true)
+            taggedMessage.optJSONObject("params")?.put("_modex_snapshot", true)
+            apply(taggedMessage)
+            return taggedMessage
         }
         val next = frame.getLong("seq")
         if (next <= cursor) return null

@@ -20,12 +20,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
@@ -119,6 +122,25 @@ internal fun resolvePreviousPromptTarget(
     return PreviousPromptTarget.Remote(anchor)
 }
 
+internal fun computeScrollToLatestVisible(
+    currentlyVisible: Boolean,
+    historyLoading: Boolean,
+    autoScrolling: Boolean,
+    promptJumpActive: Boolean,
+    openAtLatest: Boolean,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    showThresholdPx: Int,
+    hideThresholdPx: Int,
+): Boolean {
+    if (historyLoading || autoScrolling) return false
+    if (promptJumpActive) return true
+    if (openAtLatest) return false
+    if (firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > showThresholdPx) return true
+    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= hideThresholdPx) return false
+    return currentlyVisible
+}
+
 internal fun resolveTopVisibleDisplayIndex(
     visibleKeys: List<Any>,
     indexByKey: Map<String, Int>,
@@ -178,19 +200,27 @@ internal fun ChatPane(
     onSelectEmptyAgent: ((String) -> Unit)? = null,
     turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
     onOpenTurnActivity: ((TurnActivityTarget) -> Unit)? = null,
+    runningAgents: Int = 0,
+    onOpenAgentActivity: (() -> Unit)? = null,
     liveWork: ChatEntry? = null,
     liveWorkAction: String? = null,
     activeSearchMatch: TranscriptSearchMatch? = null,
     searchQuery: String = "",
     searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
-    runningAgents: Int = 0,
-    onOpenAgentActivity: (() -> Unit)? = null,
+    topClearance: Dp = 0.dp,
+    composerBottomClearance: Dp = 0.dp,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val overlayBottomClearance = if (checkpointSlot == null) composerBottomClearance else 0.dp
+    val density = LocalDensity.current
+    val showScrollThresholdPx = remember(density) { with(density) { 120.dp.roundToPx() } }
+    val hideScrollThresholdPx = remember(density) { with(density) { 24.dp.roundToPx() } }
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     var openAtLatest by remember(activeDraftThread) { mutableStateOf(true) }
+    var showScrollToLatest by remember(activeDraftThread) { mutableStateOf(false) }
     var scrollState by remember(activeDraftThread) { mutableStateOf(TranscriptScrollOverlayState()) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
@@ -282,10 +312,28 @@ internal fun ChatPane(
             }.collect { nearTop -> if (nearTop) loadEarlier() }
         }
     }
-    LaunchedEffect(olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
+    LaunchedEffect(requestingOlder, olderHistoryLoading, displayItems.size, error, hasOlderHistory) {
         if (!olderHistoryLoading) {
             withFrameNanos { }
+            if (requestingOlder) withFrameNanos { }
             requestingOlder = false
+        }
+    }
+    LaunchedEffect(activeDraftThread, historyLoading, autoScrolling, promptJump.active, openAtLatest, showScrollThresholdPx, hideScrollThresholdPx) {
+        snapshotFlow {
+            scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset
+        }.collect { (firstIndex, firstOffset) ->
+            showScrollToLatest = computeScrollToLatestVisible(
+                currentlyVisible = showScrollToLatest,
+                historyLoading = historyLoading,
+                autoScrolling = autoScrolling,
+                promptJumpActive = promptJump.active,
+                openAtLatest = openAtLatest,
+                firstVisibleItemIndex = firstIndex,
+                firstVisibleItemScrollOffset = firstOffset,
+                showThresholdPx = showScrollThresholdPx,
+                hideThresholdPx = hideScrollThresholdPx,
+            )
         }
     }
     LaunchedEffect(selected, promptJump.active) {
@@ -354,7 +402,7 @@ internal fun ChatPane(
 
     Column(modifier) {
         if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(top = topClearance, bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
                 SkeletonBubbleList()
             }
         } else if (!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory) {
@@ -366,10 +414,15 @@ internal fun ChatPane(
                         .fillMaxWidth()
                         .heightIn(min = maxHeight)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 28.dp, vertical = 20.dp),
+                        .padding(start = 28.dp, end = 28.dp, top = 20.dp + topClearance, bottom = 20.dp + overlayBottomClearance),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        tr("Your workspace.\nWithin reach.", "Workspace của bạn.\nNgay trong tầm tay."),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.text,
+                    )
                     Text(
                         if (selected.isBlank()) {
                             tr(
@@ -393,11 +446,20 @@ internal fun ChatPane(
                                 val isChosen = agent.id == selectedEmptyAgent
                                 val agentInteraction = remember(agent.id) { MutableInteractionSource() }
                                 val agentPressed by agentInteraction.collectModexPressedAsState(canSwitch)
-                                val pillBg = if (isChosen) {
-                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                                val basePillBg = if (isChosen) {
+                                    if (uiStyle == ModexUiStyle.GLASSY) {
+                                        androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.18f else 0.12f)
+                                    } else {
+                                        palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.12f)
+                                    }
                                 } else {
                                     palette.mantle
                                 }
+                                val pillBg = modexGlassSurfaceColor(basePillBg, palette, strong = false)
+                                val pillBorder = modexGlassBorder(
+                                    palette,
+                                    accent = if (isChosen) palette.accent.copy(alpha = 0.55f) else null,
+                                )
                                 Box(
                                     Modifier
                                         .heightIn(min = 48.dp)
@@ -414,14 +476,13 @@ internal fun ChatPane(
                                     Surface(
                                         shape = CircleShape,
                                         color = if (agentPressed && canSwitch) pressedContainerColor(pillBg, palette) else pillBg,
-                                        border = BorderStroke(
-                                            0.5.dp,
-                                            if (isChosen) palette.accent.copy(alpha = 0.55f) else softHairline(palette),
-                                        ),
+                                        border = pillBorder,
                                         modifier = Modifier.heightIn(min = 38.dp),
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            Modifier
+                                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
@@ -451,21 +512,21 @@ internal fun ChatPane(
                 }
             }
         } else Box(Modifier.weight(1f).fillMaxWidth().observeQuickTap(onDismissFocus)) {
-            val showFloatingAgents = !historyLoading && runningAgents > 0 && onOpenAgentActivity != null
             val bottomIsLiveTurn = footerItemCount == 0 && reversedDisplayItems.firstOrNull() is TranscriptDisplayItem.LiveTurn
             LazyColumn(
                 state = scroll,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .modexChromeEdgeFade(
+                        topClearance = topClearance,
+                        bottomClearance = overlayBottomClearance,
+                    ),
                 contentPadding = PaddingValues(
                     start = 18.dp,
                     end = 18.dp,
-                    top = 16.dp,
-                    bottom = when {
-                        showFloatingAgents -> 50.dp
-                        bottomIsLiveTurn -> 0.dp
-                        else -> 12.dp
-                    },
+                    top = 16.dp + topClearance,
+                    bottom = overlayBottomClearance + if (bottomIsLiveTurn) 0.dp else 12.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
             ) {
@@ -573,17 +634,31 @@ internal fun ChatPane(
                                 turnId = item.turnId,
                             )
                             val canOpen = item.hasSteps && item.turnKey.isNotBlank() && onOpenTurnActivity != null
-                            LiveTurnActivityRow(
-                                action = liveWorkAction.orEmpty(),
-                                work = workEntry,
-                                onOpenTurnActivity = if (canOpen) {
-                                    {
-                                        onOpenTurnActivity?.invoke(
-                                            TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
-                                        )
-                                    }
-                                } else null,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    LiveTurnActivityRow(
+                                        action = liveWorkAction.orEmpty(),
+                                        work = workEntry,
+                                        onOpenTurnActivity = if (canOpen) {
+                                            {
+                                                onOpenTurnActivity?.invoke(
+                                                    TurnActivityTarget(item.turnKey, item.focusStepKey, item.turnId),
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                }
+                                if (runningAgents > 0 && onOpenAgentActivity != null) {
+                                    LiveTurnAgentActivityPill(
+                                        running = runningAgents,
+                                        onClick = onOpenAgentActivity,
+                                    )
+                                }
+                            }
                         }
                         is TranscriptDisplayItem.ActivityGroup -> {
                             val groupTarget = displayTurnTargets[item.key]
@@ -629,7 +704,7 @@ internal fun ChatPane(
                                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.subtext)
                                     Text(tr("Loading earlier messages…", "Đang tải tin nhắn cũ hơn…"), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
                                 }
-                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = ::loadEarlier) {
+                                error.isNotBlank() -> TextButton(enabled = connected && !historyLoading && !promptJump.loading, onClick = { loadEarlier() }) {
                                     Text(tr("Retry loading earlier messages", "Thử tải lại tin nhắn cũ hơn"))
                                 }
                                 else -> TextButton(
@@ -647,40 +722,29 @@ internal fun ChatPane(
                     }
                 }
             }
-            val showScrollToLatest = !historyLoading && !autoScrolling && (promptJump.active || (!openAtLatest && scroll.canScrollBackward))
-            if (showFloatingAgents || showScrollToLatest) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 10.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showFloatingAgents) {
-                        AgentActivityButton(running = runningAgents, onClick = onOpenAgentActivity!!, floating = true)
-                    }
-                    ScrollToLatestButtonPill(
-                        visible = showScrollToLatest,
-                        onClick = {
-                            if (promptJump.active) {
-                                openAtLatest = true
+            ScrollToLatestButtonPill(
+                visible = showScrollToLatest,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = overlayBottomClearance + 8.dp),
+                onClick = {
+                    if (promptJump.active) {
+                        openAtLatest = true
+                        scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+                        requestingOlder = false
+                        promptJump.onReturnToLatest()
+                    } else {
+                        scope.launch {
+                            if (autoScrolling) return@launch
+                            autoScrolling = true
+                            try {
+                                scroll.returnToLatest()
                                 scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                                requestingOlder = false
-                                promptJump.onReturnToLatest()
-                            } else {
-                                scope.launch {
-                                    if (autoScrolling) return@launch
-                                    autoScrolling = true
-                                    try {
-                                        scroll.returnToLatest()
-                                        scrollState = TranscriptScrollOverlayState(followLatest = true, allowAutoLoadEarlier = false, showPreviousPrompt = false)
-                                    } finally { autoScrolling = false }
-                                }
-                            }
-                        },
-                    )
-                }
-            }
+                            } finally { autoScrolling = false }
+                        }
+                    }
+                },
+            )
             if (selected.isNotBlank() && !historyLoading && !openAtLatest && !autoScrolling &&
                 scrollState.showPreviousPrompt && ((!scrollState.followLatest && scroll.canScrollBackward) || promptJump.active)) {
                 val previousPrompt by remember(displayItems, scroll, displayIndexByKey, promptJump.anchor, hasOlderHistory) {
@@ -713,46 +777,140 @@ internal fun ChatPane(
                         is PreviousPromptTarget.Local -> true
                         is PreviousPromptTarget.Remote -> connected && !promptJump.loading
                     }
-                    Surface(
-                        color = if (palette.isDark) palette.surface else palette.base,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
-                        shadowElevation = 0.dp,
-                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                                .semantics { contentDescription = jumpToPreviousPromptDesc }
-                                .clickable(enabled = canTap, role = Role.Button) {
-                                    scrollState = scrollState.copy(showPreviousPrompt = false)
-                                    when (target) {
-                                        is PreviousPromptTarget.Local -> scope.launch {
-                                            if (autoScrolling) return@launch
-                                            autoScrolling = true
-                                            try {
-                                                scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
-                                            } finally {
-                                                autoScrolling = false
-                                            }
+                    val prevInteraction = remember { MutableInteractionSource() }
+                    val prevPressed by prevInteraction.collectModexPressedAsState(canTap)
+                    val prevBaseBg = if (palette.isDark) palette.surface else palette.base
+                    val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
+                    val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = topClearance + 2.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = jumpToPreviousPromptDesc }
+                            .clickable(
+                                interactionSource = prevInteraction,
+                                indication = null,
+                                enabled = canTap,
+                                role = Role.Button,
+                            ) {
+                                scrollState = scrollState.copy(showPreviousPrompt = false)
+                                when (target) {
+                                    is PreviousPromptTarget.Local -> scope.launch {
+                                        if (autoScrolling) return@launch
+                                        autoScrolling = true
+                                        try {
+                                            scroll.scrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.index))
+                                        } finally {
+                                            autoScrolling = false
                                         }
-                                        is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                     }
+                                    is PreviousPromptTarget.Remote -> promptJump.onJump(target.anchor)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            color = prevContainerBg,
+                            contentColor = palette.text,
+                            shape = CircleShape,
+                            border = modexGlassBorder(palette),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                         ) {
-                            if (remoteLoading) {
-                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
-                            } else {
-                                Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(CircleShape, palette, strong = true)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (remoteLoading) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = palette.accent)
+                                } else {
+                                    Box(Modifier.rotate(180f)) { ChatGlyph(ChatIcon.Down, color = palette.accent) }
+                                }
+                                Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                             }
-                            Text(previewText, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.text)
                         }
                     }
                 }
             }
         }
-        checkpointSlot?.invoke()
+        checkpointSlot?.let { slot ->
+            Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
+                slot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTurnAgentActivityPill(
+    running: Int,
+    onClick: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectModexPressedAsState()
+    val agentsDesc = tr("Agents $running", "Agent $running")
+    val runningState = tr("$running running", "$running đang chạy")
+    val baseFill = if (uiStyle == ModexUiStyle.GLASSY) {
+        androidx.compose.ui.graphics.lerp(palette.mantle, palette.accent, if (palette.isDark) 0.16f else 0.10f)
+    } else {
+        palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.10f)
+    }
+    val restBg = modexGlassInnerControlColor(baseFill, palette, accent = palette.accent)
+    val containerColor = if (pressed) pressedContainerColor(restBg, palette) else restBg
+    val borderStroke = if (uiStyle == ModexUiStyle.GLASSY) {
+        modexGlassBorder(palette, accent = palette.accent)
+    } else {
+        BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.45f))
+    }
+    // 48dp minimum touch target; visual 28dp pill starts at top=4dp so its vertical center (18dp)
+    // matches LiveTurnActivityRow's top=8dp / 20dp text line cleanly without adding row height.
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = agentsDesc,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = agentsDesc
+                stateDescription = runningState
+            },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .widthIn(min = 48.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(containerColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(borderStroke, CircleShape)
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            ChatGlyph(ChatIcon.Activity, color = palette.accent, glyphSize = 13.dp)
+            Text(
+                running.toString(),
+                color = palette.accent,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }

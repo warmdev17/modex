@@ -1,0 +1,1314 @@
+/* Opt-in 3-Tier Glassy UI surface layer & Enhanced Effects motion system.
+ * Flat basic mode (`data-ui-style="basic"` + `data-enhanced-effects="false"`)
+ * receives zero rules from this file.
+ *
+ * Tier 1: Stationary shell chrome (paired `-webkit-backdrop-filter` + `backdrop-filter`).
+ * Tier 2: In-flow cards, bubbles, and controls (translucent fill + sheen + specular rim;
+ *         intentionally no `backdrop-filter` on repeating rows for 60fps WebKitGTK).
+ * Tier 3: Floating overlays, dialogs, popovers, and notifications (paired blur).
+ */
+
+/* --- 0. Low-blur fallback when Glassy is paired with Enhanced Effects OFF --- */
+:root[data-ui-style='glassy'][data-enhanced-effects='false'] {
+  --mx-glass-blur-chrome: blur(6px) saturate(1.10);
+  --mx-glass-blur-float: blur(8px) saturate(1.12);
+  --mx-glass-blur-modal: blur(8px) saturate(1.12);
+  --mx-glass-blur-scrim: none;
+}
+
+/* --- 1. Ambient aura canvas & transparent panes --- */
+:root[data-ui-style='basic'] .mx-ambient-aura,
+:root[data-ui-style='glassy'][data-backdrop-intensity='off'] .mx-ambient-aura {
+  display: none;
+}
+
+:root[data-ui-style='glassy'] .mx-shell {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(64% 34% at 90% 4%, var(--mx-glass-aura-a) 0%, transparent 72%),
+    radial-gradient(76% 36% at 12% 98%, var(--mx-glass-aura-b) 0%, transparent 74%),
+    radial-gradient(56% 28% at 94% 90%, var(--mx-glass-aura-c) 0%, transparent 72%),
+    radial-gradient(38% 22% at 4% 24%, var(--mx-glass-aura-d) 0%, transparent 72%),
+    var(--mx-base);
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell:not(:has(> .mx-ambient-aura)) {
+  background:
+    radial-gradient(64% 34% at 88% 4%, var(--mx-glass-aura-plan) 0%, transparent 72%),
+    radial-gradient(76% 36% at 14% 98%, var(--mx-glass-aura-b) 0%, transparent 74%),
+    radial-gradient(56% 28% at 92% 90%, var(--mx-glass-aura-plan) 0%, transparent 72%),
+    var(--mx-base);
+}
+
+:root[data-ui-style='glassy'][data-backdrop-intensity='off'] .mx-shell,
+:root[data-ui-style='glassy'] .mx-shell:has(> .mx-ambient-aura) {
+  background: var(--mx-base);
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before,
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+  content: '';
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  transition:
+    transform 900ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms ease;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before {
+  background:
+    radial-gradient(64% 34% at 88% 12%, var(--mx-glass-aura-a) 0%, transparent 70%),
+    radial-gradient(76% 36% at 16% 88%, var(--mx-glass-aura-b) 0%, transparent 72%),
+    radial-gradient(54% 28% at 88% 84%, var(--mx-glass-aura-c) 0%, transparent 70%),
+    radial-gradient(38% 22% at 12% 26%, var(--mx-glass-aura-d) 0%, transparent 72%);
+  transform: translate3d(var(--mx-aura-shift-x, 0%), var(--mx-aura-shift-y, 0%), 0) rotate(var(--mx-aura-rot, 0deg));
+  opacity: 1;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+  background:
+    radial-gradient(64% 34% at 86% 12%, var(--mx-glass-aura-plan) 0%, transparent 70%),
+    radial-gradient(76% 36% at 18% 88%, var(--mx-glass-aura-b) 0%, transparent 72%),
+    radial-gradient(54% 28% at 84% 84%, var(--mx-glass-aura-plan) 0%, transparent 70%);
+  transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6), calc(var(--mx-aura-shift-y, 0%) * -0.6), 0)
+    rotate(calc(var(--mx-aura-rot, 0deg) * -0.5));
+  opacity: 0;
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell > .mx-ambient-aura::before {
+  opacity: 0.42;
+}
+
+:root[data-ui-style='glassy'][data-session-plan='true'] .mx-shell > .mx-ambient-aura::after {
+  opacity: 1;
+}
+
+:root[data-ui-style='glassy'] .mx-shell > .mx-workspace-body {
+  position: relative;
+}
+
+@keyframes mx-aura-pulse {
+  from { opacity: 0.88; }
+  to { opacity: 1; }
+}
+
+@keyframes mx-aura-drift {
+  0% {
+    transform: translate3d(var(--mx-aura-shift-x, 0%), var(--mx-aura-shift-y, 0%), 0)
+      rotate(var(--mx-aura-rot, 0deg)) scale(1);
+  }
+  50% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) + 2.5%), calc(var(--mx-aura-shift-y, 0%) - 2%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) + 6deg)) scale(1.045);
+  }
+  100% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) - 2%), calc(var(--mx-aura-shift-y, 0%) + 2.5%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) - 5deg)) scale(1.02);
+  }
+}
+
+@keyframes mx-aura-drift-alt {
+  0% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6), calc(var(--mx-aura-shift-y, 0%) * -0.6), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5)) scale(1);
+  }
+  50% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6 - 2%), calc(var(--mx-aura-shift-y, 0%) * -0.6 + 2.2%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5 - 5deg)) scale(1.04);
+  }
+  100% {
+    transform: translate3d(calc(var(--mx-aura-shift-x, 0%) * -0.6 + 2.2%), calc(var(--mx-aura-shift-y, 0%) * -0.6 - 1.8%), 0)
+      rotate(calc(var(--mx-aura-rot, 0deg) * -0.5 + 4deg)) scale(1.015);
+  }
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura {
+  animation: mx-aura-pulse 16s ease-in-out infinite alternate;
+  will-change: opacity;
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura::before {
+  animation: mx-aura-drift 16s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+:root[data-ui-style='glassy'][data-enhanced-effects='true'][data-session-working='true']:not([data-backdrop-intensity='off']) .mx-shell > .mx-ambient-aura::after {
+  animation: mx-aura-drift-alt 16s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+:root[data-ui-style='glassy'] .mx-main-col,
+:root[data-ui-style='glassy'] .mx-orch-stage,
+:root[data-ui-style='glassy'] .mx-home-wrap,
+:root[data-ui-style='glassy'] .mx-transcript-scroll {
+  background: transparent;
+}
+
+:root[data-ui-style='glassy'] .mx-preview-stage {
+  background: var(--mx-glass-card-well-bg);
+}
+
+/* Detached floating composer over scrolling transcript (basic stays normal flex flow) */
+:root[data-ui-style='glassy'] .mx-chat-stage {
+  position: relative;
+}
+
+:root[data-ui-style='glassy'] .mx-composer-outer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  pointer-events: none;
+  background: transparent;
+}
+
+:root[data-ui-style='glassy'] .mx-composer-inner,
+:root[data-ui-style='glassy'] .mx-popup-menu {
+  pointer-events: auto;
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse {
+  pointer-events: none;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 2px;
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger {
+  pointer-events: auto;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--mx-r-pill);
+  background: color-mix(in srgb, var(--mx-glass-chrome-bg) 84%, transparent);
+  border: 1px solid var(--mx-glass-border, var(--mx-hairline));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger.open {
+  background: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-glass-border-accent);
+  color: var(--mx-text);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-mode-select .mx-select-trigger.plan-accent {
+  background: color-mix(in srgb, var(--mx-plan-container) 82%, transparent);
+  border-color: color-mix(in srgb, var(--mx-plan) 55%, transparent);
+  color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-pulse .mx-composer-hint-chip {
+  pointer-events: auto;
+  padding: 2px 9px;
+  border-radius: var(--mx-r-pill);
+  background: color-mix(in srgb, var(--mx-glass-chrome-bg) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mx-glass-border, var(--mx-hairline)) 65%, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+  opacity: 0.92;
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-scroll,
+:root[data-ui-style='glassy'] .mx-home-wrap {
+  padding-bottom: calc(var(--mx-composer-height, 124px) + 18px);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions {
+  bottom: calc(var(--mx-composer-height, 124px) + 12px);
+}
+
+:root[data-ui-style='glassy'] .mx-chat-stage > .mx-decision-wrap:has(+ .mx-composer-outer),
+:root[data-ui-style='glassy'] .mx-chat-stage > .mx-preview-return-bar:has(+ .mx-composer-outer) {
+  margin-bottom: calc(var(--mx-composer-height, 124px) + 8px);
+}
+
+/* --- 2. Tier 1: Stationary chrome surfaces --- */
+:root[data-ui-style='glassy'] .mx-topbar {
+  position: relative;
+  z-index: 30;
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-bottom: 1px solid var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 -1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-sidebar-header,
+:root[data-ui-style='glassy'] .mx-sidebar-footer,
+:root[data-ui-style='glassy'] .mx-inspector-head {
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+}
+
+:root[data-ui-style='glassy'] .mx-preview-splitter {
+  background: var(--mx-glass-border, var(--mx-hairline));
+}
+
+:root[data-ui-style='glassy'] .mx-preview-splitter:hover {
+  background: var(--mx-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-term-drawer {
+  background: var(--mx-glass-chrome-bg, var(--mx-crust));
+  border-top-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-term-bar {
+  background: var(--mx-glass-card-well-bg, var(--mx-mantle));
+  border-bottom-color: var(--mx-glass-border, var(--mx-hairline));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-ui-style='glassy'] .mx-file-viewer-pane {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-left-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 1px 0 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-file-viewer-pane.maximized {
+  box-shadow: none;
+}
+
+:root[data-ui-style='glassy'] .mx-file-viewer-tabs {
+  background: var(--mx-glass-card-well-bg, var(--mx-crust));
+  border-bottom-color: var(--mx-glass-border, var(--mx-hairline));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-ui-style='glassy'] .mx-preview-pane {
+  background: var(--mx-glass-chrome-bg, var(--mx-base));
+  border-left-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 1px 0 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-preview-pane.maximized {
+  box-shadow: none;
+}
+
+:root[data-ui-style='glassy'] .mx-preview-toolbar,
+:root[data-ui-style='glassy'] .mx-preview-element-bar,
+:root[data-ui-style='glassy'] .mx-preview-foot,
+:root[data-ui-style='glassy'] .mx-preview-issues-drawer {
+  background: var(--mx-glass-card-well-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-ui-style='glassy'] .mx-preview-issues-drawer {
+  border-top-color: var(--mx-danger);
+}
+
+:root[data-ui-style='glassy'] .mx-preview-return-bar,
+:root[data-ui-style='glassy'] .mx-orch-footer {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-top-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-preview-annotate-bar {
+  background: var(--mx-glass-chrome-bg, var(--mx-base));
+  border-bottom-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 -1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-preview-annotate-dock {
+  background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+  border-top-color: var(--mx-glass-border, var(--mx-hairline));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+  backdrop-filter: var(--mx-glass-blur-chrome);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card,
+:root[data-ui-style='glassy'] .mx-followup-strip,
+:root[data-ui-style='glassy'] .mx-composer-float-strip .mx-upload-queue-chip,
+:root[data-ui-style='glassy'] .mx-composer-float-strip .mx-voice-bar {
+  background-color: var(--mx-glass-surface-bg, var(--mx-surface));
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card.transparent {
+  background-color: color-mix(in srgb, var(--mx-mantle) 38%, transparent);
+  background-image: none;
+  border-color: var(--mx-glass-border, var(--mx-outline));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--mx-accent) 72%, var(--mx-glass-border, var(--mx-hairline)));
+}
+
+:root[data-ui-style='glassy'] .mx-composer-card.plan-mode,
+:root[data-ui-style='glassy'] .mx-composer-card.plan-mode:focus-within {
+  border-color: var(--mx-plan);
+}
+
+@media (max-width: 960px) {
+  :root[data-ui-style='glassy'] .mx-sidebar,
+  :root[data-ui-style='glassy'] .mx-inspector {
+    background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+    border-color: var(--mx-glass-border, var(--mx-hairline));
+    box-shadow: var(--mx-glass-shadow, none);
+    -webkit-backdrop-filter: var(--mx-glass-blur-float);
+    backdrop-filter: var(--mx-glass-blur-float);
+  }
+}
+
+@media (min-width: 961px) {
+  :root[data-ui-style='glassy'] .mx-sidebar {
+    background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+    border-right-color: var(--mx-glass-border, var(--mx-hairline));
+    box-shadow: inset -1px 0 0 var(--mx-glass-highlight-soft, transparent);
+    -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+    backdrop-filter: var(--mx-glass-blur-chrome);
+  }
+
+  :root[data-ui-style='glassy'] .mx-sidebar.right {
+    border-left-color: var(--mx-glass-border, var(--mx-hairline));
+    box-shadow: inset 1px 0 0 var(--mx-glass-highlight-soft, transparent);
+  }
+
+  :root[data-ui-style='glassy'] .mx-inspector {
+    background: var(--mx-glass-chrome-bg, var(--mx-mantle));
+    border-left-color: var(--mx-glass-border, var(--mx-hairline));
+    box-shadow: inset 1px 0 0 var(--mx-glass-highlight-soft, transparent);
+    -webkit-backdrop-filter: var(--mx-glass-blur-chrome);
+    backdrop-filter: var(--mx-glass-blur-chrome);
+  }
+}
+
+/* --- 3. Tier 2: In-flow cards, bubbles, wells, and controls (no backdrop-filter) --- */
+:root[data-ui-style='glassy'] .mx-card,
+:root[data-ui-style='glassy'] .mx-modal-card .mx-card,
+:root[data-ui-style='glassy'] .mx-project-group,
+:root[data-ui-style='glassy'] .mx-sheet-group,
+:root[data-ui-style='glassy'] .mx-modal-card .mx-sheet-group,
+:root[data-ui-style='glassy'] .mx-msg-user:not(.mx-msg-search-match):not(.mx-msg-search-active),
+:root[data-ui-style='glassy'] .mx-msg-system:not(.error),
+:root[data-ui-style='glassy'] .mx-orch-user-bubble,
+:root[data-ui-style='glassy'] .mx-orch-step-card,
+:root[data-ui-style='glassy'] .mx-steps-list,
+:root[data-ui-style='glassy'] .mx-subagent-row,
+:root[data-ui-style='glassy'] .mx-subcard,
+:root[data-ui-style='glassy'] .mx-skel-bubble,
+:root[data-ui-style='glassy'] .mx-status-banner:not(.starting):not(.warning):not(.offline) {
+  background-color: var(--mx-glass-card-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-settings-nav {
+  background: var(--mx-glass-modal-chrome-bg);
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-project-children,
+:root[data-ui-style='glassy'] .mx-sheet-row + .mx-sheet-row,
+:root[data-ui-style='glassy'] .mx-step-detail-head,
+:root[data-ui-style='glassy'] .mx-orch-step-body,
+:root[data-ui-style='glassy'] .mx-file-viewer-notice,
+:root[data-ui-style='glassy'] .mx-stepper-val {
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-orch-step-card.running {
+  border-color: var(--mx-glass-border-accent);
+  border-top-color: var(--mx-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-decision-card {
+  background-color: var(--mx-glass-card-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border-accent);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+}
+
+:root[data-ui-style='glassy'] .mx-decision-card.plan {
+  border-color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-agent-card {
+  background-color: var(--mx-glass-card-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-agent-card:hover:not(:disabled) {
+  background-color: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-outline);
+  border-top-color: var(--mx-glass-border-top);
+}
+
+:root[data-ui-style='glassy'] .mx-agent-card.selected {
+  background-color: color-mix(in srgb, var(--mx-primary-container) 82%, transparent);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-agent-card:active:not(:disabled) {
+  background: var(--mx-surface-press);
+}
+
+:root[data-ui-style='glassy'] .mx-agent-card.selected:active:not(:disabled) {
+  background: var(--mx-primary-container-press);
+}
+
+:root[data-ui-style='glassy'] .mx-callout-danger,
+:root[data-ui-style='glassy'] .mx-msg-system.error,
+:root[data-ui-style='glassy'] .mx-status-banner.offline {
+  background-color: var(--mx-glass-error-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: color-mix(in srgb, var(--mx-danger) 72%, var(--mx-glass-border));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-status-banner.starting {
+  background-color: color-mix(in srgb, var(--mx-primary-container) 80%, transparent);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border-accent);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-status-banner.warning {
+  background-color: var(--mx-glass-notice-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: color-mix(in srgb, var(--mx-warning) 56%, var(--mx-glass-border));
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+/* Recessed wells, code blocks, diffs, inputs, and tracks */
+:root[data-ui-style='glassy'] .mx-codeblock,
+:root[data-ui-style='glassy'] .mx-step-detail-box,
+:root[data-ui-style='glassy'] .mx-diff-box,
+:root[data-ui-style='glassy'] .mx-progress-track,
+:root[data-ui-style='glassy'] .mx-code-well,
+:root[data-ui-style='glassy'] .mx-followup-row,
+:root[data-ui-style='glassy'] .mx-input,
+:root[data-ui-style='glassy'] .mx-select,
+:root[data-ui-style='glassy'] .mx-files-search {
+  background: var(--mx-glass-card-well-bg);
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-codeblock-head {
+  background: color-mix(in srgb, var(--mx-crust) 46%, transparent);
+  border-bottom-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-input:focus,
+:root[data-ui-style='glassy'] .mx-select:focus,
+:root[data-ui-style='glassy'] .mx-files-search:focus-within {
+  border-color: var(--mx-accent);
+}
+
+/* Recessed segmented tracks & floating active pills */
+:root[data-ui-style='glassy'] .mx-seg,
+:root[data-ui-style='glassy'] .mx-role-tabs {
+  background: var(--mx-glass-card-well-bg);
+  border-color: var(--mx-glass-border);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-seg-item.active,
+:root[data-ui-style='glassy'] .mx-role-tab.active {
+  background-color: var(--mx-glass-active-pill-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+  color: var(--mx-text);
+}
+
+:root[data-ui-style='glassy'] .mx-seg-item.active-plan {
+  background-color: color-mix(in srgb, var(--mx-plan-container) 82%, transparent);
+  background-image: var(--mx-glass-sheen);
+  border-color: color-mix(in srgb, var(--mx-plan) 52%, var(--mx-glass-border));
+  color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-seg-item.active:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-role-tab.active:active {
+  background: var(--mx-card-control-press);
+}
+
+:root[data-ui-style='glassy'] .mx-seg-item.active-plan:active:not(:disabled) {
+  background: var(--mx-plan-container-press);
+}
+
+/* Translucent buttons, pickers, badges, and pills */
+:root[data-ui-style='glassy'] .mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet),
+:root[data-ui-style='glassy'] .mx-composer-circle-btn,
+:root[data-ui-style='glassy'] .mx-host-pill,
+:root[data-ui-style='glassy'] .mx-kbd-btn,
+:root[data-ui-style='glassy'] .mx-stepper,
+:root[data-ui-style='glassy'] .mx-effort-pill,
+:root[data-ui-style='glassy'] .mx-transcript-search-older-btn,
+:root[data-ui-style='glassy'] .mx-voice-lang-btn {
+  background-color: var(--mx-glass-control-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet).open,
+:root[data-ui-style='glassy'] .mx-composer-circle-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-host-pill:hover,
+:root[data-ui-style='glassy'] .mx-kbd-btn:hover,
+:root[data-ui-style='glassy'] .mx-effort-pill:hover,
+:root[data-ui-style='glassy'] .mx-transcript-search-older-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-voice-lang-btn:hover {
+  background-color: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-outline);
+  border-top-color: var(--mx-glass-border-top);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-older-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-voice-lang-btn:hover {
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-outlined:active:not(:disabled) {
+  background: var(--mx-card-control-press);
+}
+
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet).open:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-circle-btn:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-host-pill:active,
+:root[data-ui-style='glassy'] .mx-transcript-search-older-btn:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-voice-lang-btn:active {
+  background: var(--mx-surface-press);
+}
+
+:root[data-ui-style='glassy'] .mx-kbd-btn:active {
+  background: var(--mx-base-press);
+}
+
+:root[data-ui-style='glassy'] .mx-effort-pill:active {
+  background: var(--mx-mantle-press);
+}
+
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet).plan-accent {
+  background-color: color-mix(in srgb, var(--mx-plan-container) 82%, transparent);
+  border-color: var(--mx-plan);
+  color: var(--mx-plan);
+}
+
+:root[data-ui-style='glassy'] .mx-select-trigger:not(.quiet).plan-accent:active:not(:disabled) {
+  background: var(--mx-plan-container-press);
+}
+
+:root[data-ui-style='glassy'] .mx-host-pill.remote {
+  background-color: color-mix(in srgb, var(--mx-accent) 14%, var(--mx-glass-control-bg));
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-host-pill.remote:active {
+  background: color-mix(in srgb, var(--mx-accent) 22%, var(--mx-surface-press));
+}
+
+:root[data-ui-style='glassy'] .mx-kbd-btn.capturing,
+:root[data-ui-style='glassy'] .mx-effort-pill.active {
+  background-color: color-mix(in srgb, var(--mx-primary-container) 82%, transparent);
+  border-color: var(--mx-glass-border-accent);
+  color: var(--mx-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-kbd-btn.capturing:active,
+:root[data-ui-style='glassy'] .mx-effort-pill.active:active {
+  background: var(--mx-primary-container-press);
+}
+
+/* Tier A: Sheer-glass inner small controls nested inside frosted glass chrome */
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined,
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon,
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon {
+  background-color: var(--mx-glass-inner-control-bg);
+  background-image: var(--mx-glass-sheen);
+  border: 1px solid var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill.remote {
+  background-color: color-mix(in srgb, var(--mx-accent) 16%, var(--mx-glass-inner-control-bg));
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon[aria-pressed='true']:not(.mx-btn-primary):not(.mx-btn-danger),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined.open,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent).open,
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon[aria-pressed='true'] {
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill:hover,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent):hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon:hover:not(:disabled) {
+  background-color: var(--mx-glass-inner-control-hover-bg);
+  border-color: var(--mx-outline);
+  border-top-color: var(--mx-glass-border-top);
+}
+
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-icon:not(.mx-btn-primary):not(.mx-btn-danger):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-btn-sm.mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-topbar .mx-host-pill:active,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-composer-circle-btn:not(.listening):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-btn-icon.mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-composer-card .mx-select-trigger:not(.quiet):not(.plan-accent):active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-sidebar-header .mx-btn-outlined:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-inspector-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-modal-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-file-viewer-head .mx-btn-icon:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-followup-strip .mx-btn-icon:active:not(:disabled) {
+  background: var(--mx-glass-inner-control-active-bg);
+}
+
+/* Primary, Plan, and Switch ON keep solid accent fill with top sheen & luminous rim */
+:root[data-ui-style='glassy'] .mx-btn-primary,
+:root[data-ui-style='glassy'] .mx-send-icon-btn.send-default,
+:root[data-ui-style='glassy'] .mx-switch.on {
+  background-color: var(--mx-accent);
+  background-image: var(--mx-glass-btn-sheen);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-primary:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-send-icon-btn.send-default:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--mx-accent) 88%, var(--mx-crust));
+  background-image: var(--mx-glass-btn-sheen);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-primary:active:not(:disabled),
+:root[data-ui-style='glassy'] .mx-switch.on:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-accent) 76%, var(--mx-crust));
+}
+
+:root[data-ui-style='glassy'] .mx-btn-plan,
+:root[data-ui-style='glassy'] .mx-send-icon-btn.send-plan {
+  background-color: var(--mx-plan);
+  background-image: var(--mx-glass-btn-sheen);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-plan:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-send-icon-btn.send-plan:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--mx-plan) 88%, var(--mx-crust));
+  background-image: var(--mx-glass-btn-sheen);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-plan:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-plan) 76%, var(--mx-crust));
+}
+
+:root[data-ui-style='glassy'] .mx-btn-danger,
+:root[data-ui-style='glassy'] .mx-voice-btn.listening,
+:root[data-ui-style='glassy'] .mx-voice-stop-btn,
+:root[data-ui-style='glassy'] .mx-send-icon-btn.stop-btn {
+  background-color: var(--mx-glass-error-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-danger);
+  color: var(--mx-danger);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-danger:hover:not(:disabled) {
+  background-color: var(--mx-danger);
+  background-image: var(--mx-glass-btn-sheen);
+  color: var(--mx-on-danger, #11111B);
+}
+
+:root[data-ui-style='glassy'] .mx-btn-danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 82%, var(--mx-crust));
+  color: var(--mx-on-danger, #11111B);
+}
+
+:root[data-ui-style='glassy'] .mx-switch:not(.on) {
+  background: var(--mx-glass-card-well-bg);
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-switch:not(.on):active:not(:disabled) {
+  background: var(--mx-mantle-press);
+}
+
+:root[data-ui-style='glassy'] .mx-switch-thumb {
+  box-shadow: var(--mx-glass-shadow-xs, none);
+}
+
+/* Active navigation rows, chips, and tabs */
+:root[data-ui-style='glassy'] .mx-sidebar-chip.active,
+:root[data-ui-style='glassy'] .mx-session-row.active,
+:root[data-ui-style='glassy'] .mx-settings-nav-item.active,
+:root[data-ui-style='glassy'] .mx-term-tab.active,
+:root[data-ui-style='glassy'] .mx-file-viewer-tab.active {
+  background-color: var(--mx-glass-active-pill-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight-soft, transparent),
+    var(--mx-glass-shadow-xs, none);
+}
+
+:root[data-ui-style='glassy'] .mx-sidebar-chip.active,
+:root[data-ui-style='glassy'] .mx-session-row.active {
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-sidebar-chip.active:active,
+:root[data-ui-style='glassy'] .mx-settings-nav-item.active:active,
+:root[data-ui-style='glassy'] .mx-term-tab.active:active,
+:root[data-ui-style='glassy'] .mx-session-row.active:active:not(:has(button:active)) {
+  background: var(--mx-surface-press);
+}
+
+:root[data-ui-style='glassy'] .mx-file-viewer-tab.active:active:not(:has(button:active)) {
+  background: var(--mx-mantle-press);
+}
+
+/* Chips, badges, and passive pills */
+:root[data-ui-style='glassy'] .mx-pill,
+:root[data-ui-style='glassy'] .mx-upload-queue-chip,
+:root[data-ui-style='glassy'] .mx-att-chip,
+:root[data-ui-style='glassy'] .mx-voice-bar,
+:root[data-ui-style='glassy'] .mx-prompt-jump-idx,
+:root[data-ui-style='glassy'] .mx-host-transport-badge,
+:root[data-ui-style='glassy'] .mx-files-badge,
+:root[data-ui-style='glassy'] .mx-tag-chip {
+  background: var(--mx-glass-control-bg);
+  border-color: var(--mx-glass-border);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-att-chip.clickable:hover {
+  background: var(--mx-glass-control-hover-bg);
+  border-color: var(--mx-glass-border-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-att-chip.clickable:active {
+  background: var(--mx-surface-press);
+}
+
+:root[data-ui-style='glassy'] .mx-ref-badge {
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+  border-color: var(--mx-glass-border-accent);
+  box-shadow: inset 0 1px 0 var(--mx-glass-highlight-soft, transparent);
+}
+
+/* Translucent skeleton shimmer */
+:root[data-ui-style='glassy'] .mx-skeleton {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mx-surface) 60%, transparent) 25%,
+    color-mix(in srgb, var(--mx-text) 12%, var(--mx-glass-control-bg)) 50%,
+    color-mix(in srgb, var(--mx-surface) 60%, transparent) 75%
+  );
+  background-size: 200% 100%;
+}
+
+/* Remove solid cutout ring bleed on translucent rows & notification banners */
+:root[data-ui-style='glassy'] .mx-session-running-dot {
+  box-shadow: 0 0 0 1px var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-notif-status-dot {
+  border-color: var(--mx-glass-border);
+  box-shadow: none;
+}
+
+/* --- 4. Tier 3: Floating overlays, dialogs, popovers, and notifications --- */
+:root[data-ui-style='glassy'] .mx-popover,
+:root[data-ui-style='glassy'] .mx-cascade-col,
+:root[data-ui-style='glassy'] .mx-popup-menu,
+:root[data-ui-style='glassy'] .mx-menu-popover {
+  background: var(--mx-glass-surface-bg, var(--mx-surface));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-cascade-inline-sub .mx-cascade-col {
+  background: var(--mx-glass-card-well-bg);
+  background-image: none;
+  box-shadow: none;
+  border-color: var(--mx-glass-border);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Avoid nested CSS Backdrop Root double-blur / unblurred clip on inline TopBar & Composer popovers */
+:root[data-ui-style='glassy'] .mx-topbar .mx-popover,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-popover,
+:root[data-ui-style='glassy'] .mx-composer-card .mx-cascade-col {
+  background-color: color-mix(in srgb, var(--mx-glass-modal-bg, var(--mx-base)) 96%, var(--mx-surface));
+  background-image: var(--mx-glass-sheen);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Remaining Tier-2 table/inline/fold/role-group glass overrides */
+:root[data-ui-style='glassy'] .mx-markdown th,
+:root[data-ui-style='glassy'] .mx-step-fold-row,
+:root[data-ui-style='glassy'] .mx-role-group {
+  background-color: var(--mx-glass-card-bg);
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border);
+}
+
+:root[data-ui-style='glassy'] .mx-inline-code {
+  background-color: color-mix(in srgb, var(--mx-glass-control-bg) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mx-glass-border) 72%, transparent);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-backdrop {
+  background: var(--mx-glass-backdrop-scrim);
+  -webkit-backdrop-filter: var(--mx-glass-blur-scrim);
+  backdrop-filter: var(--mx-glass-blur-scrim);
+}
+
+:root[data-ui-style='glassy'] .mx-lightbox-backdrop {
+  background: rgba(11, 11, 18, 0.72);
+  -webkit-backdrop-filter: var(--mx-glass-blur-scrim);
+  backdrop-filter: var(--mx-glass-blur-scrim);
+}
+
+:root[data-ui-style='glassy'] .mx-preview-annotate-overlay {
+  background: color-mix(in srgb, var(--mx-crust) 82%, transparent);
+  -webkit-backdrop-filter: var(--mx-glass-blur-scrim);
+  backdrop-filter: var(--mx-glass-blur-scrim);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-card,
+:root[data-ui-style='glassy'] .mx-file-viewer-card,
+:root[data-ui-style='glassy'] .mx-glass-surface {
+  background: var(--mx-glass-modal-bg, var(--mx-base));
+  border-color: var(--mx-glass-border, var(--mx-overlay));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-modal);
+  backdrop-filter: var(--mx-glass-blur-modal);
+}
+
+:root[data-ui-style='glassy'] .mx-modal-head,
+:root[data-ui-style='glassy'] .mx-modal-foot,
+:root[data-ui-style='glassy'] .mx-file-viewer-head {
+  background: var(--mx-glass-modal-chrome-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+}
+
+:root[data-ui-style='glassy'] .mx-toast {
+  background: var(--mx-glass-notif-bg, var(--mx-mantle));
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-toast.error {
+  background: var(--mx-glass-error-bg);
+  border-color: var(--mx-danger);
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner {
+  background: var(--mx-glass-notif-bg, var(--mx-notif-bg, var(--mx-mantle)));
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner:hover {
+  background: color-mix(in srgb, var(--mx-glass-notif-bg, var(--mx-notif-bg, var(--mx-mantle))) 94%, var(--mx-text));
+}
+
+:root[data-ui-style='glassy'] .mx-notif-banner:active:not(:has(button:active)) {
+  background: var(--mx-notif-press, var(--mx-mantle-press));
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-bar,
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn,
+:root[data-ui-style='glassy'] .mx-msg-user-actions-pill,
+:root[data-ui-style='glassy'] .mx-lightbox-bar {
+  background-color: var(--mx-glass-surface-bg, var(--mx-surface));
+  background-image: var(--mx-glass-sheen);
+  border-color: var(--mx-glass-border, var(--mx-hairline));
+  border-top-color: var(--mx-glass-border-top);
+  box-shadow:
+    inset 0 1px 0 var(--mx-glass-highlight, transparent),
+    var(--mx-glass-shadow-sm, none);
+  -webkit-backdrop-filter: var(--mx-glass-blur-float);
+  backdrop-filter: var(--mx-glass-blur-float);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-search-bar:focus-within {
+  border-color: var(--mx-accent);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn:hover,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-lightbox-bar:hover {
+  background: var(--mx-glass-control-hover-bg);
+  border-color: color-mix(in srgb, var(--mx-accent) 52%, var(--mx-glass-border, var(--mx-hairline)));
+}
+
+:root[data-ui-style='glassy'] .mx-lightbox-bar .mx-btn:hover:not(:disabled),
+:root[data-ui-style='glassy'] .mx-msg-user-actions-pill .mx-btn:hover:not(:disabled) {
+  background: var(--mx-glass-control-hover-bg);
+}
+
+:root[data-ui-style='glassy'] .mx-transcript-prev-prompt-btn:active,
+:root[data-ui-style='glassy'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn:active:not(:disabled) {
+  background: var(--mx-surface-press);
+}
+
+/* --- 5. Enhanced Effects motion & tactile feedback --- */
+@keyframes mx-fx-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes mx-fx-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-popover-up-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-popover-down-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-notif-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mx-fx-tab-fade {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+:root[data-enhanced-effects='true'] .mx-modal-backdrop {
+  animation: mx-fx-backdrop-in 170ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-modal-card,
+:root[data-enhanced-effects='true'] .mx-file-viewer-card {
+  animation: mx-fx-modal-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-popover,
+:root[data-enhanced-effects='true'] .mx-cascade-col,
+:root[data-enhanced-effects='true'] .mx-popup-menu,
+:root[data-enhanced-effects='true'] .mx-menu-popover {
+  animation: mx-fx-popover-up-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-popover.down,
+:root[data-enhanced-effects='true'] .mx-cascade-anchor.down > .mx-cascade-col {
+  animation: mx-fx-popover-down-in 165ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner {
+  animation: mx-fx-notif-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-toast {
+  animation: mx-fx-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-transcript-search-bar,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn {
+  animation: mx-fx-popover-down-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn {
+  animation: mx-fx-popover-up-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-subagent-tabpanel-inner {
+  animation: mx-fx-tab-fade 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Smooth transitions & tactile active press scale (no layout shift, no hover flicker) */
+:root[data-enhanced-effects='true'] .mx-btn,
+:root[data-enhanced-effects='true'] .mx-select-trigger,
+:root[data-enhanced-effects='true'] .mx-composer-circle-btn,
+:root[data-enhanced-effects='true'] .mx-send-icon-btn,
+:root[data-enhanced-effects='true'] .mx-seg-item,
+:root[data-enhanced-effects='true'] .mx-effort-pill,
+:root[data-enhanced-effects='true'] .mx-role-tab,
+:root[data-enhanced-effects='true'] .mx-sidebar-chip,
+:root[data-enhanced-effects='true'] .mx-settings-nav-item,
+:root[data-enhanced-effects='true'] .mx-host-pill,
+:root[data-enhanced-effects='true'] .mx-kbd-btn,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+:root[data-enhanced-effects='true'] .mx-transcript-search-older-btn,
+:root[data-enhanced-effects='true'] .mx-term-tab,
+:root[data-enhanced-effects='true'] .mx-agent-card,
+:root[data-enhanced-effects='true'] .mx-notif-banner,
+:root[data-enhanced-effects='true'] .mx-switch,
+:root[data-enhanced-effects='true'] .mx-switch-thumb {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 140ms ease,
+    transform 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root[data-enhanced-effects='true'] .mx-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-select-trigger:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-composer-circle-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-send-icon-btn:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-seg-item:active:not(:disabled),
+:root[data-enhanced-effects='true'] .mx-effort-pill:active,
+:root[data-enhanced-effects='true'] .mx-role-tab:active,
+:root[data-enhanced-effects='true'] .mx-sidebar-chip:active,
+:root[data-enhanced-effects='true'] .mx-host-pill:active,
+:root[data-enhanced-effects='true'] .mx-kbd-btn:active,
+:root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn:active,
+:root[data-enhanced-effects='true'] .mx-transcript-search-older-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+:root[data-enhanced-effects='true'] .mx-switch:active:not(:disabled) .mx-switch-thumb {
+  transform: translateX(0) scale(0.9);
+}
+
+:root[data-enhanced-effects='true'] .mx-switch.on:active:not(:disabled) .mx-switch-thumb {
+  transform: translateX(16px) scale(0.9);
+}
+
+:root[data-enhanced-effects='true'] .mx-agent-card:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--mx-glass-shadow-sm, 0 4px 12px rgba(0, 0, 0, 0.14));
+}
+
+:root[data-enhanced-effects='true'] .mx-agent-card:active:not(:disabled) {
+  transform: translateY(0) scale(0.99);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner:hover {
+  transform: translateY(-1px);
+}
+
+:root[data-enhanced-effects='true'] .mx-notif-banner:active:not(:has(button:active)) {
+  transform: translateY(0) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura,
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::before,
+  :root[data-ui-style='glassy'] .mx-shell > .mx-ambient-aura::after {
+    animation: none;
+    transition: none;
+    will-change: auto;
+  }
+
+  :root[data-ui-style='glassy'] .mx-skeleton {
+    animation: none;
+    background: var(--mx-glass-control-bg);
+  }
+
+  :root[data-enhanced-effects='true'] .mx-modal-backdrop,
+  :root[data-enhanced-effects='true'] .mx-modal-card,
+  :root[data-enhanced-effects='true'] .mx-file-viewer-card,
+  :root[data-enhanced-effects='true'] .mx-popover,
+  :root[data-enhanced-effects='true'] .mx-cascade-col,
+  :root[data-enhanced-effects='true'] .mx-popup-menu,
+  :root[data-enhanced-effects='true'] .mx-menu-popover,
+  :root[data-enhanced-effects='true'] .mx-notif-banner,
+  :root[data-enhanced-effects='true'] .mx-toast,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-bar,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-floating-actions > .mx-btn.mx-btn-icon.mx-jump-latest-btn,
+  :root[data-enhanced-effects='true'] .mx-subagent-tabpanel-inner {
+    animation: none;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-btn,
+  :root[data-enhanced-effects='true'] .mx-select-trigger,
+  :root[data-enhanced-effects='true'] .mx-composer-circle-btn,
+  :root[data-enhanced-effects='true'] .mx-send-icon-btn,
+  :root[data-enhanced-effects='true'] .mx-seg-item,
+  :root[data-enhanced-effects='true'] .mx-effort-pill,
+  :root[data-enhanced-effects='true'] .mx-role-tab,
+  :root[data-enhanced-effects='true'] .mx-sidebar-chip,
+  :root[data-enhanced-effects='true'] .mx-settings-nav-item,
+  :root[data-enhanced-effects='true'] .mx-host-pill,
+  :root[data-enhanced-effects='true'] .mx-kbd-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-older-btn,
+  :root[data-enhanced-effects='true'] .mx-term-tab,
+  :root[data-enhanced-effects='true'] .mx-agent-card,
+  :root[data-enhanced-effects='true'] .mx-notif-banner,
+  :root[data-enhanced-effects='true'] .mx-switch,
+  :root[data-enhanced-effects='true'] .mx-switch-thumb {
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, opacity 110ms ease;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-select-trigger:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-composer-circle-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-send-icon-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-seg-item:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-effort-pill:active,
+  :root[data-enhanced-effects='true'] .mx-role-tab:active,
+  :root[data-enhanced-effects='true'] .mx-sidebar-chip:active,
+  :root[data-enhanced-effects='true'] .mx-host-pill:active,
+  :root[data-enhanced-effects='true'] .mx-kbd-btn:active,
+  :root[data-enhanced-effects='true'] .mx-transcript-prev-prompt-btn:active,
+  :root[data-enhanced-effects='true'] .mx-transcript-search-older-btn:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-agent-card:hover:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-agent-card:active:not(:disabled),
+  :root[data-enhanced-effects='true'] .mx-notif-banner:hover,
+  :root[data-enhanced-effects='true'] .mx-notif-banner:active:not(:has(button:active)) {
+    transform: none;
+  }
+
+  :root[data-enhanced-effects='true'] .mx-switch:active:not(:disabled) .mx-switch-thumb {
+    transform: translateX(0);
+  }
+
+  :root[data-enhanced-effects='true'] .mx-switch.on:active:not(:disabled) .mx-switch-thumb {
+    transform: translateX(16px);
+  }
+}

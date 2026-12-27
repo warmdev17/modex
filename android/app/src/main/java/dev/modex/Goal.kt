@@ -163,7 +163,7 @@ internal fun GoalDialog(
         onDismissRequest = onClose,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (loading || working) {
+                if (working || (loading && goal != null)) {
                     val progressDesc = if (working) tr("Updating goal", "Đang cập nhật mục tiêu") else tr("Refreshing goal", "Đang làm mới mục tiêu")
                     CircularProgressIndicator(
                         Modifier.size(18.dp).semantics { contentDescription = progressDesc },
@@ -178,8 +178,14 @@ internal fun GoalDialog(
                 if (error.isNotBlank()) Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                 if (!connected) Text(tr("Reconnect to manage this goal.", "Kết nối lại để quản lý mục tiêu này."), color = palette.subtext)
                 if (uncertain) Text(tr("Refresh to confirm the current goal before making another change.", "Hãy làm mới để xác nhận mục tiêu hiện tại trước khi thay đổi tiếp."), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-                if (goal == null) {
-                    Text(if (loading) tr("Loading goal…", "Đang tải mục tiêu…") else tr("No goal is configured for this chat.", "Chưa thiết lập mục tiêu cho cuộc trò chuyện này."), color = palette.subtext)
+                if (goal == null && loading) {
+                    SkeletonCard(
+                        lines = listOf(0.88f, 0.60f, 0.44f),
+                        showButton = true,
+                        contentDesc = tr("Loading goal", "Đang tải mục tiêu"),
+                    )
+                } else if (goal == null) {
+                    Text(tr("No goal is configured for this chat.", "Chưa thiết lập mục tiêu cho cuộc trò chuyện này."), color = palette.subtext)
                     OutlinedTextField(
                         objective, { objective = it }, enabled = canAct, label = { Text(tr("Objective", "Nội dung mục tiêu")) },
                         supportingText = { if (objective.isNotEmpty() && !validGoalObjective(objective)) Text(tr("Enter an objective up to 32 KiB.", "Nhập mục tiêu tối đa 32 KiB.")) },

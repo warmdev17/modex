@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useMemo, useState } from 'react';
+import { Suspense, createContext, lazy, memo, useContext, useMemo, useState } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileCode2 } from 'lucide-react';
@@ -12,6 +12,8 @@ import { roleColorVar, tokenizeCode } from '../lib/syntax';
 import { isExternalHttpUrl, openExternalUrl } from '../lib/tauriNative';
 
 export const REMARK_PLUGINS = [remarkGfm];
+
+const MermaidDiagram = lazy(() => import('./MermaidDiagram'));
 
 export function CodeBlock({
   code,
@@ -148,7 +150,15 @@ export function useModexMarkdownComponents(
             </InlineCodeElement>
           );
         }
-        return <CodeBlock code={text} lang={match?.[1] ?? ''} t={t} searchQuery={q} searchActive={searchActive} />;
+        const lang = match?.[1] ?? '';
+        if (lang.toLowerCase() === 'mermaid') {
+          return (
+            <Suspense fallback={<CodeBlock code={text} lang="mermaid" t={t} searchQuery={q} searchActive={searchActive} />}>
+              <MermaidDiagram code={text} t={t} searchQuery={q} searchActive={searchActive} />
+            </Suspense>
+          );
+        }
+        return <CodeBlock code={text} lang={lang} t={t} searchQuery={q} searchActive={searchActive} />;
       },
       pre({ children }) {
         return <>{children}</>;

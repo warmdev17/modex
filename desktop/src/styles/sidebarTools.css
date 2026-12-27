@@ -59,15 +59,19 @@
   color: var(--mx-text);
 }
 
-.mx-settings-nav-item:active {
-  background: var(--mx-press);
-}
-
 .mx-settings-nav-item.active {
   background: var(--mx-surface);
   color: var(--mx-text);
   font-weight: 600;
   border-color: var(--mx-hairline);
+}
+
+.mx-settings-nav-item:active {
+  background: var(--mx-press);
+}
+
+.mx-settings-nav-item.active:active {
+  background: var(--mx-surface-press);
 }
 
 .mx-settings-nav-item.active .mx-settings-nav-icon {
@@ -181,15 +185,19 @@
   color: var(--mx-text);
 }
 
-.mx-sidebar-chip:active {
-  background: var(--mx-press);
-}
-
 .mx-sidebar-chip.active {
   background: var(--mx-surface);
   border-color: color-mix(in srgb, var(--mx-accent) 55%, transparent);
   color: var(--mx-text);
   font-weight: 600;
+}
+
+.mx-sidebar-chip:active {
+  background: var(--mx-press);
+}
+
+.mx-sidebar-chip.active:active {
+  background: var(--mx-surface-press);
 }
 
 .mx-sidebar-chip-count {

@@ -28,17 +28,25 @@ internal fun NativeCommandPicker(
     inlineQuery: String = "",
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val isSkills = mode == SlashPickerMode.SKILLS_ONLY
     val headerLabel = if (isSkills) tr("SKILLS", "KỸ NĂNG") else tr("COMMANDS", "LỆNH")
     val pickerDesc = if (isSkills) tr("Skills picker", "Trình chọn kỹ năng") else tr("Commands picker", "Trình chọn lệnh")
     val matches = remember(commands, mode, inlineQuery) { filterNativeCommands(commands, mode, inlineQuery) }
+    val pickerShape = RoundedCornerShape(20.dp)
+    val rowBg = if (uiStyle == ModexUiStyle.GLASSY) androidx.compose.ui.graphics.Color.Transparent else palette.mantle
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        shape = pickerShape,
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(pickerShape, palette, strong = true)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     headerLabel,
@@ -79,8 +87,8 @@ internal fun NativeCommandPicker(
                     val selectCommandDesc = tr("Select command ${command.name}", "Chọn lệnh ${command.name}")
                     Surface(
                         onClick = { onSelect(command) },
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(8.dp),
+                        color = rowBg,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = selectCommandDesc },
                     ) {
                         Row(

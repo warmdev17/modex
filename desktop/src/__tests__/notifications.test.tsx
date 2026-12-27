@@ -1,17 +1,22 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InAppNotificationBanner } from '../components/InAppNotificationBanner';
 import { SettingsModal } from '../components/SettingsModal';
 import { stringsFor } from '../i18n/strings';
 import {
   DEFAULT_NOTIFICATION_PREFS,
+  NOTIFICATION_DEDUP_STORAGE_KEY,
+  NOTIFICATION_DEDUP_TTL_MS,
   NotificationDeduplicator,
+  canonicalEventDedupKey,
   evaluateHubNotificationEvent,
   type InAppNotificationItem,
   type NotificationLookupContext,
 } from '../lib/notifications';
 import { playModexSound, resetModexSoundStateForTests } from '../lib/notificationSound';
 import type { NotificationClientConfig } from '../lib/types';
+import { loadPrefs } from '../state/prefs';
+import { useNotificationsController } from '../state/useNotificationsController';
 
 function makeLookup(overrides: Partial<NotificationLookupContext> = {}): NotificationLookupContext {
   return {
@@ -29,14 +34,40 @@ function makeLookup(overrides: Partial<NotificationLookupContext> = {}): Notific
   };
 }
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
 describe('Desktop Notification Routing & UI', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal('localStorage', createMemoryStorage());
   });
 
   afterEach(() => {
     resetModexSoundStateForTests();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     window.localStorage?.clear?.();
     window.sessionStorage?.clear?.();
   });
@@ -383,5 +414,175 @@ describe('Desktop Notification Routing & UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: t.notifResetSound }));
     expect(onChangeNotifications).toHaveBeenCalledWith({ ...prefs, custom_sound_path: '' });
+  });
+
+  it('persists bounded dedup keys with 24h TTL and handles corrupt or full localStorage safely', () => {
+    let clock = 1_700_000_000_000;
+    const d1 = new NotificationDeduplicator(2, {
+      storageKey: NOTIFICATION_DEDUP_STORAGE_KEY,
+      ttlMs: NOTIFICATION_DEDUP_TTL_MS,
+      now: () => clock,
+    });
+    expect(d1.shouldAlert('dec:local:cx:1:a')).toBe(true);
+    d1.markResolved('dec:local:cx:1:b');
+
+    // Reopen simulates fresh app process loading persisted cache.
+    const d2 = new NotificationDeduplicator(2, {
+      storageKey: NOTIFICATION_DEDUP_STORAGE_KEY,
+      ttlMs: NOTIFICATION_DEDUP_TTL_MS,
+      now: () => clock + 60_000,
+    });
+    expect(d2.shouldAlert('dec:local:cx:1:a')).toBe(false);
+    expect(d2.shouldAlert('dec:local:cx:1:b')).toBe(false);
+
+    // Bounded capacity evicts oldest seen entry.
+    expect(d2.shouldAlert('dec:local:cx:1:c')).toBe(true);
+    expect(d2.hasSeen('dec:local:cx:1:a')).toBe(false);
+
+    // TTL expiration clears entries past 24h.
+    clock += NOTIFICATION_DEDUP_TTL_MS + 1_000;
+    const d3 = new NotificationDeduplicator(2, {
+      storageKey: NOTIFICATION_DEDUP_STORAGE_KEY,
+      ttlMs: NOTIFICATION_DEDUP_TTL_MS,
+      now: () => clock,
+    });
+    expect(d3.shouldAlert('dec:local:cx:1:b')).toBe(true);
+
+    // Corrupt payload & QuotaExceededError fail closed without crashing.
+    localStorage.setItem(NOTIFICATION_DEDUP_STORAGE_KEY, '{not-json');
+    expect(() => new NotificationDeduplicator(256, { storageKey: NOTIFICATION_DEDUP_STORAGE_KEY })).not.toThrow();
+
+    const prevStorage = globalThis.localStorage;
+    vi.stubGlobal('localStorage', {
+      ...prevStorage,
+      getItem: (k: string) => prevStorage.getItem(k),
+      setItem: () => {
+        throw new DOMException('quota', 'QuotaExceededError');
+      },
+    });
+    try {
+      const d4 = new NotificationDeduplicator(256, { storageKey: NOTIFICATION_DEDUP_STORAGE_KEY });
+      expect(d4.shouldAlert('dec:local:cx:1:quota')).toBe(true);
+      expect(d4.shouldAlert('dec:local:cx:1:quota')).toBe(false);
+    } finally {
+      vi.stubGlobal('localStorage', prevStorage);
+    }
+  });
+
+  it('computes deterministic canonicalEventDedupKey and skips transient/interrupted/subagent frames', () => {
+    expect(
+      canonicalEventDedupKey('host-a', 'decision/required', { thread_id: 'cx:1', decision_id: 'd1' }),
+    ).toBe('dec:host-a:cx:1:d1');
+    expect(
+      canonicalEventDedupKey('', 'turn/completed', { threadId: 'cx:1', turn: { id: 't9', status: 'completed' } }),
+    ).toBe('turn:local:cx:1:t9');
+    expect(
+      canonicalEventDedupKey('host-a', 'turn/completed', { threadId: 'cx:1', turn: { id: 't9', status: 'interrupted' } }),
+    ).toBe('');
+    expect(
+      canonicalEventDedupKey('host-a', 'turn/completed', { threadId: 'cx:1', turn: { status: 'completed' } }),
+    ).toBe('');
+    expect(
+      canonicalEventDedupKey('host-a', 'error', { threadId: 'cx:1', turnId: 't2', willRetry: true }),
+    ).toBe('');
+    expect(
+      canonicalEventDedupKey('host-a', 'decision/required', { thread_id: 'cc-sub:1', decision_id: 'd2' }),
+    ).toBe('');
+    expect(
+      canonicalEventDedupKey('host-a', 'orchestrator/run/updated', { run: { id: 'r1', status: 'running' } }),
+    ).toBe('');
+    expect(
+      canonicalEventDedupKey('host-a', 'orchestrator/run/updated', { run: { id: 'r1', status: 'awaiting_plan', pending_gate: { id: 'g1' } } }),
+    ).toBe('orch:host-a:r1:awaiting_plan:g1');
+  });
+
+  it('records snapshot decision keys and suppresses client/attached replays across kill/reopen while allowing new decisions', () => {
+    const t = stringsFor('en');
+    const makeDeps = (bootstrapSynced: boolean) => {
+      const prefs = { ...loadPrefs(), notifications: { ...DEFAULT_NOTIFICATION_PREFS } };
+      return {
+        t,
+        client: null,
+        clientRef: { current: null },
+        prefsRef: { current: prefs },
+        customSoundPath: '',
+        onUpdatePrefs: vi.fn(),
+        pushToast: vi.fn(),
+        activeHostRef: { current: 'host-1' },
+        activeHostNameRef: { current: 'DevBox' },
+        activeThreadRef: { current: 'cx:active' },
+        activeOrchRunRef: { current: '' },
+        activeAgentRef: { current: 'codex' },
+        homeAgentRef: { current: 'codex' },
+        orchestratorRunsRef: { current: [] },
+        sessionsRef: { current: [{ id: 'cx:bg', title: 'API Server', agent: 'codex', workspace: '/repo', projectId: '', updatedAt: 1 }] },
+        bootstrapSyncedRef: { current: bootstrapSynced },
+        pendingCrossHostNavRef: { current: null },
+        connectHostRef: { current: vi.fn().mockResolvedValue(undefined) },
+        openOrchRunRef: { current: null },
+        openThreadRef: { current: vi.fn().mockResolvedValue(undefined) },
+      };
+    };
+
+    // Session 1: snapshot arrives before bootstrap sync completes -> suppressed AND recorded.
+    const deps1 = makeDeps(false);
+    const hook1 = renderHook(() => useNotificationsController(deps1));
+    act(() => {
+      hook1.result.current.evaluateAndEmitHubNotification({
+        seq: 1,
+        event: 'decision/required',
+        params: { thread_id: 'cx:bg', decision_id: 'd1', method: 'item/commandExecution/requestApproval', context: { command: 'ls' } },
+        snapshot: true,
+      });
+    });
+    expect(hook1.result.current.inAppNotifications).toHaveLength(0);
+    // Simulate bootstrap finishing and client/attached re-emitting d1 with snapshot: false.
+    deps1.bootstrapSyncedRef.current = true;
+    act(() => {
+      hook1.result.current.evaluateAndEmitHubNotification({
+        seq: 2,
+        event: 'decision/required',
+        params: { thread_id: 'cx:bg', decision_id: 'd1', method: 'item/commandExecution/requestApproval', context: { command: 'ls' } },
+        snapshot: false,
+      });
+    });
+    expect(hook1.result.current.inAppNotifications).toHaveLength(0);
+    hook1.unmount();
+
+    // Session 2 (after kill/reopen): persisted dedup cache still suppresses replayed d1,
+    // while genuinely new decision d2 alerts immediately.
+    const deps2 = makeDeps(true);
+    const hook2 = renderHook(() => useNotificationsController(deps2));
+    act(() => {
+      hook2.result.current.evaluateAndEmitHubNotification({
+        seq: 1,
+        event: 'decision/required',
+        params: { thread_id: 'cx:bg', decision_id: 'd1', method: 'item/commandExecution/requestApproval', context: { command: 'ls' } },
+        snapshot: false,
+      });
+    });
+    expect(hook2.result.current.inAppNotifications).toHaveLength(0);
+
+    act(() => {
+      hook2.result.current.evaluateAndEmitHubNotification({
+        seq: 2,
+        event: 'decision/required',
+        params: { thread_id: 'cx:bg', decision_id: 'd2', method: 'item/commandExecution/requestApproval', context: { command: 'npm test' } },
+        snapshot: false,
+      });
+    });
+    expect(hook2.result.current.inAppNotifications).toHaveLength(1);
+    expect(hook2.result.current.inAppNotifications[0].decisionId).toBe('d2');
+
+    // Resolving d2 writes a persisted tombstone.
+    act(() => {
+      hook2.result.current.dismissNotificationsForTarget('cx:bg', undefined, 'd2');
+    });
+    expect(hook2.result.current.inAppNotifications).toHaveLength(0);
+    hook2.unmount();
+
+    const persisted = localStorage.getItem(NOTIFICATION_DEDUP_STORAGE_KEY) || '';
+    expect(persisted).toContain('dec:host-1:cx:bg:d1');
+    expect(persisted).toContain('dec:host-1:cx:bg:d2');
   });
 });

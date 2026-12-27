@@ -16,6 +16,7 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import type { SettingsStrings } from '../i18n/settingsStrings';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { openExternalUrl } from '../lib/tauriNative';
 import type {
@@ -32,6 +33,7 @@ const DEFAULT_RELAY_URL = 'https://relay.modex.io.vn';
 
 interface CloudAccountSectionProps {
   t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient;
   hosts: HostProfile[];
   activeHostId: string;
@@ -71,6 +73,7 @@ function normalizeControlBase(raw?: string): string {
 
 export function CloudAccountSection({
   t,
+  st,
   client,
   hosts,
   activeHostId,
@@ -119,8 +122,8 @@ export function CloudAccountSection({
   onToastRef.current = onToast;
   const onSubDialogChangeRef = useRef(onSubDialogChange);
   onSubDialogChangeRef.current = onSubDialogChange;
-  const cloudTitleRef = useRef(t.cloudTitle);
-  cloudTitleRef.current = t.cloudTitle;
+  const cloudTitleRef = useRef(st.cloudTitle);
+  cloudTitleRef.current = st.cloudTitle;
 
   const clearLoginPoll = useCallback(() => {
     loginPollGenRef.current++;
@@ -340,7 +343,7 @@ export function CloudAccountSection({
       setShowPasswordForm(false);
       setStatus(nextStatus);
       setError(nextStatus.hosts_error || '');
-      onToast(`Signed in to ${t.cloudTitle}`);
+      onToast(`Signed in to ${st.cloudTitle}`);
       void onCloudStateChanged?.();
     } catch (err) {
       if (mountedRef.current) {
@@ -440,7 +443,7 @@ export function CloudAccountSection({
       setTestResults({});
       await loadStatus(true, serverUrl);
       await onCloudStateChanged?.(res.active_host_id);
-      onToast(`Signed out of ${t.cloudTitle}`);
+      onToast(`Signed out of ${st.cloudTitle}`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Sign-out failed', true);
     } finally {
@@ -494,10 +497,10 @@ export function CloudAccountSection({
           <Cloud size={16} style={{ color: 'var(--mx-accent)', flexShrink: 0, marginTop: 2 }} />
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 13.5 }}>{t.cloudTitle}</strong>
+              <strong style={{ fontSize: 13.5 }}>{st.cloudTitle}</strong>
               <span className="mx-host-transport-badge">Zero-Trust</span>
             </div>
-            <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--mx-subtext)' }}>{t.cloudSubtitle}</p>
+            <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--mx-subtext)' }}>{st.cloudSubtitle}</p>
           </div>
         </div>
         {status?.signed_in && (
@@ -522,7 +525,7 @@ export function CloudAccountSection({
               }}
             >
               <LogOut size={12} />
-              <span>{t.cloudSignOut}</span>
+              <span>{st.cloudSignOut}</span>
             </button>
           </div>
         )}
@@ -530,11 +533,11 @@ export function CloudAccountSection({
 
       {loading ? (
         <div className="mx-skeleton-card" aria-busy="true" aria-label="Loading Modex Cloud" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ padding: '10px 12px', borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+          <div className="mx-subcard" style={{ padding: '10px 12px' }}>
             <SkeletonLines widths={['48%', '70%']} height={11} gap={7} />
           </div>
           {[0, 1].map((idx) => (
-            <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 'var(--mx-r-card)', background: 'var(--mx-mantle)', border: '1px solid var(--mx-hairline)' }}>
+            <div key={idx} className="mx-subcard" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px' }}>
               <div style={{ flex: 1 }}>
                 <SkeletonLines widths={['42%', '56%']} height={10} gap={6} />
               </div>
@@ -545,7 +548,7 @@ export function CloudAccountSection({
       ) : !status?.signed_in ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.cloudServerUrl}</span>
+            <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.cloudServerUrl}</span>
             <input
               type="url"
               className="mx-input mono"
@@ -581,7 +584,7 @@ export function CloudAccountSection({
                 onClick={() => void handleStartBrowserLogin()}
               >
                 {loginBusy ? <RefreshCw size={12} className="mx-spin" /> : <Cloud size={12} />}
-                <span>{t.cloudSignInBrowser}</span>
+                <span>{st.cloudSignInBrowser}</span>
               </button>
               <button
                 type="button"
@@ -590,7 +593,7 @@ export function CloudAccountSection({
                 onClick={() => void handleStartHostLink()}
               >
                 {linkBusy ? <RefreshCw size={12} className="mx-spin" /> : <Link2 size={12} />}
-                <span>{localRelay?.linked ? t.cloudRelinkThisComputer : t.cloudLinkThisComputer}</span>
+                <span>{localRelay?.linked ? st.cloudRelinkThisComputer : st.cloudLinkThisComputer}</span>
               </button>
               {passwordEnabled && (
                 <button
@@ -598,17 +601,15 @@ export function CloudAccountSection({
                   className="mx-btn mx-btn-sm"
                   onClick={() => setShowPasswordForm((v) => !v)}
                 >
-                  <span>{showPasswordForm ? t.cloudHidePasswordToggle : t.cloudUsePasswordToggle}</span>
+                  <span>{showPasswordForm ? st.cloudHidePasswordToggle : st.cloudUsePasswordToggle}</span>
                 </button>
               )}
             </div>
           ) : (
             <div
+              className="mx-subcard"
               style={{
                 padding: '10px 12px',
-                borderRadius: 'var(--mx-r-card)',
-                background: 'var(--mx-mantle)',
-                border: '1px solid var(--mx-hairline)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
@@ -617,7 +618,7 @@ export function CloudAccountSection({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--mx-text)' }}>
                   <RefreshCw size={12} className="mx-spin" />
-                  <span>{t.cloudWaitingApproval}</span>
+                  <span>{st.cloudWaitingApproval}</span>
                 </span>
                 <button type="button" className="mx-btn mx-btn-sm" onClick={() => void handleCancelLogin()}>
                   <X size={12} />
@@ -626,7 +627,7 @@ export function CloudAccountSection({
               </div>
               {pendingLogin.user_code && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.cloudVerificationCode}:</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.cloudVerificationCode}:</span>
                   <strong className="mono" style={{ fontSize: 16, letterSpacing: '0.08em', color: 'var(--mx-accent)' }}>
                     {pendingLogin.user_code}
                   </strong>
@@ -634,9 +635,9 @@ export function CloudAccountSection({
                     type="button"
                     className="mx-btn mx-btn-icon mx-btn-outlined"
                     style={{ width: 26, height: 26 }}
-                    title={t.cloudCopyCode}
-                    aria-label={t.cloudCopyCode}
-                    onClick={() => copyText(pendingLogin.user_code || '', t.cloudVerificationCode)}
+                    title={st.cloudCopyCode}
+                    aria-label={st.cloudCopyCode}
+                    onClick={() => copyText(pendingLogin.user_code || '', st.cloudVerificationCode)}
                   >
                     <Copy size={12} />
                   </button>
@@ -655,7 +656,7 @@ export function CloudAccountSection({
                       }}
                     >
                       <ExternalLink size={11} />
-                      <span>{t.cloudOpenBrowser}</span>
+                      <span>{st.cloudOpenBrowser}</span>
                     </a>
                   )}
                 </div>
@@ -677,8 +678,8 @@ export function CloudAccountSection({
               <input
                 type="email"
                 className="mx-input"
-                placeholder={t.cloudEmailPlaceholder}
-                aria-label={t.cloudEmailPlaceholder}
+                placeholder={st.cloudEmailPlaceholder}
+                aria-label={st.cloudEmailPlaceholder}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -686,14 +687,14 @@ export function CloudAccountSection({
               <input
                 type="password"
                 className="mx-input"
-                placeholder={t.cloudPasswordPlaceholder}
-                aria-label={t.cloudPasswordPlaceholder}
+                placeholder={st.cloudPasswordPlaceholder}
+                aria-label={st.cloudPasswordPlaceholder}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
               />
               <button type="submit" className="mx-btn mx-btn-sm mx-btn-primary" disabled={loginBusy}>
-                <span>{t.cloudSignInPassword}</span>
+                <span>{st.cloudSignInPassword}</span>
               </button>
             </form>
           )}
@@ -701,6 +702,7 @@ export function CloudAccountSection({
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div
+            className="mx-subcard"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -708,9 +710,6 @@ export function CloudAccountSection({
               gap: 8,
               flexWrap: 'wrap',
               padding: '8px 10px',
-              borderRadius: 'var(--mx-r-card)',
-              background: 'var(--mx-mantle)',
-              border: '1px solid var(--mx-hairline)',
             }}
           >
             <div style={{ minWidth: 0 }}>
@@ -728,7 +727,7 @@ export function CloudAccountSection({
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <KeyRound size={11} />
                     <span>
-                      {t.cloudSyncedKeyLabel}: {shortenFingerprint(status.device_key_fingerprint)}
+                      {st.cloudSyncedKeyLabel}: {shortenFingerprint(status.device_key_fingerprint)}
                     </span>
                   </span>
                 )}
@@ -737,6 +736,7 @@ export function CloudAccountSection({
           </div>
 
           <div
+            className="mx-subcard"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -744,9 +744,6 @@ export function CloudAccountSection({
               gap: 8,
               flexWrap: 'wrap',
               padding: '8px 10px',
-              borderRadius: 'var(--mx-r-card)',
-              background: 'var(--mx-mantle)',
-              border: '1px solid var(--mx-hairline)',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -754,8 +751,8 @@ export function CloudAccountSection({
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12.5 }}>
                   {localRelay?.linked
-                    ? `${t.cloudLinkedAs} "${localRelay.host_name || localRelay.host_id}"`
-                    : t.cloudNotLinked}
+                    ? `${st.cloudLinkedAs} "${localRelay.host_name || localRelay.host_id}"`
+                    : st.cloudNotLinked}
                 </div>
                 {localRelay?.linked && localRelay.host_id && (
                   <div className="mono" style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>
@@ -771,12 +768,13 @@ export function CloudAccountSection({
               onClick={() => void handleStartHostLink()}
             >
               {linkBusy ? <RefreshCw size={12} className="mx-spin" /> : <Link2 size={12} />}
-              <span>{localRelay?.linked ? t.cloudRelinkThisComputer : t.cloudLinkThisComputer}</span>
+              <span>{localRelay?.linked ? st.cloudRelinkThisComputer : st.cloudLinkThisComputer}</span>
             </button>
           </div>
 
           {localRelayOffline && (
             <div
+              className="mx-subcard"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -784,15 +782,12 @@ export function CloudAccountSection({
                 gap: 8,
                 flexWrap: 'wrap',
                 padding: '6px 10px',
-                borderRadius: 'var(--mx-r-md)',
-                background: 'var(--mx-surface)',
-                border: '1px solid var(--mx-hairline)',
                 fontSize: 11.5,
                 color: 'var(--mx-subtext)',
               }}
             >
               <span>
-                {t.cloudRelayServiceHint} <code className="mono">{relayHintCmd}</code>
+                {st.cloudRelayServiceHint} <code className="mono">{relayHintCmd}</code>
               </span>
               <button
                 type="button"
@@ -809,10 +804,10 @@ export function CloudAccountSection({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--mx-subtext)', letterSpacing: '0.03em' }}>
-              {t.cloudComputers} ({status.hosts.length})
+              {st.cloudComputers} ({status.hosts.length})
             </span>
             {status.hosts.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--mx-subtext)', padding: '6px 2px' }}>{t.cloudNoComputers}</div>
+              <div style={{ fontSize: 12, color: 'var(--mx-subtext)', padding: '6px 2px' }}>{st.cloudNoComputers}</div>
             ) : (
               status.hosts.map((ch) => {
                 const isActive = Boolean(
@@ -828,14 +823,13 @@ export function CloudAccountSection({
                 return (
                   <div
                     key={ch.host_id}
+                    className="mx-subcard"
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 6,
                       padding: '8px 10px',
-                      borderRadius: 'var(--mx-r-card)',
-                      background: 'var(--mx-mantle)',
-                      border: `1px solid ${isActive ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
+                      borderColor: isActive ? 'var(--mx-accent)' : undefined,
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -845,11 +839,11 @@ export function CloudAccountSection({
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <strong style={{ fontSize: 12.5 }}>{ch.name}</strong>
-                            <span className="mx-host-transport-badge">{ch.online ? t.cloudOnline : t.cloudOffline}</span>
-                            {isThisMachine && <span className="mx-host-transport-badge">{t.cloudThisComputerBadge}</span>}
+                            <span className="mx-host-transport-badge">{ch.online ? st.cloudOnline : st.cloudOffline}</span>
+                            {isThisMachine && <span className="mx-host-transport-badge">{st.cloudThisComputerBadge}</span>}
                             {isActive && (
                               <span className="mx-pill" style={{ height: 19, fontSize: 10.5, borderColor: 'var(--mx-accent)', color: 'var(--mx-accent)' }}>
-                                {t.activeAccountBadge}
+                                {st.activeAccountBadge}
                               </span>
                             )}
                           </div>
@@ -857,7 +851,7 @@ export function CloudAccountSection({
                             {[ch.ssh_user, ch.home_pop, ch.host_id].filter(Boolean).join(' · ')}
                           </div>
                           {!canConnect && (
-                            <div style={{ fontSize: 11, color: 'var(--mx-warning)', marginTop: 2 }}>{t.cloudMissingSshMetadata}</div>
+                            <div style={{ fontSize: 11, color: 'var(--mx-warning)', marginTop: 2 }}>{st.cloudMissingSshMetadata}</div>
                           )}
                         </div>
                       </div>
@@ -887,8 +881,8 @@ export function CloudAccountSection({
                         <button
                           type="button"
                           className="mx-btn mx-btn-icon"
-                          title={`${t.cloudUnlinkHost} ${ch.name}`}
-                          aria-label={`${t.cloudUnlinkHost} ${ch.name}`}
+                          title={`${st.cloudUnlinkHost} ${ch.name}`}
+                          aria-label={`${st.cloudUnlinkHost} ${ch.name}`}
                           onClick={() => {
                             setUnlinkTarget(ch);
                             setSubDialog(true);
@@ -900,13 +894,10 @@ export function CloudAccountSection({
                     </div>
                     {res && (
                       <div
-                        className="mono"
+                        className={`mono ${res.ok ? 'mx-code-well' : 'mx-callout-danger'}`}
                         style={{
                           fontSize: 11,
                           padding: '4px 8px',
-                          borderRadius: 'var(--mx-r-md)',
-                          background: res.ok ? 'var(--mx-surface)' : 'var(--mx-error-container)',
-                          color: res.ok ? 'var(--mx-text)' : 'var(--mx-danger)',
                         }}
                       >
                         {res.ok
@@ -924,11 +915,9 @@ export function CloudAccountSection({
 
       {pendingLink && (
         <div
+          className="mx-subcard"
           style={{
             padding: '10px 12px',
-            borderRadius: 'var(--mx-r-card)',
-            background: 'var(--mx-mantle)',
-            border: '1px solid var(--mx-hairline)',
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -937,7 +926,7 @@ export function CloudAccountSection({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
               <RefreshCw size={12} className="mx-spin" />
-              <span>{t.cloudWaitingApproval}</span>
+              <span>{st.cloudWaitingApproval}</span>
             </span>
             <button type="button" className="mx-btn mx-btn-sm" onClick={() => void handleCancelHostLink()}>
               <X size={12} />
@@ -946,7 +935,7 @@ export function CloudAccountSection({
           </div>
           {pendingLink.user_code && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.cloudVerificationCode}:</span>
+              <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{st.cloudVerificationCode}:</span>
               <strong className="mono" style={{ fontSize: 16, letterSpacing: '0.08em', color: 'var(--mx-accent)' }}>
                 {pendingLink.user_code}
               </strong>
@@ -954,9 +943,9 @@ export function CloudAccountSection({
                 type="button"
                 className="mx-btn mx-btn-icon mx-btn-outlined"
                 style={{ width: 26, height: 26 }}
-                title={t.cloudCopyCode}
-                aria-label={t.cloudCopyCode}
-                onClick={() => copyText(pendingLink.user_code || '', t.cloudVerificationCode)}
+                title={st.cloudCopyCode}
+                aria-label={st.cloudCopyCode}
+                onClick={() => copyText(pendingLink.user_code || '', st.cloudVerificationCode)}
               >
                 <Copy size={12} />
               </button>
@@ -975,7 +964,7 @@ export function CloudAccountSection({
                   }}
                 >
                   <ExternalLink size={11} />
-                  <span>{t.cloudOpenBrowser}</span>
+                  <span>{st.cloudOpenBrowser}</span>
                 </a>
               )}
             </div>
@@ -984,16 +973,16 @@ export function CloudAccountSection({
       )}
 
       {error && (
-        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
+        <div className="mx-callout-danger" style={{ fontSize: 12, padding: '6px 9px' }}>
           {error}
         </div>
       )}
 
       <ConfirmDialog
         open={confirmSignOut}
-        title={t.cloudSignOutTitle}
-        message={t.cloudSignOutMsg}
-        confirmLabel={t.cloudSignOut}
+        title={st.cloudSignOutTitle}
+        message={st.cloudSignOutMsg}
+        confirmLabel={st.cloudSignOut}
         cancelLabel={t.cancel}
         danger
         busy={signingOut}
@@ -1008,9 +997,9 @@ export function CloudAccountSection({
 
       <ConfirmDialog
         open={Boolean(unlinkTarget)}
-        title={t.cloudUnlinkTitle}
-        message={`${t.cloudUnlinkMsg} (${unlinkTarget?.name ?? ''})`}
-        confirmLabel={t.cloudUnlinkHost}
+        title={st.cloudUnlinkTitle}
+        message={`${st.cloudUnlinkMsg} (${unlinkTarget?.name ?? ''})`}
+        confirmLabel={st.cloudUnlinkHost}
         cancelLabel={t.cancel}
         danger
         busy={unlinking}

@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,7 +8,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -376,167 +375,185 @@ internal fun WorkspaceGitSheet(
             }
         },
     ) {
-        if (git.mutating) {
-            LinearProgressIndicator(
-                Modifier.fillMaxWidth().height(2.dp),
-                color = palette.accent,
-                trackColor = palette.hairline.copy(alpha = 0.25f),
-            )
-        }
-
-        if (status != null && status.isRepo) {
-            GitBranchSummaryStrip(status = status, palette = palette, appLang = appLang)
-        } else if (git.statusLoading && status == null) {
-            val pulse = rememberSkeletonPulse("gitHeaderSkeleton")
-            SkeletonBox(Modifier.fillMaxWidth().padding(vertical = 2.dp), height = 34.dp, shape = CircleShape)
-        }
-
-        val changesCount = status?.totalChangesCount ?: 0
-        val stashCount = status?.stashCount ?: git.stashesResult?.stashes?.size ?: 0
-        if (status == null || status.isRepo) {
-            ModexSegmentedControl(
-                options = listOf(
-                    WorkspaceGitTab.CHANGES to if (changesCount > 0) tr("Changes ($changesCount)", "Thay đổi ($changesCount)") else tr("Changes", "Thay đổi"),
-                    WorkspaceGitTab.BRANCHES to tr("Branches", "Nhánh"),
-                    WorkspaceGitTab.STASHES to if (stashCount > 0) tr("Stashes ($stashCount)", "Stash ($stashCount)") else tr("Stashes", "Stash"),
-                ),
-                selected = selectedTab,
-                onSelect = { selectedTab = it },
-                compact = true,
-            )
-        }
-
-        Column(
-            Modifier.weight(1f, fill = false)
+        Box(
+            Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = false),
         ) {
-            if (busyBanner.isNotBlank() && (status == null || status.isRepo)) {
-                GitNoticeBanner(
-                    title = tr("Read-only mode", "Chế độ chỉ đọc"),
-                    body = busyBanner,
-                    tint = palette.warning,
-                    palette = palette,
-                )
-            }
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (status != null && status.isRepo) {
+                    GitBranchSummaryStrip(status = status, palette = palette, appLang = appLang)
+                } else if (git.statusLoading && status == null) {
+                    val pulse = rememberSkeletonPulse("gitHeaderSkeleton")
+                    SkeletonBox(Modifier.fillMaxWidth().padding(vertical = 2.dp), height = 34.dp, shape = CircleShape)
+                }
 
-            if (git.statusError.isNotBlank()) {
-                SheetErrorBox(git.statusError)
-            }
-            if (git.actionError.isNotBlank()) {
-                SheetErrorBox(git.actionError)
-            }
-            if (git.actionSuccess.isNotBlank()) {
-                Surface(
-                    color = palette.mantle,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth(),
+                val changesCount = status?.totalChangesCount ?: 0
+                val stashCount = status?.stashCount ?: git.stashesResult?.stashes?.size ?: 0
+                if (status == null || status.isRepo) {
+                    ModexSegmentedControl(
+                        options = listOf(
+                            WorkspaceGitTab.CHANGES to if (changesCount > 0) tr("Changes ($changesCount)", "Thay đổi ($changesCount)") else tr("Changes", "Thay đổi"),
+                            WorkspaceGitTab.BRANCHES to tr("Branches", "Nhánh"),
+                            WorkspaceGitTab.STASHES to if (stashCount > 0) tr("Stashes ($stashCount)", "Stash ($stashCount)") else tr("Stashes", "Stash"),
+                        ),
+                        selected = selectedTab,
+                        onSelect = { selectedTab = it },
+                        compact = true,
+                    )
+                }
+
+                Column(
+                    Modifier.weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            git.actionSuccess,
-                            Modifier.weight(1f).padding(vertical = 6.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.success,
+                    if (busyBanner.isNotBlank() && (status == null || status.isRepo)) {
+                        GitNoticeBanner(
+                            title = tr("Read-only mode", "Chế độ chỉ đọc"),
+                            body = busyBanner,
+                            tint = palette.warning,
+                            palette = palette,
                         )
-                        IconButton(onClick = git.onClearFeedback) {
-                            ChatGlyph(ChatIcon.Close, tr("Dismiss", "Đóng"), color = palette.subtext, glyphSize = 16.dp)
+                    }
+
+                    if (git.statusError.isNotBlank()) {
+                        SheetErrorBox(git.statusError)
+                    }
+                    if (git.actionError.isNotBlank()) {
+                        SheetErrorBox(git.actionError)
+                    }
+                    if (git.actionSuccess.isNotBlank()) {
+                        val successShape = RoundedCornerShape(10.dp)
+                        Surface(
+                            color = modexGlassSurfaceColor(palette.mantle, palette),
+                            shape = successShape,
+                            border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(successShape, palette)
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    git.actionSuccess,
+                                    Modifier.weight(1f).padding(vertical = 6.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.success,
+                                )
+                                IconButton(onClick = git.onClearFeedback) {
+                                    ChatGlyph(ChatIcon.Close, tr("Dismiss", "Đóng"), color = palette.subtext, glyphSize = 16.dp)
+                                }
+                            }
+                        }
+                    }
+
+                    when {
+                        git.statusLoading && status == null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                repeat(3) {
+                                    SkeletonCard(lines = listOf(0.62f, 0.38f), contentDesc = tr("Inspecting repository", "Đang kiểm tra repo"))
+                                }
+                            }
+                        }
+
+                        git.statusError.isNotBlank() && status == null -> {
+                            OutlinedButton(onClick = git.onRefreshStatus, enabled = connected) {
+                                Text(tr("Retry", "Thử lại"))
+                            }
+                        }
+
+                        status != null && !status.isRepo -> {
+                            SheetGroupCard {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        gitUnsupportedReasonTitle(status.unsupportedReason, appLang),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.text,
+                                    )
+                                    Text(
+                                        gitUnsupportedReasonBody(status.unsupportedReason, appLang),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.subtext,
+                                    )
+                                }
+                            }
+                        }
+
+                        status != null -> {
+                            when (selectedTab) {
+                                WorkspaceGitTab.CHANGES -> GitChangesTabContent(
+                                    status = status,
+                                    canReadDiff = connected,
+                                    canWrite = canWrite,
+                                    commitMessage = commitMessage,
+                                    onCommitMessageChange = { commitMessage = it },
+                                    commitSignoff = commitSignoff,
+                                    onSignoffChange = { commitSignoff = it },
+                                    onOpenDiff = { entry -> git.onLoadFileDiff(entry.path, entry.staged) },
+                                    onStageFile = { entry -> git.onStageFiles(listOf(entry.path), false, entry.staged) },
+                                    onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
+                                    onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
+                                    onRequestPush = { showPushConfirm = true },
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                                WorkspaceGitTab.BRANCHES -> GitBranchesTabContent(
+                                    result = git.branchesResult,
+                                    loading = git.branchesLoading,
+                                    error = git.branchesError,
+                                    connected = connected,
+                                    canWrite = canWrite,
+                                    onOpenNewBranch = {
+                                        newBranchInput = ""
+                                        showNewBranchDialog = true
+                                    },
+                                    onSelectBranch = { branch ->
+                                        if (!branch.current) pendingCheckoutBranch = branch.name
+                                    },
+                                    onRetry = git.onRefreshBranches,
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                                WorkspaceGitTab.STASHES -> GitStashesTabContent(
+                                    result = git.stashesResult,
+                                    loading = git.stashesLoading,
+                                    error = git.stashesError,
+                                    connected = connected,
+                                    canSave = canWrite && status.totalChangesCount > 0,
+                                    canWrite = canWrite,
+                                    onOpenSaveStash = { showSaveStashDialog = true },
+                                    onApply = { item -> git.onStashAction("apply", "", item.ref, false, false) },
+                                    onPop = { item -> git.onStashAction("pop", "", item.ref, false, false) },
+                                    onRequestDrop = { item -> pendingDropStash = item },
+                                    onRetry = git.onRefreshStashes,
+                                    palette = palette,
+                                    hairline = hairline,
+                                )
+                            }
                         }
                     }
                 }
             }
-
-            when {
-                git.statusLoading && status == null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        repeat(3) {
-                            SkeletonCard(lines = listOf(0.62f, 0.38f), contentDesc = tr("Inspecting repository", "Đang kiểm tra repo"))
-                        }
-                    }
-                }
-
-                git.statusError.isNotBlank() && status == null -> {
-                    OutlinedButton(onClick = git.onRefreshStatus, enabled = connected) {
-                        Text(tr("Retry", "Thử lại"))
-                    }
-                }
-
-                status != null && !status.isRepo -> {
-                    SheetGroupCard {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                gitUnsupportedReasonTitle(status.unsupportedReason, appLang),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.text,
-                            )
-                            Text(
-                                gitUnsupportedReasonBody(status.unsupportedReason, appLang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.subtext,
-                            )
-                        }
-                    }
-                }
-
-                status != null -> {
-                    when (selectedTab) {
-                        WorkspaceGitTab.CHANGES -> GitChangesTabContent(
-                            status = status,
-                            canReadDiff = connected,
-                            canWrite = canWrite,
-                            commitMessage = commitMessage,
-                            onCommitMessageChange = { commitMessage = it },
-                            commitSignoff = commitSignoff,
-                            onSignoffChange = { commitSignoff = it },
-                            onOpenDiff = { entry -> git.onLoadFileDiff(entry.path, entry.staged) },
-                            onStageFile = { entry -> git.onStageFiles(listOf(entry.path), false, entry.staged) },
-                            onStageAll = { unstage -> git.onStageFiles(emptyList(), true, unstage) },
-                            onCommit = { git.onCommitStaged(commitMessage, commitSignoff) },
-                            onRequestPush = { showPushConfirm = true },
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                        WorkspaceGitTab.BRANCHES -> GitBranchesTabContent(
-                            result = git.branchesResult,
-                            loading = git.branchesLoading,
-                            error = git.branchesError,
-                            connected = connected,
-                            canWrite = canWrite,
-                            onOpenNewBranch = {
-                                newBranchInput = ""
-                                showNewBranchDialog = true
-                            },
-                            onSelectBranch = { branch ->
-                                if (!branch.current) pendingCheckoutBranch = branch.name
-                            },
-                            onRetry = git.onRefreshBranches,
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                        WorkspaceGitTab.STASHES -> GitStashesTabContent(
-                            result = git.stashesResult,
-                            loading = git.stashesLoading,
-                            error = git.stashesError,
-                            connected = connected,
-                            canSave = canWrite && status.totalChangesCount > 0,
-                            canWrite = canWrite,
-                            onOpenSaveStash = { showSaveStashDialog = true },
-                            onApply = { item -> git.onStashAction("apply", "", item.ref, false, false) },
-                            onPop = { item -> git.onStashAction("pop", "", item.ref, false, false) },
-                            onRequestDrop = { item -> pendingDropStash = item },
-                            onRetry = git.onRefreshStashes,
-                            palette = palette,
-                            hairline = hairline,
-                        )
-                    }
-                }
+            if (git.mutating) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-7).dp),
+                    color = palette.accent,
+                    trackColor = palette.hairline.copy(alpha = 0.25f),
+                )
             }
         }
     }
@@ -554,14 +571,18 @@ private fun GitBranchSummaryStrip(
         status.branch.isNotBlank() -> status.branch
         else -> tr("Unborn branch", "Nhánh mới khởi tạo")
     }
+    val stripShape = RoundedCornerShape(10.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = stripShape,
+        border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth(),
     ) {
         FlowRow(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .modexGlassSheen(stripShape, palette)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -608,13 +629,19 @@ private fun GitNoticeBanner(
     tint: Color,
     palette: ModexPalette,
 ) {
+    val bannerShape = RoundedCornerShape(10.dp)
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.5f)),
+        color = modexGlassSurfaceColor(palette.mantle, palette),
+        shape = bannerShape,
+        border = modexGlassBorder(palette, accent = tint.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            Modifier
+                .modexGlassSheen(bannerShape, palette)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tint)
             Text(body, style = MaterialTheme.typography.bodySmall, color = palette.subtext)
         }
@@ -628,15 +655,18 @@ private fun GitStatusPill(
     palette: ModexPalette,
     modifier: Modifier = Modifier,
 ) {
+    val pillShape = RoundedCornerShape(8.dp)
     Surface(
-        color = palette.surface,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, color.copy(alpha = 0.55f)),
+        color = modexGlassSurfaceColor(palette.surface, palette),
+        shape = pillShape,
+        border = modexGlassBorder(palette, accent = color.copy(alpha = 0.55f)),
         modifier = modifier,
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            Modifier
+                .modexGlassSheen(pillShape, palette)
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall,
             color = color,
             maxLines = 1,
@@ -855,13 +885,14 @@ private fun GitFileChangeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val badgeShape = RoundedCornerShape(6.dp)
         Surface(
             color = statusTint.copy(alpha = if (palette.isDark) 0.18f else 0.12f),
-            shape = RoundedCornerShape(6.dp),
-            border = BorderStroke(0.5.dp, statusTint.copy(alpha = 0.55f)),
+            shape = badgeShape,
+            border = modexGlassBorder(palette, accent = statusTint.copy(alpha = 0.55f)),
             modifier = Modifier.size(26.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.modexGlassSheen(badgeShape, palette), contentAlignment = Alignment.Center) {
                 Text(
                     entry.status,
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
@@ -919,14 +950,15 @@ private fun GitFileChangeRow(
                 .semantics { contentDescription = toggleLabel },
             contentAlignment = Alignment.Center,
         ) {
-            val btnColor = cardControlSurfaceColor(palette)
+            val btnColor = modexGlassSurfaceColor(cardControlSurfaceColor(palette), palette)
+            val toggleShape = RoundedCornerShape(8.dp)
             Surface(
                 color = if (togglePressed && canToggleStage) pressedContainerColor(btnColor, palette) else btnColor,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+                shape = toggleShape,
+                border = modexGlassBorder(palette),
                 modifier = Modifier.size(30.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(Modifier.modexGlassSheen(toggleShape, palette), contentAlignment = Alignment.Center) {
                     Text(
                         if (entry.staged) "−" else "+",
                         style = MaterialTheme.typography.titleSmall,
@@ -971,14 +1003,18 @@ private fun GitBranchesTabContent(
 
     when {
         loading && result == null -> {
+            val pulse = rememberSkeletonPulse("gitBranchesSkeleton")
+            val loadingDesc = tr("Loading branches", "Đang tải danh sách nhánh")
             SheetGroupCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(tr("Loading branches…", "Đang tải danh sách nhánh…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    repeat(3) { idx ->
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        SkeletonListRow(showTrailing = true, pulseAlpha = pulse.value)
+                    }
                 }
             }
         }
@@ -1088,14 +1124,38 @@ private fun GitStashesTabContent(
 
     when {
         loading && result == null -> {
+            val pulse = rememberSkeletonPulse("gitStashesSkeleton")
+            val loadingDesc = tr("Loading stashes", "Đang tải danh sách stash")
             SheetGroupCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    Text(tr("Loading stashes…", "Đang tải danh sách stash…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                    repeat(2) { idx ->
+                        if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                                .graphicsLayer { alpha = pulse.value },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SkeletonBox(Modifier.width(68.dp), height = 20.dp, shape = CircleShape)
+                                SkeletonLine(0.68f, height = 14.dp, modifier = Modifier.weight(1f))
+                            }
+                            SkeletonLine(0.28f, height = 10.dp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SkeletonBox(Modifier.width(78.dp), height = 40.dp, shape = CircleShape)
+                                SkeletonBox(Modifier.width(68.dp), height = 40.dp, shape = CircleShape)
+                                SkeletonBox(Modifier.width(56.dp), height = 40.dp, shape = CircleShape)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1191,6 +1251,7 @@ internal fun GitFileDiffSheet(
     status: WorkspaceGitStatus?,
     onStageFiles: (List<String>, Boolean, Boolean) -> Unit,
     onDiscardFile: (String, Boolean) -> Unit,
+    onQuoteToComposer: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
@@ -1362,9 +1423,9 @@ internal fun GitFileDiffSheet(
                     onClick = { confirmDiscard = true },
                     enabled = canWrite,
                     modifier = Modifier.heightIn(min = 48.dp),
-                    border = BorderStroke(
-                        0.5.dp,
-                        if (canWrite) palette.danger.copy(alpha = 0.6f) else softHairline(palette),
+                    border = modexGlassBorder(
+                        palette,
+                        accent = if (canWrite) palette.danger.copy(alpha = 0.6f) else null,
                     ),
                 ) {
                     Text(tr("Discard", "Hủy sửa"), color = if (canWrite) palette.danger else palette.subtext.copy(alpha = 0.45f))
@@ -1383,13 +1444,33 @@ internal fun GitFileDiffSheet(
             }
             when {
                 loading -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    val pulse = rememberSkeletonPulse("gitDiffSkeleton")
+                    val loadingDesc = tr("Loading unified diff", "Đang tải diff")
+                    val diffShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
+                        shape = diffShape,
+                        border = modexGlassBorder(palette),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = loadingDesc },
                     ) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                        Text(tr("Loading unified diff…", "Đang tải diff…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(diffShape, palette)
+                                .padding(12.dp)
+                                .graphicsLayer { alpha = pulse.value },
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SkeletonLine(0.46f, height = 11.dp)
+                            SkeletonLine(0.88f, height = 11.dp)
+                            SkeletonLine(0.74f, height = 11.dp)
+                            SkeletonLine(0.92f, height = 11.dp)
+                            SkeletonLine(0.62f, height = 11.dp)
+                            SkeletonLine(0.80f, height = 11.dp)
+                            SkeletonLine(0.54f, height = 11.dp)
+                        }
                     }
                 }
                 error.isNotBlank() -> SheetErrorBox(error)
@@ -1416,13 +1497,32 @@ internal fun GitFileDiffSheet(
                     )
                 }
                 else -> {
+                    if (onQuoteToComposer != null) {
+                        Text(
+                            tr(
+                                "Tap a diff line (or two lines for a range) to ask about it.",
+                                "Chạm vào dòng diff (hoặc hai dòng để chọn khoảng) để hỏi về đoạn đó.",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.subtext,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                    val diffShape = RoundedCornerShape(10.dp)
                     Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                        color = modexGlassSurfaceColor(palette.mantle, palette),
+                        shape = diffShape,
+                        border = modexGlassBorder(palette),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        DiffRowsBox(rows = rows, filePath = diff.path)
+                        Box(Modifier.modexGlassSheen(diffShape, palette)) {
+                            DiffRowsBox(
+                                rows = rows,
+                                filePath = diff.path,
+                                diffStaged = resolvedStaged,
+                                onQuoteToComposer = onQuoteToComposer,
+                            )
+                        }
                     }
                     if (diff.truncated) {
                         Text(

@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dict } from '../i18n/strings';
 import { focusTauriMainWindow } from '../lib/bridgeConfig';
 import {
+  NOTIFICATION_DEDUP_STORAGE_KEY,
+  NOTIFICATION_DEDUP_TTL_MS,
   NotificationDeduplicator,
+  canonicalDedupKey,
+  canonicalEventDedupKey,
   evaluateHubNotificationEvent,
   type InAppNotificationItem,
   type NotificationClickPayload,
@@ -12,6 +16,20 @@ import { configureCustomModexSound, playModexSound, playModexSoundAsync } from '
 import type { OrchestratorRun, SessionItem } from '../lib/types';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 import type { PersistedPrefs } from './prefs';
+
+const MAX_KNOWN_DECISION_THREADS = 512;
+
+function rememberDecisionThread(map: Map<string, string>, decisionId: string, threadId: string): void {
+  if (map.has(decisionId)) {
+    map.delete(decisionId);
+  }
+  map.set(decisionId, threadId);
+  while (map.size > MAX_KNOWN_DECISION_THREADS) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 export interface UseNotificationsControllerDeps {
   t: Dict;
@@ -61,7 +79,13 @@ export function useNotificationsController({
   const [inAppNotifications, setInAppNotifications] = useState<InAppNotificationItem[]>([]);
   const [customSoundRev, setCustomSoundRev] = useState<number>(0);
   const notifSeqRef = useRef(1);
-  const notifDedupRef = useRef<NotificationDeduplicator>(new NotificationDeduplicator(256));
+  const notifDedupRef = useRef<NotificationDeduplicator>(null as unknown as NotificationDeduplicator);
+  if (notifDedupRef.current === null) {
+    notifDedupRef.current = new NotificationDeduplicator(256, {
+      storageKey: NOTIFICATION_DEDUP_STORAGE_KEY,
+      ttlMs: NOTIFICATION_DEDUP_TTL_MS,
+    });
+  }
   const knownDecisionThreadsRef = useRef<Map<string, string>>(new Map());
   const knownOrchRunStatusRef = useRef<Map<string, string>>(new Map());
   const windowFocusedRef = useRef<boolean>(
@@ -96,6 +120,14 @@ export function useNotificationsController({
     const cleanRun = orchRunId?.trim() ?? '';
     const cleanDec = decisionId?.trim() ?? '';
     if (!cleanTid && !cleanRun && !cleanDec) return;
+    if (cleanDec) {
+      const decThread = cleanTid || knownDecisionThreadsRef.current.get(cleanDec) || '';
+      if (decThread) {
+        notifDedupRef.current?.markResolved(
+          canonicalDedupKey(activeHostRef.current, 'decision_required', decThread, cleanDec),
+        );
+      }
+    }
     setInAppNotifications((prev) =>
       prev.filter((item) => {
         if (item.isTest) return true;
@@ -105,7 +137,7 @@ export function useNotificationsController({
         return true;
       }),
     );
-  }, []);
+  }, [activeHostRef]);
 
   const enqueueInAppBanner = useCallback((nextItem: InAppNotificationItem) => {
     setInAppNotifications((prev) => {
@@ -193,6 +225,15 @@ export function useNotificationsController({
   const evaluateAndEmitHubNotification = useCallback(
     (ev: HubEventMsg) => {
       if (ev.snapshot || !bootstrapSyncedRef.current) {
+        const dedupKey = canonicalEventDedupKey(activeHostRef.current, ev.event, ev.params);
+        if (dedupKey) {
+          notifDedupRef.current?.recordSeen(dedupKey);
+        }
+        if (ev.event === 'decision/required') {
+          const tid = String(ev.params.thread_id ?? ev.params.threadId ?? '').trim();
+          const decId = String(ev.params.decision_id ?? '').trim();
+          if (tid && decId) rememberDecisionThread(knownDecisionThreadsRef.current, decId, tid);
+        }
         if (ev.event === 'orchestrator/run/updated') {
           const runObj = ev.params.run && typeof ev.params.run === 'object'
             ? (ev.params.run as Record<string, unknown>)
@@ -202,6 +243,11 @@ export function useNotificationsController({
           if (rid && st) knownOrchRunStatusRef.current.set(rid, st);
         }
         return;
+      }
+      if (ev.event === 'decision/required') {
+        const tid = String(ev.params.thread_id ?? ev.params.threadId ?? '').trim();
+        const decId = String(ev.params.decision_id ?? '').trim();
+        if (tid && decId) rememberDecisionThread(knownDecisionThreadsRef.current, decId, tid);
       }
       const decision = evaluateHubNotificationEvent(
         ev.event,
@@ -240,7 +286,7 @@ export function useNotificationsController({
           previousOrchRunStatus: (rid) => knownOrchRunStatusRef.current.get(rid),
         },
         prefsRef.current.notifications,
-        notifDedupRef.current,
+        notifDedupRef.current!,
       );
       if (ev.event === 'orchestrator/run/updated') {
         const runObj = ev.params.run && typeof ev.params.run === 'object'

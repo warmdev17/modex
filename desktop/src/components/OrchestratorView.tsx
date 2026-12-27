@@ -316,7 +316,7 @@ export function OrchestratorView({
                                 : 'var(--mx-accent)'
                               : st.state === 'failed'
                                 ? 'var(--mx-danger)'
-                                : 'var(--mx-surface)',
+                                : 'color-mix(in srgb, var(--mx-overlay) 38%, transparent)',
                     }}
                   />
                   <span
@@ -424,11 +424,8 @@ export function OrchestratorView({
           {/* Error Banner */}
           {run.error && (
             <div
-              className="mx-card"
+              className="mx-card mx-callout-danger"
               style={{
-                background: 'var(--mx-error-container)',
-                borderColor: 'var(--mx-danger)',
-                color: 'var(--mx-danger)',
                 flexDirection: 'row',
                 alignItems: 'flex-start',
                 gap: 8,
@@ -661,11 +658,9 @@ export function OrchestratorView({
                         <div className="mx-orch-step-body">
                           {step.error && (
                             <div
+                              className="mx-callout-danger"
                               style={{
                                 padding: '6px 9px',
-                                borderRadius: 'var(--mx-r-md)',
-                                background: 'var(--mx-error-container)',
-                                color: 'var(--mx-danger)',
                                 fontSize: 12,
                               }}
                             >

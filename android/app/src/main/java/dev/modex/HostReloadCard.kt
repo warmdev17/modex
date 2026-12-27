@@ -1,19 +1,26 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,7 +37,14 @@ internal fun HostReloadCard(
 ) {
     val palette = LocalModexPalette.current
     val vi = LocalAppLanguage.current == ResolvedLanguage.VI
-    val status = state.status
+    val cardShape = RoundedCornerShape(16.dp)
+    var lastStatus by remember { mutableStateOf(state.status) }
+    LaunchedEffect(state.status, state.unsupported) {
+        if (state.unsupported) lastStatus = null
+        else if (state.status != null) lastStatus = state.status
+    }
+    val status = state.status ?: if (state.loading || state.acting) lastStatus else null
+    val isRefreshing = state.loading || state.acting
     var confirmReload by rememberSaveable { mutableStateOf(false) }
 
     if (confirmReload) {
@@ -93,169 +107,208 @@ internal fun HostReloadCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        shape = cardShape,
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        tr("Host reload", "Tải lại máy chủ"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
-                    ) {
-                        Text(
-                            badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !state.loading && !state.acting,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    ChatGlyph(ChatIcon.Refresh, tr("Refresh reload status", "Làm mới trạng thái tải lại"), color = palette.accent)
-                }
-            }
-
-            if (status == null && state.loading) {
-                SkeletonLine(0.58f, height = 11.dp)
-                SkeletonLine(0.86f, height = 11.dp)
-            }
-
-            if (status != null && status.version.isNotBlank()) {
-                Text(
-                    status.version,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = palette.subtext,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            val summary = when {
-                state.unsupported -> tr(
-                    "This host binary predates zero-downtime reload. Update modex-host and run a one-time modex service restart.",
-                    "Bản modex-host này cũ hơn tính năng tải lại không gián đoạn. Hãy cập nhật rồi khởi động lại dịch vụ một lần.",
-                )
-                status?.committing == true -> tr(
-                    "Swapping modex-host cleanly. Android will reconnect automatically in a moment.",
-                    "Đang tráo binary modex-host. Ứng dụng sẽ tự kết nối lại sau giây lát.",
-                )
-                status?.draining == true && status.activeCount > 0 -> tr(
-                    "Waiting for ${status.activeCount} active item(s) to finish before swapping binaries. New turns are paused.",
-                    "Đang đợi ${status.activeCount} tác vụ hoàn tất trước khi tráo binary. Lượt mới đang tạm hoãn.",
-                )
-                status?.draining == true -> tr(
-                    "Active work finished. Completing settle check before swap…",
-                    "Tác vụ đã xong. Đang kiểm tra lần cuối trước khi tráo…",
-                )
-                else -> tr(
-                    "Drains active turns, approvals, and desktop CLIs before swapping an updated modex-host binary.",
-                    "Đợi lượt chạy, phê duyệt và CLI hoàn tất rồi mới tráo bản modex-host mới.",
-                )
-            }
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.subtext,
-            )
-
-            val blockers = status?.reasons.orEmpty()
-            if (blockers.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    blockers.forEach { reason ->
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            tr("Host reload", "Tải lại máy chủ"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                        )
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = palette.surface,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            shape = CircleShape,
+                            color = modexGlassSurfaceColor(palette.surface, palette),
+                            border = modexGlassBorder(palette),
                         ) {
                             Text(
-                                formatDrainReasonLabel(reason, vi = vi),
+                                badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.text,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                color = badgeColor,
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .semantics { contentDescription = badgeLabel },
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                            )
+                        } else {
+                            ChatGlyph(ChatIcon.Refresh, tr("Refresh reload status", "Làm mới trạng thái tải lại"), color = palette.accent)
+                        }
+                    }
+                }
+
+                if (status == null && state.loading) {
+                    SkeletonLine(0.58f, height = 11.dp)
+                    SkeletonLine(0.86f, height = 11.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = if (isRefreshing && status != null) 0.55f else 1f },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (status != null && status.version.isNotBlank()) {
+                        Text(
+                            status.version,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = palette.subtext,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    val summary = when {
+                        state.unsupported -> tr(
+                            "This host binary predates zero-downtime reload. Update modex-host and run a one-time modex service restart.",
+                            "Bản modex-host này cũ hơn tính năng tải lại không gián đoạn. Hãy cập nhật rồi khởi động lại dịch vụ một lần.",
+                        )
+                        status?.committing == true -> tr(
+                            "Swapping modex-host cleanly. Android will reconnect automatically in a moment.",
+                            "Đang tráo binary modex-host. Ứng dụng sẽ tự kết nối lại sau giây lát.",
+                        )
+                        status?.draining == true && status.activeCount > 0 -> tr(
+                            "Waiting for ${status.activeCount} active item(s) to finish before swapping binaries. New turns are paused.",
+                            "Đang đợi ${status.activeCount} tác vụ hoàn tất trước khi tráo binary. Lượt mới đang tạm hoãn.",
+                        )
+                        status?.draining == true -> tr(
+                            "Active work finished. Completing settle check before swap…",
+                            "Tác vụ đã xong. Đang kiểm tra lần cuối trước khi tráo…",
+                        )
+                        else -> tr(
+                            "Drains active turns, approvals, and desktop CLIs before swapping an updated modex-host binary.",
+                            "Đợi lượt chạy, phê duyệt và CLI hoàn tất rồi mới tráo bản modex-host mới.",
+                        )
+                    }
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.subtext,
+                        modifier = Modifier.heightIn(min = 34.dp),
+                    )
+
+                    val blockers = status?.reasons.orEmpty()
+                    if (blockers.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            blockers.forEach { reason ->
+                                val chipShape = RoundedCornerShape(8.dp)
+                                Surface(
+                                    shape = chipShape,
+                                    color = modexGlassSurfaceColor(palette.surface, palette),
+                                    border = modexGlassBorder(palette),
+                                ) {
+                                    Text(
+                                        formatDrainReasonLabel(reason, vi = vi),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.text,
+                                        modifier = Modifier
+                                            .modexGlassSheen(chipShape, palette)
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.notice.isNotBlank()) {
+                        Text(
+                            localizeHostReloadText(state.notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accent,
+                        )
+                    }
+                    if (state.error.isNotBlank()) {
+                        Text(
+                            localizeHostReloadText(state.error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    when {
+                        status?.committing == true -> {
+                            OutlinedButton(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Reloading…", "Đang tải lại…"))
+                            }
+                        }
+                        status?.draining == true -> {
+                            OutlinedButton(
+                                onClick = onCancelReload,
+                                enabled = !isRefreshing,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Cancel reload", "Hủy tải lại"), color = palette.danger)
+                            }
+                        }
+                        !state.unsupported -> {
+                            OutlinedButton(
+                                onClick = { confirmReload = true },
+                                enabled = !isRefreshing,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Reload host", "Tải lại máy chủ"))
+                            }
+                        }
+                    }
                 }
             }
-
-            if (state.notice.isNotBlank()) {
-                Text(
-                    localizeHostReloadText(state.notice),
-                    style = MaterialTheme.typography.bodySmall,
+            if (isRefreshing && status != null) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .semantics { contentDescription = badgeLabel },
                     color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
                 )
-            }
-            if (state.error.isNotBlank()) {
-                Text(
-                    localizeHostReloadText(state.error),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                )
-            }
-
-            when {
-                status?.committing == true -> {
-                    OutlinedButton(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Reloading…", "Đang tải lại…"))
-                    }
-                }
-                status?.draining == true -> {
-                    OutlinedButton(
-                        onClick = onCancelReload,
-                        enabled = !state.acting,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Cancel reload", "Hủy tải lại"), color = palette.danger)
-                    }
-                }
-                !state.unsupported -> {
-                    OutlinedButton(
-                        onClick = { confirmReload = true },
-                        enabled = !state.acting && !state.loading,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Reload host", "Tải lại máy chủ"))
-                    }
-                }
             }
         }
     }
@@ -292,10 +345,14 @@ internal fun HostReloadBanner(
         }
     }
 
+    val bannerShape = RoundedCornerShape(10.dp)
+    val bannerAccent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) {
+        (if (status.committing) palette.accent else palette.warning).copy(alpha = 0.45f)
+    } else null
     Surface(
-        color = palette.mantle,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        shape = bannerShape,
+        border = modexGlassBorder(palette, accent = bannerAccent),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -305,6 +362,7 @@ internal fun HostReloadBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .modexGlassSheen(bannerShape, palette, strong = true)
                 .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -122,6 +122,57 @@ internal const val DEFAULT_VISIBLE_FINISHED_AGENTS = 5
 
 internal fun AgentTimeline.isActiveAgent(): Boolean = status in setOf("running", "pendingInit")
 
+internal fun countRunningAgents(
+    entries: List<ChatEntry>,
+    activeTurn: String,
+    connected: Boolean = true,
+): Int = agentTimeline(entries, activeTurn, connected).count { it.isActiveAgent() }
+
+/**
+ * Keeps live observation active on running/pendingInit agent_activity entries when merging or
+ * reconciling a history snapshot during an active turn, preventing periodic observe()/threads/read
+ * snapshots from flickering running subagents down to "unknown" (0) and back up.
+ */
+internal fun preserveLiveSubagents(
+    incoming: List<ChatEntry>,
+    existing: List<ChatEntry>,
+    activeTurn: String,
+    busy: Boolean,
+): List<ChatEntry> {
+    if (!busy || incoming.isEmpty()) return incoming
+    val liveRunningIds = agentTimeline(existing, activeTurn, connected = true)
+        .filter { it.isActiveAgent() }
+        .mapTo(mutableSetOf()) { it.id }
+    val incomingLatestStatus = HashMap<String, String>()
+    incoming.forEach { entry ->
+        val activity = entry.agentActivity ?: return@forEach
+        activity.targets.forEach { target ->
+            val status = target.status.ifBlank {
+                if (activity.action in setOf("assigned", "resumed")) "unknown" else ""
+            }
+            if (status.isNotEmpty()) incomingLatestStatus[target.id] = status
+        }
+    }
+    var changed = false
+    val updated = incoming.map { entry ->
+        val activity = entry.agentActivity ?: return@map entry
+        if (activity.live) return@map entry
+        val matchesActiveTurn = entry.turnId.isBlank() || (activeTurn.isNotBlank() && entry.turnId == activeTurn)
+        val hasActiveTarget = activity.targets.any { target ->
+            val latest = incomingLatestStatus[target.id]
+            val stillActive = latest == "running" || latest == "pendingInit"
+            stillActive && (target.id in liveRunningIds || matchesActiveTurn)
+        }
+        if (hasActiveTarget) {
+            changed = true
+            entry.copy(agentActivity = activity.copy(live = true))
+        } else {
+            entry
+        }
+    }
+    return if (changed) updated else incoming
+}
+
 internal data class AgentActivityPartition(
     val totalCount: Int,
     val runningCount: Int,
@@ -164,8 +215,8 @@ internal fun partitionAgentActivity(
 internal fun agentStatusLabel(status: String, lang: ResolvedLanguage = ModexI18n.current()): String = when (status) {
     "pendingInit" -> trNow("Starting", "Đang khởi động", lang)
     "running" -> trNow("Running", "Đang chạy", lang)
-    "completed" -> trNow("Completed", "Hoàn tất", lang)
-    "invocationCompleted" -> trNow("Invocation completed", "Đã xong lượt gọi", lang)
+    "completed" -> trNow("Done", "Đã xong", lang)
+    "invocationCompleted" -> trNow("Call done", "Xong lượt gọi", lang)
     "errored" -> trNow("Error", "Lỗi", lang)
     "interrupted" -> trNow("Interrupted", "Đã dừng", lang)
     "shutdown" -> trNow("Stopped", "Đã tắt", lang)

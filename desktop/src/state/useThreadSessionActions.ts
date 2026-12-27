@@ -4,6 +4,7 @@ import type { Dict } from '../i18n/strings';
 import {
   decodeHistoryMessages,
   extractSubagentsFromHistory,
+  hasVisibleConversationMessages,
   mergeOlderHistoryMessages,
   mergeOlderSubagents,
   parseSessionOptions,
@@ -1038,25 +1039,43 @@ export function useThreadSessionActions({
       if (loadingOlderRef) loadingOlderRef.current = true;
       setLoadingOlder?.(true);
       try {
-        const res = await c.call<Record<string, unknown>>('threads/read', {
-          thread_id: reqThread,
-          workspace: activeWorkspace,
-          include_turns: true,
-          cursor,
-          limit: 50,
-        });
-        if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
-        const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
-        if (older.length > 0) {
-          setMessages((prev) => mergeOlderHistoryMessages(older, prev));
+        const maxPages = cursorOverride ? 1 : 8;
+        const seenCursors = new Set<string>();
+        let nextCursor: string | null = cursor;
+        let accumulatedOlder: ChatMessage[] = [];
+        let accumulatedSubagents: SubagentItem[] = [];
+        for (let page = 0; page < maxPages && nextCursor && !seenCursors.has(nextCursor); page += 1) {
+          const reqCursor: string = nextCursor;
+          seenCursors.add(reqCursor);
+          const res: Record<string, unknown> = await c.call<Record<string, unknown>>('threads/read', {
+            thread_id: reqThread,
+            workspace: activeWorkspace,
+            include_turns: true,
+            cursor: reqCursor,
+            limit: 50,
+          });
+          if (gen !== openGenRef.current || reqThread !== activeThreadRef.current) return null;
+          const older = settleHistoricalRunningTools(decodeHistoryMessages(res.messages), false);
+          if (older.length > 0) {
+            accumulatedOlder = mergeOlderHistoryMessages(older, accumulatedOlder);
+          }
+          const olderSubagents = extractSubagentsFromHistory(res.messages, '', true);
+          if (olderSubagents.length > 0) {
+            accumulatedSubagents = mergeOlderSubagents(olderSubagents, accumulatedSubagents);
+          }
+          const candidateCursor: string | null =
+            typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null;
+          nextCursor = candidateCursor && candidateCursor !== reqCursor ? candidateCursor : null;
+          if (cursorOverride || hasVisibleConversationMessages(accumulatedOlder)) break;
         }
-        const olderSubagents = extractSubagentsFromHistory(res.messages, '', true);
-        if (olderSubagents.length > 0) {
-          setSubagents?.((prev) => mergeOlderSubagents(olderSubagents, prev));
+        if (accumulatedOlder.length > 0) {
+          setMessages((prev) => mergeOlderHistoryMessages(accumulatedOlder, prev));
         }
-        const nextCursor = typeof res.next_cursor === 'string' && res.next_cursor ? res.next_cursor : null;
+        if (accumulatedSubagents.length > 0) {
+          setSubagents?.((prev) => mergeOlderSubagents(accumulatedSubagents, prev));
+        }
         setHistoryCursor(nextCursor);
-        return { messages: older, nextCursor };
+        return { messages: accumulatedOlder, nextCursor };
       } catch (err) {
         if (gen === openGenRef.current && reqThread === activeThreadRef.current) {
           pushToast(err instanceof Error ? err.message : 'Failed loading older messages', true);

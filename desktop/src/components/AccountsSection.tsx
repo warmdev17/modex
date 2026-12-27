@@ -9,6 +9,7 @@ import {
   parseLoginStartResult,
 } from '../lib/parsers';
 import type { Dict } from '../i18n/strings';
+import type { SettingsStrings } from '../i18n/settingsStrings';
 import { isTauriRuntime } from '../lib/bridgeConfig';
 import { openExternalUrl } from '../lib/tauriNative';
 import type {
@@ -20,6 +21,7 @@ import type { ModexWSClient } from '../lib/wsClient';
 
 interface AccountsSectionProps {
   t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient | null;
   workspace: string;
   onAccountsChanged?: () => void;
@@ -29,6 +31,7 @@ interface AccountsSectionProps {
 
 export function AccountsSection({
   t,
+  st,
   client,
   workspace,
   onAccountsChanged,
@@ -291,7 +294,7 @@ export function AccountsSection({
                 onClick={() => void handleCancelLogin()}
               >
                 <X size={12} />
-                <span>{t.cancelSignIn}</span>
+                <span>{st.cancelSignIn}</span>
               </button>
             ) : (
               <button
@@ -310,20 +313,18 @@ export function AccountsSection({
           {activeLogin.mode === 'device_code' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>
-                {activeLogin.note || t.deviceCodeNote}
+                {activeLogin.note || st.deviceCodeNote}
               </div>
               {activeLogin.userCode && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <code
-                    className="mono"
+                    className="mono mx-code-well"
                     style={{
                       fontSize: 16,
                       fontWeight: 700,
                       letterSpacing: '0.08em',
                       padding: '6px 12px',
-                      borderRadius: 'var(--mx-r-md)',
-                      background: 'var(--mx-mantle)',
-                      border: '1px solid var(--mx-accent)',
+                      borderColor: 'var(--mx-accent)',
                       color: 'var(--mx-accent)',
                     }}
                   >
@@ -364,19 +365,16 @@ export function AccountsSection({
           {activeLogin.mode === 'host_cli' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12.5, color: 'var(--mx-subtext)' }}>
-                {activeLogin.note || t.hostCommandNote}
+                {activeLogin.note || st.hostCommandNote}
               </div>
               {activeLogin.command && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <code
-                    className="mono"
+                    className="mono mx-code-well"
                     style={{
                       flex: 1,
                       fontSize: 12,
                       padding: '6px 10px',
-                      borderRadius: 'var(--mx-r-md)',
-                      background: 'var(--mx-mantle)',
-                      border: '1px solid var(--mx-hairline)',
                       overflowX: 'auto',
                     }}
                   >
@@ -457,7 +455,7 @@ export function AccountsSection({
                   onClick={() => setCreateAgent(sum)}
                 >
                   <Plus size={12} />
-                  <span>{t.addProfile}</span>
+                  <span>{st.addProfile}</span>
                 </button>
               )}
             </div>
@@ -472,15 +470,19 @@ export function AccountsSection({
                   return (
                     <div
                       key={`${acc.id}-${acc.integration || 'default'}`}
+                      className="mx-subcard"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: 8,
                         padding: '6px 8px',
-                        borderRadius: 'var(--mx-r-card)',
-                        background: acc.active ? 'var(--mx-primary-container)' : 'var(--mx-mantle)',
-                        border: `1px solid ${acc.active ? 'var(--mx-accent)' : 'var(--mx-hairline)'}`,
+                        ...(acc.active
+                          ? {
+                              background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
+                              borderColor: 'var(--mx-accent)',
+                            }
+                          : undefined),
                       }}
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
@@ -490,7 +492,7 @@ export function AccountsSection({
                           {acc.active && (
                             <span className="mx-pill" style={{ height: 20, fontSize: 10.5, borderColor: 'var(--mx-accent)', color: 'var(--mx-accent)' }}>
                               <Check size={10} />
-                              <span>{t.activeAccountBadge}</span>
+                              <span>{st.activeAccountBadge}</span>
                             </span>
                           )}
                           {acc.integration && (
@@ -509,21 +511,23 @@ export function AccountsSection({
                           <button
                             type="button"
                             className="mx-btn mx-btn-sm mx-btn-outlined"
+                            style={{ minWidth: 102 }}
                             disabled={!client || Boolean(busyKey)}
                             onClick={() => void handleStartLogin(sum.agent, acc.id)}
                           >
                             <KeyRound size={11} />
-                            <span>{loginBusy ? '…' : t.signInAction}</span>
+                            <span>{loginBusy ? '…' : st.signInAction}</span>
                           </button>
                         )}
                         {switchable && (
                           <button
                             type="button"
                             className="mx-btn mx-btn-sm mx-btn-primary"
+                            style={{ minWidth: 72 }}
                             disabled={!client || Boolean(busyKey)}
                             onClick={() => void handleSwitch(sum.agent, acc)}
                           >
-                            <span>{switchBusy ? '…' : t.switchAccount}</span>
+                            <span>{switchBusy ? '…' : st.switchAccount}</span>
                           </button>
                         )}
                         {acc.removable && !acc.active && (
@@ -551,12 +555,12 @@ export function AccountsSection({
 
       <ConfirmDialog
         open={Boolean(createAgent)}
-        title={`${t.addProfile} · ${createAgent?.label ?? ''}`}
+        title={`${st.addProfile} · ${createAgent?.label ?? ''}`}
         message="Create an isolated host profile directory without modifying existing credentials."
         confirmLabel={t.create}
         cancelLabel={t.cancel}
         inputValue=""
-        inputPlaceholder={t.profileLabelPlaceholder}
+        inputPlaceholder={st.profileLabelPlaceholder}
         busy={Boolean(busyKey)}
         onConfirm={(val) => void handleCreate(val)}
         onCancel={() => setCreateAgent(null)}

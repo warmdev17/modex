@@ -1,12 +1,13 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -15,11 +16,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,7 +40,14 @@ internal fun HostStorageCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalModexPalette.current
-    val status = state.status
+    val cardShape = RoundedCornerShape(16.dp)
+    var lastStatus by remember { mutableStateOf(state.status) }
+    LaunchedEffect(state.status, state.unsupported) {
+        if (state.unsupported) lastStatus = null
+        else if (state.status != null) lastStatus = state.status
+    }
+    val status = state.status ?: if (state.loading || state.cleaning) lastStatus else null
+    val isRefreshing = state.loading || state.cleaning
     var showCleanupSheet by rememberSaveable { mutableStateOf(false) }
 
     if (showCleanupSheet) {
@@ -75,163 +87,198 @@ internal fun HostStorageCard(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.mantle,
-        border = BorderStroke(0.5.dp, softHairline(palette)),
+    ModexGlassCard(
+        shape = cardShape,
+        baseColor = palette.mantle,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(
-                    modifier = Modifier.weight(1f),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        tr("Host storage", "Dung lượng máy chủ"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            tr("Host storage", "Dung lượng máy chủ"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
                         )
+                        Surface(
+                            shape = CircleShape,
+                            color = modexGlassSurfaceColor(palette.surface, palette),
+                            border = modexGlassBorder(palette),
+                        ) {
+                            Text(
+                                badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                modifier = Modifier
+                                    .modexGlassSheen(CircleShape, palette)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .semantics { contentDescription = badgeLabel },
+                                strokeWidth = 2.dp,
+                                color = palette.accent,
+                            )
+                        } else {
+                            ChatGlyph(ChatIcon.Refresh, tr("Refresh host storage", "Làm mới dung lượng máy chủ"), color = palette.accent)
+                        }
                     }
                 }
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !state.loading && !state.cleaning,
-                    modifier = Modifier.size(48.dp),
+
+                if (status == null && isRefreshing) {
+                    SkeletonLine(0.75f, height = 11.dp)
+                    SkeletonLine(0.62f, height = 11.dp)
+                    SkeletonLine(0.50f, height = 11.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = if (isRefreshing && status != null) 0.55f else 1f },
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ChatGlyph(ChatIcon.Refresh, tr("Refresh host storage", "Làm mới dung lượng máy chủ"), color = palette.accent)
-                }
-            }
-
-            if (status == null && (state.loading || state.cleaning)) {
-                SkeletonLine(0.75f, height = 11.dp)
-                SkeletonLine(0.62f, height = 11.dp)
-                SkeletonLine(0.50f, height = 11.dp)
-            }
-
-            when {
-                state.unsupported -> {
-                    Text(
-                        tr(
-                            "This host binary predates storage cleanup controls. Update modex-host and reload or restart the service.",
-                            "Bản modex-host trên máy này cũ hơn tính năng dọn dung lượng. Hãy cập nhật rồi tải lại hoặc khởi động lại dịch vụ.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
-                }
-                status != null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val attDetail = buildString {
-                            append(tr("${status.attachments.count} item(s)", "${status.attachments.count} mục"))
-                            if (status.attachments.inFlightCount > 0) {
-                                append(" · ")
-                                append(tr("${status.attachments.inFlightCount} active", "${status.attachments.inFlightCount} đang tải"))
-                            } else if (status.attachments.oldestAgeDays > 0) {
-                                append(" · ")
-                                append(tr("oldest ${status.attachments.oldestAgeDays}d", "cũ nhất ${status.attachments.oldestAgeDays}n"))
-                            }
-                        }
-                        HostStorageMetricRow(
-                            label = tr("Attachments", "Tệp đính kèm"),
-                            detail = attDetail,
-                            sizeText = formatStorageBytes(status.attachments.bytes),
-                        )
-
-                        val orphanTotal = status.checkpoints.reclaimableOrphanAndMissingCount
-                        val cpDetail = buildString {
-                            append(
+                    when {
+                        state.unsupported -> {
+                            Text(
                                 tr(
-                                    "${status.checkpoints.checkpointCount} snapshots · ${status.checkpoints.workspaceCount} ws",
-                                    "${status.checkpoints.checkpointCount} mốc · ${status.checkpoints.workspaceCount} thư mục",
+                                    "This host binary predates storage cleanup controls. Update modex-host and reload or restart the service.",
+                                    "Bản modex-host trên máy này cũ hơn tính năng dọn dung lượng. Hãy cập nhật rồi tải lại hoặc khởi động lại dịch vụ.",
                                 ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
                             )
-                            if (orphanTotal > 0) {
-                                append(" · ")
-                                append(tr("$orphanTotal orphan", "$orphanTotal mồ côi"))
+                        }
+                        status != null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val attDetail = buildString {
+                                    append(tr("${status.attachments.count} item(s)", "${status.attachments.count} mục"))
+                                    if (status.attachments.inFlightCount > 0) {
+                                        append(" · ")
+                                        append(tr("${status.attachments.inFlightCount} active", "${status.attachments.inFlightCount} đang tải"))
+                                    } else if (status.attachments.oldestAgeDays > 0) {
+                                        append(" · ")
+                                        append(tr("oldest ${status.attachments.oldestAgeDays}d", "cũ nhất ${status.attachments.oldestAgeDays}n"))
+                                    }
+                                }
+                                HostStorageMetricRow(
+                                    label = tr("Attachments", "Tệp đính kèm"),
+                                    detail = attDetail,
+                                    sizeText = formatStorageBytes(status.attachments.bytes),
+                                )
+
+                                val orphanTotal = status.checkpoints.reclaimableOrphanAndMissingCount
+                                val cpDetail = buildString {
+                                    append(
+                                        tr(
+                                            "${status.checkpoints.checkpointCount} snapshots · ${status.checkpoints.workspaceCount} ws",
+                                            "${status.checkpoints.checkpointCount} mốc · ${status.checkpoints.workspaceCount} thư mục",
+                                        ),
+                                    )
+                                    if (orphanTotal > 0) {
+                                        append(" · ")
+                                        append(tr("$orphanTotal orphan", "$orphanTotal mồ côi"))
+                                    }
+                                }
+                                HostStorageMetricRow(
+                                    label = tr("Checkpoints", "Điểm khôi phục"),
+                                    detail = cpDetail,
+                                    sizeText = formatStorageBytes(status.checkpoints.bytes),
+                                    highlightDetail = orphanTotal > 0,
+                                )
+
+                                if (status.opencodeBytes > 0L) {
+                                    HostStorageMetricRow(
+                                        label = tr("OpenCode data", "Dữ liệu OpenCode"),
+                                        detail = tr("Managed by OpenCode (read-only)", "Do OpenCode quản lý (chỉ xem)"),
+                                        sizeText = formatStorageBytes(status.opencodeBytes),
+                                    )
+                                }
+                                if (status.otherBytes > 0L) {
+                                    HostStorageMetricRow(
+                                        label = tr("Other state", "Trạng thái khác"),
+                                        detail = "",
+                                        sizeText = formatStorageBytes(status.otherBytes),
+                                    )
+                                }
                             }
                         }
-                        HostStorageMetricRow(
-                            label = tr("Checkpoints", "Điểm khôi phục"),
-                            detail = cpDetail,
-                            sizeText = formatStorageBytes(status.checkpoints.bytes),
-                            highlightDetail = orphanTotal > 0,
-                        )
-
-                        if (status.opencodeBytes > 0L) {
-                            HostStorageMetricRow(
-                                label = tr("OpenCode data", "Dữ liệu OpenCode"),
-                                detail = tr("Managed by OpenCode (read-only)", "Do OpenCode quản lý (chỉ xem)"),
-                                sizeText = formatStorageBytes(status.opencodeBytes),
-                            )
-                        }
-                        if (status.otherBytes > 0L) {
-                            HostStorageMetricRow(
-                                label = tr("Other state", "Trạng thái khác"),
-                                detail = "",
-                                sizeText = formatStorageBytes(status.otherBytes),
+                        !state.loading -> {
+                            Text(
+                                tr(
+                                    "Inspect host attachments and shadow Git checkpoint storage.",
+                                    "Kiểm tra dung lượng tệp đính kèm và kho điểm khôi phục shadow Git trên máy chủ.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.subtext,
                             )
                         }
                     }
-                }
-                !state.loading -> {
-                    Text(
-                        tr(
-                            "Inspect host attachments and shadow Git checkpoint storage.",
-                            "Kiểm tra dung lượng tệp đính kèm và kho điểm khôi phục shadow Git trên máy chủ.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.subtext,
-                    )
+
+                    if (state.lastResult != null && !state.lastResult.dryRun) {
+                        Text(
+                            formatAppliedStorageNotice(state.lastResult),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accent,
+                        )
+                    }
+                    if (state.error.isNotBlank()) {
+                        Text(
+                            localizeHostStorageError(state.error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                        )
+                    }
+
+                    if (!state.unsupported) {
+                        OutlinedButton(
+                            onClick = { showCleanupSheet = true },
+                            enabled = !isRefreshing,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(tr("Clean up…", "Dọn dẹp…"), softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
-
-            if (state.lastResult != null && !state.lastResult.dryRun) {
-                Text(
-                    formatAppliedStorageNotice(state.lastResult),
-                    style = MaterialTheme.typography.bodySmall,
+            if (isRefreshing && status != null) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.TopCenter)
+                        .semantics { contentDescription = badgeLabel },
                     color = palette.accent,
+                    trackColor = palette.surface.copy(alpha = 0.35f),
                 )
-            }
-            if (state.error.isNotBlank()) {
-                Text(
-                    localizeHostStorageError(state.error),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                )
-            }
-
-            if (!state.unsupported) {
-                OutlinedButton(
-                    onClick = { showCleanupSheet = true },
-                    enabled = !state.loading && !state.cleaning,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Clean up…", "Dọn dẹp…"), softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
             }
         }
     }
@@ -308,6 +355,19 @@ internal fun HostStorageCleanupSheet(
     }
 
     val preview = state.preview
+    var lastPreview by remember { mutableStateOf(state.preview) }
+    var lastPreviewError by remember { mutableStateOf(state.previewError) }
+    LaunchedEffect(state.previewing, state.preview, state.previewError, attDays, pruneOrphans, cpKeep, runGC) {
+        if (!options.hasAnyAction()) {
+            lastPreview = null
+            lastPreviewError = ""
+        } else if (!state.previewing) {
+            lastPreview = state.preview
+            lastPreviewError = state.previewError
+        }
+    }
+    val displayPreview = if (state.previewing) (lastPreview ?: state.preview) else state.preview
+    val displayPreviewError = if (state.previewing) lastPreviewError else state.previewError
     val canClean = canConfirmHostStorageCleanup(options, state)
 
     if (confirmRun && canClean && preview != null) {
@@ -416,55 +476,79 @@ internal fun HostStorageCleanupSheet(
                 )
             }
 
-            Surface(
-                color = if (palette.isDark) palette.surface else palette.mantle,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.5.dp, softHairline(palette)),
+            ModexGlassCard(
+                baseColor = if (palette.isDark) palette.surface else palette.mantle,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
-                    Modifier.padding(12.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp)
+                        .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        tr("Dry-run preview", "Xem trước kết quả"),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.text,
-                    )
-                    when {
-                        !options.hasAnyAction() -> {
-                            Text(
-                                tr("Enable at least one cleanup rule above.", "Hãy bật ít nhất một mục dọn dẹp phía trên."),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.subtext,
-                            )
-                        }
-                        state.previewing -> {
-                            val pulse = rememberSkeletonPulse("storagePreviewSkeleton")
-                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SkeletonLine(0.72f, height = 11.dp, modifier = Modifier.graphicsLayer { alpha = pulse.value })
-                                SkeletonLine(0.48f, height = 11.dp, modifier = Modifier.graphicsLayer { alpha = pulse.value })
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            tr("Dry-run preview", "Xem trước kết quả"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier.size(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state.previewing && options.hasAnyAction()) {
+                                val calculatingDesc = tr("Calculating reclaimable host storage…", "Đang tính toán dung lượng có thể thu hồi…")
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .semantics { contentDescription = calculatingDesc },
+                                    strokeWidth = 2.dp,
+                                    color = palette.accent,
+                                )
                             }
-                            Text(
-                                tr("Calculating reclaimable host storage…", "Đang tính toán dung lượng có thể thu hồi…"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.subtext,
-                            )
                         }
-                        state.previewError.isNotBlank() -> {
-                            Text(
-                                localizeHostStorageError(state.previewError),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.danger,
-                            )
-                        }
-                        preview != null -> {
-                            Text(
-                                formatPreviewSummary(preview),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (preview.hasPreviewChanges()) palette.accent else palette.subtext,
-                            )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = if (state.previewing && options.hasAnyAction()) 0.55f else 1f },
+                    ) {
+                        when {
+                            !options.hasAnyAction() -> {
+                                Text(
+                                    tr("Enable at least one cleanup rule above.", "Hãy bật ít nhất một mục dọn dẹp phía trên."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                )
+                            }
+                            displayPreviewError.isNotBlank() -> {
+                                Text(
+                                    localizeHostStorageError(displayPreviewError),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.danger,
+                                )
+                            }
+                            displayPreview != null -> {
+                                Text(
+                                    formatPreviewSummary(displayPreview),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (displayPreview.hasPreviewChanges()) palette.accent else palette.subtext,
+                                )
+                            }
+                            state.previewing -> {
+                                Text(
+                                    tr("Calculating reclaimable host storage…", "Đang tính toán dung lượng có thể thu hồi…"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.subtext,
+                                )
+                            }
                         }
                     }
                 }

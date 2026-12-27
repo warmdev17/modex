@@ -3,12 +3,14 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { HostsSection } from '../components/HostsSection';
 import { SettingsModal } from '../components/SettingsModal';
 import { TopBar } from '../components/TopBar';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import * as bridgeConfig from '../lib/bridgeConfig';
 import { useModexStore } from '../state/useModexStore';
 import type { HostProfile, HostSaveInput } from '../lib/types';
 
 const t = stringsFor('en');
+const st = settingsStringsFor('en');
 
 const SAMPLE_HOSTS: HostProfile[] = [
   {
@@ -96,6 +98,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     const skelView = render(
       <HostsSection
         t={t}
+        st={st}
         hosts={[]}
         activeHostId="local"
         loading={true}
@@ -162,6 +165,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     render(
       <HostsSection
         t={t}
+        st={st}
         hosts={SAMPLE_HOSTS}
         activeHostId="local"
         loading={false}
@@ -188,18 +192,18 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     await waitFor(() => expect(onDeleteHost).toHaveBeenCalledWith('host_remote_1'));
 
     // Add remote host + import modex://pair + Cloud Relay discover + Save.
-    fireEvent.click(screen.getByRole('button', { name: t.addHost }));
-    fireEvent.change(screen.getByLabelText(t.importPairUri), {
+    fireEvent.click(screen.getByRole('button', { name: st.addHost }));
+    fireEvent.change(screen.getByLabelText(st.importPairUri), {
       target: { value: 'modex://pair/v1?h=100.77.2.9&u=dev' },
     });
-    fireEvent.click(screen.getByRole('button', { name: t.importPairUri }));
+    fireEvent.click(screen.getByRole('button', { name: st.importPairUri }));
     await waitFor(() => expect(onParsePairUri).toHaveBeenCalledTimes(1));
 
     // Switch mode to Cloud Relay, discover host, click prefill, and save.
-    fireEvent.click(screen.getByRole('button', { name: t.hostModeRelay }));
+    fireEvent.click(screen.getByRole('button', { name: st.hostModeRelay }));
     const tokenInput = screen.getByPlaceholderText('Bearer token');
     fireEvent.change(tokenInput, { target: { value: 'relay-secret-tok' } });
-    fireEvent.click(screen.getByRole('button', { name: t.discoverRelay }));
+    fireEvent.click(screen.getByRole('button', { name: st.discoverRelay }));
     await waitFor(() => expect(onDiscoverRelayHosts).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByText('WinBox'));
@@ -232,7 +236,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     );
     const card = view.container.querySelector('.mx-modal-card') as HTMLElement | null;
     expect(card?.style.height).toBe('min(680px, 84vh)');
-    expect(screen.getByRole('button', { name: t.addHost })).toBeTruthy();
+    expect(screen.getByRole('button', { name: st.addHost })).toBeTruthy();
   });
 
   it('handles HostsSection negative flows, delete cancel, and clear_managed_key on path mode', async () => {
@@ -271,6 +275,7 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
     render(
       <HostsSection
         t={t}
+        st={st}
         hosts={[SAMPLE_HOSTS[0], managedHost]}
         activeHostId="local"
         loading={false}
@@ -297,10 +302,10 @@ describe('Multi-Host TopBar Switcher, HostsSection, and SettingsModal', () => {
 
     // Edit managed key -> type text in Paste key -> switch to Key file path -> Save error -> retry Save.
     fireEvent.click(screen.getByRole('button', { name: 'Edit ManagedBox' }));
-    fireEvent.change(screen.getByLabelText(t.importPairUri), {
+    fireEvent.change(screen.getByLabelText(st.importPairUri), {
       target: { value: 'modex://pair/bad' },
     });
-    fireEvent.click(screen.getByRole('button', { name: t.importPairUri }));
+    fireEvent.click(screen.getByRole('button', { name: st.importPairUri }));
     await waitFor(() => expect(screen.getByText('Malformed modex://pair URI')).toBeTruthy());
 
     fireEvent.change(screen.getByPlaceholderText(/Managed key saved locally/i), {

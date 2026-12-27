@@ -11,12 +11,14 @@ import kotlinx.coroutines.delay
 
 internal class WorkspaceFollowUpQueueController(
     val activeQueue: ThreadFollowUpQueue,
+    val queuedCountsByThread: Map<String, Int>,
     val queueAllowedOnThread: Boolean,
     val queueEnabledNow: Boolean,
     val queueCanDispatchNow: Boolean,
     val onEnqueue: (String) -> Boolean,
     val onMove: (String, Int) -> Unit,
     val onRemove: (String) -> Unit,
+    val onTogglePause: () -> Unit,
     val onEdit: (String) -> Unit,
     val onClear: () -> Unit,
     val onDispatchNext: () -> Unit,
@@ -41,10 +43,15 @@ internal fun rememberWorkspaceFollowUpQueueState(
     defaultEffort: (String) -> String,
     prompt: String,
     onApplyEdit: (String) -> Unit,
+    viewModel: ModexViewModel? = null,
 ): WorkspaceFollowUpQueueController {
-    var followUpQueues by remember(host) { mutableStateOf<Map<String, ThreadFollowUpQueue>>(emptyMap()) }
+    var localFollowUpQueues by remember(host) { mutableStateOf<Map<String, ThreadFollowUpQueue>>(emptyMap()) }
     var lastBusySnapshot by remember(host) { mutableStateOf("" to false) }
+    val followUpQueues = viewModel?.followUpQueues ?: localFollowUpQueues
     val activeQueue = if (selected.isNotBlank()) followUpQueues[selected] ?: ThreadFollowUpQueue() else ThreadFollowUpQueue()
+    val queuedCountsByThread = remember(followUpQueues) {
+        followUpQueues.mapValues { it.value.items.size }.filterValues { it > 0 }
+    }
     val status = FollowUpQueueStatus(
         busy = chat.busy,
         stopping = chat.stopping,
@@ -85,11 +92,18 @@ internal fun rememberWorkspaceFollowUpQueueState(
 
     val dispatchQueueHead: () -> Unit = {
         if (selected.isNotBlank()) {
-            val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
-            val (head, nextQueue) = dequeueFollowUp(cur)
+            val cur = (viewModel?.followUpQueues ?: localFollowUpQueues)[selected] ?: ThreadFollowUpQueue()
+            val head = if (viewModel != null) {
+                viewModel.dequeueFollowUpFor(selected)
+            } else {
+                val (popped, nextQueue) = dequeueFollowUp(cur)
+                if (popped != null) {
+                    val dispatchedQueue = if (nextQueue.items.isEmpty()) nextQueue else nextQueue.copy(paused = false)
+                    localFollowUpQueues = if (dispatchedQueue.items.isEmpty()) localFollowUpQueues - selected else localFollowUpQueues + (selected to dispatchedQueue)
+                }
+                popped
+            }
             if (head != null) {
-                val dispatchedQueue = if (nextQueue.items.isEmpty()) nextQueue else nextQueue.copy(paused = false)
-                followUpQueues = if (dispatchedQueue.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to dispatchedQueue)
                 val accepted = composer.onSend(
                     head.text,
                     if (!turnModelOverride) "" else runtime.sessionModel,
@@ -97,7 +111,12 @@ internal fun rememberWorkspaceFollowUpQueueState(
                     emptyList(),
                 )
                 if (!accepted) {
-                    followUpQueues = followUpQueues + (selected to cur.copy(paused = true))
+                    val restored = cur.copy(paused = true)
+                    if (viewModel != null) {
+                        viewModel.restoreFollowUpQueueFor(selected, restored)
+                    } else {
+                        localFollowUpQueues = localFollowUpQueues + (selected to restored)
+                    }
                 }
             }
         }
@@ -107,10 +126,14 @@ internal fun rememberWorkspaceFollowUpQueueState(
     val latestActiveQueue by rememberUpdatedState(activeQueue)
     val latestDispatchHead by rememberUpdatedState(dispatchQueueHead)
 
-    LaunchedEffect(selected, status, activeQueue.items.size, activeQueue.paused) {
+    LaunchedEffect(selected, status, activeQueue.items.size, activeQueue.paused, viewModel) {
         if (selected.isBlank()) return@LaunchedEffect
         if (activeQueue.items.isNotEmpty() && !activeQueue.paused && shouldPauseFollowUpQueueOnStatus(status)) {
-            followUpQueues = followUpQueues + (selected to setQueuePaused(activeQueue, true))
+            if (viewModel != null) {
+                viewModel.setFollowUpPausedFor(selected, true)
+            } else {
+                localFollowUpQueues = localFollowUpQueues + (selected to setQueuePaused(activeQueue, true))
+            }
         }
     }
     LaunchedEffect(selected, chat.busy) {
@@ -127,43 +150,71 @@ internal fun rememberWorkspaceFollowUpQueueState(
 
     return WorkspaceFollowUpQueueController(
         activeQueue = activeQueue,
+        queuedCountsByThread = queuedCountsByThread,
         queueAllowedOnThread = queueAllowedOnThread,
         queueEnabledNow = queueEnabledNow,
         queueCanDispatchNow = queueCanDispatchNow,
         onEnqueue = { liveText ->
             if (selected.isBlank()) false
-            else {
-                val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
+            else if (viewModel != null) {
+                viewModel.enqueueFollowUpFor(selected, liveText)
+            } else {
+                val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
                 val next = enqueueFollowUp(cur, liveText)
                 if (next == null) false
                 else {
-                    followUpQueues = followUpQueues + (selected to next)
+                    localFollowUpQueues = localFollowUpQueues + (selected to next)
                     true
                 }
             }
         },
         onMove = { id, delta ->
             if (selected.isNotBlank()) {
-                val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
-                val next = moveFollowUp(cur, id, delta)
-                if (next != cur) {
-                    followUpQueues = followUpQueues + (selected to next)
+                if (viewModel != null) {
+                    viewModel.moveFollowUpFor(selected, id, delta)
+                } else {
+                    val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
+                    val next = moveFollowUp(cur, id, delta)
+                    if (next != cur) {
+                        localFollowUpQueues = localFollowUpQueues + (selected to next)
+                    }
                 }
             }
         },
         onRemove = { id ->
             if (selected.isNotBlank()) {
-                val next = removeFollowUp(followUpQueues[selected] ?: ThreadFollowUpQueue(), id)
-                followUpQueues = if (next.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to next)
+                if (viewModel != null) {
+                    viewModel.removeFollowUpFor(selected, id)
+                } else {
+                    val next = removeFollowUp(localFollowUpQueues[selected] ?: ThreadFollowUpQueue(), id)
+                    localFollowUpQueues = if (next.items.isEmpty()) localFollowUpQueues - selected else localFollowUpQueues + (selected to next)
+                }
+            }
+        },
+        onTogglePause = {
+            if (selected.isNotBlank()) {
+                if (viewModel != null) {
+                    viewModel.toggleFollowUpPausedFor(selected)
+                } else {
+                    val cur = localFollowUpQueues[selected] ?: ThreadFollowUpQueue()
+                    val next = toggleQueuePaused(cur)
+                    if (next != cur) {
+                        localFollowUpQueues = localFollowUpQueues + (selected to next)
+                    }
+                }
             }
         },
         onEdit = { id ->
             if (selected.isNotBlank()) {
-                val cur = followUpQueues[selected] ?: ThreadFollowUpQueue()
+                val cur = (viewModel?.followUpQueues ?: localFollowUpQueues)[selected] ?: ThreadFollowUpQueue()
                 val item = cur.items.firstOrNull { it.id == id }
                 if (item != null) {
-                    val next = removeFollowUp(cur, id)
-                    followUpQueues = if (next.items.isEmpty()) followUpQueues - selected else followUpQueues + (selected to next)
+                    if (viewModel != null) {
+                        viewModel.removeFollowUpFor(selected, id)
+                    } else {
+                        val next = removeFollowUp(cur, id)
+                        localFollowUpQueues = if (next.items.isEmpty()) localFollowUpQueues - selected else localFollowUpQueues + (selected to next)
+                    }
                     val merged = if (prompt.isNotBlank() && prompt != item.text) "$prompt\n${item.text}" else item.text
                     onApplyEdit(merged)
                 }
@@ -171,7 +222,11 @@ internal fun rememberWorkspaceFollowUpQueueState(
         },
         onClear = {
             if (selected.isNotBlank()) {
-                followUpQueues = followUpQueues - selected
+                if (viewModel != null) {
+                    viewModel.clearFollowUpFor(selected)
+                } else {
+                    localFollowUpQueues = localFollowUpQueues - selected
+                }
             }
         },
         onDispatchNext = dispatchQueueHead,

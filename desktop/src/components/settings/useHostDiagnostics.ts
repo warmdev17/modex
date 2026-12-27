@@ -195,10 +195,10 @@ export function useHostDiagnostics({
   const checkUpdates = useCallback(async () => {
     if (!client) return;
     setCheckingUpdate(true);
-    setApplyResult(null);
     try {
       const res = await client.call('host/update/check', {});
       setUpdateInfo(parseHostUpdateCheck(res));
+      setApplyResult(null);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Update check failed', true);
     } finally {

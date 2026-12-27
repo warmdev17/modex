@@ -22,6 +22,7 @@ import { ChatGlyph } from './icons/ChatGlyph';
 import { MarkdownText } from './MarkdownView';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import { formatCodeQuote, formatLineSelectionLabel } from '../lib/codeQuote';
 import { detectLanguageFromPath, roleColorVar, tokenizeCode } from '../lib/syntax';
 import type { FilePreviewMeta, FileViewerTarget } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
@@ -41,6 +42,7 @@ interface FileViewerModalProps {
   onClose: () => void;
   onInsertMention?: (relativePath: string) => void;
   onOpenInEditor?: (relativePath: string, workspace?: string) => void;
+  onQuoteToComposer?: (quote: string) => void;
 }
 
 function tabLabelForTarget(item: FileViewerTarget): string {
@@ -80,6 +82,7 @@ export function FileViewerModal({
   onClose,
   onInsertMention,
   onOpenInEditor,
+  onQuoteToComposer,
 }: FileViewerModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -92,9 +95,18 @@ export function FileViewerModal({
   const [viewMode, setViewMode] = useState<'code' | 'preview'>('code');
   const [forceHighlight, setForceHighlight] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [selAnchor, setSelAnchor] = useState<number | null>(null);
+  const [selRange, setSelRange] = useState<{ start: number; end: number } | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const hlRowRef = useRef<HTMLTableRowElement | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
+  const selRangeRef = useRef<{ start: number; end: number } | null>(null);
+  selRangeRef.current = selRange;
+
+  const clearSelection = useCallback(() => {
+    setSelAnchor(null);
+    setSelRange(null);
+  }, []);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -117,13 +129,19 @@ export function FileViewerModal({
           return;
         }
       }
+      if (selRangeRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearSelection();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [target, variant, onClose]);
+  }, [target, variant, onClose, clearSelection]);
 
   useEffect(() => {
     setError('');
@@ -134,6 +152,8 @@ export function FileViewerModal({
     setZoom('fit');
     setViewMode('code');
     setForceHighlight(false);
+    setSelAnchor(null);
+    setSelRange(null);
 
     if (!target) {
       setLoading(false);
@@ -215,8 +235,22 @@ export function FileViewerModal({
   const canPreview = Boolean(meta && meta.kind === 'code' && (isMarkdown || (meta.svg_previewable && mediaUrl)));
 
   const normalizedCode = useMemo(() => (meta?.kind === 'code' ? (meta.content ?? '').replace(/\r\n/g, '\n') : ''), [meta]);
-  const lineCount = useMemo(() => (normalizedCode ? normalizedCode.split('\n').length : 0), [normalizedCode]);
+  const codeLines = useMemo(() => (normalizedCode ? normalizedCode.split('\n') : []), [normalizedCode]);
+  const lineCount = codeLines.length;
   const tooLargeForHighlight = lineCount > 2500 && !forceHighlight;
+
+  const handleLineClick = useCallback(
+    (lineNo: number, shiftKey: boolean) => {
+      if (!onQuoteToComposer) return;
+      if (shiftKey && selAnchor !== null) {
+        setSelRange({ start: Math.min(selAnchor, lineNo), end: Math.max(selAnchor, lineNo) });
+      } else {
+        setSelAnchor(lineNo);
+        setSelRange({ start: lineNo, end: lineNo });
+      }
+    },
+    [onQuoteToComposer, selAnchor],
+  );
 
   const tokenizedLines = useMemo(() => {
     if (!meta || meta.kind !== 'code' || tooLargeForHighlight) return [];
@@ -575,35 +609,91 @@ export function FileViewerModal({
               </pre>
             </div>
           ) : meta?.kind === 'code' ? (
-            <div className={`mx-code-viewer-scroll ${wrap ? 'wrap' : ''}`}>
-              <table className="mx-code-viewer-table">
-                <tbody>
-                  {tokenizedLines.map((tokens, idx) => {
-                    const lineNo = idx + 1;
-                    const highlighted = hlStart > 0 && lineNo >= hlStart && lineNo <= hlEnd;
-                    return (
-                    <tr
-                      key={idx}
-                      ref={lineNo === hlStart ? hlRowRef : undefined}
-                      className={highlighted ? 'mx-code-line-highlight' : undefined}
-                    >
-                      <td className="mx-code-viewer-ln tabular">{lineNo}</td>
-                      <td className="mx-code-viewer-code">
-                        {tokens.map((tok, tidx) => {
-                          const color = roleColorVar(tok.role);
-                          return (
-                            <span key={tidx} style={color ? { color } : undefined}>
-                              {tok.text}
-                            </span>
-                          );
-                        })}
-                        {tokens.length === 0 || (tokens.length === 1 && tokens[0].text.length === 0) ? '\n' : null}
-                      </td>
-                    </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="mx-code-viewer-wrap">
+              <div className={`mx-code-viewer-scroll ${wrap ? 'wrap' : ''}`}>
+                <table className="mx-code-viewer-table">
+                  <tbody>
+                    {tokenizedLines.map((tokens, idx) => {
+                      const lineNo = idx + 1;
+                      const highlighted = hlStart > 0 && lineNo >= hlStart && lineNo <= hlEnd;
+                      const selected = Boolean(selRange && lineNo >= selRange.start && lineNo <= selRange.end);
+                      const rowCls = [
+                        highlighted ? 'mx-code-line-highlight' : '',
+                        selected ? 'mx-code-line-selected' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ');
+                      return (
+                        <tr
+                          key={idx}
+                          ref={lineNo === hlStart ? hlRowRef : undefined}
+                          className={rowCls || undefined}
+                        >
+                          <td className="mx-code-viewer-ln tabular">
+                            {onQuoteToComposer ? (
+                              <button
+                                type="button"
+                                className="mx-code-ln-btn"
+                                aria-label={`Line ${lineNo}`}
+                                aria-pressed={selected}
+                                onClick={(e) => handleLineClick(lineNo, e.shiftKey)}
+                              >
+                                {lineNo}
+                              </button>
+                            ) : (
+                              lineNo
+                            )}
+                          </td>
+                          <td className="mx-code-viewer-code">
+                            {tokens.map((tok, tidx) => {
+                              const color = roleColorVar(tok.role);
+                              return (
+                                <span key={tidx} style={color ? { color } : undefined}>
+                                  {tok.text}
+                                </span>
+                              );
+                            })}
+                            {tokens.length === 0 || (tokens.length === 1 && tokens[0].text.length === 0) ? '\n' : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {onQuoteToComposer && selRange && (
+                <div className="mx-quote-pill-bar" role="toolbar" aria-label={t.askAboutLines.replace('{range}', formatLineSelectionLabel(selRange.start, selRange.end))}>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-sm mx-btn-primary mx-quote-ask-btn"
+                    onClick={() => {
+                      const snippet = codeLines.slice(selRange.start - 1, selRange.end).join('\n');
+                      const quote = formatCodeQuote({
+                        path: meta.relative_path || meta.path || displayName,
+                        startLine: selRange.start,
+                        endLine: selRange.end,
+                        text: snippet,
+                        language: effectiveLang,
+                      });
+                      clearSelection();
+                      onQuoteToComposer(quote);
+                      if (variant === 'modal') onClose();
+                    }}
+                  >
+                    {t.askAboutLines.replace('{range}', formatLineSelectionLabel(selRange.start, selRange.end))}
+                  </button>
+                  <button
+                    type="button"
+                    className="mx-btn mx-btn-icon"
+                    style={{ width: 26, height: 26 }}
+                    aria-label={t.clearSelection}
+                    title={t.clearSelection}
+                    onClick={clearSelection}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="mx-file-viewer-empty">

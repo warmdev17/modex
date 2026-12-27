@@ -37,6 +37,7 @@ interface InspectorPaneProps {
   onOpenFile?: (relPath: string, name: string) => void;
   onInsertMention?: (relPath: string) => void;
   onOpenInEditor?: (relPath: string) => void;
+  onQuoteToComposer?: (quote: string) => void;
   onGoalChanged: (next: SessionGoal | null) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -69,6 +70,7 @@ export function InspectorPane({
   onOpenFile,
   onInsertMention,
   onOpenInEditor,
+  onQuoteToComposer,
   onGoalChanged,
   onToast,
 }: InspectorPaneProps) {
@@ -151,6 +153,7 @@ export function InspectorPane({
             workspace={effectiveWorkspace}
             onOpenFile={onOpenFile}
             onOpenInEditor={onOpenInEditor}
+            onQuoteToComposer={onQuoteToComposer}
             onToast={onToast}
           />
         )}

@@ -280,11 +280,10 @@ internal fun Instrumentation.antigravityOptionsSmoke() {
         await("Connection settings")
         await("Orchestrator · Claude Opus 5.5")
         check(node("Effort") == null) { "SessionConfigSheet should hide Effort row when Orchestrator is active" }
-        tap("Done")
         stage = "open agent activity"
-        tap("Agents")
+        tap("Subagents")
         await("Reviewer")
-        await("Invocation completed")
+        await("Call done")
         check(node("Open agent conversation") == null)
         result.putString("result", "PASS: Antigravity acknowledged model and thinking choices, read-only invocation status")
         finish(-1, result)

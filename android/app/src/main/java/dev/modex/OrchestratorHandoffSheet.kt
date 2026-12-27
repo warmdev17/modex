@@ -1,6 +1,5 @@
 package dev.modex
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +12,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,14 +104,22 @@ internal fun OrchestratorRolesPreviewCard(
             }
         }
         SheetGroupCard {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val roles = config?.roles.orEmpty()
-                if (loading && roles.isEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
-                        Text(tr("Checking role readiness…", "Đang kiểm tra agent các vai…"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
+            val roles = config?.roles.orEmpty()
+            if (loading && roles.isEmpty()) {
+                val pulse = rememberSkeletonPulse("handoffRolesSkeleton")
+                val loadingDesc = tr("Checking role readiness", "Đang kiểm tra agent các vai")
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = loadingDesc },
+                ) {
+                    repeat(requiredSet.size) { idx ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        SkeletonListRow(leadingSize = 16.dp, showTrailing = true, pulseAlpha = pulse.value)
                     }
-                } else {
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OrchestratorRoleId.entries.filter { it in requiredSet }.forEachIndexed { idx, roleId ->
                         if (idx > 0) HorizontalDivider(color = palette.hairline)
                         val cfg = roles.firstOrNull { it.role == roleId.wireKey }
@@ -168,15 +177,23 @@ internal fun OrchestratorRolesPreviewCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            val readyTint = if (cfg?.ready == true) palette.accent else palette.danger
+                            val badgeShape = RoundedCornerShape(8.dp)
                             Surface(
-                                color = if (cfg?.ready == true) palette.accent.copy(alpha = 0.16f) else palette.danger.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(8.dp),
+                                color = readyTint.copy(alpha = 0.16f),
+                                shape = badgeShape,
+                                border = modexGlassBorder(
+                                    palette,
+                                    accent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) readyTint.copy(alpha = 0.38f) else null,
+                                ),
                             ) {
                                 Text(
                                     if (cfg?.ready == true) tr("Ready", "Sẵn sàng") else tr("Blocked", "Chưa sẵn sàng"),
-                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    Modifier
+                                        .modexGlassSheen(badgeShape, palette)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (cfg?.ready == true) palette.accent else palette.danger,
+                                    color = readyTint,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -218,14 +235,17 @@ internal fun OrchestratorChip(
 ) {
     val palette = LocalModexPalette.current
     val resolvedTint = tint ?: if (accent) palette.accent else palette.subtext
+    val chipShape = RoundedCornerShape(8.dp)
     Surface(
         color = resolvedTint.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(0.5.dp, resolvedTint.copy(alpha = 0.35f)),
+        shape = chipShape,
+        border = modexGlassBorder(palette, accent = resolvedTint.copy(alpha = 0.35f)),
     ) {
         Text(
             label,
-            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier
+                .modexGlassSheen(chipShape, palette)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = resolvedTint,

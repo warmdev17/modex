@@ -1,13 +1,15 @@
 import type { Lang } from '../i18n/strings';
-import type {
-  ChatWidthChoice,
-  DensityChoice,
-  MonoFontChoice,
-  SidebarPositionChoice,
-  UIFontChoice,
+import {
+  normalizeBackdropIntensity,
+  type BackdropIntensity,
+  type ChatWidthChoice,
+  type DensityChoice,
+  type MonoFontChoice,
+  type SidebarPositionChoice,
+  type UIFontChoice,
 } from '../theme/applyTheme';
-import { DEFAULT_DESKTOP_KEYBINDINGS, normalizeDesktopKeybindings } from '../lib/keybindings';
-import type { ThemeMode } from '../theme/catalog';
+import { DEFAULT_DESKTOP_KEYBINDINGS, normalizeDesktopKeybindings, normalizeKeySpec } from '../lib/keybindings';
+import { ACCENT_PRESETS, normalizeCustomAccentHex, type ThemeMode } from '../theme/catalog';
 import { DEFAULT_NOTIFICATION_PREFS, normalizeNotificationPrefs } from '../lib/notifications';
 import type {
   ClientConfigBundle,
@@ -19,8 +21,34 @@ import type {
   InspectorTab,
   ModelInfo,
   NotificationClientConfig,
+  UIStyle,
 } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
+
+export const DEFAULT_SPLIT_PANE_KEYBINDING = 'ctrl+\\';
+
+export type PrefsKeybindings = DesktopKeybindings & {
+  toggle_split_pane: string;
+};
+
+export function normalizeAccentId(val: unknown): string {
+  if (typeof val !== 'string') return 'theme';
+  const lowered = val.trim().toLowerCase();
+  const preset = ACCENT_PRESETS.find((a) => a.id === lowered);
+  if (preset) return preset.id;
+  return normalizeCustomAccentHex(val) ?? 'theme';
+}
+
+export function normalizePrefsKeybindings(
+  raw?: Partial<PrefsKeybindings> | null,
+): PrefsKeybindings {
+  const base = normalizeDesktopKeybindings(raw);
+  const rawSplit = typeof raw?.toggle_split_pane === 'string' ? normalizeKeySpec(raw.toggle_split_pane) : null;
+  return {
+    ...base,
+    toggle_split_pane: rawSplit ?? DEFAULT_SPLIT_PANE_KEYBINDING,
+  };
+}
 
 export interface PersistedPrefs {
   themeMode: ThemeMode;
@@ -51,10 +79,37 @@ export interface PersistedPrefs {
   showTopbarPath: boolean;
   showComposerHints: boolean;
   closeToTray: boolean;
+  uiStyle: UIStyle;
+  backdropIntensity: BackdropIntensity;
+  enhancedEffects: boolean;
+  onboardingCompleted: boolean;
+  userGoals: string[];
   expandedProjects: string[];
   pinnedThreads: string[];
   notifications: NotificationClientConfig;
-  keybindings: DesktopKeybindings;
+  keybindings: PrefsKeybindings;
+}
+
+export function normalizeUIStyle(val: unknown): UIStyle {
+  const s = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return s === 'basic' ? 'basic' : 'glassy';
+}
+
+export function normalizeUserGoals(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of val) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const clamped = Array.from(trimmed).slice(0, 64).join('').trim();
+    if (!clamped || seen.has(clamped)) continue;
+    seen.add(clamped);
+    out.push(clamped);
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 export function normalizePinnedThreads(val: unknown): string[] {
@@ -188,7 +243,10 @@ export function resolvePreferredHomeModel(
   return { model: pickedId, effort: pickedModel?.defaultEffort || effList[0]?.value || '' };
 }
 
-export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
+export function bundleToPrefs(
+  bundle: ClientConfigBundle,
+  opts?: { hasLegacyLocalPrefs?: boolean },
+): PersistedPrefs {
   const s = bundle.shared;
   const d = bundle.desktop;
   const themeMode: ThemeMode = s.theme_mode === 'light' || s.theme_mode === 'system' ? s.theme_mode : 'dark';
@@ -196,11 +254,12 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     d.inspector_tab === 'files' || d.inspector_tab === 'git' || d.inspector_tab === 'checkpoints' || d.inspector_tab === 'orch'
       ? d.inspector_tab
       : 'session';
+  const hasPriorSavedState = Boolean(bundle.desktop_exists || bundle.shared_exists || opts?.hasLegacyLocalPrefs);
   return {
     themeMode,
     darkThemeId: s.dark_theme || 'catppuccin-mocha',
     lightThemeId: s.light_theme || 'catppuccin-latte',
-    accentId: s.accent || 'theme',
+    accentId: normalizeAccentId(s.accent),
     lang: s.lang === 'vi' ? 'vi' : 'en',
     detail: s.detail_mode === 'tech' ? 'tech' : 'vibe',
     defaultAgent: normalizeDefaultAgent(s.default_agent),
@@ -225,10 +284,15 @@ export function bundleToPrefs(bundle: ClientConfigBundle): PersistedPrefs {
     showTopbarPath: typeof d.show_topbar_path === 'boolean' ? d.show_topbar_path : true,
     showComposerHints: typeof d.show_composer_hints === 'boolean' ? d.show_composer_hints : true,
     closeToTray: typeof d.close_to_tray === 'boolean' ? d.close_to_tray : true,
+    uiStyle: normalizeUIStyle(d.ui_style),
+    backdropIntensity: normalizeBackdropIntensity((d as { backdrop_intensity?: unknown }).backdrop_intensity),
+    enhancedEffects: typeof d.enhanced_effects === 'boolean' ? d.enhanced_effects : true,
+    onboardingCompleted: typeof d.onboarding_completed === 'boolean' ? d.onboarding_completed : hasPriorSavedState,
+    userGoals: normalizeUserGoals(d.user_goals),
     expandedProjects: Array.isArray(d.expanded_projects) ? d.expanded_projects : [],
     pinnedThreads: normalizePinnedThreads(d.pinned_threads),
     notifications: normalizeNotificationPrefs(s.notifications),
-    keybindings: normalizeDesktopKeybindings(d.keybindings),
+    keybindings: normalizePrefsKeybindings(d.keybindings as Partial<PrefsKeybindings> | undefined),
   };
 }
 
@@ -238,7 +302,7 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       theme_mode: prefs.themeMode,
       dark_theme: prefs.darkThemeId,
       light_theme: prefs.lightThemeId,
-      accent: prefs.accentId,
+      accent: normalizeAccentId(prefs.accentId),
       lang: prefs.lang,
       detail_mode: prefs.detail,
       default_agent: normalizeDefaultAgent(prefs.defaultAgent),
@@ -269,10 +333,15 @@ export function prefsToConfigPatch(prefs: PersistedPrefs): ClientConfigPatch {
       show_topbar_path: prefs.showTopbarPath,
       show_composer_hints: prefs.showComposerHints,
       close_to_tray: Boolean(prefs.closeToTray),
+      ui_style: normalizeUIStyle(prefs.uiStyle),
+      backdrop_intensity: normalizeBackdropIntensity(prefs.backdropIntensity),
+      enhanced_effects: Boolean(prefs.enhancedEffects),
+      onboarding_completed: Boolean(prefs.onboardingCompleted),
+      user_goals: normalizeUserGoals(prefs.userGoals),
       expanded_projects: prefs.expandedProjects,
       pinned_threads: normalizePinnedThreads(prefs.pinnedThreads),
-      keybindings: normalizeDesktopKeybindings(prefs.keybindings),
-    },
+      keybindings: normalizePrefsKeybindings(prefs.keybindings),
+    } as ClientConfigPatch['desktop'],
   };
 }
 
@@ -336,9 +405,17 @@ export function defaultDesktopPrefsSlice(): Omit<
     showTopbarPath: true,
     showComposerHints: true,
     closeToTray: true,
+    uiStyle: 'glassy',
+    backdropIntensity: 'vivid',
+    enhancedEffects: true,
+    onboardingCompleted: false,
+    userGoals: [],
     expandedProjects: [],
     pinnedThreads: [],
-    keybindings: { ...DEFAULT_DESKTOP_KEYBINDINGS },
+    keybindings: {
+      ...DEFAULT_DESKTOP_KEYBINDINGS,
+      toggle_split_pane: DEFAULT_SPLIT_PANE_KEYBINDING,
+    },
   };
 }
 
@@ -352,7 +429,7 @@ export function loadPrefs(): PersistedPrefs {
         themeMode: p.themeMode === 'light' || p.themeMode === 'dark' || p.themeMode === 'system' ? p.themeMode : 'dark',
         darkThemeId: typeof p.darkThemeId === 'string' ? p.darkThemeId : 'catppuccin-mocha',
         lightThemeId: typeof p.lightThemeId === 'string' ? p.lightThemeId : 'catppuccin-latte',
-        accentId: typeof p.accentId === 'string' ? p.accentId : 'theme',
+        accentId: normalizeAccentId(p.accentId),
         lang: p.lang === 'vi' ? 'vi' : 'en',
         detail: p.detail === 'tech' ? 'tech' : 'vibe',
         defaultAgent: normalizeDefaultAgent(p.defaultAgent),
@@ -380,10 +457,15 @@ export function loadPrefs(): PersistedPrefs {
         showTopbarPath: typeof p.showTopbarPath === 'boolean' ? p.showTopbarPath : defDesktop.showTopbarPath,
         showComposerHints: typeof p.showComposerHints === 'boolean' ? p.showComposerHints : defDesktop.showComposerHints,
         closeToTray: typeof p.closeToTray === 'boolean' ? p.closeToTray : defDesktop.closeToTray,
+        uiStyle: normalizeUIStyle(p.uiStyle),
+        backdropIntensity: normalizeBackdropIntensity(p.backdropIntensity),
+        enhancedEffects: typeof p.enhancedEffects === 'boolean' ? p.enhancedEffects : defDesktop.enhancedEffects,
+        onboardingCompleted: typeof p.onboardingCompleted === 'boolean' ? p.onboardingCompleted : true,
+        userGoals: normalizeUserGoals(p.userGoals),
         expandedProjects: Array.isArray(p.expandedProjects) ? p.expandedProjects : [],
         pinnedThreads: normalizePinnedThreads(p.pinnedThreads),
         notifications: normalizeNotificationPrefs(p.notifications),
-        keybindings: normalizeDesktopKeybindings(p.keybindings),
+        keybindings: normalizePrefsKeybindings(p.keybindings),
       };
     }
   } catch {

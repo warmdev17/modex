@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -120,16 +121,19 @@ internal fun MessageActions(
     }
     selection?.let { snapshot ->
         Dialog(onDismissRequest = { selection = null }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            SyncDialogSystemBars(LocalModexPalette.current, clearDimBehind = true)
-            Surface(Modifier.fillMaxSize(), color = LocalModexPalette.current.base) {
-                Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    Row(Modifier.fillMaxWidth().padding(8.dp)) {
-                        IconButton(onClick = { selection = null }) { ChatGlyph(ChatIcon.Close, tr("Close text selection", "Đóng chọn văn bản")) }
-                        Text(tr("Select text", "Chọn văn bản"), modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { copyMessage(context, snapshot) }) { Text(tr("Copy all", "Sao chép tất cả")) }
+            val palette = LocalModexPalette.current
+            SyncDialogSystemBars(palette, clearDimBehind = true)
+            Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+                Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        Row(Modifier.fillMaxWidth().padding(8.dp)) {
+                            IconButton(onClick = { selection = null }) { ChatGlyph(ChatIcon.Close, tr("Close text selection", "Đóng chọn văn bản")) }
+                            Text(tr("Select text", "Chọn văn bản"), modifier = Modifier.weight(1f).padding(12.dp), style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { copyMessage(context, snapshot) }) { Text(tr("Copy all", "Sao chép tất cả")) }
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        SelectionContainer { Text(snapshot, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) }
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = softHairline(LocalModexPalette.current))
-                    SelectionContainer { Text(snapshot, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) }
                 }
             }
         }

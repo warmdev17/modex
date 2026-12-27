@@ -32,12 +32,19 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
     val origLightTheme = app.appPrefs.lightThemeId
     val origAccent = app.appPrefs.accentId
     val origShowHeaderUsage = app.appPrefs.showHeaderUsage
+    val origOnboardingCompleted = app.appPrefs.onboardingCompleted
+    val origUiStyle = app.appPrefs.uiStyle
+    val origEnhancedEffects = app.appPrefs.enhancedEffects
+    val origUserGoals = app.appPrefs.userGoals
     var stage = "setup"
 
     fun restorePrefs() {
         runCatching {
             runOnMainSync {
                 app.appPrefs.updateLanguage(origLang)
+                app.appPrefs.updateUiStyle(origUiStyle)
+                app.appPrefs.updateEnhancedEffects(origEnhancedEffects)
+                app.appPrefs.updateUserGoals(origUserGoals)
                 app.appPrefs.restoreForTest(
                     themeId = origTheme,
                     accentId = origAccent,
@@ -46,6 +53,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
                     darkThemeId = origDarkTheme,
                     lightThemeId = origLightTheme,
                     commitSync = true,
+                    onboardingCompleted = origOnboardingCompleted,
                 )
             }
         }
@@ -217,8 +225,8 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
             "Expected empty hosts/session before fresh onboarding smoke"
         }
 
-        // 1. Fresh launch goes straight to Hosts (no onboarding wall) with showHeaderUsage defaulting OFF.
-        stage = "hosts-fresh-no-onboarding"
+        // 1. Fresh launch shows Welcome onboarding screen; tapping Skip marks onboardingCompleted and enters Hosts.
+        stage = "onboarding-fresh-launch"
         runOnMainSync {
             app.appPrefs.updateLanguage(AppLanguage.EN)
             app.appPrefs.restoreForTest(
@@ -226,18 +234,22 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
                 accentId = "theme",
                 showHeaderUsage = false,
                 commitSync = true,
+                onboardingCompleted = false,
             )
         }
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as MainActivity
-        waitNode("Hosts toolbar directly without onboarding") { it.contentDescription?.toString() == "Navigation toolbar" }
-        check(findInTree(visibleOnly = false) { it.text?.toString() == "Choose your chat style" } == null) {
-            "Welcome setup screen must not appear on fresh launch"
-        }
+        waitNode("Welcome onboarding Skip button") { it.text?.toString() == "Skip" }
+        waitNode("Welcome onboarding title") { it.text?.toString() == "Welcome to Modex" }
+        SystemClock.sleep(250)
+        saveShot("onboarding-welcome-dark")
+        clickNode("Skip onboarding", scroll = false) { it.text?.toString() == "Skip" }
         runOnMainSync {
+            check(app.appPrefs.onboardingCompleted) { "Expected onboardingCompleted == true after Skip" }
             check(!app.appPrefs.showHeaderUsage) { "Expected showHeaderUsage to default to false" }
         }
+        waitNode("Hosts toolbar after skipping onboarding") { it.contentDescription?.toString() == "Navigation toolbar" }
         SystemClock.sleep(250)
         if (args.getString("landscape_shots") == "true") {
             stage = "landscape-hosts"
@@ -616,7 +628,7 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         }
 
         restorePrefs()
-        result.putString("result", "PASS: no onboarding, showHeaderUsage default OFF, 19-theme/9-accent Light+OLED picker, short chat reverseLayout top-align, ActivityGroup, TurnActivitySheet, and safety gates")
+        result.putString("result", "PASS: onboarding Skip flow, showHeaderUsage default OFF, 19-theme/9-accent Light+OLED picker, short chat reverseLayout top-align, ActivityGroup, TurnActivitySheet, and safety gates")
         finish(-1, result)
     } catch (failure: Throwable) {
         saveShot("failure_$stage")

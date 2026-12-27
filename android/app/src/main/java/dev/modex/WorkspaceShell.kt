@@ -5,6 +5,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -61,6 +63,7 @@ internal fun ChatWorkspace(
     agentOrchestratorBindings: AgentOrchestratorBindings = AgentOrchestratorBindings(),
     hostReloadBindings: HostReloadBindings = HostReloadBindings(),
     orchestratorWorkspace: OrchestratorWorkspaceState = OrchestratorWorkspaceState(),
+    activeHostVm: ModexViewModel? = null,
 ) {
     val host = connection.host
     val connected = connection.connected
@@ -74,7 +77,14 @@ internal fun ChatWorkspace(
     val usesNamedModes = !usesSessionOptions && sessionCapabilities.planMode &&
         (sessionCapabilities.sessionModes || runtime.sessionStatus?.availableModes.orEmpty().isNotEmpty())
     val agyModel = runtime.agyOptions.firstOrNull { it.id == "model" }
-    val appPrefsEarly = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
+    val appContext = LocalContext.current.applicationContext as? ModexApplication
+    val appPrefsEarly = appContext?.appPrefs
+    val queuedCountsByThread = remember(activeHostVm?.followUpQueues) {
+        activeHostVm?.followUpQueues
+            ?.mapValues { it.value.items.size }
+            ?.filterValues { it > 0 }
+            .orEmpty()
+    }
     val agyDisplayedModelId = when {
         runtime.agyOptionsLoading && runtime.agyOptionsError.isBlank() && runtime.agyPendingModel.isNotBlank() ->
             runtime.agyPendingModel
@@ -131,11 +141,23 @@ internal fun ChatWorkspace(
         focusManager.clearFocus()
         keyboard?.hide()
     }
-    LaunchedEffect(ui.showAgyMode, ui.showOpenCodeMode, ui.showModel) {
-        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && ui.restoreComposerKeyboard) {
+    LaunchedEffect(
+        ui.showAgyMode,
+        ui.showOpenCodeMode,
+        ui.showModel,
+        ui.showAddSheet,
+        ui.sessionsOpen,
+        ui.showSessionSheet,
+        ui.currentPane,
+    ) {
+        if (ui.sessionsOpen || ui.showSessionSheet || ui.currentPane != WorkspacePane.CHAT) {
             ui.restoreComposerKeyboard = false
+            return@LaunchedEffect
+        }
+        if (!ui.showAgyMode && !ui.showOpenCodeMode && !ui.showModel && !ui.showAddSheet && ui.restoreComposerKeyboard) {
+            ui.restoreComposerKeyboard = false
+            withFrameNanos { }
             if (!ui.sessionsOpen && !ui.showSessionSheet && ui.currentPane == WorkspacePane.CHAT) {
-                withFrameNanos { }
                 runCatching { focus.requestFocus() }
                 keyboard?.show()
             }
@@ -173,6 +195,18 @@ internal fun ChatWorkspace(
         updatePrompt(text)
         scope.launch { focus.requestFocus(); keyboard?.show() }
     }
+    fun quoteToComposer(quote: String) {
+        if (quote.isBlank()) return
+        val currentText = (composer.promptDrafts?.get(activeDraftThread) ?: localDrafts[activeDraftThread])?.text.orEmpty()
+        updatePrompt(appendQuoteToDraft(currentText, quote))
+        ui.restoreComposerKeyboard = false
+        scope.launch {
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+    }
 
     WorkspaceInlineDialogsOverlay(
         ui = ui,
@@ -180,8 +214,9 @@ internal fun ChatWorkspace(
         sessions = sessions,
         composer = composer,
         runtime = runtime,
-        targetCapabilities = ::targetCapabilities,
-        onApplyEdit = ::applyEdit,
+        targetCapabilities = { targetCapabilities(it) },
+        onApplyEdit = { applyEdit(it) },
+        onQuoteToComposer = { quoteToComposer(it) },
     )
 
     val appPrefs = (LocalContext.current.applicationContext as? ModexApplication)?.appPrefs
@@ -288,7 +323,7 @@ internal fun ChatWorkspace(
         previewBindings = previewBindings,
         orchestratorWorkspace = orchestratorWorkspace,
         activeOrchRunNow = activeOrchRunNow,
-        onDismissFocus = ::dismissComposerFocus,
+        onDismissFocus = { dismissComposerFocus() },
     )
 
     val appLang = LocalAppLanguage.current
@@ -306,7 +341,7 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         agents = agents,
         activeOrchRunNow = activeOrchRunNow,
-        onDismissFocus = ::dismissComposerFocus,
+        onDismissFocus = { dismissComposerFocus() },
     )
 
     val selectedDecisions = chat.decisions.filter { selected.isNotBlank() && it.optString("thread_id") == selected }
@@ -388,13 +423,13 @@ internal fun ChatWorkspace(
             sessionDrawerProgress.animateTo(targetValue = target, animationSpec = sidebarSpring, initialVelocity = initialVelocity)
         }
     }
-    LaunchedEffect(ui.sessionsOpen) {
+    LaunchedEffect(ui.sessionsOpen, draggingSidebar) {
         if (!draggingSidebar) {
             val target = if (ui.sessionsOpen) 1f else 0f
             if (settledTarget != target || (!sidebarProgress.isRunning && sidebarProgress.value != target)) settleSidebar(target)
         }
     }
-    LaunchedEffect(ui.showSessionSheet) {
+    LaunchedEffect(ui.showSessionSheet, ui.sessionDrawerOpenNonce, draggingSessionDrawer) {
         if (!draggingSessionDrawer) {
             val target = if (ui.showSessionSheet) 1f else 0f
             if (settledSessionDrawerTarget != target || (!sessionDrawerProgress.isRunning && sessionDrawerProgress.value != target)) settleSessionDrawer(target)
@@ -405,16 +440,41 @@ internal fun ChatWorkspace(
     val latestSessionMenuOpen by rememberUpdatedState(ui.showSessionSheet)
     val latestCurrentPane by rememberUpdatedState(ui.currentPane)
     val latestAgentConvOpen by rememberUpdatedState(chat.agentConversation?.agent != null)
-    val latestOpenSessions by rememberUpdatedState(::openSessions)
+    val latestOpenSessions by rememberUpdatedState { openSessions() }
     val latestCloseSessions by rememberUpdatedState { dismissComposerFocus(); ui.sessionsOpen = false }
     val latestStartSessionMenuSwipe by rememberUpdatedState { ui.expandSessionStatusOnOpen = false; ui.sessionDrawerOpenNonce += 1 }
     val latestOpenSessionMenuFromSwipe by rememberUpdatedState { openSessionSheet(expandStatus = false, resetNonce = false) }
     val latestCloseSessionMenu by rememberUpdatedState { dismissComposerFocus(); ui.showSessionSheet = false }
-    val latestDismissFocus by rememberUpdatedState(::dismissComposerFocus)
+    val latestDismissFocus by rememberUpdatedState { dismissComposerFocus() }
+
+    val activeTitle = sessions.titles[selected]
+    LaunchedEffect(
+        appContext,
+        connected,
+        selected,
+        activeTitle,
+        chat.busy,
+        chat.stopping,
+        chat.executionPhase,
+        chat.activeSubagentsCount,
+        chat.historyLoading,
+    ) {
+        appContext?.refreshConnectionNotification()
+    }
+    val activeIsPlanMode = when {
+        selected.isBlank() -> emptyChatCapabilities.planMode && ui.emptyChatPlanMode
+        usesSessionOptions -> agyModesSupported && agyMode?.current.equals("plan", ignoreCase = true)
+        else -> runtime.sessionStatus?.mode.equals("plan", ignoreCase = true)
+    }
 
     CompositionLocalProvider(LocalSidebarSwipeGuard provides swipeGuard) {
         Box(
             Modifier.fillMaxSize()
+                .modexAmbientGlassBackdrop(
+                    sessionKey = selected,
+                    isPlanMode = activeIsPlanMode,
+                    isWorking = chat.busy,
+                )
                 .onSizeChanged { containerWidthPx = it.width.toFloat() }
                 .pointerInput(Unit) {
                     val touchSlop = viewConfiguration.touchSlop
@@ -554,14 +614,14 @@ internal fun ChatWorkspace(
                 focus = focus,
                 prompt = prompt,
                 chosenReferences = draft.references,
-                onDismissFocus = ::dismissComposerFocus,
-                onPrepareComposerPicker = ::hideKeyboardForComposerPicker,
-                onOpenSessions = ::openSessions,
-                onOpenSessionSheet = ::openSessionSheet,
+                onDismissFocus = { dismissComposerFocus() },
+                onPrepareComposerPicker = { hideKeyboardForComposerPicker() },
+                onOpenSessions = { openSessions() },
+                onOpenSessionSheet = { expandStatus -> openSessionSheet(expandStatus = expandStatus) },
                 onOpenNewChat = { openNewChat() },
-                onOpenModel = ::openModel,
-                onUpdatePrompt = ::updatePrompt,
-                onApplyEdit = ::applyEdit,
+                onOpenModel = { openModel() },
+                onUpdatePrompt = { text, ref -> updatePrompt(text, ref) },
+                onApplyEdit = { applyEdit(it) },
                 defaultEffort = { id -> defaultEffort(id) },
                 emptyChatAgent = emptyChatAgent,
                 emptyChatCapabilities = emptyChatCapabilities,
@@ -569,6 +629,7 @@ internal fun ChatWorkspace(
                 emptyChatUsesStartModels = emptyChatUsesStartModels,
                 emptyChatModels = emptyChatModels,
                 emptyChatChoice = emptyChatChoice,
+                activeHostVm = activeHostVm,
             )
             val activeExpandedProjects = sessions.expandedProjects ?: ui.localExpandedProjects
             WorkspaceSidebarDrawerOverlay(
@@ -584,9 +645,10 @@ internal fun ChatWorkspace(
                 runtime = runtime,
                 orchestratorWorkspace = orchestratorWorkspace,
                 activeExpandedProjects = activeExpandedProjects,
-                onDismissFocus = ::dismissComposerFocus,
-                onOpenNewChat = ::openNewChat,
-                onSessionAction = ::sessionAction,
+                queuedCountsByThread = queuedCountsByThread,
+                onDismissFocus = { dismissComposerFocus() },
+                onOpenNewChat = { ws, pid -> openNewChat(ws, pid) },
+                onSessionAction = { act, id -> sessionAction(act, id) },
             )
             WorkspaceSessionDrawerOverlay(
                 ui = ui,
@@ -614,8 +676,8 @@ internal fun ChatWorkspace(
                 agyOptionsCanChange = agyOptionsCanChange,
                 modeActionEnabled = modeActionEnabled,
                 handoffEnabled = handoffEnabled,
-                onDismissFocus = ::dismissComposerFocus,
-                onOpenModel = ::openModel,
+                onDismissFocus = { dismissComposerFocus() },
+                onOpenModel = { openModel() },
                 defaultEffort = { id -> defaultEffort(id) },
             )
         }
@@ -639,6 +701,7 @@ internal fun ChatWorkspace(
         orchestratorWorkspace = orchestratorWorkspace,
         selectedDecisions = selectedDecisions,
         git = git,
+        onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
     )
     WorkspaceCheckpointsAndNewChatOverlay(
         ui = ui,
@@ -661,7 +724,7 @@ internal fun ChatWorkspace(
         agyModelCanChange = agyModelCanChange,
         agyOptionsCanChange = agyOptionsCanChange,
         modeActionEnabled = modeActionEnabled,
-        defaultEffort = ::defaultEffort,
+        defaultEffort = { id, catalogue -> defaultEffort(id, catalogue) },
         emptyChatAgent = emptyChatAgent,
         emptyChatModels = emptyChatModels,
         emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
@@ -753,7 +816,7 @@ private fun WorkspaceNavigationEffects(
     var lastSelectedForNav by remember(host) { mutableStateOf(selected) }
     LaunchedEffect(selected) {
         val switchedChat = lastSelectedForNav.isNotBlank() && selected.isNotBlank() && selected != lastSelectedForNav
-        if (switchedChat) { ui.sessionsOpen = false; ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.CHAT }
+        if (switchedChat) { ui.sessionsOpen = false; ui.showSessionSheet = false; ui.showOpenCodeMode = false; ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.CHAT }
         val inOrchScope = !switchedChat && (latestCurrentPane == WorkspacePane.ORCHESTRATOR || (latestCurrentPane == WorkspacePane.PREVIEW && ui.previewOriginPane == WorkspacePane.ORCHESTRATOR))
         if (selected != lastSelectedForNav && !inOrchScope) { ui.showCheckpoints = false; ui.previewingCheckpointId = ""; ui.showGit = false }
         if (selected.isBlank()) {
@@ -875,6 +938,7 @@ private fun WorkspaceMainScaffold(
     emptyChatUsesStartModels: Boolean,
     emptyChatModels: List<ModelOption>,
     emptyChatChoice: ModelChoice,
+    activeHostVm: ModexViewModel? = null,
 ) {
     LaunchedEffect(checkpoints.restoredBanner) {
         val banner = checkpoints.restoredBanner
@@ -906,7 +970,7 @@ private fun WorkspaceMainScaffold(
     val agyModeNeedsAttention = runtime.agyModeRestoreRequired || runtime.agyOptionsUncertain || runtime.agyOptionsError.isNotBlank()
     val showAgyModeControl = agyModesSupported && (agyMode != null || agyModeNeedsAttention)
 
-    Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
+    Box(Modifier.fillMaxSize()) {
         val inOrchPreview = ui.previewOriginPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.previewTunnel && activeOrchRunNow != null
         val inChatPreview = sessionCapabilities.previewTunnel && selected.isNotBlank()
         if (ui.currentPane == WorkspacePane.PREVIEW && (inOrchPreview || inChatPreview)) {
@@ -919,24 +983,26 @@ private fun WorkspaceMainScaffold(
                     !chat.historyLoading && selectedDecisions.isEmpty() &&
                     (!usesSessionOptions || !(runtime.agyOptionsUncertain || runtime.agyModeRestoreRequired || (sessionCapabilities.sessionModes && runtime.agyOptionsLoading)))
             }
-            PreviewStudioPane(
-                connected = connected, targets = previewBindings.targets, targetsLoading = previewBindings.targetsLoading,
-                targetsError = previewBindings.targetsError, activeTunnel = previewBindings.activeTunnel,
-                tunnelConnecting = previewBindings.tunnelConnecting, tunnelError = previewBindings.tunnelError,
-                annotationSending = previewBindings.annotationSending, annotationError = previewBindings.annotationError,
-                codeUpdated = previewBindings.codeUpdated, workspace = previewWorkspace, canAskAgentToStart = canAskStartInPreview,
-                onRefreshTargets = previewBindings.onRefreshTargets, onSelectTarget = previewBindings.onOpenTarget,
-                onRegisterPort = previewBindings.onRegisterPort, onUnregisterTarget = previewBindings.onUnregisterTarget,
-                onCloseTunnel = previewBindings.onCloseTunnel, onMarkReloaded = previewBindings.onMarkReloaded,
-                onAskAgentToStartApp = {
-                    val sent = previewBindings.onAskAgentToStartApp()
-                    if (sent) ui.currentPane = ui.previewOriginPane
-                    sent
-                },
-                sessionError = connection.error, onClearAnnotationError = previewBindings.onClearAnnotationError,
-                onSendAnnotation = previewBindings.onSendAnnotation, onBackToChat = { ui.currentPane = ui.previewOriginPane },
-            )
-            return@Column
+            Box(Modifier.fillMaxSize().modexScreenContentInsets()) {
+                PreviewStudioPane(
+                    connected = connected, targets = previewBindings.targets, targetsLoading = previewBindings.targetsLoading,
+                    targetsError = previewBindings.targetsError, activeTunnel = previewBindings.activeTunnel,
+                    tunnelConnecting = previewBindings.tunnelConnecting, tunnelError = previewBindings.tunnelError,
+                    annotationSending = previewBindings.annotationSending, annotationError = previewBindings.annotationError,
+                    codeUpdated = previewBindings.codeUpdated, workspace = previewWorkspace, canAskAgentToStart = canAskStartInPreview,
+                    onRefreshTargets = previewBindings.onRefreshTargets, onSelectTarget = previewBindings.onOpenTarget,
+                    onRegisterPort = previewBindings.onRegisterPort, onUnregisterTarget = previewBindings.onUnregisterTarget,
+                    onCloseTunnel = previewBindings.onCloseTunnel, onMarkReloaded = previewBindings.onMarkReloaded,
+                    onAskAgentToStartApp = {
+                        val sent = previewBindings.onAskAgentToStartApp()
+                        if (sent) ui.currentPane = ui.previewOriginPane
+                        sent
+                    },
+                    sessionError = connection.error, onClearAnnotationError = previewBindings.onClearAnnotationError,
+                    onSendAnnotation = previewBindings.onSendAnnotation, onBackToChat = { ui.currentPane = ui.previewOriginPane },
+                )
+            }
+            return@Box
         }
         if (ui.currentPane == WorkspacePane.ORCHESTRATOR && backendCapabilities.orchestratorRuns) {
             WorkspaceOrchestratorPaneHost(
@@ -955,7 +1021,7 @@ private fun WorkspaceMainScaffold(
                         if (selected != sourceId) sessions.onSelect(sourceId)
                     }
                 },
-                onOpenFile = ::openRemoteFile,
+                onOpenFile = { openRemoteFile(it) },
                 onOpenPreviewPane = { onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW },
                 onOpenPreviewRoute = { target, path ->
                     onDismissFocus(); ui.previewOriginPane = WorkspacePane.ORCHESTRATOR; ui.currentPane = WorkspacePane.PREVIEW
@@ -974,40 +1040,21 @@ private fun WorkspaceMainScaffold(
                 onUndoRestore = { safetyId -> ui.previewingCheckpointId = safetyId; checkpoints.onPreviewCheckpoint(safetyId) },
                 onDismissRestoredBanner = checkpoints.onDismissRestoredBanner,
             )
-            return@Column
+            return@Box
         }
 
         val palette = LocalModexPalette.current
         val syntax = LocalSyntaxPalette.current
         val appLang = LocalAppLanguage.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        val headerConfig = LocalConfiguration.current
-        val headerCompactLandscape = isCompactLandscapeHeight(headerConfig.screenHeightDp, headerConfig.screenWidthDp)
         val headerAgentCount = agents.takeIf { showAgentActivityButton(sessionCapabilities, it) }?.count { it.status in setOf("running", "pendingInit") }
-        val onOpenAgents = { keyboard?.hide(); ui.showAgentActivity = true }
+        val onOpenAgents = {
+            onDismissFocus()
+            ui.showAgentActivity = true
+        }
         var searchOpen by remember(selected) { mutableStateOf(false) }
         var searchQuery by remember(selected) { mutableStateOf("") }
         var activeSearchMatchIndex by remember(selected) { mutableIntStateOf(0) }
         var searchScrollGeneration by remember(selected) { mutableIntStateOf(0) }
-        WorkspaceChatHeaderAndBanners(
-            ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
-            hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
-            activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
-            agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
-            showHeaderUsage = showHeaderUsage,
-            onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
-            showSearchToggle = selected.isNotBlank(),
-            onToggleSearch = {
-                if (searchOpen) {
-                    searchOpen = false
-                    searchQuery = ""
-                    activeSearchMatchIndex = 0
-                } else {
-                    onDismissFocus()
-                    searchOpen = true
-                }
-            },
-        )
 
         val reasoningTimeline = remember(chat.messages) { thinkingTimeline(chat.messages) }
         val turnActivities = remember(chat.messages, appLang) { extractTurnActivities(chat.messages, appLang) }
@@ -1043,31 +1090,6 @@ private fun WorkspaceMainScaffold(
                 activeSearchMatchIndex = 0
                 searchScrollGeneration++
             }
-        }
-        if (searchOpen && selected.isNotBlank()) {
-            TranscriptSearchBar(
-                query = searchQuery,
-                matchCount = searchMatches.size,
-                activeMatchIndex = safeSearchMatchIndex,
-                onQueryChange = { next -> searchQuery = next },
-                onPrevMatch = {
-                    if (searchMatches.isNotEmpty()) {
-                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, +1)
-                        searchScrollGeneration++
-                    }
-                },
-                onNextMatch = {
-                    if (searchMatches.isNotEmpty()) {
-                        activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, -1)
-                        searchScrollGeneration++
-                    }
-                },
-                onClose = {
-                    searchOpen = false
-                    searchQuery = ""
-                    activeSearchMatchIndex = 0
-                },
-            )
         }
         val activeWork = latestPrompt?.takeIf { running && (it.status == "inProgress" || (chat.activeTurnId.isNotBlank() && it.turnId == chat.activeTurnId)) }
         val work = if (running) {
@@ -1159,65 +1181,6 @@ private fun WorkspaceMainScaffold(
             }
         } else null
 
-        ChatPane(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            selected = selected, activeDraftThread = activeDraftThread, connected = connected,
-            canSwitch = canOperateSession, historyLoading = chat.historyLoading,
-            olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
-            error = connection.error, busy = chat.busy, stopping = chat.stopping, steerSending = chat.steerSending,
-            activeTurnId = chat.activeTurnId, agentLabel = agentLabel, activeWorkspace = activeWorkspace,
-            displayItems = chatDisplayItems, completedWork = completedWork, selectedDecisions = selectedDecisions,
-            queuedQuestions = queuedQuestions, answeringDecisionIds = chat.answeringDecisionIds,
-            activePlan = activePlan, planResponding = chat.planResponding, replyAsPlan = sessionCapabilities.replyAsPlan,
-            loadAttachment = composer.loadAttachment, onOlderHistory = chat.onOlderHistory,
-            onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
-            onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
-            onOpenFile = ::openRemoteFile,
-            onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
-            onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
-            onDismissFocus = onDismissFocus, checkpointSlot = effectiveCheckpointSlot, promptJump = chat.promptJump,
-            onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
-                { link ->
-                    onDismissFocus(); ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
-                    previewBindings.onOpenLocalUrl(link)
-                }
-            } else null,
-            onForkFromMessage = if (sessionCapabilities.sessionLifecycle && selected.isNotBlank() && !sessions.archived &&
-                selected !in sessions.actionThreads && selectedDecisions.isEmpty()
-            ) {
-                { messageId -> chat.onForkFromMessage(selected, messageId) }
-            } else null,
-            orchestratorHandoffEnabled = handoffEnabled,
-            onRunPlanWithOrchestrator = if (backendCapabilities.orchestratorRuns && selected.isNotBlank()) {
-                { planEntry ->
-                    if (handoffEnabled) {
-                        onDismissFocus(); orchestratorWorkspace.onClearRunError()
-                        val firstLine = planEntry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().take(160)
-                        ui.handoffSheetArgs = firstLine.ifBlank { sessions.titles[selected].orEmpty() } to planEntry.text.trim()
-                        if (agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) {
-                            agentOrchestratorBindings.onRefreshOrchestratorConfig()
-                        }
-                    }
-                }
-            } else null,
-            emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
-            selectedEmptyAgent = emptyChatAgent,
-            onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
-                if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
-                appPrefs.updateDefaultAgent(nextAgent)
-            }) else null,
-            turnActivities = activeTurnActivities,
-            onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
-            liveWork = work,
-            liveWorkAction = workAction,
-            activeSearchMatch = activeSearchMatch,
-            searchQuery = if (searchOpen) searchQuery else "",
-            searchMatchKeys = searchMatchKeys,
-            searchScrollGeneration = searchScrollGeneration,
-            runningAgents = if (headerCompactLandscape) 0 else (headerAgentCount ?: 0),
-            onOpenAgentActivity = onOpenAgents,
-        )
-
         val isEmptyChat = selected.isBlank() && !connection.reconnecting
         val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
         val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
@@ -1250,9 +1213,142 @@ private fun WorkspaceMainScaffold(
             defaultEffort = defaultEffort,
             prompt = prompt,
             onApplyEdit = onApplyEdit,
+            viewModel = activeHostVm,
+        )
+        val composerDensity = LocalDensity.current
+        var topOverlayHeightPx by remember { mutableIntStateOf(0) }
+        val topOverlayClearance = if (topOverlayHeightPx > 0) with(composerDensity) { topOverlayHeightPx.toDp() } else 56.dp
+        var composerHeightPx by remember { mutableIntStateOf(0) }
+        val composerBottomClearance = if (composerHeightPx > 0) with(composerDensity) { composerHeightPx.toDp() } else 68.dp
+        val uiStyle = LocalModexUiStyle.current
+
+        Box(Modifier.fillMaxSize()) {
+        ChatPane(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
+            selected = selected, activeDraftThread = activeDraftThread, connected = connected,
+            canSwitch = canOperateSession, historyLoading = chat.historyLoading,
+            olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
+            error = connection.error, busy = chat.busy, stopping = chat.stopping, steerSending = chat.steerSending,
+            activeTurnId = chat.activeTurnId, agentLabel = agentLabel, activeWorkspace = activeWorkspace,
+            displayItems = chatDisplayItems, completedWork = completedWork, selectedDecisions = selectedDecisions,
+            queuedQuestions = queuedQuestions, answeringDecisionIds = chat.answeringDecisionIds,
+            activePlan = activePlan, planResponding = chat.planResponding, replyAsPlan = sessionCapabilities.replyAsPlan,
+            loadAttachment = composer.loadAttachment, onOlderHistory = chat.onOlderHistory,
+            onPreview = { ui.previewGallery = emptyList(); ui.preview = it },
+            onPreviewGallery = { item, items -> ui.previewGallery = items; ui.preview = item },
+            onOpenFile = { openRemoteFile(it) },
+            onEditPrompt = { text -> if (prompt.isNotBlank() && prompt != text) ui.editing = text else onApplyEdit(text) },
+            onAnswer = chat.onAnswer, onPlanAction = chat.onPlanAction, onNewChat = onOpenNewChat,
+            onDismissFocus = onDismissFocus, checkpointSlot = null, promptJump = chat.promptJump,
+            onOpenLocalPreviewUrl = if (sessionCapabilities.previewTunnel && connected && selected.isNotBlank()) {
+                { link ->
+                    onDismissFocus(); ui.previewOriginPane = WorkspacePane.CHAT; ui.currentPane = WorkspacePane.PREVIEW
+                    previewBindings.onOpenLocalUrl(link)
+                }
+            } else null,
+            onForkFromMessage = if (sessionCapabilities.sessionLifecycle && selected.isNotBlank() && !sessions.archived &&
+                selected !in sessions.actionThreads && selectedDecisions.isEmpty()
+            ) {
+                { messageId -> chat.onForkFromMessage(selected, messageId) }
+            } else null,
+            orchestratorHandoffEnabled = handoffEnabled,
+            onRunPlanWithOrchestrator = if (backendCapabilities.orchestratorRuns && selected.isNotBlank()) {
+                { planEntry ->
+                    if (handoffEnabled) {
+                        onDismissFocus(); orchestratorWorkspace.onClearRunError()
+                        val firstLine = planEntry.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().take(160)
+                        ui.handoffSheetArgs = firstLine.ifBlank { sessions.titles[selected].orEmpty() } to planEntry.text.trim()
+                        if (agentOrchestratorBindings.orchestratorConfig == null && !agentOrchestratorBindings.orchestratorLoading) {
+                            agentOrchestratorBindings.onRefreshOrchestratorConfig()
+                        }
+                    }
+                }
+            } else null,
+            emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
+            selectedEmptyAgent = emptyChatAgent,
+            onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
+                if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
+                appPrefs.updateDefaultAgent(nextAgent)
+            }) else null,
+            turnActivities = activeTurnActivities,
+            onOpenTurnActivity = { target -> onDismissFocus(); ui.openTurnActivityTarget = target },
+            runningAgents = headerAgentCount ?: 0,
+            onOpenAgentActivity = onOpenAgents,
+            liveWork = work,
+            liveWorkAction = workAction,
+            activeSearchMatch = activeSearchMatch,
+            searchQuery = if (searchOpen) searchQuery else "",
+            searchMatchKeys = searchMatchKeys,
+            searchScrollGeneration = searchScrollGeneration,
+            topClearance = topOverlayClearance,
+            composerBottomClearance = composerBottomClearance,
         )
 
+        Column(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { topOverlayHeightPx = it.height },
+        ) {
+            WorkspaceChatHeaderAndBanners(
+                ui = ui, connection = connection, sessions = sessions, chat = chat, runtime = runtime,
+                hostReloadBindings = hostReloadBindings, activeDraftThread = activeDraftThread,
+                activeHeaderAgent = activeHeaderAgent, activeProjectName = activeProjectName,
+                agentLabel = agentLabel, status = status, usesSessionOptions = usesSessionOptions,
+                showHeaderUsage = showHeaderUsage,
+                onOpenSessions = onOpenSessions, onOpenSessionSheet = onOpenSessionSheet,
+                runningAgents = headerAgentCount ?: 0,
+                showSearchToggle = selected.isNotBlank(),
+                onToggleSearch = {
+                    if (searchOpen) {
+                        searchOpen = false
+                        searchQuery = ""
+                        activeSearchMatchIndex = 0
+                    } else {
+                        onDismissFocus()
+                        searchOpen = true
+                    }
+                },
+            )
+            if (searchOpen && selected.isNotBlank()) {
+                Box(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
+                    TranscriptSearchBar(
+                        query = searchQuery,
+                        matchCount = searchMatches.size,
+                        activeMatchIndex = safeSearchMatchIndex,
+                        onQueryChange = { next -> searchQuery = next },
+                        onPrevMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, +1)
+                                searchScrollGeneration++
+                            }
+                        },
+                        onNextMatch = {
+                            if (searchMatches.isNotEmpty()) {
+                                activeSearchMatchIndex = stepTranscriptSearchMatch(safeSearchMatchIndex, searchMatches.size, -1)
+                                searchScrollGeneration++
+                            }
+                        },
+                        onClose = {
+                            searchOpen = false
+                            searchQuery = ""
+                            activeSearchMatchIndex = 0
+                        },
+                    )
+                }
+            }
+        }
+
         PromptComposer(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
+            onDockedHeightChanged = { composerHeightPx = it },
+            dockedBannerSlot = effectiveCheckpointSlot,
             prompt = prompt,
             onChange = onUpdatePrompt,
             busy = chat.busy,
@@ -1350,6 +1446,10 @@ private fun WorkspaceMainScaffold(
                 else -> false
             },
             pickerOpen = ui.showAgyMode || ui.showOpenCodeMode || ui.showModel,
+            addSheetOpen = ui.showAddSheet,
+            onAddSheetOpenChange = { ui.showAddSheet = it },
+            onPrepareComposerPicker = onPrepareComposerPicker,
+            onSuppressKeyboardRestore = { ui.restoreComposerKeyboard = false },
             agyModeControl = when {
                 isEmptyChat -> null
                 showAgyModeControl -> ({ isActive ->
@@ -1357,19 +1457,20 @@ private fun WorkspaceMainScaffold(
                         AntigravityModeButton(agyMode, runtime.agyOptionsLoading, runtime.agyModeChanging, agyModeNeedsAttention, connected && isActive) {
                             onPrepareComposerPicker(); ui.showAgyMode = true
                         }
-                        AntigravityModePopover(
-                            expanded = ui.showAgyMode && agyModesSupported,
-                            mode = agyMode,
-                            loading = runtime.agyOptionsLoading,
-                            error = runtime.agyOptionsError,
-                            uncertain = runtime.agyOptionsUncertain,
-                            recovery = runtime.agyModeRestoreRequired,
-                            canChange = agyOptionsCanChange,
-                            canRefresh = connected,
-                            onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
-                            onRefresh = runtime.onRefreshAgyOptions,
-                            onClose = { ui.showAgyMode = false },
-                        )
+                        if (ui.showAgyMode && agyModesSupported) {
+                            AntigravityModeDialog(
+                                mode = agyMode,
+                                loading = runtime.agyOptionsLoading,
+                                error = runtime.agyOptionsError,
+                                uncertain = runtime.agyOptionsUncertain,
+                                recovery = runtime.agyModeRestoreRequired,
+                                canChange = agyOptionsCanChange,
+                                canRefresh = connected,
+                                onSelect = { value -> runtime.onSetAgyOption("mode", value); ui.showAgyMode = false },
+                                onRefresh = runtime.onRefreshAgyOptions,
+                                onClose = { ui.showAgyMode = false },
+                            )
+                        }
                     }
                 })
                 usesNamedModes && selected.isNotBlank() -> ({ isActive ->
@@ -1391,16 +1492,22 @@ private fun WorkspaceMainScaffold(
                     }
                     val isPlanNamed = activeModeId == "plan"
                     val isAutoNamed = activeModeId.equals("auto", ignoreCase = true)
-                    val chipBg = when {
-                        runtime.modeUncertain -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        isPlanNamed -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-                        else -> palette.surface
+                    val namedAccent = when {
+                        runtime.modeUncertain -> palette.danger
+                        isPlanNamed -> palette.planAccent
+                        else -> null
                     }
-                    val chipBorder = when {
-                        runtime.modeUncertain -> palette.danger.copy(alpha = 0.45f)
-                        isPlanNamed -> palette.planAccent.copy(alpha = 0.45f)
-                        else -> softHairline(palette)
+                    val baseChipBg = if (namedAccent != null) {
+                        if (uiStyle == ModexUiStyle.GLASSY) {
+                            androidx.compose.ui.graphics.lerp(palette.mantle, namedAccent, if (palette.isDark) 0.16f else 0.12f)
+                        } else {
+                            namedAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+                        }
+                    } else {
+                        palette.surface
                     }
+                    val chipBg = modexGlassInnerControlColor(baseChipBg, palette, accent = namedAccent)
+                    val chipBorder = modexGlassBorder(palette, accent = namedAccent?.copy(alpha = 0.45f))
                     val iconColor = when {
                         !available -> palette.subtext.copy(alpha = 0.65f)
                         runtime.modeUncertain -> palette.danger
@@ -1408,6 +1515,7 @@ private fun WorkspaceMainScaffold(
                         isAutoNamed -> palette.accent
                         else -> palette.text
                     }
+                    val activeChipBg = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg
                     Box {
                         Box(
                             Modifier
@@ -1429,80 +1537,34 @@ private fun WorkspaceMainScaffold(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (modePressed && available) pressedContainerColor(chipBg, palette) else chipBg,
-                                border = BorderStroke(0.5.dp, chipBorder),
-                                modifier = Modifier.size(40.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(activeChipBg, CircleShape)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .border(chipBorder, CircleShape),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    when {
-                                        runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
-                                        runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
-                                        else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
-                                    }
+                                when {
+                                    runtime.modeChanging -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+                                    runtime.modeUncertain -> ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+                                    else -> ChatGlyph(executionModeIcon(activeModeId), color = iconColor, glyphSize = 18.dp)
                                 }
                             }
                         }
-                        ModexFloatingMenu(
-                            expanded = ui.showOpenCodeMode && usesNamedModes,
-                            onDismissRequest = { ui.showOpenCodeMode = false },
-                            offset = androidx.compose.ui.unit.DpOffset(0.dp, (-8).dp),
-                            modifier = Modifier.widthIn(min = 240.dp, max = 300.dp),
-                        ) {
-                            val namedModes = runtime.sessionStatus?.availableModes.orEmpty()
-                            ModexPopoverHeader(
-                                title = tr("Primary agent", "Tác nhân chính"),
-                                loading = runtime.sessionStatusLoading,
+                        if (ui.showOpenCodeMode && usesNamedModes) {
+                            NamedModesSheet(
+                                sessionStatus = runtime.sessionStatus,
+                                sessionStatusLoading = runtime.sessionStatusLoading,
+                                sessionStatusError = runtime.sessionStatusError,
+                                modeActionEnabled = modeActionEnabled,
+                                modeUncertain = runtime.modeUncertain,
+                                connected = connected,
+                                onSelectMode = { modeId -> runtime.onSessionMode(modeId) },
+                                onRefreshStatus = runtime.onRefreshSessionStatus,
+                                onDismiss = { ui.showOpenCodeMode = false },
                             )
-                            if (runtime.sessionStatusError.isNotBlank()) {
-                                Text(
-                                    runtime.sessionStatusError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.danger,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                            if (namedModes.isEmpty() && !runtime.sessionStatusLoading) {
-                                Text(
-                                    tr("No primary agents reported for this workspace yet.", "Chưa có tác nhân chính nào được báo cáo cho workspace này."),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.subtext,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                )
-                            }
-                            if (namedModes.isNotEmpty()) {
-                                ModexPopoverDivider()
-                                namedModes.forEach { option ->
-                                    val isSelected = activeModeId == option.id
-                                    val accent = if (option.id == "plan") palette.planAccent else palette.accent
-                                    ModexPopoverActionRow(
-                                        icon = executionModeIcon(option.id),
-                                        title = option.label,
-                                        subtitle = option.subtitleText(),
-                                        enabled = modeActionEnabled,
-                                        selected = isSelected,
-                                        accentColor = accent,
-                                        trailing = if (isSelected) ({ ChatGlyph(ChatIcon.Check, color = accent, glyphSize = 16.dp) }) else null,
-                                        onClick = {
-                                            if (isSelected) ui.showOpenCodeMode = false
-                                            else {
-                                                runtime.onSessionMode(option.id)
-                                                ui.showOpenCodeMode = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                            if (namedModes.isEmpty() || runtime.sessionStatusError.isNotBlank() || runtime.modeUncertain) {
-                                ModexPopoverDivider()
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.Refresh,
-                                    title = tr("Refresh agents", "Làm mới tác nhân"),
-                                    enabled = connected && !runtime.sessionStatusLoading,
-                                    onClick = runtime.onRefreshSessionStatus,
-                                )
-                            }
                         }
                     }
                 })
@@ -1525,6 +1587,7 @@ private fun WorkspaceMainScaffold(
             onEnqueueFollowUp = followUpCtrl.onEnqueue,
             onMoveQueuedFollowUp = followUpCtrl.onMove,
             onRemoveQueuedFollowUp = followUpCtrl.onRemove,
+            onToggleFollowUpQueuePaused = followUpCtrl.onTogglePause,
             onEditQueuedFollowUp = followUpCtrl.onEdit,
             onClearQueuedFollowUps = followUpCtrl.onClear,
             onDispatchNextFollowUp = followUpCtrl.onDispatchNext,
@@ -1547,6 +1610,7 @@ private fun WorkspaceMainScaffold(
                     activeRefs,
                 )
             }
+        }
         }
         if (snippetsSheetOpen && snippetStore != null) {
             PromptSnippetsSheet(
@@ -1600,6 +1664,7 @@ private fun WorkspaceChatHeaderAndBanners(
     showHeaderUsage: Boolean,
     onOpenSessions: () -> Unit,
     onOpenSessionSheet: (Boolean) -> Unit,
+    runningAgents: Int = 0,
     showSearchToggle: Boolean = false,
     onToggleSearch: () -> Unit = {},
 ) {
@@ -1628,143 +1693,100 @@ private fun WorkspaceChatHeaderAndBanners(
         (runtime.sessionStatus?.contextTokens != null || runtime.sessionStatus?.primaryLimit != null)
 
     if (compactLandscape) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ModexGlassTopBar(
+            modifier = Modifier.blockSidebarSwipe(),
+            applyStatusBarPadding = true,
+            applyHorizontalCutoutPadding = true,
+            showDivider = false,
         ) {
-            ModexHeaderCircleButton(
-                icon = ChatIcon.Back,
-                description = openSessionsDesc,
-                onClick = onOpenSessions,
-                buttonSize = 48.dp,
-                circleSize = 34.dp,
-                glyphSize = 18.dp,
-            )
             Row(
-                Modifier.weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                    .padding(horizontal = 4.dp)
-                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
-                Text(
-                    headerTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 260.dp),
-                )
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        "· $subtitle",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = subtitleColor,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-            if (hasStatusSummary) {
-                Box(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clickable { onOpenSessionSheet(true) }
-                        .padding(horizontal = 2.dp)
-                        .semantics { contentDescription = openSessionStatusDesc },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.surface,
-                        border = BorderStroke(0.5.dp, softHairline(palette)),
-                    ) {
-                        Text(
-                            headerStatusSummary(runtime.sessionStatus),
-                            maxLines = 1,
-                            softWrap = false,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-            if (showSearchToggle) {
                 ModexHeaderCircleButton(
-                    icon = ChatIcon.Search,
-                    description = searchTranscriptDesc,
-                    onClick = onToggleSearch,
+                    icon = ChatIcon.Back,
+                    description = openSessionsDesc,
+                    onClick = onOpenSessions,
                     buttonSize = 48.dp,
                     circleSize = 34.dp,
                     glyphSize = 18.dp,
                 )
-            }
-            ModexHeaderCircleButton(
-                icon = ChatIcon.More,
-                description = connectionMenuDesc,
-                onClick = { onOpenSessionSheet(false) },
-                buttonSize = 48.dp,
-                circleSize = 34.dp,
-                glyphSize = 18.dp,
-            )
-        }
-    } else {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
-            Column(
-                Modifier.weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
-                    .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                Row(
+                    Modifier.weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                        .padding(horizontal = 4.dp)
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 15.dp)
                     Text(
                         headerTitle,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 260.dp),
                     )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            "· $subtitle",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                 }
-                Text(
-                    subtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = subtitleColor,
-                )
                 if (hasStatusSummary) {
-                    Text(
-                        headerStatusSummary(runtime.sessionStatus),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.accent,
-                    )
+                    val summaryInteraction = remember { MutableInteractionSource() }
+                    val summaryPressed by summaryInteraction.collectModexPressedAsState()
+                    val summaryBaseBg = modexGlassInnerControlColor(palette.surface, palette)
+                    val summaryBg = if (summaryPressed) pressedContainerColor(summaryBaseBg, palette) else summaryBaseBg
+                    Box(
+                        Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                interactionSource = summaryInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { onOpenSessionSheet(true) },
+                            )
+                            .padding(horizontal = 2.dp)
+                            .semantics { contentDescription = openSessionStatusDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(summaryBg, CircleShape)
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                .border(modexGlassBorder(palette), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                headerStatusSummary(runtime.sessionStatus),
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                            )
+                        }
+                    }
                 }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showSearchToggle) {
                     ModexHeaderCircleButton(
                         icon = ChatIcon.Search,
                         description = searchTranscriptDesc,
                         onClick = onToggleSearch,
                         buttonSize = 48.dp,
-                        circleSize = 36.dp,
+                        circleSize = 34.dp,
                         glyphSize = 18.dp,
                     )
                 }
@@ -1773,14 +1795,89 @@ private fun WorkspaceChatHeaderAndBanners(
                     description = connectionMenuDesc,
                     onClick = { onOpenSessionSheet(false) },
                     buttonSize = 48.dp,
-                    circleSize = if (showSearchToggle) 36.dp else 40.dp,
-                    glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                    circleSize = 34.dp,
+                    glyphSize = 18.dp,
+                    showActivityDot = runningAgents > 0,
                 )
+            }
+        }
+    } else {
+        ModexGlassTopBar(
+            modifier = Modifier.blockSidebarSwipe(),
+            applyStatusBarPadding = true,
+            applyHorizontalCutoutPadding = true,
+            showDivider = false,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ModexHeaderCircleButton(icon = ChatIcon.Back, description = openSessionsDesc, onClick = onOpenSessions)
+                Column(
+                    Modifier.weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = selected.isNotBlank()) { onOpenSessionSheet(true) }
+                        .semantics { if (sessionCapabilities.sessionStatus && selected.isNotBlank()) contentDescription = openSessionStatusDesc },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (activeDraftThread.isNotBlank()) AgentLogo(activeHeaderAgent, size = 16.dp)
+                        Text(
+                            headerTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subtitleColor,
+                    )
+                    if (hasStatusSummary) {
+                        Text(
+                            headerStatusSummary(runtime.sessionStatus),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (showSearchToggle) {
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.Search,
+                            description = searchTranscriptDesc,
+                            onClick = onToggleSearch,
+                            buttonSize = 48.dp,
+                            circleSize = 36.dp,
+                            glyphSize = 18.dp,
+                        )
+                    }
+                    ModexHeaderCircleButton(
+                        icon = ChatIcon.More,
+                        description = connectionMenuDesc,
+                        onClick = { onOpenSessionSheet(false) },
+                        buttonSize = 48.dp,
+                        circleSize = if (showSearchToggle) 36.dp else 40.dp,
+                        glyphSize = if (showSearchToggle) 18.dp else 20.dp,
+                        showActivityDot = runningAgents > 0,
+                    )
+                }
             }
         }
     }
     Box(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = palette.hairline)
+        if (LocalModexUiStyle.current == ModexUiStyle.BASIC) {
+            ModexGlassTopBarDivider()
+        }
         if (chat.historyLoading || connection.connecting || connection.reconnecting) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
@@ -1789,9 +1886,21 @@ private fun WorkspaceChatHeaderAndBanners(
             )
         }
     }
+    Column(Modifier.fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
     if (connection.error.isNotBlank()) {
-        Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Column(Modifier.padding(12.dp)) {
+        val errorBannerShape = RoundedCornerShape(14.dp)
+        Surface(
+            color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette, strong = true),
+            contentColor = palette.text,
+            shape = errorBannerShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) {
+            Column(
+                Modifier
+                    .modexGlassSheen(errorBannerShape, palette, strong = true)
+                    .padding(12.dp),
+            ) {
                 SelectionContainer { Text(connection.error, style = MaterialTheme.typography.bodySmall) }
                 val onRec = connection.onReconnect
                 if (!connected && !connection.connecting && !connection.reconnecting && onRec != null) {
@@ -1824,14 +1933,19 @@ private fun WorkspaceChatHeaderAndBanners(
             slowElapsed = slowReconnect,
         ) && onRetryNow != null
     ) {
+        val reconnectShape = RoundedCornerShape(14.dp)
         Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, softHairline(palette)),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            contentColor = palette.text,
+            shape = reconnectShape,
+            border = modexGlassBorder(palette),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .modexGlassSheen(reconnectShape, palette, strong = true)
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1855,16 +1969,27 @@ private fun WorkspaceChatHeaderAndBanners(
     val showUsageWarning = sessionCapabilities.sessionStatus && runtime.usageWarning.isNotBlank() && selected.isNotBlank() &&
         if (isAntigravitySession) runtime.usageWarning.startsWith("Antigravity") else !runtime.usageWarning.startsWith("Antigravity")
     if (showUsageWarning) {
+        val usageShape = RoundedCornerShape(14.dp)
         Surface(
             onClick = { onOpenSessionSheet(true) },
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
+            color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+            contentColor = palette.text,
+            shape = usageShape,
+            border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
-            Text(runtime.usageWarning, Modifier.padding(12.dp), color = palette.danger, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                runtime.usageWarning,
+                Modifier
+                    .modexGlassSheen(usageShape, palette, strong = true)
+                    .padding(12.dp),
+                color = palette.danger,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
     if (hostReloadBindings.state.status?.draining == true || hostReloadBindings.state.status?.committing == true) {
         HostReloadBanner(state = hostReloadBindings.state, onManage = connection.onConnection, onCancelReload = hostReloadBindings.onCancel)
+    }
     }
 }

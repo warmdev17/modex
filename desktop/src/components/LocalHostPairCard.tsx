@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, QrCode, RefreshCw, Smartphone, X } from 'lucide-react';
 import { SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
+import type { SettingsStrings } from '../i18n/settingsStrings';
 import type { PairSessionStatus } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
 interface LocalHostPairCardProps {
   t: Dict;
+  st: SettingsStrings;
   client: ModexWSClient;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -21,7 +23,7 @@ function formatCountdown(expiresAt?: string, nowMs = Date.now()): string {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps) {
+export function LocalHostPairCard({ t, st, client, onToast }: LocalHostPairCardProps) {
   const [state, setState] = useState<PairSessionStatus>({ status: 'idle' });
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -66,7 +68,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       setState(started);
       setNowMs(Date.now());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t.pairFailed;
+      const msg = err instanceof Error ? err.message : st.pairFailed;
       setErrorMsg(msg);
       onToast(msg, true);
     } finally {
@@ -81,7 +83,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       const cancelled = await client.cancelPhonePair();
       setState(cancelled);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : t.pairFailed, true);
+      onToast(err instanceof Error ? err.message : st.pairFailed, true);
     } finally {
       setBusy(false);
     }
@@ -107,7 +109,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
           <Smartphone size={15} style={{ color: 'var(--mx-accent)' }} />
-          <span>{t.pairPhoneTitle}</span>
+          <span>{st.pairPhoneTitle}</span>
         </span>
         {isWaiting ? (
           <button
@@ -127,7 +129,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
             onClick={() => void handleStart()}
           >
             {busy ? <RefreshCw size={12} className="mx-spin" /> : <QrCode size={12} />}
-            <span>{state.status === 'paired' ? t.pairAnotherDevice : isTerminalFail ? t.pairGenerateNewQr : t.pairGenerateQr}</span>
+            <span>{state.status === 'paired' ? st.pairAnotherDevice : isTerminalFail ? st.pairGenerateNewQr : st.pairGenerateQr}</span>
           </button>
         )}
       </div>
@@ -138,7 +140,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
         </div>
       ) : !isWaiting && state.status !== 'paired' && (
         <div style={{ fontSize: 12, color: 'var(--mx-subtext)' }}>
-          {t.pairPhoneDesc}
+          {st.pairPhoneDesc}
         </div>
       )}
 
@@ -146,7 +148,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
         <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
           <img
             src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(state.qr_svg)}`}
-            alt={t.pairPhoneQrAlt}
+            alt={st.pairPhoneQrAlt}
             style={{
               width: 184,
               height: 184,
@@ -158,7 +160,7 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
           />
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 200 }}>
             <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mx-text)' }}>
-              {t.pairScanHint}
+              {st.pairScanHint}
               {countdown ? (
                 <span className="mono tabular" style={{ marginLeft: 8, fontSize: 12, color: 'var(--mx-accent)' }}>
                   {countdown}
@@ -179,8 +181,8 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
                   type="button"
                   className="mx-btn mx-btn-icon mx-btn-outlined"
                   style={{ width: 28, height: 28 }}
-                  title={t.pairCopyUri}
-                  aria-label={t.pairCopyUri}
+                  title={st.pairCopyUri}
+                  aria-label={st.pairCopyUri}
                   onClick={() => void handleCopyUri()}
                 >
                   <Copy size={12} />
@@ -193,20 +195,19 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
 
       {state.status === 'paired' && (
         <div
+          className="mx-subcard"
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: 8,
             padding: '8px 10px',
-            borderRadius: 'var(--mx-r-md)',
-            background: 'var(--mx-mantle)',
-            border: '1px solid var(--mx-accent)',
+            borderColor: 'var(--mx-accent)',
             fontSize: 12.5,
           }}
         >
           <Check size={14} style={{ color: 'var(--mx-accent)', flexShrink: 0 }} />
           <div style={{ minWidth: 0 }}>
-            <strong>{t.pairSuccessTitle}</strong>
+            <strong>{st.pairSuccessTitle}</strong>
             <div className="mono" style={{ fontSize: 11.5, color: 'var(--mx-subtext)', wordBreak: 'break-all' }}>
               {[state.result?.device_name, state.result?.key_fingerprint].filter(Boolean).join(' · ')}
             </div>
@@ -215,8 +216,8 @@ export function LocalHostPairCard({ t, client, onToast }: LocalHostPairCardProps
       )}
 
       {(isTerminalFail || errorMsg) && (
-        <div style={{ fontSize: 12, color: 'var(--mx-danger)', padding: '6px 9px', borderRadius: 'var(--mx-r-md)', background: 'var(--mx-error-container)' }}>
-          {errorMsg || state.error || t.pairFailed}
+        <div className="mx-callout-danger" style={{ fontSize: 12, padding: '6px 9px' }}>
+          {errorMsg || state.error || st.pairFailed}
         </div>
       )}
     </div>

@@ -805,12 +805,16 @@ export interface DesktopKeybindings {
   toggle_inspector: string;
   toggle_terminal: string;
   toggle_preview: string;
+  toggle_split_pane: string;
   toggle_mode: string;
   toggle_detail: string;
   zoom_in: string;
   zoom_out: string;
   zoom_reset: string;
 }
+
+export type UIStyle = 'glassy' | 'basic';
+export type BackdropIntensity = 'off' | 'subtle' | 'vivid';
 
 export interface DesktopClientConfig {
   zoom: number;
@@ -833,6 +837,11 @@ export interface DesktopClientConfig {
   show_topbar_path: boolean;
   show_composer_hints: boolean;
   close_to_tray?: boolean;
+  ui_style?: UIStyle;
+  enhanced_effects?: boolean;
+  backdrop_intensity?: BackdropIntensity;
+  onboarding_completed?: boolean;
+  user_goals?: string[];
   expanded_projects: string[];
   pinned_threads?: string[];
   keybindings: DesktopKeybindings;

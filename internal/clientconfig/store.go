@@ -1,6 +1,7 @@
 package clientconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -299,6 +300,9 @@ func SaveTUIFile(path string, cfg TUIConfig) error {
 }
 
 // LoadDesktopFile reads a DesktopConfig JSON file onto defaults.
+// For existing valid JSON objects that omit enhanced_effects, onboarding_completed,
+// or backdrop_intensity (or set them to null), they default to true, true, and "vivid"
+// so upgrades preserve effects, skip onboarding, and keep the vivid backdrop.
 func LoadDesktopFile(path string) DesktopConfig {
 	cfg := DefaultDesktopConfig()
 	clean := strings.TrimSpace(path)
@@ -309,8 +313,28 @@ func LoadDesktopFile(path string) DesktopConfig {
 	if err != nil {
 		return cfg
 	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return DefaultDesktopConfig()
+	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return DefaultDesktopConfig()
+	}
+	var presence struct {
+		EnhancedEffects     *bool   `json:"enhanced_effects"`
+		OnboardingCompleted *bool   `json:"onboarding_completed"`
+		BackdropIntensity   *string `json:"backdrop_intensity"`
+	}
+	if err := json.Unmarshal(raw, &presence); err != nil {
+		return DefaultDesktopConfig()
+	}
+	if presence.EnhancedEffects == nil {
+		cfg.EnhancedEffects = true
+	}
+	if presence.OnboardingCompleted == nil {
+		cfg.OnboardingCompleted = true
+	}
+	if presence.BackdropIntensity == nil {
+		cfg.BackdropIntensity = "vivid"
 	}
 	return cfg.Normalize()
 }

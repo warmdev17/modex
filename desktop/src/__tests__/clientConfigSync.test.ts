@@ -62,6 +62,7 @@ function makeBundle(overrides: Partial<ClientConfigBundle> = {}): ClientConfigBu
         toggle_inspector: 'ctrl+i',
         toggle_terminal: 'ctrl+`',
         toggle_preview: 'ctrl+shift+l',
+        toggle_split_pane: 'ctrl+\\',
         toggle_mode: 'ctrl+m',
         toggle_detail: 'ctrl+d',
         zoom_in: 'ctrl+=',
@@ -156,6 +157,11 @@ describe('Desktop Disk Config Sync', () => {
       showTopbarPath: false,
       showComposerHints: false,
       closeToTray: true,
+      uiStyle: 'glassy',
+      backdropIntensity: 'vivid',
+      enhancedEffects: true,
+      onboardingCompleted: true,
+      userGoals: [],
       expandedProjects: ['p1', 'p2'],
       pinnedThreads: ['th-pin-1', 'th-pin-2'],
       notifications: {
@@ -171,6 +177,7 @@ describe('Desktop Disk Config Sync', () => {
         ...makeBundle().desktop.keybindings,
         palette: 'ctrl+k',
         toggle_sidebar: 'ctrl+\\',
+        toggle_split_pane: 'ctrl+\\',
       },
     });
 
@@ -216,18 +223,63 @@ describe('Desktop Disk Config Sync', () => {
       show_topbar_path: false,
       show_composer_hints: false,
       close_to_tray: true,
+      ui_style: 'glassy',
+      backdrop_intensity: 'vivid',
+      enhanced_effects: true,
+      onboarding_completed: true,
+      user_goals: [],
       expanded_projects: ['p1', 'p2'],
       pinned_threads: ['th-pin-1', 'th-pin-2'],
       keybindings: {
         ...makeBundle().desktop.keybindings,
         palette: 'ctrl+k',
         toggle_sidebar: 'ctrl+\\',
+        toggle_split_pane: 'ctrl+\\',
       },
     });
     expect(bundleToPrefs(makeBundle()).closeToTray).toBe(true);
     expect(
       bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, close_to_tray: false } })).closeToTray,
     ).toBe(false);
+    expect(bundleToPrefs(makeBundle()).backdropIntensity).toBe('vivid');
+    expect(
+      bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, backdrop_intensity: 'off' } as ClientConfigBundle['desktop'] }))
+        .backdropIntensity,
+    ).toBe('off');
+    expect(
+      bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, backdrop_intensity: 'subtle' } as ClientConfigBundle['desktop'] }))
+        .backdropIntensity,
+    ).toBe('subtle');
+    expect(
+      bundleToPrefs(makeBundle({ desktop: { ...makeBundle().desktop, backdrop_intensity: 'invalid' as unknown as ClientConfigBundle['desktop']['backdrop_intensity'] } }))
+        .backdropIntensity,
+    ).toBe('vivid');
+    expect(
+      bundleToPrefs(makeBundle({ shared: { ...makeBundle().shared, accent: ' #38bdf8 ' } })).accentId,
+    ).toBe('#38BDF8');
+    expect(
+      bundleToPrefs(makeBundle({ shared: { ...makeBundle().shared, accent: '#fff' } })).accentId,
+    ).toBe('theme');
+    expect(
+      bundleToPrefs(
+        makeBundle({
+          desktop: {
+            ...makeBundle().desktop,
+            keybindings: { ...makeBundle().desktop.keybindings, toggle_split_pane: ' CTRL+SHIFT+\\ ' },
+          } as ClientConfigBundle['desktop'],
+        }),
+      ).keybindings.toggle_split_pane,
+    ).toBe('ctrl+shift+\\');
+    expect(
+      bundleToPrefs(
+        makeBundle({
+          desktop: {
+            ...makeBundle().desktop,
+            keybindings: { ...makeBundle().desktop.keybindings, toggle_split_pane: 'ctrl+c' },
+          } as ClientConfigBundle['desktop'],
+        }),
+      ).keybindings.toggle_split_pane,
+    ).toBe('ctrl+\\');
   });
 
   it('migrates legacy localStorage once only when both shared_exists and desktop_exists are false', async () => {

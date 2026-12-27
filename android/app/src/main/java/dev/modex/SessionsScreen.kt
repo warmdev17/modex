@@ -3,8 +3,8 @@ package dev.modex
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,11 +22,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -78,6 +84,7 @@ internal fun SessionsScreen(
     onToggleProject: (String) -> Unit,
     pinnedThreads: List<String> = emptyList(),
     unreadThreads: Set<String> = emptySet(),
+    queuedCountsByThread: Map<String, Int> = emptyMap(),
     previousThreadId: String? = null,
     onTogglePinThread: (String) -> Unit = {},
     onMarkAllRead: () -> Unit = {},
@@ -105,6 +112,10 @@ internal fun SessionsScreen(
     onDeleteOrchestratorRun: (String) -> Unit = {},
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val enhanced = LocalModexEnhancedEffects.current
+    val cardBase = if (glassy && palette.isDark) palette.surface else palette.mantle
     val haptic = LocalHapticFeedback.current
     var searchOpen by rememberSaveable { mutableStateOf(search.isNotBlank()) }
     var filterOpen by rememberSaveable { mutableStateOf(false) }
@@ -167,61 +178,57 @@ internal fun SessionsScreen(
     val hostFallback = tr("Host", "Máy chủ")
 
     Surface(
-        color = palette.base,
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = sessionsScreenDesc },
+        color = if (glassy) Color.Transparent else palette.base,
+        contentColor = palette.text,
+        modifier = Modifier
+            .fillMaxSize()
+            .modexAmbientGlassBackdrop()
+            .let { base ->
+                if (glassy) {
+                    val topEdge = if (enhanced) {
+                        Color.White.copy(alpha = if (palette.isDark) 0.22f else 0.80f)
+                    } else {
+                        softHairline(palette)
+                    }
+                    val bottomEdge = if (enhanced) {
+                        palette.hairline.copy(alpha = if (palette.isDark) 0.45f else 0.55f)
+                    } else {
+                        softHairline(palette)
+                    }
+                    base.drawWithContent {
+                        drawContent()
+                        val stroke = 0.75.dp.toPx()
+                        drawLine(
+                            brush = Brush.verticalGradient(listOf(topEdge, bottomEdge)),
+                            start = Offset(size.width - stroke / 2f, 0f),
+                            end = Offset(size.width - stroke / 2f, size.height),
+                            strokeWidth = stroke,
+                        )
+                    }
+                } else base
+            }
+            .semantics { contentDescription = sessionsScreenDesc },
     ) {
-        Column(Modifier.fillMaxSize().modexScreenContentInsets()) {
-            // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
-            Row(
-                Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                IconButton(onClick = onClose) { ChatGlyph(ChatIcon.Close, tr("Close sessions", "Đóng danh sách phiên")) }
-                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                    Text(
-                        if (archived) tr("Archived", "Đã lưu trữ") else tr("Sessions", "Phiên trò chuyện"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        listOf(host.ifBlank { hostFallback }, status).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (connected) palette.accent else palette.subtext,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!archived && unreadThreads.isNotEmpty()) {
-                    val markReadDesc = tr("Mark all read", "Đánh dấu đã đọc hết")
-                    IconButton(onClick = onMarkAllRead, modifier = Modifier.size(48.dp)) {
-                        ChatGlyph(ChatIcon.Check, markReadDesc, color = palette.accent)
-                    }
-                }
-                if (onAppSettings != null) {
-                    IconButton(onClick = { onClose(); onAppSettings() }) {
-                        ChatGlyph(ChatIcon.Settings, tr("App settings", "Cài đặt ứng dụng"), color = palette.subtext)
-                    }
-                }
-                IconButton(onClick = onRefresh, enabled = connected && !threadListLoading) {
-                    if (threadListLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
-                    else ChatGlyph(ChatIcon.Refresh, tr("Refresh", "Làm mới"), color = palette.subtext)
-                }
-            }
-            HorizontalDivider(color = palette.hairline)
-
-            if (error.isNotBlank()) {
-                Text(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.danger, style = MaterialTheme.typography.bodySmall)
-            }
-            if (threadListStatus.isNotBlank()) {
-                Text(threadListStatus, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = palette.subtext, style = MaterialTheme.typography.bodySmall)
-            }
-
+        val density = LocalDensity.current
+        var topOverlayHeightPx by remember { mutableIntStateOf(0) }
+        var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+        val topClearance = if (topOverlayHeightPx > 0) with(density) { topOverlayHeightPx.toDp() } else 56.dp
+        val bottomClearance = if (bottomDockHeightPx > 0) with(density) { bottomDockHeightPx.toDp() } else 128.dp
+        Box(Modifier.fillMaxSize()) {
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                Modifier
+                    .fillMaxSize()
+                    .modexSymmetricCutoutHorizontalPadding()
+                    .modexChromeEdgeFade(
+                        topClearance = topClearance,
+                        bottomClearance = bottomClearance,
+                    ),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = topClearance + 10.dp,
+                    bottom = bottomClearance + 10.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val filteredRuns = if (archived || effectiveAgentFilter != ALL_AGENTS) emptyList() else orchestratorRuns.filter { run ->
@@ -245,7 +252,17 @@ internal fun SessionsScreen(
                     val visibleRuns = if (showAllOrchestratorRuns || filteredRuns.size <= 5) filteredRuns else filteredRuns.take(5)
                     items(visibleRuns, key = { "orch-run-${it.id}" }) { run ->
                         val isCurrent = viewingOrchestratorPane && run.id == activeOrchestratorRunId
-                        val baseColor = if (isCurrent) palette.accent.copy(alpha = 0.14f) else palette.mantle
+                        val runShape = RoundedCornerShape(10.dp)
+                        val baseColor = when {
+                            isCurrent -> palette.accent.copy(alpha = if (glassy) (if (palette.isDark) 0.16f else 0.12f) else 0.14f)
+                            glassy -> modexGlassSurfaceColor(cardBase, palette, strong = false)
+                            else -> palette.mantle
+                        }
+                        val runBorder = if (glassy) {
+                            modexGlassBorder(palette, accent = if (isCurrent) palette.accent.copy(alpha = 0.55f) else null)
+                        } else {
+                            BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline)
+                        }
                         var runMenu by remember(run.id) { mutableStateOf(false) }
                         var runTouchOffset by remember(run.id) { mutableStateOf<Offset?>(null) }
                         val runInteraction = remember { MutableInteractionSource() }
@@ -254,11 +271,11 @@ internal fun SessionsScreen(
                         Box(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                             Surface(
                                 color = if (runPressed) pressedContainerColor(baseColor, palette) else baseColor,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(0.5.dp, if (isCurrent) palette.accent.copy(alpha = 0.5f) else palette.hairline),
+                                shape = runShape,
+                                border = runBorder,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(runShape)
                                     .trackPopoverAnchor { runTouchOffset = it }
                                     .combinedClickable(
                                         interactionSource = runInteraction,
@@ -272,7 +289,11 @@ internal fun SessionsScreen(
                                     ),
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .modexGlassSheen(runShape, palette, strong = false)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -378,16 +399,20 @@ internal fun SessionsScreen(
                 } else if (backendCapabilities.projects && !archived && backendCapabilities.projectCreation && registeredProjects.isEmpty() && !hasActiveFilter) {
                     item(key = "projects-empty") {
                         val createEnabled = canSwitch && !attachmentWorking
+                        val emptyCardShape = RoundedCornerShape(12.dp)
                         Surface(
                             onClick = { onClose(); onNewProject() },
                             enabled = createEnabled,
-                            color = palette.mantle,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.5.dp, palette.hairline),
+                            color = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle,
+                            shape = emptyCardShape,
+                            border = if (glassy) modexGlassBorder(palette) else BorderStroke(0.5.dp, palette.hairline),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .modexGlassSheen(emptyCardShape, palette, strong = false)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -418,13 +443,17 @@ internal fun SessionsScreen(
                     item(key = "quick-prev-chat") {
                         Surface(
                             onClick = { onSwitchToPreviousThread(); onClose() },
-                            color = palette.mantle,
+                            color = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle,
                             shape = CircleShape,
-                            border = BorderStroke(0.5.dp, softHairline(palette)),
+                            border = modexGlassBorder(palette),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -463,6 +492,7 @@ internal fun SessionsScreen(
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
                             unread = !archived && id in unreadThreads,
+                            queuedCount = queuedCountsByThread[id] ?: 0,
                             pinned = true,
                             onTogglePin = { onTogglePinThread(id) },
                             archived = false,
@@ -493,15 +523,20 @@ internal fun SessionsScreen(
                             val projectBusyDesc = tr("Project action pending", "Đang xử lý tác vụ dự án")
                             var rowProjectMenu by remember(project.id) { mutableStateOf(false) }
                             var projectTouchOffset by remember(project.id) { mutableStateOf<Offset?>(null) }
+                            val projectShape = RoundedCornerShape(12.dp)
+                            val projectInteraction = remember(project.id) { MutableInteractionSource() }
+                            val projectPressed by projectInteraction.collectModexPressedAsState()
+                            val projectBaseColor = if (glassy) modexGlassSurfaceColor(cardBase, palette, strong = false) else palette.mantle
                             Box(Modifier.fillMaxWidth()) {
                                 Surface(
-                                    color = palette.mantle,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(0.5.dp, palette.hairline),
-                                    modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                                    color = if (projectPressed) pressedContainerColor(projectBaseColor, palette) else projectBaseColor,
+                                    shape = projectShape,
+                                    border = if (glassy) modexGlassBorder(palette) else BorderStroke(0.5.dp, palette.hairline),
+                                    modifier = Modifier.clip(projectShape),
                                 ) {
                                     Row(
                                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            .modexGlassSheen(projectShape, palette, strong = false)
                                             .semantics {
                                                 contentDescription = toggleLabel
                                                 stateDescription = toggleState
@@ -511,8 +546,8 @@ internal fun SessionsScreen(
                                                     base
                                                         .trackPopoverAnchor { projectTouchOffset = it }
                                                         .combinedClickable(
-                                                            interactionSource = remember { MutableInteractionSource() },
-                                                            indication = LocalIndication.current,
+                                                            interactionSource = projectInteraction,
+                                                            indication = null,
                                                             onClick = { onToggleProject(path) },
                                                             onLongClickLabel = projectActionsLabel,
                                                             onLongClick = {
@@ -521,7 +556,11 @@ internal fun SessionsScreen(
                                                             },
                                                         )
                                                 } else {
-                                                    base.clickable { onToggleProject(path) }
+                                                    base.clickable(
+                                                        interactionSource = projectInteraction,
+                                                        indication = null,
+                                                        onClick = { onToggleProject(path) },
+                                                    )
                                                 }
                                             }
                                             .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -596,6 +635,7 @@ internal fun SessionsScreen(
                                     enabled = canSwitch || (!connected && id in cachedThreadIds),
                                     running = id in runningThreads,
                                     unread = !archived && id in unreadThreads,
+                                    queuedCount = queuedCountsByThread[id] ?: 0,
                                     pinned = id in pinnedSet,
                                     onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                                     modifier = Modifier.padding(start = 16.dp),
@@ -656,6 +696,7 @@ internal fun SessionsScreen(
                             enabled = canSwitch || (!connected && id in cachedThreadIds),
                             running = id in runningThreads,
                             unread = !archived && id in unreadThreads,
+                            queuedCount = queuedCountsByThread[id] ?: 0,
                             pinned = id in pinnedSet,
                             onTogglePin = if (!archived) ({ onTogglePinThread(id) }) else null,
                             archived = archived,
@@ -688,335 +729,540 @@ internal fun SessionsScreen(
                 }
             }
 
-            // Bottom-pinned search input when toggled open
-            if (searchOpen) {
-                Surface(color = palette.mantle) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = onSearch,
-                        placeholder = {
-                            Text(
-                                if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
-                                else tr("Search sessions", "Tìm phiên trò chuyện"),
-                            )
-                        },
-                        singleLine = true,
-                        leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
-                        trailingIcon = {
-                            IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
-                                ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = modexOutlinedTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
-                    )
-                }
-            }
-
-            // Bottom-pinned 1-hand host quick strip: [<host · status>] | [Hosts] | [Disconnect]
-            val canDisconnectHost = onDisconnect != null && (connected || connecting)
-            if (onHome != null || canDisconnectHost) {
-                val hairline = softHairline(palette)
-                HorizontalDivider(thickness = 0.5.dp, color = hairline)
-                Surface(color = palette.base) {
+            // Layer 2: Full-bleed frosted glass top bar + status strip overlay
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { topOverlayHeightPx = it.height },
+            ) {
+                // Compact 52dp top app bar (AGENTS.md compliant — no oversized hero title).
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true, showDivider = !glassy) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Row(
-                            Modifier.weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onClose(); onConnection() }
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ChatGlyph(
-                                ChatIcon.Computer,
-                                color = if (connected) palette.accent else palette.subtext,
-                                glyphSize = 16.dp,
-                            )
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.Close,
+                            description = tr("Close sessions", "Đóng danh sách phiên"),
+                            onClick = onClose,
+                            buttonSize = 48.dp,
+                            circleSize = 36.dp,
+                            glyphSize = 18.dp,
+                        )
+                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(
-                                host.ifBlank { hostFallback },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
+                                if (archived) tr("Archived", "Đã lưu trữ") else tr("Sessions", "Phiên trò chuyện"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = palette.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
                             )
                             Text(
-                                "· $status",
+                                listOf(host.ifBlank { hostFallback }, status).joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (connected) palette.accent else palette.subtext,
                                 maxLines = 1,
-                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (onHome != null) {
-                            val allHostsDesc = tr("All hosts", "Tất cả máy chủ")
-                            val hostsInteraction = remember { MutableInteractionSource() }
-                            val hostsPressed by hostsInteraction.collectModexPressedAsState()
+                        if (!archived && unreadThreads.isNotEmpty()) {
+                            ModexHeaderCircleButton(
+                                icon = ChatIcon.Check,
+                                description = tr("Mark all read", "Đánh dấu đã đọc hết"),
+                                tint = palette.accent,
+                                onClick = onMarkAllRead,
+                                buttonSize = 48.dp,
+                                circleSize = 36.dp,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                        if (onAppSettings != null) {
+                            ModexHeaderCircleButton(
+                                icon = ChatIcon.Settings,
+                                description = tr("App settings", "Cài đặt ứng dụng"),
+                                tint = palette.subtext,
+                                onClick = { onClose(); onAppSettings() },
+                                buttonSize = 48.dp,
+                                circleSize = 36.dp,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                        val refreshEnabled = connected && !threadListLoading
+                        val refreshInteraction = remember { MutableInteractionSource() }
+                        val refreshPressed by refreshInteraction.collectModexPressedAsState(refreshEnabled)
+                        val refreshBaseFill = modexGlassInnerControlColor(palette.surface, palette)
+                        val refreshFill = if (refreshPressed && refreshEnabled) pressedContainerColor(refreshBaseFill, palette) else refreshBaseFill
+                        val refreshBorder = if (glassy) modexGlassBorder(palette) else null
+                        val refreshDesc = tr("Refresh", "Làm mới")
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    enabled = refreshEnabled,
+                                    interactionSource = refreshInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onRefresh,
+                                )
+                                .semantics { contentDescription = refreshDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
-                                Modifier.heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(
-                                        interactionSource = hostsInteraction,
-                                        indication = null,
-                                        role = Role.Button,
-                                    ) { onClose(); onHome() }
-                                    .semantics(mergeDescendants = true) { contentDescription = allHostsDesc },
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(refreshFill, CircleShape)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .then(if (refreshBorder != null) Modifier.border(refreshBorder, CircleShape) else Modifier),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Surface(
-                                    color = if (hostsPressed) {
-                                        pressedContainerColor(cardControlSurfaceColor(palette), palette)
-                                    } else {
-                                        cardControlSurfaceColor(palette)
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(0.5.dp, hairline),
-                                    modifier = Modifier.heightIn(min = 36.dp),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            tr("Hosts", "Máy chủ"),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = palette.text,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
+                                if (threadListLoading) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                                } else {
+                                    ChatGlyph(
+                                        ChatIcon.Refresh,
+                                        color = if (refreshEnabled) palette.subtext else palette.subtext.copy(alpha = 0.5f),
+                                        glyphSize = 18.dp,
+                                    )
                                 }
-                            }
-                        }
-                        if (canDisconnectHost) {
-                            IconButton(
-                                onClick = { confirmDisconnect = true },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                ChatGlyph(
-                                    ChatIcon.Disconnect,
-                                    tr("Disconnect host", "Ngắt kết nối máy chủ"),
-                                    color = palette.danger,
-                                    glyphSize = 18.dp,
-                                )
                             }
                         }
                     }
                 }
+                if (error.isNotBlank() || threadListStatus.isNotBlank()) {
+                    val stripBg = modexGlassEdgeBarPeakColor(palette, uiStyle, enhanced)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(stripBg)
+                            .modexSymmetricCutoutHorizontalPadding()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (error.isNotBlank()) {
+                            Text(error, color = palette.danger, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (threadListStatus.isNotBlank()) {
+                            Text(threadListStatus, color = palette.subtext, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = if (glassy) softHairline(palette).copy(alpha = 0.42f) else palette.hairline)
+                }
             }
 
-            // Bottom-pinned 1-hand toolbar: [Filter] | [Q Search] | [+]
-            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
-            Surface(color = palette.mantle) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Layer 3: Unified full-bleed frosted glass bottom dock extending behind nav bar
+            val dockHairline = softHairline(palette)
+            val innerDividerColor = if (glassy) dockHairline.copy(alpha = 0.42f) else palette.hairline
+            val canDisconnectHost = onDisconnect != null && (connected || connecting)
+            Surface(
+                color = if (glassy) Color.Transparent else palette.base,
+                contentColor = palette.text,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { bottomDockHeightPx = it.height },
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .let {
+                            if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                            else it
+                        },
                 ) {
-                    val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly || effectiveUnreadOnly
-                    Box {
-                        Surface(
-                            onClick = { filterOpen = !filterOpen },
-                            color = if (filterActive) palette.accent.copy(alpha = 0.16f) else palette.surface,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline),
-                        ) {
-                            Row(
-                                Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
-                                Text(
-                                    if (archived) tr("Archived", "Đã lưu trữ")
-                                    else if (effectiveUnreadOnly && agentFilter == ALL_AGENTS) tr("Unread", "Chưa đọc")
-                                    else if (effectiveRunningOnly && agentFilter == ALL_AGENTS) tr("Running", "Đang chạy")
-                                    else if (agentFilter != ALL_AGENTS) {
-                                        chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
-                                    } else tr("Filter", "Lọc"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (filterActive) palette.accent else palette.text,
-                                )
-                            }
-                        }
-                        ModexFloatingMenu(
-                            expanded = filterOpen,
-                            onDismissRequest = { filterOpen = false },
-                            offset = DpOffset(0.dp, (-8).dp),
-                        ) {
-                            if (backendCapabilities.runtimeRouting) {
-                                val allAgentsLabel = tr("All", "Tất cả")
-                                val filterAgents = buildList {
-                                    add(ALL_AGENTS to allAgentsLabel)
-                                    val known = chatAgents.map { it.id to it.label }.ifEmpty {
-                                        backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
+                    if (glassy && enhanced) {
+                        val centerAlpha = if (palette.isDark) 0.08f else 0.36f
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        0.5f to Color.White.copy(alpha = centerAlpha),
+                                        1f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    } else {
+                        HorizontalDivider(thickness = 0.5.dp, color = if (glassy) dockHairline else palette.hairline)
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                            .modexSymmetricCutoutHorizontalPadding(),
+                    ) {
+                        if (searchOpen) {
+                            OutlinedTextField(
+                                value = search,
+                                onValueChange = onSearch,
+                                placeholder = {
+                                    Text(
+                                        if (backendCapabilities.projects) tr("Search sessions or projects", "Tìm phiên hoặc dự án")
+                                        else tr("Search sessions", "Tìm phiên trò chuyện"),
+                                    )
+                                },
+                                singleLine = true,
+                                leadingIcon = { ChatGlyph(ChatIcon.Search, color = palette.subtext) },
+                                trailingIcon = {
+                                    IconButton(onClick = { if (search.isNotEmpty()) onSearch("") else searchOpen = false }) {
+                                        ChatGlyph(ChatIcon.Close, tr("Clear search", "Xóa tìm kiếm"), color = palette.subtext)
                                     }
-                                    addAll(known)
-                                }.distinctBy { it.first }
-                                val filterScroll = rememberScrollState()
-                                Text(
-                                    tr("Agent", "Tác nhân"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.subtext,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
-                                )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = modexOutlinedTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).blockSidebarSwipe().focusRequester(searchFocus),
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = if (glassy) 12.dp else 0.dp),
+                                thickness = 0.5.dp,
+                                color = innerDividerColor,
+                            )
+                        }
+
+                        if (onHome != null || canDisconnectHost) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Row(
-                                    Modifier.fillMaxWidth().horizontalScroll(filterScroll).padding(horizontal = 12.dp, vertical = 4.dp),
+                                    Modifier.weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onClose(); onConnection() }
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    filterAgents.forEach { (id, label) ->
-                                        FilterChip(
-                                            selected = agentFilter == id,
-                                            onClick = { onAgentFilter(id) },
-                                            leadingIcon = if (id != ALL_AGENTS) ({ AgentLogo(id, size = 14.dp) }) else null,
-                                            label = { Text(label, maxLines = 1, softWrap = false) },
-                                        )
+                                    ChatGlyph(
+                                        ChatIcon.Computer,
+                                        color = if (connected) palette.accent else palette.subtext,
+                                        glyphSize = 16.dp,
+                                    )
+                                    Text(
+                                        host.ifBlank { hostFallback },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Text(
+                                        "· $status",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (connected) palette.accent else palette.subtext,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (onHome != null) {
+                                    val allHostsDesc = tr("All hosts", "Tất cả máy chủ")
+                                    val hostsInteraction = remember { MutableInteractionSource() }
+                                    val hostsPressed by hostsInteraction.collectModexPressedAsState()
+                                    val hostsBtnBase = modexGlassInnerControlColor(cardControlSurfaceColor(palette), palette)
+                                    val hostsBtnFill = if (hostsPressed) pressedContainerColor(hostsBtnBase, palette) else hostsBtnBase
+                                    Box(
+                                        Modifier.heightIn(min = 48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = hostsInteraction,
+                                                indication = null,
+                                                role = Role.Button,
+                                            ) { onClose(); onHome() }
+                                            .semantics(mergeDescendants = true) { contentDescription = allHostsDesc },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 36.dp)
+                                                .clip(CircleShape)
+                                                .background(hostsBtnFill, CircleShape)
+                                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                                .border(modexGlassBorder(palette), CircleShape)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        ) {
+                                            Text(
+                                                tr("Hosts", "Máy chủ"),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.text,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
-                                ModexPopoverDivider()
+                                if (canDisconnectHost) {
+                                    ModexHeaderCircleButton(
+                                        icon = ChatIcon.Disconnect,
+                                        description = tr("Disconnect host", "Ngắt kết nối máy chủ"),
+                                        tint = palette.danger,
+                                        onClick = { confirmDisconnect = true },
+                                        buttonSize = 48.dp,
+                                        circleSize = 36.dp,
+                                        glyphSize = 18.dp,
+                                    )
+                                }
                             }
-                            if (!archived) {
-                                val runningCount = rawVisible.count { it in runningThreads }
-                                val unreadCount = rawVisible.count { it in unreadThreads }
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.Activity,
-                                    title = tr("Running only ($runningCount)", "Chỉ đang chạy ($runningCount)"),
-                                    selected = effectiveRunningOnly,
-                                    trailing = if (effectiveRunningOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
-                                    onClick = {
-                                        filterOpen = false
-                                        val next = !runningOnly
-                                        runningOnly = next
-                                        if (next) unreadOnly = false
-                                    },
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = if (glassy) 12.dp else 0.dp),
+                                thickness = 0.5.dp,
+                                color = innerDividerColor,
+                            )
+                        }
+
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val filterActive = filterOpen || agentFilter != ALL_AGENTS || archived || effectiveRunningOnly || effectiveUnreadOnly
+                            val dockPillBase = modexGlassInnerControlColor(palette.surface, palette)
+                            val filterBase = if (filterActive) {
+                                modexGlassInnerControlColor(
+                                    palette.accent.copy(alpha = if (palette.isDark) 0.18f else 0.14f),
+                                    palette,
+                                    accent = palette.accent,
                                 )
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.Check,
-                                    title = tr("Unread only ($unreadCount)", "Chỉ chưa đọc ($unreadCount)"),
-                                    selected = effectiveUnreadOnly,
-                                    trailing = if (effectiveUnreadOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
-                                    onClick = {
-                                        filterOpen = false
-                                        val next = !unreadOnly
-                                        unreadOnly = next
-                                        if (next) runningOnly = false
-                                    },
-                                )
-                                if (unreadThreads.isNotEmpty()) {
+                            } else {
+                                dockPillBase
+                            }
+                            val filterInteraction = remember { MutableInteractionSource() }
+                            val filterPressed by filterInteraction.collectModexPressedAsState()
+                            val filterFill = if (filterPressed) pressedContainerColor(filterBase, palette) else filterBase
+                            val filterBorder = if (glassy) {
+                                modexGlassBorder(palette, accent = if (filterActive) palette.accent.copy(alpha = 0.65f) else null)
+                            } else {
+                                BorderStroke(0.5.dp, if (filterActive) palette.accent else palette.hairline)
+                            }
+                            Box {
+                                Row(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .background(filterFill, CircleShape)
+                                        .modexGlassSheen(CircleShape, palette, strong = false)
+                                        .border(filterBorder, CircleShape)
+                                        .clickable(
+                                            interactionSource = filterInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = { filterOpen = !filterOpen },
+                                        )
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    ChatGlyph(ChatIcon.Filter, tr("Filter sessions", "Lọc phiên trò chuyện"), color = if (filterActive) palette.accent else palette.text)
+                                    Text(
+                                        if (archived) tr("Archived", "Đã lưu trữ")
+                                        else if (effectiveUnreadOnly && agentFilter == ALL_AGENTS) tr("Unread", "Chưa đọc")
+                                        else if (effectiveRunningOnly && agentFilter == ALL_AGENTS) tr("Running", "Đang chạy")
+                                        else if (agentFilter != ALL_AGENTS) {
+                                            chatAgents.firstOrNull { it.id == agentFilter }?.label ?: formatRuntimeLabel(agentFilter)
+                                        } else tr("Filter", "Lọc"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (filterActive) palette.accent else palette.text,
+                                    )
+                                }
+                                ModexFloatingMenu(
+                                    expanded = filterOpen,
+                                    onDismissRequest = { filterOpen = false },
+                                    offset = DpOffset(0.dp, (-8).dp),
+                                ) {
+                                    if (backendCapabilities.runtimeRouting) {
+                                        val allAgentsLabel = tr("All", "Tất cả")
+                                        val filterAgents = buildList {
+                                            add(ALL_AGENTS to allAgentsLabel)
+                                            val known = chatAgents.map { it.id to it.label }.ifEmpty {
+                                                backendCapabilities.runtimes.map { it to formatRuntimeLabel(it) }
+                                            }
+                                            addAll(known)
+                                        }.distinctBy { it.first }
+                                        val filterScroll = rememberScrollState()
+                                        Text(
+                                            tr("Agent", "Tác nhân"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.subtext,
+                                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(filterScroll).padding(horizontal = 12.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            filterAgents.forEach { (id, label) ->
+                                                FilterChip(
+                                                    selected = agentFilter == id,
+                                                    onClick = { onAgentFilter(id) },
+                                                    leadingIcon = if (id != ALL_AGENTS) ({ AgentLogo(id, size = 14.dp) }) else null,
+                                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                                )
+                                            }
+                                        }
+                                        ModexPopoverDivider()
+                                    }
+                                    if (!archived) {
+                                        val runningCount = rawVisible.count { it in runningThreads }
+                                        val unreadCount = rawVisible.count { it in unreadThreads }
+                                        ModexPopoverActionRow(
+                                            icon = ChatIcon.Activity,
+                                            title = tr("Running only ($runningCount)", "Chỉ đang chạy ($runningCount)"),
+                                            selected = effectiveRunningOnly,
+                                            trailing = if (effectiveRunningOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                            onClick = {
+                                                filterOpen = false
+                                                val next = !runningOnly
+                                                runningOnly = next
+                                                if (next) unreadOnly = false
+                                            },
+                                        )
+                                        ModexPopoverActionRow(
+                                            icon = ChatIcon.Check,
+                                            title = tr("Unread only ($unreadCount)", "Chỉ chưa đọc ($unreadCount)"),
+                                            selected = effectiveUnreadOnly,
+                                            trailing = if (effectiveUnreadOnly) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                            onClick = {
+                                                filterOpen = false
+                                                val next = !unreadOnly
+                                                unreadOnly = next
+                                                if (next) runningOnly = false
+                                            },
+                                        )
+                                        if (unreadThreads.isNotEmpty()) {
+                                            ModexPopoverActionRow(
+                                                icon = ChatIcon.Check,
+                                                title = tr("Mark all read", "Đánh dấu đã đọc hết"),
+                                                onClick = {
+                                                    filterOpen = false
+                                                    onMarkAllRead()
+                                                    unreadOnly = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                    if (backendCapabilities.sessionLifecycle) {
+                                        ModexPopoverActionRow(
+                                            icon = ChatIcon.Archive,
+                                            title = tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ"),
+                                            selected = archived,
+                                            enabled = connected,
+                                            trailing = if (archived) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
+                                            onClick = {
+                                                filterOpen = false
+                                                onSearch("")
+                                                onArchived(!archived)
+                                            },
+                                        )
+                                    }
                                     ModexPopoverActionRow(
-                                        icon = ChatIcon.Check,
-                                        title = tr("Mark all read", "Đánh dấu đã đọc hết"),
+                                        icon = ChatIcon.Settings,
+                                        title = tr("Host settings", "Cài đặt máy chủ"),
                                         onClick = {
                                             filterOpen = false
-                                            onMarkAllRead()
-                                            unreadOnly = false
+                                            onClose()
+                                            onConnection()
                                         },
                                     )
                                 }
                             }
-                            if (backendCapabilities.sessionLifecycle) {
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.Archive,
-                                    title = tr("Archived conversations", "Cuộc trò chuyện đã lưu trữ"),
-                                    selected = archived,
-                                    enabled = connected,
-                                    trailing = if (archived) ({ ChatGlyph(ChatIcon.Check, color = palette.accent, glyphSize = 16.dp) }) else null,
-                                    onClick = {
-                                        filterOpen = false
-                                        onSearch("")
-                                        onArchived(!archived)
-                                    },
+
+                            val searchPlaceholder = tr("Search", "Tìm kiếm")
+                            val searchInteraction = remember { MutableInteractionSource() }
+                            val searchPressed by searchInteraction.collectModexPressedAsState()
+                            val searchFill = if (searchPressed) pressedContainerColor(dockPillBase, palette) else dockPillBase
+                            val searchBorder = if (glassy) {
+                                modexGlassBorder(palette, accent = if (searchOpen || search.isNotBlank()) palette.accent.copy(alpha = 0.65f) else null)
+                            } else {
+                                BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline)
+                            }
+                            Row(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(searchFill, CircleShape)
+                                    .modexGlassSheen(CircleShape, palette, strong = false)
+                                    .border(searchBorder, CircleShape)
+                                    .clickable(
+                                        interactionSource = searchInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = { searchOpen = !searchOpen },
+                                    )
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Search, tr("Search sessions", "Tìm phiên trò chuyện"), color = palette.subtext)
+                                Text(
+                                    search.ifBlank { searchPlaceholder },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (search.isBlank()) palette.subtext else palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            ModexPopoverActionRow(
-                                icon = ChatIcon.Settings,
-                                title = tr("Host settings", "Cài đặt máy chủ"),
-                                onClick = {
-                                    filterOpen = false
-                                    onClose()
-                                    onConnection()
-                                },
-                            )
-                        }
-                    }
 
-                    val searchPlaceholder = tr("Search", "Tìm kiếm")
-                    Surface(
-                        onClick = { searchOpen = !searchOpen },
-                        color = palette.surface,
-                        shape = CircleShape,
-                        border = BorderStroke(0.5.dp, if (searchOpen || search.isNotBlank()) palette.accent else palette.hairline),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Row(
-                            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Search, tr("Search sessions", "Tìm phiên trò chuyện"), color = palette.subtext)
-                            Text(
-                                search.ifBlank { searchPlaceholder },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (search.isBlank()) palette.subtext else palette.text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    Box {
-                        FilledIconButton(
-                            onClick = {
-                                if (canCreateProject) createMenuOpen = !createMenuOpen
-                                else onNewChat("", "")
-                            },
-                            enabled = canSwitch,
-                            shape = CircleShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = palette.accent,
-                                contentColor = palette.onAccent,
-                                disabledContainerColor = palette.surface,
-                                disabledContentColor = palette.subtext,
-                            ),
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            ChatGlyph(ChatIcon.Attach, if (canCreateProject) tr("Create", "Tạo mới") else tr("New chat", "Cuộc trò chuyện mới"))
-                        }
-                        if (canCreateProject) {
-                            ModexFloatingMenu(
-                                expanded = createMenuOpen && canSwitch,
-                                onDismissRequest = { createMenuOpen = false },
-                                offset = DpOffset(0.dp, (-8).dp),
-                            ) {
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.New,
-                                    title = tr("New chat", "Cuộc trò chuyện mới"),
+                            Box {
+                                FilledIconButton(
+                                    onClick = {
+                                        if (canCreateProject) createMenuOpen = !createMenuOpen
+                                        else onNewChat("", "")
+                                    },
                                     enabled = canSwitch,
-                                    onClick = {
-                                        createMenuOpen = false
-                                        onNewChat("", "")
-                                    },
-                                )
-                                val projectEnabled = canSwitch && !attachmentWorking
-                                ModexPopoverActionRow(
-                                    icon = ChatIcon.FolderPlus,
-                                    title = tr("New project", "Dự án mới"),
-                                    enabled = projectEnabled,
-                                    onClick = {
-                                        createMenuOpen = false
-                                        onClose()
-                                        onNewProject()
-                                    },
-                                )
+                                    shape = CircleShape,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = palette.accent,
+                                        contentColor = palette.onAccent,
+                                        disabledContainerColor = palette.surface,
+                                        disabledContentColor = palette.subtext,
+                                    ),
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    ChatGlyph(ChatIcon.Attach, if (canCreateProject) tr("Create", "Tạo mới") else tr("New chat", "Cuộc trò chuyện mới"))
+                                }
+                                if (canCreateProject) {
+                                    ModexFloatingMenu(
+                                        expanded = createMenuOpen && canSwitch,
+                                        onDismissRequest = { createMenuOpen = false },
+                                        offset = DpOffset(0.dp, (-8).dp),
+                                    ) {
+                                        ModexPopoverActionRow(
+                                            icon = ChatIcon.New,
+                                            title = tr("New chat", "Cuộc trò chuyện mới"),
+                                            enabled = canSwitch,
+                                            onClick = {
+                                                createMenuOpen = false
+                                                onNewChat("", "")
+                                            },
+                                        )
+                                        val projectEnabled = canSwitch && !attachmentWorking
+                                        ModexPopoverActionRow(
+                                            icon = ChatIcon.FolderPlus,
+                                            title = tr("New project", "Dự án mới"),
+                                            enabled = projectEnabled,
+                                            onClick = {
+                                                createMenuOpen = false
+                                                onClose()
+                                                onNewProject()
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1101,6 +1347,7 @@ private fun FullSessionRow(
     enabled: Boolean,
     running: Boolean,
     unread: Boolean = false,
+    queuedCount: Int = 0,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
     onTogglePin: (() -> Unit)? = null,
@@ -1113,13 +1360,25 @@ private fun FullSessionRow(
     onClick: () -> Unit,
 ) {
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
+    val glassy = uiStyle == ModexUiStyle.GLASSY
+    val rowShape = RoundedCornerShape(10.dp)
     var menu by remember(id, archived) { mutableStateOf(false) }
     var touchOffset by remember(id, archived) { mutableStateOf<Offset?>(null) }
     val haptic = LocalHapticFeedback.current
     val hasMenu = actionsEnabled || renameEnabled || (!archived && onTogglePin != null)
     val openActions: () -> Unit = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
     val actionLabel = tr("Actions for ${title ?: id}", "Tác vụ cho ${title ?: id}")
-    val interaction = if (!hasMenu) Modifier.clickable(enabled = enabled && !working, onClick = onClick) else if (archived) {
+    val rowInteraction = remember(id, archived) { MutableInteractionSource() }
+    val rowPressed by rowInteraction.collectModexPressedAsState(enabled && !working)
+    val interaction = if (!hasMenu) {
+        Modifier.clickable(
+            interactionSource = rowInteraction,
+            indication = null,
+            enabled = enabled && !working,
+            onClick = onClick,
+        )
+    } else if (archived) {
         Modifier.pointerInput(enabled, working, id) {
             if (enabled && !working) detectTapGestures(onLongPress = { pos -> touchOffset = pos; openActions() })
         }
@@ -1127,23 +1386,43 @@ private fun FullSessionRow(
     } else Modifier
         .trackPopoverAnchor { touchOffset = it }
         .combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = LocalIndication.current,
+            interactionSource = rowInteraction,
+            indication = null,
             enabled = enabled && !working,
             onClick = onClick,
             onLongClickLabel = actionLabel,
             onLongClick = openActions,
         )
+    val baseFill = when {
+        selected && glassy -> palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        selected -> palette.surface
+        glassy -> Color.Transparent
+        else -> palette.base
+    }
+    val rowFill = when {
+        !rowPressed -> baseFill
+        baseFill == Color.Transparent -> if (palette.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+        else -> pressedContainerColor(baseFill, palette)
+    }
+    val rowBorder = when {
+        selected && glassy -> modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.58f))
+        selected -> BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f))
+        else -> null
+    }
     Box(modifier.fillMaxWidth()) {
         Surface(
-            color = if (selected) palette.surface else palette.base,
+            color = rowFill,
             contentColor = palette.text,
-            shape = RoundedCornerShape(10.dp),
-            border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)) else null,
-            modifier = Modifier.fillMaxWidth(),
+            shape = rowShape,
+            border = rowBorder,
+            modifier = Modifier.fillMaxWidth().clip(rowShape),
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 50.dp).then(interaction)
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .let { if (selected) it.modexGlassSheen(rowShape, palette, strong = false) else it }
+                    .then(interaction)
                     .semantics(mergeDescendants = true) { this.selected = selected }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1185,25 +1464,60 @@ private fun FullSessionRow(
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selected) palette.accent else palette.subtext,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (queuedCount > 0) {
+                            val queuedLabel = tr("Queued · $queuedCount", "Hàng đợi · $queuedCount")
+                            val queuedShape = CircleShape
+                            Row(
+                                modifier = Modifier
+                                    .clip(queuedShape)
+                                    .background(
+                                        modexGlassInnerControlColor(
+                                            palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f),
+                                            palette,
+                                            accent = palette.accent,
+                                        ),
+                                        queuedShape,
+                                    )
+                                    .modexGlassSheen(queuedShape, palette, strong = false)
+                                    .border(modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.45f)), queuedShape)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                ChatGlyph(ChatIcon.Queue, color = palette.accent, glyphSize = 11.dp)
+                                Text(
+                                    queuedLabel,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.text,
+                                )
+                            }
+                        }
                     }
                 }
-                if (unread && !running && !working) {
-                    val unreadDesc = tr("Unread", "Chưa đọc")
-                    Box(
-                        Modifier.size(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                            .semantics { contentDescription = unreadDesc },
-                    )
-                }
-                if (running || working) {
-                    val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
-                    CircularProgressIndicator(
-                        Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (running || working) {
+                        val rowProgressDesc = if (working) tr("Session action pending", "Đang xử lý tác vụ phiên") else tr("Session running", "Phiên đang chạy")
+                        CircularProgressIndicator(
+                            Modifier.size(14.dp).semantics { contentDescription = rowProgressDesc },
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                    } else if (unread) {
+                        val unreadDesc = tr("Unread", "Chưa đọc")
+                        Box(
+                            Modifier.size(8.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent)
+                                .semantics { contentDescription = unreadDesc },
+                        )
+                    }
                 }
             }
         }

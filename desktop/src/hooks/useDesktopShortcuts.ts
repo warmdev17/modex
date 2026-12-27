@@ -76,7 +76,7 @@ export function useDesktopShortcuts({
 
       const hasDomOverlay = Boolean(
         document.querySelector(
-          '.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-preview-annotate-overlay',
+          '.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-mermaid-modal-backdrop, .mx-preview-annotate-overlay',
         ),
       );
       const anyModalOpen =

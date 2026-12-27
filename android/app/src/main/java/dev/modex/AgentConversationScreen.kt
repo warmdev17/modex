@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -52,70 +53,80 @@ internal fun AgentConversationScreen(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         SyncDialogSystemBars(palette, clearDimBehind = true)
-        Surface(Modifier.fillMaxSize(), color = palette.base) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val backDesc = if (conversation.isOrchestratorStep) {
-                        tr("Back to Orchestrator", "Quay lại Điều phối")
-                    } else {
-                        tr("Back to agents", "Quay lại danh sách agent")
-                    }
-                    ModexHeaderCircleButton(
-                        icon = ChatIcon.Back,
-                        description = backDesc,
-                        onClick = conversation::close,
-                    )
-                    if (conversation.agentRuntimeId.isNotBlank()) {
-                        AgentLogo(conversation.agentRuntimeId, size = 18.dp)
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                        Text(
-                            agent.label,
-                            Modifier.semantics { heading() },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        Box(Modifier.fillMaxSize().modexAmbientGlassBackdrop()) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = palette.text, tonalElevation = 0.dp) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+            ) {
+                ModexGlassTopBar(applyStatusBarPadding = true, applyHorizontalCutoutPadding = true) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val backDesc = if (conversation.isOrchestratorStep) {
+                            tr("Back to Orchestrator", "Quay lại Điều phối")
+                        } else {
+                            tr("Back to agents", "Quay lại danh sách agent")
+                        }
+                        ModexHeaderCircleButton(
+                            icon = ChatIcon.Back,
+                            description = backDesc,
+                            onClick = conversation::close,
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                        if (conversation.agentRuntimeId.isNotBlank()) {
+                            AgentLogo(conversation.agentRuntimeId, size = 18.dp)
+                        }
+                        Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                             Text(
-                                agentStatusLabel(effectiveStatus, LocalAppLanguage.current),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor,
+                                agent.label,
+                                Modifier.semantics { heading() },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                                Text(
+                                    agentStatusLabel(effectiveStatus, LocalAppLanguage.current),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        val badgeShape = RoundedCornerShape(8.dp)
+                        Surface(
+                            color = modexGlassSurfaceColor(palette.mantle, palette, strong = false),
+                            contentColor = palette.subtext,
+                            shape = badgeShape,
+                            border = modexGlassBorder(palette),
+                            modifier = Modifier.padding(end = 6.dp),
+                        ) {
+                            Text(
+                                tr("Read only", "Chỉ đọc"),
+                                Modifier
+                                    .modexGlassSheen(badgeShape, palette, strong = false)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.subtext,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
-                    Surface(
-                        color = palette.mantle,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.hairline),
-                        modifier = Modifier.padding(end = 6.dp),
-                    ) {
-                        Text(
-                            tr("Read only", "Chỉ đọc"),
-                            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.subtext,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
                 }
-                HorizontalDivider(color = palette.hairline)
                 val scroll = rememberLazyListState()
                 val scope = rememberCoroutineScope()
                 var openAtLatest by remember(agent.id) { mutableStateOf(true) }
@@ -150,10 +161,10 @@ internal fun AgentConversationScreen(
                         }
                 }
                 if (timeline.isEmpty() && conversation.loading) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
                         SkeletonBubbleList(contentDesc = tr("Loading agent activity", "Đang tải hoạt động của agent"))
                     }
-                } else Box(Modifier.weight(1f).fillMaxWidth()) {
+                } else Box(Modifier.weight(1f).fillMaxWidth().modexSymmetricCutoutHorizontalPadding()) {
                     val historyDesc = tr("Agent conversation history", "Lịch sử trò chuyện của agent")
                     LazyColumn(
                         state = scroll,
@@ -218,6 +229,7 @@ internal fun AgentConversationScreen(
                     }
                 }
             }
+        }
         }
     }
     preview?.let { AttachmentViewer(it, loadAttachment, host) { preview = null } }

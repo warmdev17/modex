@@ -217,7 +217,7 @@ export function SessionInspector({
                 tabIndex={subagentFilter === id ? 0 : -1}
                 aria-selected={subagentFilter === id}
                 aria-controls="mx-subagent-tabpanel"
-                className={`mx-seg-item ${subagentFilter === id ? 'active' : ''}`}
+                className={`mx-seg-item tabular ${subagentFilter === id ? 'active' : ''}`}
                 style={{ flex: 1, minWidth: 0, justifyContent: 'center', padding: '0 4px', fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                 onClick={() => {
                   setSubagentFilter(id);
@@ -241,7 +241,13 @@ export function SessionInspector({
             ))}
           </div>
 
-          <div id="mx-subagent-tabpanel" role="tabpanel" aria-labelledby={`mx-subagent-tab-${subagentFilter}`}>
+          <div
+            id="mx-subagent-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`mx-subagent-tab-${subagentFilter}`}
+            className="mx-subagent-tabpanel"
+          >
+          <div key={subagentFilter} className="mx-subagent-tabpanel-inner">
           {subagentPartition.visible.length === 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '12px 6px', fontSize: 12, color: 'var(--mx-subtext)', textAlign: 'center' }}>
               <span>
@@ -301,6 +307,7 @@ export function SessionInspector({
               )}
             </div>
           )}
+          </div>
           </div>
         </div>
       )}
@@ -377,7 +384,7 @@ export function SessionInspector({
           </div>
 
           {goal && (
-            <div style={{ fontSize: 12.5, padding: '6px 8px', background: 'var(--mx-mantle)', borderRadius: 'var(--mx-r-md)', border: '1px solid var(--mx-hairline)' }}>
+            <div className="mx-subcard" style={{ fontSize: 12.5, padding: '6px 8px' }}>
               {goal.objective}
             </div>
           )}

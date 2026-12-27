@@ -155,6 +155,15 @@ export function formatAgentLabel(agentId: string): string {
   }
 }
 
+export const NOTIFICATION_DEDUP_STORAGE_KEY = 'modex_notif_dedup_v1';
+export const NOTIFICATION_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface NotificationDedupPersistenceOptions {
+  storageKey?: string;
+  ttlMs?: number;
+  now?: () => number;
+}
+
 export function canonicalDedupKey(
   hostId: string,
   kind: NotificationKind,
@@ -171,41 +180,198 @@ export function canonicalDedupKey(
   return `turn:${hk}:${threadId}:${suffix}`;
 }
 
+/**
+ * Computes a deterministic dedup key for replayable hub events when an explicit
+ * identifier is available (never minting time-bucketed keys during snapshot suppression).
+ */
+export function canonicalEventDedupKey(
+  hostId: string,
+  eventName: string,
+  params: Record<string, unknown>,
+): string {
+  const hk = String(hostId || '').trim() || 'local';
+  if (eventName === 'orchestrator/run/updated') {
+    const runObj = params.run && typeof params.run === 'object' ? (params.run as Record<string, unknown>) : params;
+    const runId = String(runObj.id ?? params.run_id ?? '').trim();
+    const nextStatus = String(runObj.status ?? '').trim().toLowerCase();
+    if (!runId || !nextStatus) return '';
+    if (!nextStatus.startsWith('awaiting_') && nextStatus !== 'completed' && nextStatus !== 'failed') return '';
+    const gateObj =
+      runObj.pending_gate && typeof runObj.pending_gate === 'object'
+        ? (runObj.pending_gate as Record<string, unknown>)
+        : runObj.pendingGate && typeof runObj.pendingGate === 'object'
+          ? (runObj.pendingGate as Record<string, unknown>)
+          : null;
+    const gateSuffix = String(
+      gateObj?.id ?? gateObj?.kind ?? runObj.review_round ?? runObj.reviewRound ?? '',
+    ).trim();
+    return `orch:${hk}:${runId}:${nextStatus}:${gateSuffix}`;
+  }
+
+  const tid = String(params.thread_id ?? params.threadId ?? '').trim();
+  if (!tid || isSubagentEvent(tid, params)) return '';
+
+  if (eventName === 'decision/required') {
+    const decId = String(params.decision_id ?? '').trim();
+    return decId ? `dec:${hk}:${tid}:${decId}` : '';
+  }
+  if (eventName === 'turn/completed') {
+    const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : {};
+    const status = String(turnObj.status ?? '').trim().toLowerCase();
+    if (status === 'interrupted') return '';
+    const turnId = String(turnObj.id ?? params.turn_id ?? params.turnId ?? '').trim();
+    return turnId ? `turn:${hk}:${tid}:${turnId}` : '';
+  }
+  if (eventName === 'error') {
+    if (params.willRetry === true) return '';
+    const turnId = String(params.turnId ?? params.turn_id ?? '').trim();
+    return turnId ? `turn:${hk}:${tid}:${turnId}` : '';
+  }
+  return '';
+}
+
+interface PersistedDedupPayload {
+  v: 1;
+  seen: Array<[string, number]>;
+  resolved: Array<[string, number]>;
+}
+
 export class NotificationDeduplicator {
   private readonly maxEntries: number;
-  private readonly seen: string[] = [];
-  private readonly seenSet = new Set<string>();
-  private readonly resolved: string[] = [];
-  private readonly resolvedSet = new Set<string>();
+  private readonly storageKey: string;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private readonly seenMap = new Map<string, number>();
+  private readonly resolvedMap = new Map<string, number>();
 
-  constructor(maxEntries = 256) {
+  constructor(maxEntries = 256, opts?: NotificationDedupPersistenceOptions) {
     this.maxEntries = maxEntries > 0 ? maxEntries : 256;
+    this.storageKey = opts?.storageKey?.trim() ?? '';
+    this.ttlMs = typeof opts?.ttlMs === 'number' && opts.ttlMs > 0 ? opts.ttlMs : NOTIFICATION_DEDUP_TTL_MS;
+    this.now = opts?.now ?? Date.now;
+    if (this.storageKey) {
+      this.load();
+    }
   }
 
   shouldAlert(key: string): boolean {
     const clean = key.trim();
-    if (!clean || this.resolvedSet.has(clean) || this.seenSet.has(clean)) {
+    if (!clean) return false;
+    const nowMs = this.now();
+    this.pruneExpired(nowMs);
+    if (this.resolvedMap.has(clean) || this.seenMap.has(clean)) {
       return false;
     }
-    this.addBounded(this.seen, this.seenSet, clean);
+    this.addBounded(this.seenMap, clean, nowMs);
+    this.persist();
     return true;
+  }
+
+  recordSeen(key: string): void {
+    const clean = key.trim();
+    if (!clean) return;
+    const nowMs = this.now();
+    const pruned = this.pruneExpired(nowMs);
+    const had = this.seenMap.has(clean);
+    if (!had) {
+      this.addBounded(this.seenMap, clean, nowMs);
+    }
+    if (!had || pruned) {
+      this.persist();
+    }
   }
 
   markResolved(key: string): void {
     const clean = key.trim();
     if (!clean) return;
-    this.addBounded(this.seen, this.seenSet, clean);
-    this.addBounded(this.resolved, this.resolvedSet, clean);
+    const nowMs = this.now();
+    const pruned = this.pruneExpired(nowMs);
+    const hadSeen = this.seenMap.has(clean);
+    const hadResolved = this.resolvedMap.has(clean);
+    if (!hadSeen) {
+      this.addBounded(this.seenMap, clean, nowMs);
+    }
+    if (!hadResolved) {
+      this.addBounded(this.resolvedMap, clean, nowMs);
+    }
+    if (!hadSeen || !hadResolved || pruned) {
+      this.persist();
+    }
   }
 
-  private addBounded(list: string[], set: Set<string>, key: string): void {
-    if (!set.has(key)) {
-      list.push(key);
-      set.add(key);
+  hasSeen(key: string): boolean {
+    const clean = key.trim();
+    if (!clean) return false;
+    this.pruneExpired(this.now());
+    return this.seenMap.has(clean) || this.resolvedMap.has(clean);
+  }
+
+  private addBounded(map: Map<string, number>, key: string, ts: number): void {
+    if (!map.has(key)) {
+      map.set(key, ts);
     }
-    while (list.length > this.maxEntries) {
-      const evict = list.shift();
-      if (evict !== undefined) set.delete(evict);
+    while (map.size > this.maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private pruneExpired(nowMs: number): boolean {
+    if (this.ttlMs <= 0) return false;
+    let changed = false;
+    for (const [k, ts] of this.seenMap) {
+      if (nowMs - ts > this.ttlMs) {
+        this.seenMap.delete(k);
+        changed = true;
+      }
+    }
+    for (const [k, ts] of this.resolvedMap) {
+      if (nowMs - ts > this.ttlMs) {
+        this.resolvedMap.delete(k);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private load(): void {
+    if (!this.storageKey || typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(this.storageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<PersistedDedupPayload>;
+      if (!parsed || typeof parsed !== 'object') return;
+      const nowMs = this.now();
+      const ingest = (entries: unknown, target: Map<string, number>) => {
+        if (!Array.isArray(entries)) return;
+        for (const item of entries) {
+          if (!Array.isArray(item) || item.length !== 2) continue;
+          const [k, ts] = item;
+          if (typeof k !== 'string' || typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+          const clean = k.trim();
+          if (!clean || nowMs - ts > this.ttlMs || ts > nowMs + 60_000) continue;
+          this.addBounded(target, clean, ts);
+        }
+      };
+      ingest(parsed.seen, this.seenMap);
+      ingest(parsed.resolved, this.resolvedMap);
+    } catch {
+      // Ignore corrupt or inaccessible storage
+    }
+  }
+
+  private persist(): void {
+    if (!this.storageKey || typeof localStorage === 'undefined') return;
+    try {
+      const payload: PersistedDedupPayload = {
+        v: 1,
+        seen: Array.from(this.seenMap.entries()),
+        resolved: Array.from(this.resolvedMap.entries()),
+      };
+      localStorage.setItem(this.storageKey, JSON.stringify(payload));
+    } catch {
+      // Ignore quota or storage restrictions
     }
   }
 }

@@ -118,7 +118,11 @@ internal fun ModexViewModel.applyResponseFrame(
                 visibleHistory = page; hasOlderHistory = page.cursor.isNotBlank(); latestPromptAnchor = page.promptAnchor
                 if (isHistoryReadErrorBanner(error)) error = ""
                 sessions.loadHistory(target, page.entries, result.optBoolean("active_turn"), version, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+                if (ownedThread == selected && shouldAutoBackfillHistory(page.entries, page.cursor, MAX_HISTORY_BACKFILL_PAGES - 1)) {
+                    loadHistoryImpl(older = true, backfillRemaining = MAX_HISTORY_BACKFILL_PAGES - 1)
+                }
             }
+            refreshLiveConnectionNotification()
         }
         if (observationAgain.remove(target)) observeImpl(target)
         return
@@ -203,6 +207,17 @@ internal fun ModexViewModel.applyResponseFrame(
             notifCb = notifCb,
             sendFailure = sendFailure,
         )
+        if (operation.first in setOf(
+                "turn/interrupt",
+                "turn/start",
+                "threads/read",
+                "threads/resume",
+                "threads/start",
+                "threads/takeover",
+            )
+        ) {
+            refreshLiveConnectionNotification()
+        }
         return
     }
     val result = response.result
@@ -210,6 +225,7 @@ internal fun ModexViewModel.applyResponseFrame(
     if (operation.first == "turn/start" && opCapabilities.sessionOptions &&
         (result == null || !validTurnAcknowledgement(result))) {
         sessions.rejectTurn(operation.second)
+        refreshLiveConnectionNotification()
         if (operation.second == selected && notifCb == null) error = "${opCapabilities.label} did not confirm this turn. Your draft and selected files are still here. Review the conversation before retrying."
         notifCb?.invoke(false, "${opCapabilities.label} did not confirm this turn.")
         return
@@ -232,6 +248,22 @@ internal fun ModexViewModel.applyResponseFrame(
         notifCb = notifCb,
         projListGen = projListGen,
     )
+    if (operation.first in setOf(
+            "threads/rename",
+            "threads/archive",
+            "threads/unarchive",
+            "threads/delete",
+            "threads/start",
+            "threads/resume",
+            "threads/takeover",
+            "threads/fork",
+            "threads/read",
+            "turn/start",
+            "plans/respond",
+        )
+    ) {
+        refreshLiveConnectionNotification()
+    }
     if (applied) notifCb?.invoke(true, "")
 }
 
@@ -448,6 +480,7 @@ private fun ModexViewModel.applyResponseSuccess(
             }
             if (operation.first == "threads/delete") {
                 historyCache.remove(target); sessions.remove(target)
+                clearFollowUpFor(target)
                 promptDrafts.update(target, PromptDraft())
                 decisions = decisions.filterNot { it.optString("thread_id") == target }
                 modelChoices -= target; threadWorkspaces -= target; threadAgents -= target; titles -= target; antigravityTitleEventRequests.remove(target); projectMembership -= target
@@ -833,6 +866,9 @@ private fun ModexViewModel.applyResponseSuccess(
                         promptAnchor = resolveOlderPromptAnchor(incomingAnchor, currentJump.promptAnchor, cursor, mergedJumpEntries),
                     )
                     error = ""
+                    if (shouldAutoBackfillHistory(entries, cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = request.backfillRemaining - 1)
+                    }
                     return false
                 }
                 HistoryMode.LATEST, HistoryMode.OLDER -> {
@@ -860,6 +896,11 @@ private fun ModexViewModel.applyResponseSuccess(
                     val activeElapsedMs = if (request.mode == HistoryMode.LATEST) result.takeUnless { it.isNull("active_turn_elapsed_ms") }?.optLong("active_turn_elapsed_ms")?.takeIf { it >= 0 } else null
                     val executionPhaseRaw = if (request.mode == HistoryMode.LATEST) result.optString("execution_phase") else ""
                     sessions.loadHistory(selected, page.entries, active, if (request.mode == HistoryMode.LATEST) request.activity else -1, result.optString("active_turn_id"), activeElapsedMs, executionPhaseRaw)
+                    if (request.mode == HistoryMode.LATEST && shouldAutoBackfillHistory(page.entries, page.cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = (request.backfillRemaining - 1).coerceAtLeast(0))
+                    } else if (request.mode == HistoryMode.OLDER && shouldAutoBackfillHistory(entries, cursor, request.backfillRemaining)) {
+                        loadHistoryImpl(older = true, backfillRemaining = request.backfillRemaining - 1)
+                    }
                 }
             }
         }

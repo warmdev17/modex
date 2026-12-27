@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Star } from 'lucide-react';
+import { Star } from 'lucide-react';
 import { ModelIcon, isOrchestratorModel } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { Skeleton } from './Skeleton';
@@ -272,14 +272,10 @@ export function ModelEffortPopover({
                     <span style={{ fontSize: 12.5, fontWeight: active ? 600 : 500 }}>{eff.label}</span>
                     {isDefaultOnly && (
                       <span
-                        className="mono"
+                        className="mono mx-tag-chip"
                         style={{
                           fontSize: 10,
                           padding: '1px 6px',
-                          borderRadius: 'var(--mx-r-pill)',
-                          background: 'var(--mx-mantle)',
-                          border: '1px solid var(--mx-hairline)',
-                          color: 'var(--mx-subtext)',
                         }}
                       >
                         default
@@ -338,10 +334,7 @@ export function ModelEffortPopover({
           {!hasOrchRoles || activeRoleGroups.length === 0 ? (
             switchingOrch || isOrchCurrentlySelected ? (
               <div className="mx-skeleton-card" aria-busy="true" style={{ padding: '8px 6px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ fontSize: 11.5, color: 'var(--mx-subtext)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Loader2 size={12} className="mx-spin" />
-                  <span>{t.loadingRoles}</span>
-                </div>
+                <span style={{ fontSize: 11.5, color: 'var(--mx-subtext)' }}>{t.loadingRoles}</span>
                 {[78, 66, 72].map((w, i) => (
                   <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <Skeleton circle width={15} height={15} />
@@ -546,14 +539,10 @@ export function ModelEffortPopover({
                             </span>
                           ) : m.isDefault && !userDefaultModel ? (
                             <span
-                              className="mono"
+                              className="mono mx-tag-chip"
                               style={{
                                 fontSize: 10,
                                 padding: '1px 6px',
-                                borderRadius: 'var(--mx-r-pill)',
-                                background: 'var(--mx-mantle)',
-                                border: '1px solid var(--mx-hairline)',
-                                color: 'var(--mx-subtext)',
                                 flexShrink: 0,
                               }}
                             >

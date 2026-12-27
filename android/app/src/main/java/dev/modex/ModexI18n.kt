@@ -6,7 +6,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.File
 import java.util.Locale
+import org.json.JSONArray
 
 internal enum class AppLanguage(val code: String) {
     SYSTEM("system"),
@@ -87,7 +89,82 @@ internal fun resolveInitialThemePrefs(
     else -> InitialThemePrefs(ThemeMode.SYSTEM, "catppuccin-mocha", "catppuccin-latte")
 }
 
+internal const val UI_STYLE_GLASSY = "glassy"
+internal const val UI_STYLE_BASIC = "basic"
+internal const val BACKDROP_INTENSITY_OFF = "off"
+internal const val BACKDROP_INTENSITY_SUBTLE = "subtle"
+internal const val BACKDROP_INTENSITY_VIVID = "vivid"
+internal const val MAX_USER_GOALS = 12
+internal const val MAX_USER_GOAL_CHARS = 64
+
+internal fun normalizeUiStyle(raw: String?): String =
+    if (raw?.trim()?.lowercase(Locale.ROOT) == UI_STYLE_BASIC) UI_STYLE_BASIC else UI_STYLE_GLASSY
+
+internal fun uiStyleToEnum(raw: String?): ModexUiStyle =
+    if (normalizeUiStyle(raw) == UI_STYLE_BASIC) ModexUiStyle.BASIC else ModexUiStyle.GLASSY
+
+internal fun normalizeBackdropIntensity(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+    BACKDROP_INTENSITY_OFF -> BACKDROP_INTENSITY_OFF
+    BACKDROP_INTENSITY_SUBTLE -> BACKDROP_INTENSITY_SUBTLE
+    BACKDROP_INTENSITY_VIVID -> BACKDROP_INTENSITY_VIVID
+    else -> BACKDROP_INTENSITY_VIVID
+}
+
+internal fun backdropIntensityToEnum(raw: String?): ModexBackdropIntensity = when (normalizeBackdropIntensity(raw)) {
+    BACKDROP_INTENSITY_OFF -> ModexBackdropIntensity.OFF
+    BACKDROP_INTENSITY_SUBTLE -> ModexBackdropIntensity.SUBTLE
+    else -> ModexBackdropIntensity.VIVID
+}
+
+internal fun truncateCodePoints(value: String, maxCodePoints: Int): String {
+    if (maxCodePoints <= 0 || value.isEmpty()) return ""
+    val count = value.codePointCount(0, value.length)
+    if (count <= maxCodePoints) return value
+    return value.substring(0, value.offsetByCodePoints(0, maxCodePoints))
+}
+
+internal fun normalizeUserGoal(raw: String): String =
+    truncateCodePoints(raw.trim().replace(Regex("[\\r\\n\\t]+"), " "), MAX_USER_GOAL_CHARS).trim()
+
+internal fun sanitizeUserGoals(raw: Collection<String>): List<String> =
+    raw.asSequence()
+        .map(::normalizeUserGoal)
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(MAX_USER_GOALS)
+        .toList()
+
+internal fun encodeUserGoalsJson(goals: List<String>): String =
+    JSONArray(sanitizeUserGoals(goals)).toString()
+
+internal fun decodeUserGoalsJson(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotBlank()) add(item)
+            }
+        }
+    }.map(::sanitizeUserGoals).getOrDefault(emptyList())
+}
+
+internal fun shouldPersistInitialOnboardingPending(
+    hasOnboardingKey: Boolean,
+    hasExistingPrefs: Boolean,
+    hasExistingHosts: Boolean,
+): Boolean = !hasOnboardingKey && !hasExistingPrefs && !hasExistingHosts
+
+internal fun resolveInitialOnboardingCompleted(
+    hasOnboardingKey: Boolean,
+    storedValue: Boolean,
+    hasExistingPrefs: Boolean,
+    hasExistingHosts: Boolean,
+): Boolean = if (hasOnboardingKey) storedValue else (hasExistingPrefs || hasExistingHosts)
+
 internal class AppPreferences(app: Context) {
+    private val modexApp = app.applicationContext as? ModexApplication
     private val store = app.getSharedPreferences("modex-app-prefs", Context.MODE_PRIVATE)
     var language by mutableStateOf(AppLanguage.fromCode(store.getString("language", AppLanguage.SYSTEM.code)))
         private set
@@ -102,6 +179,34 @@ internal class AppPreferences(app: Context) {
     var showHeaderUsage by mutableStateOf(store.getBoolean("show_header_usage", false))
         private set
     var autoExpandTurnActivity by mutableStateOf(store.getBoolean("auto_expand_turn_activity", false))
+        private set
+    var uiStyle by mutableStateOf(normalizeUiStyle(store.getString("ui_style", UI_STYLE_GLASSY)))
+        private set
+    var enhancedEffects by mutableStateOf(store.getBoolean("enhanced_effects", true))
+        private set
+    var backdropIntensity by mutableStateOf(
+        normalizeBackdropIntensity(store.getString("backdrop_intensity", BACKDROP_INTENSITY_VIVID)),
+    )
+        private set
+
+    private val hasExistingAppPrefs = store.all.keys.any { it != "onboarding_completed" }
+    private val hasExistingHosts = runCatching {
+        val dir = app.noBackupFilesDir
+        File(dir, "connections.enc").exists() ||
+            File(dir, "host.enc").exists() ||
+            File(dir, "cloud_account.enc").exists()
+    }.getOrDefault(false)
+    private val hasOnboardingKey = store.contains("onboarding_completed")
+    var onboardingCompleted by mutableStateOf(
+        resolveInitialOnboardingCompleted(
+            hasOnboardingKey = hasOnboardingKey,
+            storedValue = store.getBoolean("onboarding_completed", false),
+            hasExistingPrefs = hasExistingAppPrefs,
+            hasExistingHosts = hasExistingHosts,
+        ),
+    )
+        private set
+    var userGoals by mutableStateOf(decodeUserGoalsJson(store.getString("user_goals_json", null)))
         private set
 
     private val hasLegacyPrefs = store.contains("language") ||
@@ -130,7 +235,7 @@ internal class AppPreferences(app: Context) {
             ThemeMode.LIGHT -> lightThemeId
             ThemeMode.SYSTEM -> darkThemeId
         }
-    var accentId by mutableStateOf(accentPresetById(store.getString("accent_id", "theme").orEmpty()).id)
+    var accentId by mutableStateOf(normalizeAccentId(store.getString("accent_id", "theme")))
         private set
 
     var defaultAgent by mutableStateOf(
@@ -142,6 +247,9 @@ internal class AppPreferences(app: Context) {
 
     init {
         ModexI18n.setPreference(language)
+        if (shouldPersistInitialOnboardingPending(hasOnboardingKey, hasExistingAppPrefs, hasExistingHosts)) {
+            store.edit().putBoolean("onboarding_completed", false).apply()
+        }
     }
 
     fun activeThemeId(systemIsDark: Boolean): String =
@@ -151,6 +259,7 @@ internal class AppPreferences(app: Context) {
         ModexI18n.setPreference(next)
         language = next
         store.edit().putString("language", next.code).apply()
+        modexApp?.refreshConnectionNotification()
     }
 
     fun updateVoiceLanguage(next: VoiceLanguage) {
@@ -181,6 +290,34 @@ internal class AppPreferences(app: Context) {
     fun updateAutoExpandTurnActivity(enabled: Boolean) {
         autoExpandTurnActivity = enabled
         store.edit().putBoolean("auto_expand_turn_activity", enabled).apply()
+    }
+
+    fun updateUiStyle(next: String) {
+        val resolved = normalizeUiStyle(next)
+        uiStyle = resolved
+        store.edit().putString("ui_style", resolved).apply()
+    }
+
+    fun updateEnhancedEffects(enabled: Boolean) {
+        enhancedEffects = enabled
+        store.edit().putBoolean("enhanced_effects", enabled).apply()
+    }
+
+    fun updateBackdropIntensity(next: String) {
+        val resolved = normalizeBackdropIntensity(next)
+        backdropIntensity = resolved
+        store.edit().putString("backdrop_intensity", resolved).apply()
+    }
+
+    fun updateOnboardingCompleted(completed: Boolean) {
+        onboardingCompleted = completed
+        store.edit().putBoolean("onboarding_completed", completed).apply()
+    }
+
+    fun updateUserGoals(next: List<String>) {
+        val clean = sanitizeUserGoals(next)
+        userGoals = clean
+        store.edit().putString("user_goals_json", encodeUserGoalsJson(clean)).apply()
     }
 
     fun updateThemeMode(next: ThemeMode) {
@@ -223,9 +360,10 @@ internal class AppPreferences(app: Context) {
     }
 
     fun updateAccentId(next: String) {
-        val resolved = accentPresetById(next).id
+        val resolved = normalizeAccentId(next)
         accentId = resolved
         store.edit().putString("accent_id", resolved).apply()
+        modexApp?.refreshConnectionNotification()
     }
 
     fun defaultModelFor(agent: String): ModelChoice? =
@@ -263,11 +401,12 @@ internal class AppPreferences(app: Context) {
         darkThemeId: String = if (themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-mocha",
         lightThemeId: String = if (!themeSpecById(themeId).palette.isDark) themeSpecById(themeId).id else "catppuccin-latte",
         commitSync: Boolean = true,
+        onboardingCompleted: Boolean? = null,
     ) {
         val resolvedDark = darkThemeSpecById(darkThemeId).id
         val resolvedLight = lightThemeSpecById(lightThemeId).id
         val resolvedTheme = resolveActiveThemeId(themeMode, resolvedDark, resolvedLight, systemIsDark = true)
-        val resolvedAccent = accentPresetById(accentId).id
+        val resolvedAccent = normalizeAccentId(accentId)
         this.themeMode = themeMode
         this.darkThemeId = resolvedDark
         this.lightThemeId = resolvedLight
@@ -280,6 +419,10 @@ internal class AppPreferences(app: Context) {
             .putString("theme_id", resolvedTheme)
             .putString("accent_id", resolvedAccent)
             .putBoolean("show_header_usage", showHeaderUsage)
+        if (onboardingCompleted != null) {
+            this.onboardingCompleted = onboardingCompleted
+            editor.putBoolean("onboarding_completed", onboardingCompleted)
+        }
         if (commitSync) editor.commit() else editor.apply()
     }
 }

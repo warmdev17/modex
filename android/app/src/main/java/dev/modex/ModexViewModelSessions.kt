@@ -27,6 +27,7 @@ internal data class HistoryRequest(
     val mode: HistoryMode = if (cursor.isBlank()) HistoryMode.LATEST else HistoryMode.OLDER,
     val jumpGeneration: Long = 0L,
     val jumpTargetId: String = "",
+    val backfillRemaining: Int = 0,
 )
 
 internal data class LifecycleRequest(val target: String, val generation: Long, val selection: Long, val activity: Long)
@@ -72,7 +73,7 @@ internal fun ModexViewModel.syncHistoryLoadingFlagsImpl() {
     historyJumpLoading = historyRequests.values.any { it.mode == HistoryMode.JUMP && it.jumpGeneration == jumpGeneration }
 }
 
-internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
+internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false, backfillRemaining: Int? = null) {
     if (!connected || selected.isBlank() || ownedThread != selected) return
     val activeJump = if (older) jumpedHistory else null
     val mode = when {
@@ -89,7 +90,8 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
     if (older && (cursor.isBlank() || olderHistoryLoading || historyLoading || historyJumpLoading)) return
     if (older) { olderHistoryLoading = true; error = "" } else historyLoading = true
     val gen = if (mode == HistoryMode.JUMP_OLDER) jumpGeneration else 0L
-    val limit = if (mode == HistoryMode.OLDER || mode == HistoryMode.JUMP_OLDER) 25 else 15
+    val limit = if (mode == HistoryMode.OLDER || mode == HistoryMode.JUMP_OLDER) 50 else 30
+    val nextBackfill = (backfillRemaining ?: if (older) MAX_HISTORY_BACKFILL_PAGES - 1 else MAX_HISTORY_BACKFILL_PAGES).coerceAtLeast(0)
     val params = withWorkspace(JSONObject().put("thread_id", selected).put("include_turns", true).put("limit", limit), selectedWorkspace)
     if (cursor.isNotBlank()) params.put("cursor", cursor)
     request("threads/read", params, selected)?.let {
@@ -100,6 +102,7 @@ internal fun ModexViewModel.loadHistoryImpl(older: Boolean = false) {
             before = if (mode == HistoryMode.LATEST) messages else emptyList(),
             mode = mode,
             jumpGeneration = gen,
+            backfillRemaining = nextBackfill,
         )
     } ?: syncHistoryLoadingFlagsImpl()
 }
@@ -526,7 +529,7 @@ internal fun ModexViewModel.observeImpl(target: String) {
     if (!connected || target.isBlank() || legacyIsSubagentThreadId(target) || target in knownSubagentIds || orchestratorState.isStepThread(target)) return
     if (observationRequests.values.any { it.first == target }) { observationAgain += target; return }
     if (observationRequests.size >= 32) return
-    val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 10), threadWorkspaces[target].orEmpty())
+    val params = withWorkspace(JSONObject().put("thread_id", target).put("include_turns", true).put("limit", 30), threadWorkspaces[target].orEmpty())
     request("threads/read", params, target)?.let { observationRequests[it] = target to sessions.activityVersion(target) }
 }
 

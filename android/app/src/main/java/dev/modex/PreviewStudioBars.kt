@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -41,7 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 
 internal fun formatIssuesSummary(
     consoleCount: Int,
@@ -98,7 +101,8 @@ internal fun PreviewStudioModeBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .background(palette.base)
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         ModexSegmentedControl(
@@ -111,7 +115,7 @@ internal fun PreviewStudioModeBar(
             compact = true,
         )
     }
-    HorizontalDivider(color = palette.hairline)
+    ModexGlassTopBarDivider()
 }
 
 @Composable
@@ -142,6 +146,8 @@ internal fun PreviewStudioHeaderBar(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -169,17 +175,20 @@ internal fun PreviewStudioHeaderBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (isRef) {
+                    val refShape = RoundedCornerShape(8.dp)
                     Surface(
-                        color = palette.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.55f)),
+                        color = modexGlassSurfaceColor(palette.surface, palette),
+                        shape = refShape,
+                        border = modexGlassBorder(palette, accent = palette.accent.copy(alpha = 0.55f)),
                     ) {
                         Text(
                             "REF",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .modexGlassSheen(refShape, palette)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -264,7 +273,7 @@ internal fun PreviewStudioHeaderBar(
             )
         }
     }
-    HorizontalDivider(color = palette.hairline)
+    ModexGlassTopBarDivider()
 }
 
 @Composable
@@ -287,7 +296,8 @@ internal fun PreviewStudioRouteBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(palette.mantle)
+            .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true)
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .semantics { contentDescription = routeBarDesc },
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -399,16 +409,41 @@ internal fun PreviewStudioRouteBar(
                 }
             }
         }
-        if (routeError.isNotEmpty()) {
-            Text(
-                routeError,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.danger,
-                modifier = Modifier.padding(start = 12.dp),
-            )
-        }
     }
     HorizontalDivider(color = palette.hairline)
+    if (routeError.isNotEmpty()) {
+        // Zero-height overlay below the divider so validation errors never resize the WebView viewport.
+        Layout(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(2f),
+            content = {
+                val errShape = RoundedCornerShape(10.dp)
+                Surface(
+                    color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                    shape = errShape,
+                    border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        routeError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.danger,
+                        modifier = Modifier
+                            .modexGlassSheen(errShape, palette, strong = true)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            },
+        ) { measurables, constraints ->
+            val placeable = measurables.first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            layout(width = placeable.width, height = 0) {
+                placeable.placeRelative(0, 0)
+            }
+        }
+    }
 }
 
 @Composable
@@ -433,177 +468,221 @@ internal fun PreviewStudioStatusBanners(
     val palette = LocalModexPalette.current
     val lang = LocalAppLanguage.current
     val totalIssues = consoleErrorCount + networkErrorCount
-
-    if (loadProgress in 1..99 || tunnelConnecting) {
-        LinearProgressIndicator(
-            progress = { if (tunnelConnecting) 0.35f else loadProgress / 100f },
-            modifier = Modifier.fillMaxWidth(),
-            color = palette.accent,
-            trackColor = palette.surface,
-        )
+    val hasProgress = loadProgress in 1..99 || tunnelConnecting
+    val hasCodeUpdated = activeTunnel != null && codeUpdated
+    val hasBlocked = blockedNotice.isNotBlank()
+    val hasPageError = pageError.isNotBlank()
+    val hasTargetsError = targetsError.isNotBlank() && !showTargetSheet
+    val hasIssues = activeTunnel != null && totalIssues > 0
+    if (!hasProgress && !hasCodeUpdated && !hasBlocked && !hasPageError && !hasTargetsError && !hasIssues) {
+        return
     }
 
-    if (activeTunnel != null && codeUpdated) {
-        val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
-        Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.success.copy(alpha = 0.6f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .semantics { contentDescription = codeUpdatedDesc },
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
-                Text(
-                    tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(vertical = 4.dp),
-                )
-                TextButton(
-                    onClick = onReloadUpdated,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Reload", "Tải lại"), color = palette.success)
+    // Zero-height overlay drawn above the sibling WebView Box (zIndex = 1f) so progress/notices never resize the viewport.
+    Layout(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(1f),
+        content = {
+            Column(Modifier.fillMaxWidth()) {
+                if (hasProgress) {
+                    LinearProgressIndicator(
+                        progress = { if (tunnelConnecting) 0.35f else loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = palette.accent,
+                        trackColor = palette.surface.copy(alpha = 0.35f),
+                    )
                 }
-                IconButton(onClick = onDismissCodeUpdated, modifier = Modifier.size(48.dp)) {
-                    ChatGlyph(ChatIcon.Close, description = tr("Dismiss reload banner", "Ẩn thông báo tải lại"), color = palette.subtext, glyphSize = 18.dp)
-                }
-            }
-        }
-    }
 
-    if (blockedNotice.isNotBlank()) {
-        Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.warning.copy(alpha = 0.6f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    blockedNotice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.warning,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onDismissBlockedNotice, modifier = Modifier.size(48.dp)) {
-                    ChatGlyph(ChatIcon.Close, description = tr("Dismiss notice", "Ẩn thông báo"), color = palette.subtext, glyphSize = 18.dp)
-                }
-            }
-        }
-    }
-
-    if (pageError.isNotBlank()) {
-        Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    pageError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
-                        onClick = onRetryPage,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                if (hasCodeUpdated) {
+                    val codeUpdatedDesc = tr("Code updated banner", "Thông báo mã đã cập nhật")
+                    val bannerShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                        shape = bannerShape,
+                        border = modexGlassBorder(palette, accent = palette.success.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .semantics { contentDescription = codeUpdatedDesc },
                     ) {
-                        Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
-                    }
-                    TextButton(
-                        onClick = onOpenTargets,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(tr("Servers", "Máy chủ"), color = palette.subtext, maxLines = 1, softWrap = false)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(bannerShape, palette, strong = true)
+                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(palette.success))
+                            Text(
+                                tr("Code updated · Reload to see changes", "Mã đã cập nhật · Tải lại để xem thay đổi"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                            )
+                            TextButton(
+                                onClick = onReloadUpdated,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Reload", "Tải lại"), color = palette.success)
+                            }
+                            IconButton(onClick = onDismissCodeUpdated, modifier = Modifier.size(48.dp)) {
+                                ChatGlyph(ChatIcon.Close, description = tr("Dismiss reload banner", "Ẩn thông báo tải lại"), color = palette.subtext, glyphSize = 18.dp)
+                            }
+                        }
                     }
                 }
-            }
-        }
-    }
 
-    if (targetsError.isNotBlank() && !showTargetSheet) {
-        Surface(
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    targetsError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.danger,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onOpenTargets,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(tr("Servers", "Máy chủ"), color = palette.accent)
+                if (hasBlocked) {
+                    val bannerShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                        shape = bannerShape,
+                        border = modexGlassBorder(palette, accent = palette.warning.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(bannerShape, palette, strong = true)
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                blockedNotice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.warning,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = onDismissBlockedNotice, modifier = Modifier.size(48.dp)) {
+                                ChatGlyph(ChatIcon.Close, description = tr("Dismiss notice", "Ẩn thông báo"), color = palette.subtext, glyphSize = 18.dp)
+                            }
+                        }
+                    }
+                }
+
+                if (hasPageError) {
+                    val bannerShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                        shape = bannerShape,
+                        border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(bannerShape, palette, strong = true)
+                                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                pageError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.danger,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = onRetryPage,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Retry", "Thử lại"), color = palette.accent, maxLines = 1, softWrap = false)
+                                }
+                                TextButton(
+                                    onClick = onOpenTargets,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(tr("Servers", "Máy chủ"), color = palette.subtext, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hasTargetsError) {
+                    val bannerShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                        shape = bannerShape,
+                        border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(bannerShape, palette, strong = true)
+                                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                targetsError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onOpenTargets,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Servers", "Máy chủ"), color = palette.accent)
+                            }
+                        }
+                    }
+                }
+
+                if (hasIssues) {
+                    val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
+                    val bannerShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        onClick = onOpenIssues,
+                        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                        shape = bannerShape,
+                        border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = viewIssuesDesc },
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .modexGlassSheen(bannerShape, palette, strong = true)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
+                            Text(
+                                formatIssuesSummary(consoleErrorCount, networkErrorCount, lang),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.danger,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(tr("View", "Xem"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    if (activeTunnel != null && totalIssues > 0) {
-        val viewIssuesDesc = tr("View preview issues", "Xem sự cố bản xem trước")
-        Surface(
-            onClick = onOpenIssues,
-            color = palette.mantle,
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(0.5.dp, palette.danger.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .heightIn(min = 48.dp)
-                .semantics { contentDescription = viewIssuesDesc },
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 16.dp)
-                Text(
-                    formatIssuesSummary(consoleErrorCount, networkErrorCount, lang),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.danger,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(tr("View", "Xem"), style = MaterialTheme.typography.labelSmall, color = palette.accent)
-            }
+        },
+    ) { measurables, constraints ->
+        val placeable = measurables.first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+        layout(width = placeable.width, height = 0) {
+            placeable.placeRelative(0, 0)
         }
     }
 }
@@ -631,7 +710,8 @@ internal fun PreviewStudioBottomBar(
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .background(palette.base),
+            .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+            .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = true),
     ) {
         val stackRows = maxWidth < 380.dp || fontScale > 1.15f
         @Composable
@@ -650,15 +730,17 @@ internal fun PreviewStudioBottomBar(
         }
         @Composable
         fun inspectBtn(btnModifier: Modifier) {
+            val inspectBorder = if (inspectMode) {
+                BorderStroke(1.dp, palette.accent)
+            } else {
+                modexGlassBorder(palette)
+            }
             Surface(
                 onClick = onToggleInspect,
                 enabled = tunnelActive && !tunnelConnecting && !capturing && !annotationSending,
-                color = if (inspectMode) palette.surface else palette.mantle,
+                color = modexGlassSurfaceColor(if (inspectMode) palette.surface else palette.mantle, palette),
                 shape = CircleShape,
-                border = BorderStroke(
-                    if (inspectMode) 1.dp else 0.5.dp,
-                    if (inspectMode) palette.accent else palette.hairline,
-                ),
+                border = inspectBorder,
                 modifier = btnModifier
                     .heightIn(min = 48.dp)
                     .semantics {
@@ -667,7 +749,9 @@ internal fun PreviewStudioBottomBar(
                     },
             ) {
                 Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    Modifier
+                        .modexGlassSheen(CircleShape, palette)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {

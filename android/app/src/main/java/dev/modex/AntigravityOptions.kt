@@ -1,6 +1,8 @@
 package dev.modex
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -9,8 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -177,6 +180,7 @@ internal fun AntigravityModeButton(
 ) {
     val label = mode?.currentLabel ?: tr("Execution mode", "Chế độ thực thi")
     val palette = LocalModexPalette.current
+    val uiStyle = LocalModexUiStyle.current
     val interaction = remember { MutableInteractionSource() }
     val buttonEnabled = enabled && !loading
     val pressed by interaction.collectModexPressedAsState(buttonEnabled)
@@ -190,16 +194,22 @@ internal fun AntigravityModeButton(
     val modeId = mode?.current.orEmpty()
     val isPlan = modeId == "plan"
     val isAuto = modeId == "auto"
-    val chipColor = when {
-        needsAttention -> palette.danger.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        isPlan -> palette.planAccent.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
-        else -> palette.surface
+    val accentTint = when {
+        needsAttention -> palette.danger
+        isPlan -> palette.planAccent
+        else -> null
     }
-    val chipBorder = when {
-        needsAttention -> palette.danger.copy(alpha = 0.45f)
-        isPlan -> palette.planAccent.copy(alpha = 0.45f)
-        else -> softHairline(palette)
+    val baseChipColor = if (accentTint != null) {
+        if (uiStyle == ModexUiStyle.GLASSY) {
+            androidx.compose.ui.graphics.lerp(palette.mantle, accentTint, if (palette.isDark) 0.16f else 0.12f)
+        } else {
+            accentTint.copy(alpha = if (palette.isDark) 0.16f else 0.12f)
+        }
+    } else {
+        palette.surface
     }
+    val chipColor = modexGlassInnerControlColor(baseChipColor, palette, accent = accentTint)
+    val chipBorder = modexGlassBorder(palette, accent = accentTint?.copy(alpha = 0.45f))
     val iconColor = when {
         needsAttention -> palette.danger
         isPlan -> palette.planAccent
@@ -221,17 +231,18 @@ internal fun AntigravityModeButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = activeChipColor,
-            border = BorderStroke(0.5.dp, chipBorder),
-            modifier = Modifier.size(40.dp),
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(activeChipColor, CircleShape)
+                .modexGlassSheen(CircleShape, palette, strong = false)
+                .border(chipBorder, CircleShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
-                else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
-                else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
-            }
+            if (changing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = palette.subtext)
+            else if (!loading && needsAttention) ChatGlyph(ChatIcon.Error, color = palette.danger, glyphSize = 18.dp)
+            else ChatGlyph(executionModeIcon(modeId), color = iconColor, glyphSize = 18.dp)
         }
     }
 }
@@ -326,18 +337,14 @@ internal fun AntigravityModeDialog(
     val palette = LocalModexPalette.current
     ModexBottomSheet(
         title = tr("Execution mode", "Chế độ thực thi"),
+        leading = {
+            ChatGlyph(
+                executionModeIcon(mode?.current.orEmpty()),
+                color = if (mode?.current == "plan") palette.planAccent else palette.accent,
+            )
+        },
         trailing = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (loading) {
-                    val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp).semantics { contentDescription = syncingDesc },
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
-                }
-                TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) }
-            }
+            TextButton(onClick = onClose) { Text(tr("Close", "Đóng"), color = palette.subtext) }
         },
         onDismiss = onClose,
     ) {
@@ -356,29 +363,57 @@ internal fun AntigravityModeDialog(
                 Text(tr("This Antigravity session has no available execution modes.", "Phiên Antigravity này không có chế độ thực thi khả dụng."), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
             }
             val showRefresh = error.isNotBlank() || (!loading && (mode == null || recovery || uncertain))
-            if (mode != null || showRefresh) {
+            if (loading && (mode == null || mode.values.isEmpty())) {
+                val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                val pulse = rememberSkeletonPulse("agyModeSkeleton")
                 SheetGroupCard {
-                    mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
-                        if (idx > 0) HorizontalDivider(color = palette.hairline)
-                        val selected = value == mode.current
-                        val enabled = canChange && !loading && !uncertain && (!selected || recovery)
-                        SheetActionRow(
-                            title = label,
-                            subtitle = mode.descriptions[value],
-                            enabled = enabled,
-                            selected = selected,
-                            accentColor = if (value == "plan") palette.planAccent else palette.accent,
-                            onClick = { onSelect(value) },
-                        )
+                    Column(Modifier.fillMaxWidth().semantics { contentDescription = syncingDesc }) {
+                        repeat(3) { idx ->
+                            if (idx > 0) HorizontalDivider(color = softHairline(palette))
+                            SkeletonListRow(leadingSize = 20.dp, pulseAlpha = pulse.value)
+                        }
                     }
-                    if (showRefresh) {
-                        if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
-                        SheetActionRow(
-                            icon = ChatIcon.Refresh,
-                            title = tr("Refresh", "Làm mới"),
-                            enabled = canRefresh && !loading,
-                            onClick = onRefresh,
-                        )
+                }
+            } else if (mode != null || showRefresh) {
+                SheetGroupCard {
+                    Box(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth()) {
+                            mode?.values?.entries?.forEachIndexed { idx, (value, label) ->
+                                if (idx > 0) HorizontalDivider(color = palette.hairline)
+                                val selected = value == mode.current
+                                val enabled = canChange && !loading && !uncertain && (!selected || recovery)
+                                SheetActionRow(
+                                    icon = executionModeIcon(value),
+                                    title = label,
+                                    subtitle = mode.descriptions[value],
+                                    enabled = enabled,
+                                    selected = selected,
+                                    accentColor = if (value == "plan") palette.planAccent else palette.accent,
+                                    onClick = { onSelect(value) },
+                                )
+                            }
+                            if (showRefresh) {
+                                if (mode?.values?.isNotEmpty() == true) HorizontalDivider(color = palette.hairline)
+                                SheetActionRow(
+                                    icon = ChatIcon.Refresh,
+                                    title = tr("Refresh", "Làm mới"),
+                                    enabled = canRefresh && !loading,
+                                    onClick = onRefresh,
+                                )
+                            }
+                        }
+                        if (loading) {
+                            val syncingDesc = tr("Syncing session settings", "Đang đồng bộ cài đặt phiên")
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .align(Alignment.TopCenter)
+                                    .semantics { contentDescription = syncingDesc },
+                                color = palette.accent,
+                                trackColor = palette.base.copy(alpha = 0.35f),
+                            )
+                        }
                     }
                 }
             }

@@ -26,8 +26,17 @@ internal fun ConnectionIssueDialog(
         onDismissRequest = onClose,
         titleContentColor = palette.danger,
         icon = {
-            Surface(color = palette.danger.copy(alpha = 0.14f), shape = CircleShape) {
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            Surface(
+                color = palette.danger.copy(alpha = 0.14f),
+                shape = CircleShape,
+                border = modexGlassBorder(palette, accent = if (LocalModexUiStyle.current == ModexUiStyle.GLASSY) palette.danger.copy(alpha = 0.35f) else null),
+            ) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .modexGlassSheen(CircleShape, palette),
+                    contentAlignment = Alignment.Center,
+                ) {
                     ChatGlyph(ChatIcon.Error, color = palette.danger)
                 }
             }

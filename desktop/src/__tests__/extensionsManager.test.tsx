@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionsTab } from '../components/settings/ExtensionsTab';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import type { ModexWSClient } from '../lib/wsClient';
 
 const EN = stringsFor('en');
+const ST = settingsStringsFor('en');
 
 function makeClient(callImpl: (method: string, params?: Record<string, unknown>) => Promise<unknown>): ModexWSClient {
   return { call: vi.fn(callImpl) } as unknown as ModexWSClient;
@@ -126,10 +128,10 @@ describe('ExtensionsTab (Skills & MCP manager)', () => {
       throw new Error(`unexpected method ${method}`);
     });
 
-    render(<ExtensionsTab t={EN} client={client} workspace="/repo" active onToast={onToast} />);
+    render(<ExtensionsTab t={EN} st={ST} client={client} workspace="/repo" active onToast={onToast} />);
 
     await waitFor(() => expect(screen.getByText('gitnexus')).toBeTruthy());
-    expect(screen.getByText(EN.extensionsEnvConfiguredBadge)).toBeTruthy();
+    expect(screen.getByText(ST.extensionsEnvConfiguredBadge)).toBeTruthy();
 
     const mcpSwitch = screen.getByRole('switch', { name: 'gitnexus (codex user)' });
     expect(mcpSwitch.getAttribute('aria-checked')).toBe('true');
@@ -167,10 +169,10 @@ describe('ExtensionsTab (Skills & MCP manager)', () => {
       return Promise.reject(new Error('unexpected'));
     });
 
-    const { rerender } = render(<ExtensionsTab t={EN} client={client} workspace="/old" active onToast={vi.fn()} />);
-    rerender(<ExtensionsTab t={EN} client={client} workspace="/new" active onToast={vi.fn()} />);
+    const { rerender } = render(<ExtensionsTab t={EN} st={ST} client={client} workspace="/old" active onToast={vi.fn()} />);
+    rerender(<ExtensionsTab t={EN} st={ST} client={client} workspace="/new" active onToast={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getByText(EN.extensionsUnsupported)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(ST.extensionsUnsupported)).toBeTruthy());
 
     await act(async () => {
       firstDeferred.resolve?.({
@@ -194,6 +196,6 @@ describe('ExtensionsTab (Skills & MCP manager)', () => {
     });
 
     expect(screen.queryByText('stale-server')).toBeNull();
-    expect(screen.getByText(EN.extensionsUnsupported)).toBeTruthy();
+    expect(screen.getByText(ST.extensionsUnsupported)).toBeTruthy();
   });
 });

@@ -775,14 +775,18 @@ export function PreviewStudioPane({
                   {targets.map((tg) => (
                     <div
                       key={tg.id}
+                      className="mx-subcard"
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: 6,
                         padding: '5px 7px',
-                        borderRadius: 'var(--mx-r-sm)',
-                        border: '1px solid var(--mx-hairline)',
-                        background: activeTarget?.port === tg.port ? 'var(--mx-primary-container)' : 'var(--mx-mantle)',
+                        ...(activeTarget?.port === tg.port
+                          ? {
+                              background: 'color-mix(in srgb, var(--mx-accent) 16%, transparent)',
+                              borderColor: 'color-mix(in srgb, var(--mx-accent) 48%, transparent)',
+                            }
+                          : undefined),
                       }}
                     >
                       <span className={`mx-dot ${tg.listening ? 'ok' : ''}`} />
@@ -1091,13 +1095,19 @@ export function PreviewStudioPane({
       })()}
 
       {isRefMode && refErr && (
-        <div style={{ padding: '8px 12px', fontSize: 12.5, background: 'var(--mx-error-container)', color: 'var(--mx-danger)', borderBottom: '1px solid var(--mx-danger)' }}>
+        <div
+          className="mx-callout-danger"
+          style={{ padding: '8px 12px', fontSize: 12.5, borderRadius: 0, borderWidth: '0 0 1px 0' }}
+        >
           {refErr}
         </div>
       )}
 
       {!isRefMode && tunnelErr && (
-        <div style={{ padding: '8px 12px', fontSize: 12.5, background: 'var(--mx-error-container)', color: 'var(--mx-danger)', borderBottom: '1px solid var(--mx-danger)' }}>
+        <div
+          className="mx-callout-danger"
+          style={{ padding: '8px 12px', fontSize: 12.5, borderRadius: 0, borderWidth: '0 0 1px 0' }}
+        >
           {tunnelErr}
         </div>
       )}

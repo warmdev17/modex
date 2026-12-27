@@ -20,6 +20,7 @@ interface ModexSelectProps {
   mono?: boolean;
   compact?: boolean;
   quiet?: boolean;
+  hideDot?: boolean;
   disabled?: boolean;
   planAccent?: boolean;
   icon?: ReactNode;
@@ -38,6 +39,7 @@ export function ModexSelect({
   mono = false,
   compact = false,
   quiet = false,
+  hideDot = false,
   disabled = false,
   planAccent = false,
   icon,
@@ -199,14 +201,10 @@ export function ModexSelect({
                 </span>
                 {opt.badge && (
                   <span
-                    className="mono"
+                    className="mono mx-tag-chip"
                     style={{
                       fontSize: 10,
                       padding: '1px 6px',
-                      borderRadius: 'var(--mx-r-pill)',
-                      background: 'var(--mx-mantle)',
-                      border: '1px solid var(--mx-hairline)',
-                      color: 'var(--mx-subtext)',
                     }}
                   >
                     {opt.badge}
@@ -254,7 +252,7 @@ export function ModexSelect({
         }}
       >
         <span className="mx-select-label">
-          {quiet && !icon && <span className={`mx-mode-dot ${planAccent ? 'plan' : ''}`} />}
+          {quiet && !icon && !hideDot && <span className={`mx-mode-dot ${planAccent ? 'plan' : ''}`} />}
           {icon}
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {selectedOpt?.label || value || placeholder}

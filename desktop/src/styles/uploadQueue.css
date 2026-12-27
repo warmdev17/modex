@@ -1,3 +1,15 @@
+.mx-composer-float-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
 .mx-upload-queue-row {
   display: flex;
   align-items: center;
@@ -5,6 +17,7 @@
 }
 
 .mx-upload-queue-chip {
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -12,10 +25,17 @@
   min-height: 28px;
   padding: 3px 6px 3px 10px;
   border-radius: var(--mx-r-pill);
-  background: var(--mx-base);
+  background: var(--mx-mantle);
   border: 1px solid var(--mx-hairline);
   color: var(--mx-subtext);
   font-size: var(--mx-ui-sm);
+}
+
+.mx-composer-float-strip .mx-voice-bar {
+  pointer-events: auto;
+  max-width: 100%;
+  background: var(--mx-mantle);
+  border: 1px solid var(--mx-hairline);
 }
 
 .mx-upload-queue-spinner {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
 import { FollowUpQueueStrip } from './FollowUpQueueStrip';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -537,10 +537,11 @@ export function Composer({
   };
 
   // Sync external draft updates (thread switch, @mention insert, send clear, rollback)
-  // without clobbering active IME composition. Include activeThreadId so switching
-  // between two threads whose saved drafts are both '' still clears localDraft.
+  // synchronously before paint without clobbering active IME composition. Include
+  // activeThreadId so switching between two threads whose saved drafts are both '' still
+  // clears localDraft.
   const prevThreadIdRef = useRef(activeThreadId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const threadChanged = activeThreadId !== prevThreadIdRef.current;
     prevThreadIdRef.current = activeThreadId;
     if (threadChanged) {
@@ -569,7 +570,8 @@ export function Composer({
   }, [activeThreadId, draftText]);
 
   // Flush any debounced draft into the outgoing thread's handler on switch/unmount.
-  useEffect(() => {
+  // Keep in useLayoutEffect so cleanup runs before the draft sync layout effect clears syncTimerRef.
+  useLayoutEffect(() => {
     return () => {
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
@@ -947,6 +949,17 @@ export function Composer({
     onSend(current);
   };
 
+  const handleEditQueuedFollowUp = (id: string) => {
+    onEditQueuedFollowUp?.(id);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+
   const rect = popupOptions.length > 0 ? textareaRef.current?.getBoundingClientRect() : null;
 
   return (
@@ -992,6 +1005,54 @@ export function Composer({
       )}
 
       <div className="mx-composer-inner">
+        {(uploadProgress.uploading || dictating) && (
+          <div className="mx-composer-float-strip">
+            {uploadProgress.uploading && (
+              <div className="mx-upload-queue-row">
+                <div className="mx-upload-queue-chip" role="status" aria-live="polite">
+                  <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
+                  <span className="mx-upload-queue-label">
+                    {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
+                  </span>
+                  <button
+                    type="button"
+                    className="mx-upload-queue-cancel"
+                    onClick={() => uploadQueueRef.current?.cancelAll()}
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {dictating && (
+              <div className="mx-voice-bar">
+                <span className="mx-voice-dot" aria-hidden="true" />
+                <span className="mx-voice-text" aria-live="off">
+                  {stoppingVoice ? t.voiceStopping : interimTranscript || t.voiceListening}
+                </span>
+                <button
+                  type="button"
+                  className="mx-voice-lang-btn"
+                  onClick={handleCycleVoiceLang}
+                  title={t.voiceLangCycleHint}
+                  aria-label={`${t.voiceLangCycleHint}: ${voiceLangShortLabel(voiceLang, lang)}`}
+                >
+                  {voiceLangShortLabel(voiceLang, lang)}
+                </button>
+                <button
+                  type="button"
+                  className="mx-voice-stop-btn"
+                  onClick={stopDictation}
+                  title={t.voiceStop}
+                  aria-label={t.voiceStop}
+                >
+                  <ChatGlyph name="stop" size={11} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <FollowUpQueueStrip
           t={t}
           items={queuedFollowUps}
@@ -1000,28 +1061,10 @@ export function Composer({
           onDispatchNext={onDispatchNextFollowUp}
           onClear={onClearQueuedFollowUps}
           onMove={onMoveQueuedFollowUp}
-          onEdit={onEditQueuedFollowUp}
+          onEdit={onEditQueuedFollowUp ? handleEditQueuedFollowUp : undefined}
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
-          {uploadProgress.uploading && (
-            <div className="mx-upload-queue-row">
-              <div className="mx-upload-queue-chip" role="status" aria-live="polite">
-                <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
-                <span className="mx-upload-queue-label">
-                  {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
-                </span>
-                <button
-                  type="button"
-                  className="mx-upload-queue-cancel"
-                  onClick={() => uploadQueueRef.current?.cancelAll()}
-                >
-                  {t.cancel}
-                </button>
-              </div>
-            </div>
-          )}
-
           {attachments.length > 0 && (
             <div className="mx-att-row">
               {attachments.map((att, idx) =>
@@ -1212,32 +1255,6 @@ export function Composer({
             }}
           />
 
-          {dictating && (
-            <div className="mx-voice-bar">
-              <span className="mx-voice-dot" aria-hidden="true" />
-              <span className="mx-voice-text" aria-live="off">
-                {stoppingVoice ? t.voiceStopping : interimTranscript || t.voiceListening}
-              </span>
-              <button
-                type="button"
-                className="mx-voice-lang-btn"
-                onClick={handleCycleVoiceLang}
-                title={t.voiceLangCycleHint}
-                aria-label={`${t.voiceLangCycleHint}: ${voiceLangShortLabel(voiceLang, lang)}`}
-              >
-                {voiceLangShortLabel(voiceLang, lang)}
-              </button>
-              <button
-                type="button"
-                className="mx-voice-stop-btn"
-                onClick={stopDictation}
-                title={t.voiceStop}
-                aria-label={t.voiceStop}
-              >
-                <ChatGlyph name="stop" size={11} />
-              </button>
-            </div>
-          )}
           <span
             role="status"
             aria-live="polite"
@@ -1253,8 +1270,8 @@ export function Composer({
             {stoppingVoice ? t.voiceStopping : dictating ? t.voiceListening : ''}
           </span>
 
-          <div className="mx-composer-bottom" style={{ minHeight: 34 }}>
-            <div className="mx-composer-left">
+          <div className="mx-composer-bottom" style={{ minHeight: 36 }}>
+            <div className="mx-composer-left" style={{ minWidth: 0 }}>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1381,7 +1398,7 @@ export function Composer({
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               <button
                 type="button"
                 className={`mx-composer-circle-btn mx-voice-btn ${dictating ? 'listening' : ''} ${!speechSupported ? 'unsupported' : ''}`}
@@ -1454,59 +1471,57 @@ export function Composer({
         </div>
       </div>
 
-      {(isBusy || supportsPlanOrMode || showComposerHints) && (
-        <div className="mx-composer-pulse">
-          {isBusy ? (
-            <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                  <ModexSelect
-                    quiet
-                    disabled
-                    placement="up"
-                    className="mx-mode-select"
-                    value={activeMode || defaultBuildMode}
-                    options={selectModeOptions}
-                    planAccent={isPlan}
-                    ariaLabel={t.modeLabel}
-                    minMenuWidth={260}
-                    onChange={onChangeMode}
-                  />
-                )}
-              </span>
-              <span>{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
-            </>
-          ) : (
-            <>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                {supportsPlanOrMode && selectModeOptions.length > 0 && (
-                  <ModexSelect
-                    quiet
-                    placement="up"
-                    className="mx-mode-select"
-                    value={activeMode || defaultBuildMode}
-                    options={selectModeOptions}
-                    planAccent={isPlan}
-                    ariaLabel={t.modeLabel}
-                    minMenuWidth={260}
-                    onChange={onChangeMode}
-                  />
-                )}
-                {showComposerHints && (
-                  <span style={{ opacity: 0.78 }}>
-                    {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
-                  </span>
-                )}
-              </span>
+      <div className="mx-composer-pulse">
+        {isBusy ? (
+          <>
+            <span className="mx-composer-pulse-left">
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  disabled
+                  placement="up"
+                  className="mx-mode-select"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
+            </span>
+            <span className="mx-composer-hint-chip">{stoppingTurn ? t.stoppingTurn : t.interruptHint}</span>
+          </>
+        ) : (supportsPlanOrMode || showComposerHints) ? (
+          <>
+            <span className="mx-composer-pulse-left">
+              {supportsPlanOrMode && selectModeOptions.length > 0 && (
+                <ModexSelect
+                  quiet
+                  placement="up"
+                  className="mx-mode-select"
+                  value={activeMode || defaultBuildMode}
+                  options={selectModeOptions}
+                  planAccent={isPlan}
+                  ariaLabel={t.modeLabel}
+                  minMenuWidth={260}
+                  onChange={onChangeMode}
+                />
+              )}
               {showComposerHints && (
-                <span>
-                  {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
+                <span className="mx-composer-hint-chip">
+                  {`${formatKeySpecLabel(modeShortcut) || (isMacPlatform() ? 'Cmd+M' : 'Ctrl+M')} ${t.modeLabel.toLowerCase()} · ${isMacPlatform() ? 'Cmd' : 'Ctrl'}+V ${t.composerImageHint}`}
                 </span>
               )}
-            </>
-          )}
-        </div>
-      )}
+            </span>
+            {showComposerHints && (
+              <span className="mx-composer-hint-chip">
+                {sendOnEnter ? '@ file · / cmd' : `${isMacPlatform() ? 'Cmd' : 'Ctrl'}+Enter ${t.composerSendHint} · @ file · / cmd`}
+              </span>
+            )}
+          </>
+        ) : null}
+      </div>
     </div>
   );
 }

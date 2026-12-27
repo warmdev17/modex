@@ -5,6 +5,7 @@ import { GitPanel } from '../components/GitPanel';
 import { OrchestratorPanel } from '../components/OrchestratorPanel';
 import { SettingsModal } from '../components/SettingsModal';
 import { Sidebar } from '../components/Sidebar';
+import { settingsStringsFor } from '../i18n/settingsStrings';
 import { stringsFor } from '../i18n/strings';
 import type { HubEventMsg, ModexWSClient } from '../lib/wsClient';
 
@@ -26,6 +27,7 @@ function makeMockClient(callImpl: (method: string, params?: Record<string, unkno
 
 describe('Đợt 2 Host Operations Parity UI Contracts', () => {
   const t = stringsFor('en');
+  const st = settingsStringsFor('en');
 
   it('supports Accounts CRUD, device login + cancel, integration switch, and live updates', async () => {
     const { client, emit } = makeMockClient(async (method) => {
@@ -73,12 +75,12 @@ describe('Đợt 2 Host Operations Parity UI Contracts', () => {
     });
 
     const onChanged = vi.fn();
-    render(<AccountsSection t={t} client={client} workspace="/repo" onAccountsChanged={onChanged} onToast={vi.fn()} />);
+    render(<AccountsSection t={t} st={st} client={client} workspace="/repo" onAccountsChanged={onChanged} onToast={vi.fn()} />);
 
     await screen.findByText('Work');
 
     // Switch OpenCode profile includes integration field
-    const switchBtns = screen.getAllByRole('button', { name: t.switchAccount });
+    const switchBtns = screen.getAllByRole('button', { name: st.switchAccount });
     fireEvent.click(switchBtns[1]);
     await waitFor(() => {
       expect(client.call).toHaveBeenCalledWith('accounts/switch', {
@@ -89,17 +91,17 @@ describe('Đợt 2 Host Operations Parity UI Contracts', () => {
     });
 
     // Device login flow + cancel
-    const signInBtns = screen.getAllByRole('button', { name: t.signInAction });
+    const signInBtns = screen.getAllByRole('button', { name: st.signInAction });
     fireEvent.click(signInBtns[1]);
     await screen.findByText('WXYZ-9876');
-    fireEvent.click(screen.getByRole('button', { name: t.cancelSignIn }));
+    fireEvent.click(screen.getByRole('button', { name: st.cancelSignIn }));
     await waitFor(() => {
       expect(client.call).toHaveBeenCalledWith('accounts/login/cancel', { login_id: 'login-99' });
     });
 
     // Create profile via ConfirmDialog prompt
-    fireEvent.click(screen.getByRole('button', { name: t.addProfile }));
-    const labelInput = await screen.findByPlaceholderText(t.profileLabelPlaceholder);
+    fireEvent.click(screen.getByRole('button', { name: st.addProfile }));
+    const labelInput = await screen.findByPlaceholderText(st.profileLabelPlaceholder);
     fireEvent.change(labelInput, { target: { value: 'Personal' } });
     fireEvent.click(screen.getByRole('button', { name: t.create }));
     await waitFor(() => {
@@ -168,11 +170,11 @@ describe('Đợt 2 Host Operations Parity UI Contracts', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Check updates' }));
-    const applyBtn = await screen.findByRole('button', { name: t.hostUpdateApply });
+    const applyBtn = await screen.findByRole('button', { name: st.hostUpdateApply });
     fireEvent.click(applyBtn);
 
-    await screen.findByText(t.hostUpdateConfirmTitle);
-    const confirmBtns = screen.getAllByRole('button', { name: t.hostUpdateApply });
+    await screen.findByText(st.hostUpdateConfirmTitle);
+    const confirmBtns = screen.getAllByRole('button', { name: st.hostUpdateApply });
     fireEvent.click(confirmBtns[confirmBtns.length - 1]);
 
     await waitFor(() => {

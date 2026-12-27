@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -70,6 +71,7 @@ internal class WorkspaceUiState(
     val handoffSheetArgsState: MutableState<Pair<String, String>?>,
     val showAgentActivityState: MutableState<Boolean>,
     val showOpenCodeModeState: MutableState<Boolean>,
+    val showAddSheetState: MutableState<Boolean>,
     val openTurnActivityTargetState: MutableState<TurnActivityTarget?>,
     val previewGalleryState: MutableState<List<Attachment>>,
     val restoreComposerKeyboardState: MutableState<Boolean>,
@@ -114,6 +116,7 @@ internal class WorkspaceUiState(
     var handoffSheetArgs by handoffSheetArgsState
     var showAgentActivity by showAgentActivityState
     var showOpenCodeMode by showOpenCodeModeState
+    var showAddSheet by showAddSheetState
     var openTurnActivityTarget by openTurnActivityTargetState
 
     fun openAgentsOrchestrator(
@@ -149,9 +152,9 @@ internal fun rememberWorkspaceUiState(
     val showTakeoverState = remember(connection.takeoverSession) { mutableStateOf(false) }
     val previewAttachmentState = rememberSaveable(host, activeDraftThread, saver = AttachmentPreviewStateSaver) { mutableStateOf<Attachment?>(null) }
     val sessionsOpenState = rememberSaveable { mutableStateOf(false) }
-    val showSessionSheetState = remember(selected) { mutableStateOf(false) }
-    val expandSessionStatusOnOpenState = remember(selected) { mutableStateOf(false) }
-    val sessionDrawerOpenNonceState = remember(selected) { mutableIntStateOf(0) }
+    val showSessionSheetState = remember(host) { mutableStateOf(false) }
+    val expandSessionStatusOnOpenState = remember(host) { mutableStateOf(false) }
+    val sessionDrawerOpenNonceState = remember(host) { mutableIntStateOf(0) }
     val localExpandedProjectsState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val searchState = rememberSaveable { mutableStateOf("") }
     val agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) }
@@ -181,6 +184,7 @@ internal fun rememberWorkspaceUiState(
     val handoffSheetArgsState = remember(host, selected) { mutableStateOf<Pair<String, String>?>(null) }
     val showAgentActivityState = remember(host, selected) { mutableStateOf(false) }
     val showOpenCodeModeState = remember(selected) { mutableStateOf(false) }
+    val showAddSheetState = remember(host, selected) { mutableStateOf(false) }
     val openTurnActivityTargetState = remember(host, selected) { mutableStateOf<TurnActivityTarget?>(null) }
     val previewGalleryState = remember(host, activeDraftThread) { mutableStateOf<List<Attachment>>(emptyList()) }
     val restoreComposerKeyboardState = remember(host, selected) { mutableStateOf(false) }
@@ -237,6 +241,7 @@ internal fun rememberWorkspaceUiState(
             handoffSheetArgsState = handoffSheetArgsState,
             showAgentActivityState = showAgentActivityState,
             showOpenCodeModeState = showOpenCodeModeState,
+            showAddSheetState = showAddSheetState,
             openTurnActivityTargetState = openTurnActivityTargetState,
             previewGalleryState = previewGalleryState,
             restoreComposerKeyboardState = restoreComposerKeyboardState,
@@ -253,6 +258,7 @@ internal fun WorkspaceInlineDialogsOverlay(
     runtime: WorkspaceRuntimeControlsBindings,
     targetCapabilities: (String) -> BackendCapabilities,
     onApplyEdit: (String) -> Unit,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     ui.deletingProject?.let { target ->
         if (runtime.backendCapabilities.projectDeletion) {
@@ -289,6 +295,13 @@ internal fun WorkspaceInlineDialogsOverlay(
             load = composer.loadAttachment,
             host = connection.host,
             gallery = ui.previewGallery,
+            onQuoteToComposer = onQuoteToComposer?.let { quote ->
+                { formatted ->
+                    ui.preview = null
+                    ui.previewGallery = emptyList()
+                    quote(formatted)
+                }
+            },
         ) {
             ui.preview = null
             ui.previewGallery = emptyList()
@@ -385,13 +398,17 @@ internal fun WorkspaceSidebarDrawerOverlay(
     runtime: WorkspaceRuntimeControlsBindings,
     orchestratorWorkspace: OrchestratorWorkspaceState,
     activeExpandedProjects: List<String>,
+    queuedCountsByThread: Map<String, Int> = emptyMap(),
     onDismissFocus: () -> Unit,
     onOpenNewChat: (String, String) -> Unit,
     onSessionAction: (String, String) -> Unit,
 ) {
-    val sidebarRendered by remember {
-        derivedStateOf { ui.sessionsOpen || draggingSidebar() || sidebarProgressValue() > 0.001f }
+    val currentDraggingSidebar by rememberUpdatedState(draggingSidebar)
+    val currentSidebarProgress by rememberUpdatedState(sidebarProgressValue)
+    val sidebarAnimating by remember {
+        derivedStateOf { currentDraggingSidebar() || currentSidebarProgress() > 0.001f }
     }
+    val sidebarRendered = ui.sessionsOpen || sidebarAnimating
     if (!sidebarRendered) return
     Box(
         Modifier.fillMaxSize()
@@ -440,6 +457,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
             expandedProjects = activeExpandedProjects,
             pinnedThreads = sessions.pinnedThreads,
             unreadThreads = sessions.unreadThreads,
+            queuedCountsByThread = queuedCountsByThread,
             previousThreadId = sessions.previousThreadId,
             onTogglePinThread = sessions.onTogglePinThread,
             onMarkAllRead = sessions.onMarkAllRead,
@@ -518,9 +536,12 @@ internal fun WorkspaceSessionDrawerOverlay(
     onOpenModel: () -> Unit,
     defaultEffort: (String) -> String,
 ) {
-    val sessionDrawerRendered by remember {
-        derivedStateOf { ui.showSessionSheet || draggingSessionDrawer() || sessionDrawerProgressValue() > 0.001f }
+    val currentDraggingSessionDrawer by rememberUpdatedState(draggingSessionDrawer)
+    val currentSessionDrawerProgress by rememberUpdatedState(sessionDrawerProgressValue)
+    val sessionDrawerAnimating by remember {
+        derivedStateOf { currentDraggingSessionDrawer() || currentSessionDrawerProgress() > 0.001f }
     }
+    val sessionDrawerRendered = ui.showSessionSheet || sessionDrawerAnimating
     if (!sessionDrawerRendered) return
     val appLang = LocalAppLanguage.current
     val context = LocalContext.current
@@ -806,6 +827,7 @@ internal fun WorkspaceGitOverlay(
     orchestratorWorkspace: OrchestratorWorkspaceState,
     selectedDecisions: List<JSONObject>,
     git: WorkspaceGitBindings,
+    onQuoteToComposer: ((String) -> Unit)? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -852,6 +874,14 @@ internal fun WorkspaceGitOverlay(
                 status = git.status,
                 onStageFiles = git.onStageFiles,
                 onDiscardFile = git.onDiscardFile,
+                onQuoteToComposer = if (!inOrchSheetScope && onQuoteToComposer != null) {
+                    { formatted ->
+                        git.onClearActiveDiff()
+                        ui.showGit = false
+                        git.onClearFeedback()
+                        onQuoteToComposer(formatted)
+                    }
+                } else null,
                 onDismiss = git.onClearActiveDiff,
             )
         }
