@@ -589,6 +589,10 @@ internal fun ConnectionHome(
                     onPrepareOAuth = cloud::prepareOAuth,
                     onRefresh = cloud::refresh,
                     onSignOut = cloud::signOut,
+                    sshKeys = cloud.sshKeys,
+                    revokingKeys = cloud.revokingKeys,
+                    onRevokeKey = cloud::revokeSshKey,
+                    onRevokeOtherKeys = cloud::revokeOtherSshKeys,
                     contentPadding = tabContentPadding,
                 )
                 "Activity" -> ActivityList(

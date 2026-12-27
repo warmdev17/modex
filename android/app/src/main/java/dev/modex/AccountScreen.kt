@@ -38,6 +38,10 @@ internal fun AccountScreen(
     onPrepareOAuth: (serverUrl: String) -> String?,
     onRefresh: () -> Unit,
     onSignOut: () -> Unit,
+    sshKeys: List<CloudSshKeyInfo> = emptyList(),
+    revokingKeys: Boolean = false,
+    onRevokeKey: (String) -> Unit = {},
+    onRevokeOtherKeys: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
@@ -275,7 +279,10 @@ internal fun AccountScreen(
     }
 
     val profile = session.profile
+    val otherKeys = staleAuthorizedSshKeys(sshKeys, session.deviceKeyId, session.deviceKeyFingerprint)
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmRevokeKey by remember { mutableStateOf<CloudSshKeyInfo?>(null) }
+    var confirmRevokeOtherKeys by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -375,6 +382,99 @@ internal fun AccountScreen(
                     color = palette.subtext,
                     style = MaterialTheme.typography.labelSmall,
                 )
+                if (sshKeys.size > 1 || otherKeys.isNotEmpty()) {
+                    HorizontalDivider(
+                        color = softHairline(palette),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (item in sshKeys) {
+                            val isCurrent = (session.deviceKeyId.isNotBlank() && item.id == session.deviceKeyId) ||
+                                (session.deviceKeyFingerprint.isNotBlank() && item.fingerprint == session.deviceKeyFingerprint)
+                            val shortFp = if (item.fingerprint.length > 26) {
+                                "${item.fingerprint.take(18)}…${item.fingerprint.takeLast(6)}"
+                            } else {
+                                item.fingerprint
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            item.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isCurrent) {
+                                            Text(
+                                                tr("This device", "Thiết bị này"),
+                                                color = palette.accent,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                    if (shortFp.isNotBlank()) {
+                                        Text(
+                                            shortFp,
+                                            color = palette.subtext,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (!isCurrent) {
+                                    IconButton(
+                                        onClick = { confirmRevokeKey = item },
+                                        enabled = !revokingKeys,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        ChatGlyph(
+                                            ChatIcon.Delete,
+                                            description = tr("Revoke key", "Thu hồi khóa"),
+                                            color = palette.danger,
+                                            glyphSize = 18.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (otherKeys.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { confirmRevokeOtherKeys = true },
+                            enabled = !revokingKeys,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                                if (revokingKeys) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.danger)
+                                } else {
+                                    ChatGlyph(ChatIcon.Delete, color = palette.danger, glyphSize = 15.dp)
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                tr(
+                                    "Clean up ${otherKeys.size} old key${if (otherKeys.size == 1) "" else "s"}",
+                                    "Dọn ${otherKeys.size} khóa cũ",
+                                ),
+                                color = palette.danger,
+                            )
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onRefresh,
@@ -415,6 +515,52 @@ internal fun AccountScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmSignOut = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+            },
+        )
+    }
+
+    confirmRevokeKey?.let { target ->
+        ModexAlertDialog(
+            onDismissRequest = { confirmRevokeKey = null },
+            title = { Text(tr("Revoke authorized key?", "Thu hồi khóa được cấp quyền?")) },
+            text = {
+                Text(
+                    tr(
+                        "Remove \"${target.label}\" (${target.fingerprint}) from Modex Cloud and linked computers.",
+                        "Xóa \"${target.label}\" (${target.fingerprint}) khỏi Modex Cloud và các máy tính đã liên kết.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRevokeKey = null; onRevokeKey(target.id) }) {
+                    Text(tr("Revoke", "Thu hồi"), color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRevokeKey = null }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
+            },
+        )
+    }
+
+    if (confirmRevokeOtherKeys) {
+        ModexAlertDialog(
+            onDismissRequest = { confirmRevokeOtherKeys = false },
+            title = { Text(tr("Clean up old device keys?", "Dọn các khóa thiết bị cũ?")) },
+            text = {
+                Text(
+                    tr(
+                        "Revoke ${otherKeys.size} old authorized key${if (otherKeys.size == 1) "" else "s"} from Modex Cloud and linked computers while keeping this phone's active key.",
+                        "Thu hồi ${otherKeys.size} khóa cũ khỏi Modex Cloud và các máy tính đã liên kết, vẫn giữ khóa đang hoạt động của điện thoại này.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmRevokeOtherKeys = false; onRevokeOtherKeys() }) {
+                    Text(tr("Clean up", "Dọn dẹp"), color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRevokeOtherKeys = false }) { Text(tr("Cancel", "Hủy"), color = palette.subtext) }
             },
         )
     }

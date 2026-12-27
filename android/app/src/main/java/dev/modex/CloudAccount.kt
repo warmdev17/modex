@@ -89,6 +89,38 @@ internal data class CloudAuthProviders(
     val registrationOpen: Boolean = true,
 )
 
+internal data class CloudSshKeyInfo(
+    val id: String,
+    val label: String,
+    val fingerprint: String,
+    val createdAt: String = "",
+)
+
+internal fun readCloudSshKeyInfo(json: JSONObject): CloudSshKeyInfo? {
+    val id = json.optString("id").trim()
+    if (id.isEmpty()) return null
+    return CloudSshKeyInfo(
+        id = id,
+        label = json.optString("label").ifBlank { "Device key" },
+        fingerprint = json.optString("fingerprint").trim(),
+        createdAt = json.optString("created_at").trim(),
+    )
+}
+
+internal fun staleAuthorizedSshKeys(
+    keys: List<CloudSshKeyInfo>,
+    currentKeyId: String,
+    currentFingerprint: String = "",
+): List<CloudSshKeyInfo> {
+    val cleanId = currentKeyId.trim()
+    val cleanFp = currentFingerprint.trim()
+    return keys.filter { key ->
+        val matchesId = cleanId.isNotEmpty() && key.id == cleanId
+        val matchesFp = cleanFp.isNotEmpty() && key.fingerprint == cleanFp
+        !matchesId && !matchesFp
+    }
+}
+
 internal data class CloudSession(
     val serverUrl: String,
     val token: String,
@@ -307,6 +339,12 @@ internal object CloudApiClient {
     fun fetchAccount(serverUrl: String, token: String): CloudAccountProfile =
         readCloudAccountProfile(requestJson("GET", serverUrl, "/v1/account/me", token = token))
 
+    fun fetchSshKeys(serverUrl: String, token: String): List<CloudSshKeyInfo> {
+        val resp = requestJson("GET", serverUrl, "/v1/account/ssh-keys", token = token)
+        val arr = resp.optJSONArray("keys") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::readCloudSshKeyInfo) }
+    }
+
     fun uploadSshKey(serverUrl: String, token: String, label: String, publicKey: String): Pair<String, String> {
         val resp = requestJson(
             "POST", serverUrl, "/v1/account/ssh-keys", token = token,
@@ -315,10 +353,39 @@ internal object CloudApiClient {
         return resp.getString("id") to resp.getString("fingerprint")
     }
 
-    fun deleteSshKey(serverUrl: String, token: String, keyId: String) {
-        if (keyId.isBlank()) return
-        val encoded = URLEncoder.encode(keyId, "UTF-8")
-        runCatching { requestJson("DELETE", serverUrl, "/v1/account/ssh-keys/$encoded", token = token) }
+    fun deleteSshKeyChecked(serverUrl: String, token: String, keyId: String) {
+        val cleanId = keyId.trim()
+        if (cleanId.isEmpty()) return
+        val encoded = URLEncoder.encode(cleanId, "UTF-8")
+        try {
+            requestJson("DELETE", serverUrl, "/v1/account/ssh-keys/$encoded", token = token)
+        } catch (err: CloudApiException) {
+            if (err.status == 404) return
+            throw err
+        }
+    }
+
+    fun deleteSshKey(serverUrl: String, token: String, keyId: String): Boolean {
+        val cleanId = keyId.trim()
+        if (cleanId.isEmpty()) return true
+        for (attempt in 0..1) {
+            val retryable = try {
+                deleteSshKeyChecked(serverUrl, token, cleanId)
+                return true
+            } catch (err: CloudApiException) {
+                err.status == 0 || err.status >= 500
+            } catch (_: IOException) {
+                true
+            }
+            if (!retryable || attempt == 1) return false
+            try {
+                Thread.sleep(250L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return false
     }
 
     fun fetchHosts(serverUrl: String, token: String): List<CloudHostInfo> {

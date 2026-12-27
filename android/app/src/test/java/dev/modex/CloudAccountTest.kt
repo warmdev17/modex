@@ -1,5 +1,12 @@
 package dev.modex
 
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -449,5 +456,118 @@ class CloudAccountTest {
                 syncing = false,
             ),
         )
+    }
+
+    @Test
+    fun parsesAndFiltersStaleAuthorizedSshKeys() {
+        assertNull(readCloudSshKeyInfo(JSONObject().put("id", "   ").put("label", "Bad")))
+        val k1 = readCloudSshKeyInfo(
+            JSONObject()
+                .put("id", "key_cur")
+                .put("label", "Phone")
+                .put("fingerprint", "SHA256:CUR")
+                .put("created_at", "2026-12-27T00:00:00Z"),
+        )!!
+        val k2 = readCloudSshKeyInfo(
+            JSONObject()
+                .put("id", "key_old_1")
+                .put("fingerprint", "SHA256:OLD1"),
+        )!!
+        val k3 = readCloudSshKeyInfo(
+            JSONObject()
+                .put("id", "key_old_fp_match")
+                .put("label", "SameFP")
+                .put("fingerprint", "SHA256:CUR"),
+        )!!
+        val k4 = readCloudSshKeyInfo(
+            JSONObject()
+                .put("id", "key_old_2")
+                .put("label", "Old Phone")
+                .put("fingerprint", "SHA256:OLD2"),
+        )!!
+
+        assertEquals("Device key", k2.label)
+        assertEquals(
+            listOf("key_old_1", "key_old_2"),
+            staleAuthorizedSshKeys(listOf(k1, k2, k3, k4), currentKeyId = "key_cur", currentFingerprint = "SHA256:CUR").map { it.id },
+        )
+        assertEquals(
+            listOf("key_old_1", "key_old_2"),
+            staleAuthorizedSshKeys(listOf(k1, k2, k3, k4), currentKeyId = "", currentFingerprint = "SHA256:CUR").map { it.id },
+        )
+    }
+
+    @Test
+    fun fetchSshKeysAndDeleteSshKeyHandle200_404AndRetry503() {
+        val deleteAttempts = AtomicInteger(0)
+        val running = AtomicBoolean(true)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val worker = thread(isDaemon = true) {
+            while (running.get()) {
+                val client = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    client.use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                        val reqLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val hdr = reader.readLine() ?: break
+                            if (hdr.isEmpty()) break
+                        }
+                        val parts = reqLine.split(" ")
+                        val method = parts.getOrElse(0) { "" }
+                        val path = parts.getOrElse(1) { "" }.substringBefore("?")
+                        val (status, reason, body) = when {
+                            method == "GET" && path == "/v1/account/ssh-keys" -> Triple(
+                                200,
+                                "OK",
+                                """{"keys":[{"id":"key_a","label":"Phone A","fingerprint":"SHA256:AAA"},{"id":"key_b","label":"Phone B","fingerprint":"SHA256:BBB"}]}""",
+                            )
+                            method == "DELETE" && path == "/v1/account/ssh-keys/key_ok" ->
+                                Triple(200, "OK", """{"deleted":true}""")
+                            method == "DELETE" && path == "/v1/account/ssh-keys/key_gone" ->
+                                Triple(404, "Not Found", """{"error":"SSH key not found"}""")
+                            method == "DELETE" && path == "/v1/account/ssh-keys/key_flaky" -> {
+                                if (deleteAttempts.incrementAndGet() == 1) {
+                                    Triple(503, "Service Unavailable", """{"error":"temporary error"}""")
+                                } else {
+                                    Triple(200, "OK", """{"deleted":true}""")
+                                }
+                            }
+                            else -> Triple(400, "Bad Request", """{"error":"unexpected"}""")
+                        }
+                        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+                        val resp = buildString {
+                            append("HTTP/1.1 $status $reason\r\n")
+                            append("Content-Type: application/json\r\n")
+                            append("Content-Length: ${bodyBytes.size}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }.toByteArray(Charsets.UTF_8) + bodyBytes
+                        sock.getOutputStream().apply {
+                            write(resp)
+                            flush()
+                        }
+                    }
+                } catch (_: Exception) {
+                    // ignore test socket teardown errors
+                }
+            }
+        }
+        try {
+            val baseUrl = "http://127.0.0.1:${server.localPort}"
+            val keys = CloudApiClient.fetchSshKeys(baseUrl, "mxc_tok")
+            assertEquals(listOf("key_a", "key_b"), keys.map { it.id })
+            assertTrue(CloudApiClient.deleteSshKey(baseUrl, "mxc_tok", "key_ok"))
+            assertTrue(CloudApiClient.deleteSshKey(baseUrl, "mxc_tok", "key_gone"))
+            assertTrue(CloudApiClient.deleteSshKey(baseUrl, "mxc_tok", "key_flaky"))
+            assertEquals(2, deleteAttempts.get())
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            worker.join(2000L)
+        }
     }
 }

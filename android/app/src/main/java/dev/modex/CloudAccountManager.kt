@@ -13,6 +13,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** Manages the signed-in Modex Cloud account, on-device Ed25519 SSH key, and synced Cloud hosts. */
@@ -24,11 +25,14 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     private var authJob: Job? = null
     private var refreshJob: Job? = null
     private var providersJob: Job? = null
+    private var signOutJob: Job? = null
     @Volatile private var sessionGeneration = 0L
     private var lastRequestedProvidersUrl = ""
 
     var session by mutableStateOf<CloudSession?>(null); private set
     var hosts by mutableStateOf<List<CloudHostInfo>>(emptyList()); private set
+    var sshKeys by mutableStateOf<List<CloudSshKeyInfo>>(emptyList()); private set
+    var revokingKeys by mutableStateOf(false); private set
     var hasSyncedHosts by mutableStateOf(false); private set
     var hostsFromCache by mutableStateOf(false); private set
     var providers by mutableStateOf(CloudAuthProviders()); private set
@@ -181,21 +185,27 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         loading = true
         error = ""
         authJob?.cancel()
+        val pendingSignOut = signOutJob
         authJob = scope.launch {
             var keyForIo: GeneratedSshKey? = null
             try {
+                if (pendingSignOut != null && pendingSignOut.isActive) {
+                    withTimeoutOrNull(5_000L) { pendingSignOut.join() }
+                }
                 val outcome = withContext(Dispatchers.IO) {
                     val (token, profile) = call(base)
                     val resolvedKey = resolveOrGenerateDeviceKey(existingPriv, existingPub, existingFp)
                     keyForIo = resolvedKey.first
                     val (keyId, fp) = CloudApiClient.uploadSshKey(base, token, deviceLabel(), resolvedKey.first.publicKeyLine)
                     val freshProfile = runCatching { CloudApiClient.fetchAccount(base, token) }.getOrDefault(profile)
+                    val fetchedKeys = runCatching { CloudApiClient.fetchSshKeys(base, token) }.getOrNull()
                     val hostsResult = runCatching { CloudApiClient.fetchHosts(base, token) }
                     hostsResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-                    Pair(CloudSession(base, token, freshProfile, keyId, fp) to hostsResult, resolvedKey)
+                    Triple(CloudSession(base, token, freshProfile, keyId, fp) to hostsResult, resolvedKey, fetchedKeys)
                 }
                 val (resolvedSession, hostsResult) = outcome.first
                 val (resolvedKey, generatedFresh) = outcome.second
+                val fetchedKeys = outcome.third
                 if (activeGen != sessionGeneration) {
                     resolvedKey.privateKeyPem.fill(0)
                     return@launch
@@ -213,6 +223,9 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                 }
                 val persistCopy = devicePrivateKey?.copyOf()
                 resolvedKey.privateKeyPem.fill(0)
+                if (fetchedKeys != null) {
+                    sshKeys = fetchedKeys
+                }
                 val syncedHosts = hostsResult.getOrNull()
                 if (syncedHosts != null) {
                     hosts = syncedHosts
@@ -258,7 +271,7 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         refreshJob = scope.launch {
             var generatedKey: GeneratedSshKey? = null
             try {
-                val (updatedSession, updatedHosts, freshKeyPair) = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     var keyId = current.deviceKeyId
                     var fp = current.deviceKeyFingerprint
                     var maybeKey: GeneratedSshKey? = null
@@ -275,9 +288,15 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                         existingPriv.fill(0)
                     }
                     val profile = CloudApiClient.fetchAccount(current.serverUrl, current.token)
+                    val fetchedKeys = runCatching { CloudApiClient.fetchSshKeys(current.serverUrl, current.token) }.getOrNull()
                     val list = CloudApiClient.fetchHosts(current.serverUrl, current.token)
-                    Triple(current.copy(profile = profile, deviceKeyId = keyId, deviceKeyFingerprint = fp), list, maybeKey?.let { it to generatedFresh })
+                    Pair(
+                        Triple(current.copy(profile = profile, deviceKeyId = keyId, deviceKeyFingerprint = fp), list, maybeKey?.let { it to generatedFresh }),
+                        fetchedKeys,
+                    )
                 }
+                val (updatedSession, updatedHosts, freshKeyPair) = outcome.first
+                val fetchedKeys = outcome.second
                 if (gen != sessionGeneration) {
                     freshKeyPair?.first?.privateKeyPem?.fill(0)
                     return@launch
@@ -290,6 +309,9 @@ internal class CloudAccountManager(private val app: ModexApplication) {
                         devicePublicKeyLine = resolvedKey.publicKeyLine
                     }
                     resolvedKey.privateKeyPem.fill(0)
+                }
+                if (fetchedKeys != null) {
+                    sshKeys = fetchedKeys
                 }
                 persistSessionAsync(updatedSession, devicePrivateKey?.copyOf(), devicePublicKeyLine, updatedHosts, gen)
                 hosts = updatedHosts
@@ -360,6 +382,66 @@ internal class CloudAccountManager(private val app: ModexApplication) {
         }
     }
 
+    fun revokeSshKey(keyId: String) {
+        val cleanId = keyId.trim()
+        if (cleanId.isEmpty()) return
+        revokeSshKeysInternal(listOf(cleanId))
+    }
+
+    fun revokeOtherSshKeys() {
+        val current = session ?: return
+        val targets = staleAuthorizedSshKeys(sshKeys, current.deviceKeyId, current.deviceKeyFingerprint).map { it.id }
+        if (targets.isEmpty()) return
+        revokeSshKeysInternal(targets)
+    }
+
+    private fun revokeSshKeysInternal(targetIds: List<String>) {
+        val current = session ?: return
+        if (revokingKeys) return
+        val gen = sessionGeneration
+        val linkedHostIds = hosts.map { it.hostId }.toSet()
+        revokingKeys = true
+        error = ""
+        scope.launch {
+            try {
+                val (freshProfile, freshKeys) = withContext(Dispatchers.IO) {
+                    for (id in targetIds) {
+                        CloudApiClient.deleteSshKeyChecked(current.serverUrl, current.token, id)
+                    }
+                    val profile = CloudApiClient.fetchAccount(current.serverUrl, current.token)
+                    val keys = CloudApiClient.fetchSshKeys(current.serverUrl, current.token)
+                    profile to keys
+                }
+                if (gen == sessionGeneration) {
+                    sshKeys = freshKeys
+                    val updated = (session ?: current).copy(profile = freshProfile)
+                    persistSessionAsync(updated, devicePrivateKey?.copyOf(), devicePublicKeyLine, hosts, gen)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: CloudApiException) {
+                if (gen == sessionGeneration) {
+                    if (e.status == 401) {
+                        revokingKeys = false
+                        sessionGeneration++
+                        clearLocalSession()
+                        app.connections.revokeCloudHosts(current.serverUrl, linkedHostIds, current.token)
+                        app.pushManager.sync()
+                        error = "Your Modex Cloud session expired. Sign in again."
+                    } else {
+                        error = e.message ?: "Could not revoke SSH key."
+                    }
+                }
+            } catch (e: Exception) {
+                if (gen == sessionGeneration) {
+                    error = e.message?.takeIf { it.isNotBlank() } ?: "Could not revoke SSH key."
+                }
+            } finally {
+                if (gen == sessionGeneration) revokingKeys = false
+            }
+        }
+    }
+
     fun signOut() {
         val current = session
         val linkedHostIds = hosts.map { it.hostId }.toSet()
@@ -379,9 +461,25 @@ internal class CloudAccountManager(private val app: ModexApplication) {
             revokedToken = current?.token.orEmpty(),
         )
         if (current != null) {
-            scope.launch(Dispatchers.IO) {
-                app.pushManager.unregisterEndpointNow(current.serverUrl, current.token)
-                CloudApiClient.deleteSshKey(current.serverUrl, current.token, current.deviceKeyId)
+            signOutJob = scope.launch(Dispatchers.IO + NonCancellable) {
+                // Revoke device SSH key FIRST (never blocked behind pushManager.syncMutex)
+                // and BEFORE logout invalidates the bearer token.
+                val targetKeyId = current.deviceKeyId.trim().ifEmpty {
+                    val fp = current.deviceKeyFingerprint.trim()
+                    if (fp.isEmpty()) "" else {
+                        runCatching { CloudApiClient.fetchSshKeys(current.serverUrl, current.token) }
+                            .getOrDefault(emptyList())
+                            .firstOrNull { it.fingerprint == fp }
+                            ?.id
+                            .orEmpty()
+                    }
+                }
+                if (targetKeyId.isNotEmpty()) {
+                    CloudApiClient.deleteSshKey(current.serverUrl, current.token, targetKeyId)
+                }
+                withTimeoutOrNull(4_000L) {
+                    app.pushManager.unregisterEndpointNow(current.serverUrl, current.token)
+                }
                 CloudApiClient.logout(current.serverUrl, current.token)
                 app.pushManager.sync()
             }
@@ -391,6 +489,8 @@ internal class CloudAccountManager(private val app: ModexApplication) {
     private fun clearLocalSession() {
         session = null
         hosts = emptyList()
+        sshKeys = emptyList()
+        revokingKeys = false
         hasSyncedHosts = false
         hostsFromCache = false
         error = ""
