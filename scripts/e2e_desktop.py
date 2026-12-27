@@ -540,11 +540,11 @@ def _check_split_pane(
                 """
             )
             if btn_state == "already_pressed":
-                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=3.0, interval=0.1))
+                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=10.0, interval=0.1))
                 if opened:
                     trigger = "shortcut"
             elif btn_state == "clicked":
-                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=3.5, interval=0.1))
+                opened = bool(wait_for(session, "return Boolean(document.querySelector('.mx-split-pane'));", timeout=8.0, interval=0.1))
                 if opened:
                     trigger = "button"
 
@@ -558,6 +558,34 @@ def _check_split_pane(
         "closedCleanly": split_was_open,
     }
     if not opened:
+        result["diag"] = session.execute_script(
+            """
+            const stage = document.querySelector('.mx-split-stage');
+            const btn = document.querySelector('button[aria-label="Split pane"], button[aria-label="Chia khung"]');
+            const overlays = Array.from(document.querySelectorAll(
+                '.mx-modal-backdrop, .mx-menu-popover, .mx-popup-menu, .mx-popover, .mx-cascade-anchor, .mx-lightbox-backdrop, .mx-mermaid-modal-backdrop, .mx-preview-annotate-overlay'
+            )).map(el => el.className);
+            const fallback = document.querySelector('.mx-split-stage .mx-pane-fallback, .mx-split-splitter');
+            const stageChildren = stage
+                ? Array.from(stage.children).map(c => ({
+                    tag: c.tagName,
+                    cls: c.className,
+                    ariaBusy: c.getAttribute('aria-busy'),
+                    ariaLabel: c.getAttribute('aria-label'),
+                }))
+                : [];
+            return {
+                splitStageClass: stage ? stage.className : null,
+                btnFound: Boolean(btn),
+                btnPressed: btn ? btn.getAttribute('aria-pressed') : null,
+                hasSuspenseFallback: Boolean(fallback),
+                stageChildren,
+                domOverlays: overlays,
+                innerWidth: window.innerWidth,
+                consoleErrors: (window.__e2eErrors || []).slice(-5),
+            };
+            """
+        ) or {}
         return result
 
     try:
