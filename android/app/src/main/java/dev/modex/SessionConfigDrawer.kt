@@ -63,10 +63,6 @@ internal fun compactSessionStatusSummary(
 ): String {
     if (status == null) return unavailableLabel
     val parts = mutableListOf<String>()
-    val remainingPct = contextRemaining(status)
-    if (remainingPct != null) {
-        parts += if (nowLang == ResolvedLanguage.VI) "Còn $remainingPct%" else "$remainingPct% left"
-    }
     val fiveHourRemaining = when {
         status.quotaGroups.isNotEmpty() -> status.quotaGroups.firstOrNull()?.primary?.remainingPercent()
         !antigravity -> status.usageWindow(5 * 60L)?.remainingPercent()
@@ -75,7 +71,23 @@ internal fun compactSessionStatusSummary(
     if (fiveHourRemaining != null) {
         parts += "5h $fiveHourRemaining%"
     }
-    return if (parts.isEmpty()) unavailableLabel else parts.joinToString(" · ")
+    val weeklyRemaining = when {
+        status.quotaGroups.isNotEmpty() -> status.quotaGroups.firstOrNull()?.secondary?.remainingPercent()
+        !antigravity -> status.usageWindow(7 * 24 * 60L)?.remainingPercent()
+        else -> status.secondaryLimit?.remainingPercent()
+    }
+    if (weeklyRemaining != null) {
+        parts += "7d $weeklyRemaining%"
+    }
+    if (parts.isEmpty()) {
+        status.creditsRemaining?.let { credits ->
+            val count = java.text.NumberFormat.getIntegerInstance().format(credits.toLong())
+            return if (nowLang == ResolvedLanguage.VI) "Còn $count" else "$count left"
+        }
+        status.planType.takeIf(String::isNotBlank)?.let { return it }
+        return unavailableLabel
+    }
+    return parts.joinToString(" · ")
 }
 
 internal fun compactSessionModeSummary(
@@ -613,7 +625,7 @@ internal fun SessionConfigDrawer(
                             ) {
                                 ChatGlyph(ChatIcon.Activity, color = palette.subtext, glyphSize = 18.dp)
                                 Text(
-                                    tr("Context & Quota", "Ngữ cảnh & Hạn mức"),
+                                    tr("Quota", "Hạn mức"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.text,
                                     maxLines = 1,
@@ -645,39 +657,18 @@ internal fun SessionConfigDrawer(
                                         SkeletonBox(Modifier.fillMaxWidth(), height = 6.dp, shape = CircleShape)
                                         SkeletonLine(0.42f, height = 12.dp)
                                     }
-                                    val used = status?.contextTokens
-                                    val window = status?.contextWindow
-                                    val remainingPct = status?.let(::contextRemaining)
-                                    val usedPct = if (used != null && window != null && window > 0) ((used * 100L) / window).toInt().coerceIn(0, 100) else null
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text(tr("Context window", "Cửa sổ ngữ cảnh"), style = MaterialTheme.typography.labelLarge)
-                                            Text(
-                                                remainingPct?.let { tr("$it% left", "Còn $it%") } ?: unavailableLabel,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (remainingPct != null) palette.accent else palette.subtext,
-                                            )
-                                        }
-                                        if (usedPct != null) {
-                                            LinearProgressIndicator(
-                                                progress = { usedPct / 100f },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                color = palette.accent,
-                                                trackColor = palette.base,
-                                                gapSize = 0.dp,
-                                                drawStopIndicator = {},
-                                            )
-                                            Text(
-                                                tr("${number(used)} used / ${number(window)} tokens", "Đã dùng ${number(used)} / ${number(window)} token"),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.subtext,
-                                            )
-                                        }
-                                    }
                                     if (status != null) {
+                                        var hasSection = false
+                                        @Composable
+                                        fun nextSectionDivider() {
+                                            if (hasSection) {
+                                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            }
+                                            hasSection = true
+                                        }
                                         if (status.quotaGroups.isNotEmpty()) {
                                             status.quotaGroups.forEach { group ->
-                                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                                nextSectionDivider()
                                                 Text(group.name, style = MaterialTheme.typography.labelMedium, color = palette.subtext)
                                                 SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), group.primary)
                                                 SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), group.secondary)
@@ -686,28 +677,35 @@ internal fun SessionConfigDrawer(
                                             val fiveHour = status.usageWindow(5 * 60L)
                                             val weekly = status.usageWindow(7 * 24 * 60L)
                                             if (fiveHour != null || weekly != null) {
-                                                HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                                nextSectionDivider()
                                                 SheetQuotaBar(tr("5h limit", "Hạn mức 5 giờ"), fiveHour)
                                                 SheetQuotaBar(tr("Weekly limit", "Hạn mức tuần"), weekly)
                                             }
                                         }
                                         if (status.planType.isNotBlank()) {
-                                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            nextSectionDivider()
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text(tr("Plan", "Gói"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                                                 Text(status.planType, style = MaterialTheme.typography.bodySmall, color = palette.text)
                                             }
                                         }
                                         status.creditsRemaining?.let { credits ->
-                                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            nextSectionDivider()
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text(tr("AI credits", "Tín dụng AI"), style = MaterialTheme.typography.bodySmall, color = palette.subtext)
                                                 Text(tr("${number(credits.toLong())} left", "Còn ${number(credits.toLong())}"), style = MaterialTheme.typography.bodySmall, color = palette.text)
                                             }
                                         }
                                         if (status.workspace.isNotBlank()) {
-                                            HorizontalDivider(thickness = 0.5.dp, color = hairline)
+                                            nextSectionDivider()
                                             Text("Workspace: ${status.workspace}", style = MaterialTheme.typography.labelSmall, color = palette.subtext, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (!hasSection && statusError.isBlank()) {
+                                            Text(
+                                                tr("No quota limits reported yet.", "Chưa có dữ liệu hạn mức."),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.subtext,
+                                            )
                                         }
                                     }
                                 }
