@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Play, Workflow, X } from 'lucide-react';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
 import type { Dict } from '../i18n/strings';
+import {
+  ORCHESTRATOR_PRESETS,
+  type OrchestratorPreset,
+  type OrchestratorPresetId,
+} from '../lib/orchestratorPresets';
 import type { ProjectItem } from '../lib/types';
 
 interface NewOrchestratorModalProps {
@@ -34,6 +39,7 @@ export function NewOrchestratorModal({
   const [projectId, setProjectId] = useState('');
   const [skipPlanner, setSkipPlanner] = useState(false);
   const [skipDeployer, setSkipDeployer] = useState(false);
+  const [activePresetId, setActivePresetId] = useState<OrchestratorPresetId | null>(null);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -46,7 +52,15 @@ export function NewOrchestratorModal({
     setProjectId(matched?.id ?? '');
     setSkipPlanner(false);
     setSkipDeployer(false);
+    setActivePresetId(null);
   }, [defaultWorkspace, open, projects]);
+
+  const applyPreset = (preset: OrchestratorPreset) => {
+    setActivePresetId(preset.id);
+    setGoal(t[preset.goalKey]);
+    setSkipPlanner(preset.skipPlanner);
+    setSkipDeployer(preset.skipDeployer);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -132,6 +146,24 @@ export function NewOrchestratorModal({
             </div>
           )}
 
+          <div className="mx-orch-presets" role="group" aria-label={t.orchPresetsLabel}>
+            {ORCHESTRATOR_PRESETS.map((preset) => {
+              const active = activePresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`mx-orch-preset-chip ${active ? 'active' : ''}`}
+                  aria-pressed={active}
+                  disabled={busy}
+                  onClick={() => applyPreset(preset)}
+                >
+                  {t[preset.labelKey]}
+                </button>
+              );
+            })}
+          </div>
+
           <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
             <span style={{ color: 'var(--mx-subtext)', fontWeight: 500 }}>{t.orchGoalLabel}</span>
             <textarea
@@ -141,17 +173,36 @@ export function NewOrchestratorModal({
               placeholder={t.orchGoalPlaceholder}
               value={goal}
               autoFocus
-              onChange={(e) => setGoal(e.target.value)}
+              onChange={(e) => {
+                setGoal(e.target.value);
+                setActivePresetId(null);
+              }}
             />
           </label>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={skipPlanner} disabled={busy} onChange={(e) => setSkipPlanner(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={skipPlanner}
+                disabled={busy}
+                onChange={(e) => {
+                  setSkipPlanner(e.target.checked);
+                  setActivePresetId(null);
+                }}
+              />
               <span>{t.orchSkipPlanner}</span>
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={skipDeployer} disabled={busy} onChange={(e) => setSkipDeployer(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={skipDeployer}
+                disabled={busy}
+                onChange={(e) => {
+                  setSkipDeployer(e.target.checked);
+                  setActivePresetId(null);
+                }}
+              />
               <span>{t.orchSkipDeployer}</span>
             </label>
           </div>

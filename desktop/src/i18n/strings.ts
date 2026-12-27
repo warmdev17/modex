@@ -587,6 +587,21 @@ const en = {
   markdownCopyCsv: 'Copy CSV',
   markdownCopyMdAria: 'Copy table as Markdown',
   markdownCopyCsvAria: 'Copy table as CSV',
+  gitCommentLine: (lineNo: number | null) =>
+    lineNo !== null ? `Comment on line ${lineNo}` : 'Comment on line',
+  orchPresetsLabel: 'Presets',
+  orchPresetBugfix: 'Bugfix',
+  orchPresetBugfixGoal:
+    'Reproduce the reported bug, identify the root cause, implement the minimal safe fix, and add regression tests.',
+  orchPresetAudit: 'Audit',
+  orchPresetAuditGoal:
+    'Audit the target area for correctness, security, race conditions, edge cases, and regressions; report prioritized findings and apply agreed fixes.',
+  orchPresetRefactor: 'Refactor',
+  orchPresetRefactorGoal:
+    'Refactor the target module to reduce duplication and complexity while preserving external behavior and keeping existing tests green.',
+  orchPresetRelease: 'Release',
+  orchPresetReleaseGoal:
+    'Prepare a verified release: run checks, bump version metadata, update bilingual docs and changelog, and verify delivery artifacts.',
 };
 
 const vi: typeof en = {
@@ -1176,6 +1191,21 @@ const vi: typeof en = {
   markdownCopyCsv: 'Chép CSV',
   markdownCopyMdAria: 'Chép bảng dạng Markdown',
   markdownCopyCsvAria: 'Chép bảng dạng CSV',
+  gitCommentLine: (lineNo: number | null) =>
+    lineNo !== null ? `Nhận xét dòng ${lineNo}` : 'Nhận xét dòng này',
+  orchPresetsLabel: 'Mẫu nhanh',
+  orchPresetBugfix: 'Sửa lỗi',
+  orchPresetBugfixGoal:
+    'Tái hiện lỗi đã báo, xác định nguyên nhân gốc, sửa gọn an toàn và bổ sung test chống tái phát.',
+  orchPresetAudit: 'Rà soát',
+  orchPresetAuditGoal:
+    'Rà soát khu vực mục tiêu về logic, bảo mật, race condition, edge case và hồi quy; báo cáo phát hiện theo mức ưu tiên và xử lý phần đã thống nhất.',
+  orchPresetRefactor: 'Tái cấu trúc',
+  orchPresetRefactorGoal:
+    'Tái cấu trúc module mục tiêu để giảm trùng lặp và độ phức tạp, giữ nguyên hành vi bên ngoài và đảm bảo toàn bộ test hiện có đều xanh.',
+  orchPresetRelease: 'Phát hành',
+  orchPresetReleaseGoal:
+    'Chuẩn bị bản phát hành đã kiểm chứng: chạy đầy đủ check, nâng version, cập nhật tài liệu song ngữ + changelog và xác minh artifact giao hàng.',
 };
 
 export type Dict = typeof en;

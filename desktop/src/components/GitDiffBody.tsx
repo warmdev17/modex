@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
-import { ExternalLink, Eye, X } from 'lucide-react';
+import { ExternalLink, Eye, MessageSquarePlus, X } from 'lucide-react';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
 import { formatDiffQuote } from '../lib/codeQuote';
@@ -19,6 +19,37 @@ export interface UnifiedDiffRow {
   tokens: SyntaxToken[] | null;
   wordDiff: WordDiffSpan[] | null;
   hunkOrder: number | null;
+  oldLine: number | null;
+  newLine: number | null;
+}
+
+function chooseDynamicBacktickFence(text: string): string {
+  const matches = text.match(/`+/g);
+  let maxRun = 2;
+  if (matches) {
+    for (const m of matches) {
+      if (m.length > maxRun) maxRun = m.length;
+    }
+  }
+  return '`'.repeat(maxRun + 1);
+}
+
+export function buildDiffLineCommentQuote(
+  filePath: string,
+  lineNumber: number | null,
+  kind: 'add' | 'del' | 'ctx',
+  lineText: string,
+): string {
+  const cleanPath = filePath.replace(/\\/g, '/').replace(/[\r\n]+/g, ' ').trim() || 'file';
+  const cleanLine = lineText.replace(/\r\n?/g, '\n');
+  const marker = kind === 'add' ? '+' : kind === 'del' ? '-' : 'context';
+  const diffPrefix = kind === 'add' ? '+' : kind === 'del' ? '-' : ' ';
+  const location =
+    lineNumber !== null && Number.isFinite(lineNumber) && lineNumber > 0
+      ? `${cleanPath}:${Math.floor(lineNumber)}`
+      : cleanPath;
+  const fence = chooseDynamicBacktickFence(cleanLine);
+  return `Review \`${location}\` (\`${marker}\`):\n${fence}diff\n${diffPrefix}${cleanLine}\n${fence}`;
 }
 
 export function buildAgentCommitPrompt(stagedFiles: GitFileEntry[], branch?: string): string {
@@ -82,6 +113,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
 
   let inHunk = false;
   let hasHunkCounts = false;
+  let oldLine = 0;
+  let newLine = 0;
   let oldRemaining = 0;
   let newRemaining = 0;
   let hunkCount = 0;
@@ -113,10 +146,14 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
       flushPairs();
       const match = HUNK_HEADER_RE.exec(line);
       if (match) {
+        oldLine = Number.parseInt(match[1], 10);
         oldRemaining = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
+        newLine = Number.parseInt(match[3], 10);
         newRemaining = match[4] !== undefined ? Number.parseInt(match[4], 10) : 1;
         hasHunkCounts = true;
       } else {
+        oldLine = 0;
+        newLine = 0;
         oldRemaining = 0;
         newRemaining = 0;
         hasHunkCounts = false;
@@ -130,6 +167,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
         tokens: null,
         wordDiff: null,
         hunkOrder: hunkCount,
+        oldLine: null,
+        newLine: null,
       });
       hunkCount += 1;
       continue;
@@ -138,16 +177,38 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
     if (inHunk) {
       if (line.startsWith('\\ No newline at end of file')) {
         flushPairs();
-        rows.push({ cls: '', raw: line, body: line, prefix: '', tokens: null, wordDiff: null, hunkOrder: null });
+        rows.push({
+          cls: '',
+          raw: line,
+          body: line,
+          prefix: '',
+          tokens: null,
+          wordDiff: null,
+          hunkOrder: null,
+          oldLine: null,
+          newLine: null,
+        });
         continue;
       }
       if (line.startsWith('diff --git ') || line.startsWith('Binary files ')) {
         flushPairs();
         inHunk = false;
         hasHunkCounts = false;
+        oldLine = 0;
+        newLine = 0;
         oldRemaining = 0;
         newRemaining = 0;
-        rows.push({ cls: '', raw: line, body: line, prefix: '', tokens: null, wordDiff: null, hunkOrder: null });
+        rows.push({
+          cls: '',
+          raw: line,
+          body: line,
+          prefix: '',
+          tokens: null,
+          wordDiff: null,
+          hunkOrder: null,
+          oldLine: null,
+          newLine: null,
+        });
         continue;
       }
       if (hasHunkCounts && oldRemaining === 0 && newRemaining === 0) {
@@ -165,6 +226,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
           tokens: diffLang === 'text' ? null : tokenizeCodeLine(body, diffLang),
           wordDiff: null,
           hunkOrder: null,
+          oldLine: hasHunkCounts ? oldLine++ : null,
+          newLine: null,
         });
         if (hasHunkCounts) oldRemaining -= 1;
         continue;
@@ -179,6 +242,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
           tokens: diffLang === 'text' ? null : tokenizeCodeLine(body, diffLang),
           wordDiff: null,
           hunkOrder: null,
+          oldLine: null,
+          newLine: hasHunkCounts ? newLine++ : null,
         });
         if (hasHunkCounts) newRemaining -= 1;
         continue;
@@ -193,6 +258,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
           tokens: diffLang === 'text' ? null : tokenizeCodeLine(body, diffLang),
           wordDiff: null,
           hunkOrder: null,
+          oldLine: hasHunkCounts ? oldLine++ : null,
+          newLine: hasHunkCounts ? newLine++ : null,
         });
         if (hasHunkCounts) {
           if (oldRemaining > 0) oldRemaining -= 1;
@@ -212,7 +279,17 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
     const isDel = !isHeader && line.startsWith('-');
     const cls: UnifiedDiffRow['cls'] = isAdd ? 'add' : isDel ? 'del' : '';
     if (isHeader || diffLang === 'text') {
-      rows.push({ cls, raw: line, body: line, prefix: '', tokens: null, wordDiff: null, hunkOrder: null });
+      rows.push({
+        cls,
+        raw: line,
+        body: line,
+        prefix: '',
+        tokens: null,
+        wordDiff: null,
+        hunkOrder: null,
+        oldLine: null,
+        newLine: null,
+      });
     } else {
       const prefix = isAdd || isDel || line.startsWith(' ') ? line[0] : '';
       const body = prefix ? line.slice(1) : line;
@@ -224,6 +301,8 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
         tokens: tokenizeCodeLine(body, diffLang),
         wordDiff: null,
         hunkOrder: null,
+        oldLine: null,
+        newLine: null,
       });
     }
   }
@@ -366,6 +445,13 @@ export function GitDiffBody({
     }
     const idx = cell.sourceIndex;
     const selected = Boolean(diffSelRange && idx >= diffSelRange.start && idx <= diffSelRange.end);
+    const cellWrapCls = [
+      'mx-diff-split-cell',
+      cell.kind === 'add' ? 'add' : cell.kind === 'del' ? 'del' : '',
+      selected ? 'selected' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
     const cellCls = [
       'mx-diff-line',
       cell.kind === 'add' ? 'add' : cell.kind === 'del' ? 'del' : '',
@@ -375,35 +461,45 @@ export function GitDiffBody({
       .filter(Boolean)
       .join(' ');
     const segKind = cell.kind === 'add' ? 'add' : cell.kind === 'del' ? 'del' : 'context';
+    const commentKind: 'add' | 'del' | 'ctx' =
+      cell.kind === 'add' ? 'add' : cell.kind === 'del' ? 'del' : 'ctx';
     return (
       <div
         key={`${rowKey}-${side}`}
-        className={cellCls}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: '34px minmax(0, 1fr)',
-          gap: 6,
-          padding: '0 6px',
-          borderRight,
-          minWidth: 0,
-        }}
-        {...makeInteractiveProps(idx, selected)}
+        className={cellWrapCls}
+        style={{ borderRight }}
       >
-        <span
-          className="tabular"
-          style={{
-            textAlign: 'right',
-            fontSize: 10.5,
-            color: 'var(--mx-subtext)',
-            opacity: 0.72,
-            userSelect: 'none',
-          }}
+        {onQuoteToComposer ? (
+          <button
+            type="button"
+            className="mx-diff-gutter-btn"
+            disabled={loadingDiff}
+            aria-label={t.gitCommentLine(cell.lineNo)}
+            title={t.gitCommentLine(cell.lineNo)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuoteToComposer(
+                buildDiffLineCommentQuote(selectedDiff.path, cell.lineNo, commentKind, cell.text),
+              );
+            }}
+          >
+            <span className="mx-diff-gutter-num tabular">{cell.lineNo ?? ''}</span>
+            <span className="mx-diff-gutter-icon" aria-hidden="true">
+              <MessageSquarePlus size={11} />
+            </span>
+          </button>
+        ) : (
+          <span className="mx-diff-gutter-num-static tabular" aria-hidden="true">
+            {cell.lineNo ?? ''}
+          </span>
+        )}
+        <div
+          className={cellCls}
+          style={{ padding: '0 6px 0 4px', whiteSpace: 'pre', minWidth: 0 }}
+          {...makeInteractiveProps(idx, selected)}
         >
-          {cell.lineNo ?? ''}
-        </span>
-        <span style={{ whiteSpace: 'pre', minWidth: 0 }}>
           {renderDiffSegments(cell.tokens, cell.wordDiff, cell.text, segKind)}
-        </span>
+        </div>
       </div>
     );
   };
@@ -515,14 +611,70 @@ export function GitDiffBody({
                     'data-hunk-active': isHunkActive ? 'true' : undefined,
                   }
                 : {};
-              return row.tokens === null && (!row.wordDiff || row.wordDiff.length === 0) ? (
-                <div key={i} className={lineCls} {...hunkProps} {...makeInteractiveProps(i, selected)}>
-                  {row.raw}
-                </div>
-              ) : (
-                <div key={i} className={lineCls} {...hunkProps} {...makeInteractiveProps(i, selected)}>
-                  {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
-                  {renderDiffSegments(row.tokens, row.wordDiff, row.body, segKind)}
+              const isCodeRow =
+                row.cls !== 'hunk' &&
+                (row.oldLine !== null ||
+                  row.newLine !== null ||
+                  row.prefix === '+' ||
+                  row.prefix === '-' ||
+                  row.prefix === ' ');
+              const lineContent =
+                row.tokens === null && (!row.wordDiff || row.wordDiff.length === 0) ? (
+                  row.raw
+                ) : (
+                  <>
+                    {row.prefix && <span style={{ opacity: 0.7 }}>{row.prefix}</span>}
+                    {renderDiffSegments(row.tokens, row.wordDiff, row.body, segKind)}
+                  </>
+                );
+              if (!isCodeRow) {
+                return (
+                  <div key={i} className={lineCls} {...hunkProps} {...makeInteractiveProps(i, selected)}>
+                    {lineContent}
+                  </div>
+                );
+              }
+              const commentLineNo =
+                row.cls === 'del' ? row.oldLine : row.cls === 'add' ? row.newLine : (row.newLine ?? row.oldLine);
+              const commentKind: 'add' | 'del' | 'ctx' =
+                row.cls === 'add' ? 'add' : row.cls === 'del' ? 'del' : 'ctx';
+              const rowWrapCls = ['mx-diff-row', row.cls, selected ? 'selected' : '', isHunkActive ? 'hunk-active' : '']
+                .filter(Boolean)
+                .join(' ');
+              return (
+                <div key={i} className={rowWrapCls}>
+                  {onQuoteToComposer ? (
+                    <button
+                      type="button"
+                      className="mx-diff-gutter-btn"
+                      disabled={loadingDiff}
+                      aria-label={t.gitCommentLine(commentLineNo)}
+                      title={t.gitCommentLine(commentLineNo)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onQuoteToComposer(
+                          buildDiffLineCommentQuote(selectedDiff.path, commentLineNo, commentKind, row.body),
+                        );
+                      }}
+                    >
+                      <span className="mx-diff-gutter-num tabular">{commentLineNo ?? ''}</span>
+                      <span className="mx-diff-gutter-icon" aria-hidden="true">
+                        <MessageSquarePlus size={11} />
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="mx-diff-gutter-num-static tabular" aria-hidden="true">
+                      {commentLineNo ?? ''}
+                    </span>
+                  )}
+                  <div
+                    className={lineCls}
+                    style={{ padding: '0 10px 0 6px' }}
+                    {...hunkProps}
+                    {...makeInteractiveProps(i, selected)}
+                  >
+                    {lineContent}
+                  </div>
                 </div>
               );
             })
