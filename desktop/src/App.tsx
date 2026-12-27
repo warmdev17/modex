@@ -10,7 +10,8 @@ import { AppOverlays } from './components/AppOverlays';
 import { Composer } from './components/Composer';
 import { PreviewReturnBanners } from './components/PreviewReturnBanners';
 import { Skeleton, SkeletonLines } from './components/Skeleton';
-import type { AttachmentItem, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
+import type { AttachmentItem, ChatMessage, DesktopUpdateCheck, FileViewerTarget, PreviewStudioMode } from './lib/types';
+import type { GlobalSearchHit } from './lib/globalSearch';
 import type { SettingsTab } from './components/SettingsModal';
 import { useDesktopShortcuts } from './hooks/useDesktopShortcuts';
 import { usePreviewAutoSuggest } from './hooks/usePreviewAutoSuggest';
@@ -173,6 +174,7 @@ export function App() {
 
   const chatStageRef = useRef<HTMLDivElement | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [transcriptSearchOpen, setTranscriptSearchOpen] = useState(false);
   const [transcriptSearchQuery, setTranscriptSearchQuery] = useState('');
   const [transcriptSearchIdx, setTranscriptSearchIdx] = useState(0);
@@ -180,6 +182,7 @@ export function App() {
   const [transcriptSearchJumpNonce, setTranscriptSearchJumpNonce] = useState(0);
   const [promptJumpOpen, setPromptJumpOpen] = useState(false);
   const [promptJumpTarget, setPromptJumpTarget] = useState<{ messageId: string; nonce: number } | null>(null);
+  const pendingGlobalHitRef = useRef<{ threadId: string; messageId?: string; query: string } | null>(null);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [orchModalOpen, setOrchModalOpen] = useState(false);
   const [orchInspectorSubTab, setOrchInspectorSubTab] = useState<'runs' | 'roles'>('runs');
@@ -420,6 +423,17 @@ export function App() {
     });
   }, []);
 
+  const handleAskAgentCommit = useCallback((prompt: string) => {
+    storeRef.current.setDraftText((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${prompt}` : prompt));
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLTextAreaElement>('.mx-composer-textarea, .mx-composer textarea');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, []);
+
   const isLocalHost = store.activeHostId === 'local';
 
   const handleOpenInEditor = useCallback((relPath: string, workspaceOverride?: string) => {
@@ -621,6 +635,84 @@ export function App() {
     setPromptJumpTarget((prev) => ({ messageId, nonce: (prev?.nonce ?? 0) + 1 }));
   }, []);
 
+  const applyGlobalSearchTarget = useCallback((messageId: string | undefined, query: string, msgs: ChatMessage[]) => {
+    const trimmed = query.trim();
+    if (trimmed) {
+      lastTrimmedQueryRef.current = trimmed;
+      setTranscriptSearchOpen(true);
+      setTranscriptSearchQuery(trimmed);
+      const matches = findTranscriptMatches(msgs, trimmed);
+      const idx = messageId ? matches.findIndex((m) => m.messageId === messageId) : 0;
+      setTranscriptSearchIdx(idx >= 0 ? idx : 0);
+      setTranscriptSearchJumpNonce((n) => n + 1);
+    }
+    if (messageId && msgs.some((m) => m.id === messageId)) {
+      setPromptJumpTarget((prev) => ({ messageId, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
+  }, []);
+
+  const handleSelectGlobalSearchHit = useCallback(
+    (hit: GlobalSearchHit, query?: string) => {
+      const cleanQuery = hit.source === 'message' ? (query?.trim() ?? '') : '';
+      const cur = storeRef.current;
+      if (hit.threadId === cur.activeThreadId && !cur.activeOrchRunId) {
+        pendingGlobalHitRef.current = null;
+        applyGlobalSearchTarget(hit.messageId, cleanQuery, cur.messages);
+        return;
+      }
+      pendingGlobalHitRef.current = { threadId: hit.threadId, messageId: hit.messageId, query: cleanQuery };
+      void cur.openThread(hit.threadId, { agent: hit.agent, workspace: hit.workspace });
+    },
+    [applyGlobalSearchTarget],
+  );
+
+  useEffect(() => {
+    const pending = pendingGlobalHitRef.current;
+    if (!pending) return;
+    if (store.activeOrchRunId) {
+      pendingGlobalHitRef.current = null;
+      return;
+    }
+    if (store.activeThreadId !== pending.threadId) {
+      if (store.activeThreadId) {
+        pendingGlobalHitRef.current = null;
+      }
+      return;
+    }
+    if (store.loadingThread) return;
+    pendingGlobalHitRef.current = null;
+    applyGlobalSearchTarget(pending.messageId, pending.query, store.messages);
+  }, [applyGlobalSearchTarget, store.activeOrchRunId, store.activeThreadId, store.loadingThread, store.messages]);
+
+  const threadBookmarks = useMemo(
+    () => (store.activeThreadId ? store.bookmarks.filter((b) => b.threadId === store.activeThreadId) : []),
+    [store.activeThreadId, store.bookmarks],
+  );
+  const bookmarkedMessageIds = useMemo(
+    () => new Set(threadBookmarks.map((b) => b.messageId)),
+    [threadBookmarks],
+  );
+
+  const handleToggleBookmark = useCallback((msg: ChatMessage) => {
+    const cur = storeRef.current;
+    if (!cur.activeThreadId || !msg.id) return;
+    const sess = cur.allSessions.find((s) => s.id === cur.activeThreadId);
+    const saved = cur.toggleMessageBookmark({
+      threadId: cur.activeThreadId,
+      messageId: msg.id,
+      role: msg.role,
+      snippet: msg.text,
+      threadTitle: sess?.title,
+    });
+    cur.pushToast(saved ? cur.t.bookmarkAddedToast : cur.t.bookmarkRemovedToast);
+  }, []);
+
+  const handleRemoveBookmark = useCallback((threadId: string, messageId: string) => {
+    const cur = storeRef.current;
+    cur.removeMessageBookmark(threadId, messageId);
+    cur.pushToast(cur.t.bookmarkRemovedToast);
+  }, []);
+
   const handleExportTranscript = useCallback(() => {
     const cur = storeRef.current;
     if (!cur.activeThreadId || cur.messages.length === 0) return;
@@ -720,6 +812,7 @@ export function App() {
       );
       if (
         paletteOpen ||
+        globalSearchOpen ||
         promptJumpOpen ||
         projectModalOpen ||
         orchModalOpen ||
@@ -737,6 +830,7 @@ export function App() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    globalSearchOpen,
     orchModalOpen,
     paletteOpen,
     projectModalOpen,
@@ -759,6 +853,7 @@ export function App() {
     keybindings: store.prefs.keybindings,
     previewSupported: store.previewSupported,
     paletteOpen,
+    globalSearchOpen,
     projectModalOpen,
     orchModalOpen,
     settingsOpen,
@@ -776,6 +871,7 @@ export function App() {
     setPreviewOpen: previewCtrl.setPreviewOpen,
     onOpenTranscriptSearch: openTranscriptSearch,
     onCloseTranscriptSearch: closeTranscriptSearch,
+    onOpenGlobalSearch: () => setGlobalSearchOpen(true),
     onOpenPromptJump: openPromptJump,
     onToggleTerminal: toggleTerminal,
     onToggleSidebar: toggleSidebar,
@@ -792,6 +888,7 @@ export function App() {
     window.dispatchEvent(new Event('modex:close-popovers'));
   }, [
     paletteOpen,
+    globalSearchOpen,
     promptJumpOpen,
     projectModalOpen,
     orchModalOpen,
@@ -830,6 +927,7 @@ export function App() {
     return subscribeDeepLinks((uri) => {
       if (isNewChatDeepLink(uri)) {
         setPaletteOpen(false);
+        setGlobalSearchOpen(false);
         setPromptJumpOpen(false);
         setProjectModalOpen(false);
         setOrchModalOpen(false);
@@ -906,6 +1004,7 @@ export function App() {
       onDeleteOrchestratorRun={(runId) => store.deleteOrchestratorRun(runId)}
       onNewOrchestratorRun={() => setOrchModalOpen(true)}
       onTakeoverSession={(s) => store.takeoverThread(s.id, { agent: s.agent, workspace: s.workspace })}
+      onOpenGlobalSearch={() => setGlobalSearchOpen(true)}
       onRefresh={() => void store.refreshAll()}
       onToast={store.pushToast}
     />
@@ -983,6 +1082,9 @@ export function App() {
         onOpenTranscriptSearch={openTranscriptSearch}
         onOpenPromptJump={openPromptJump}
         onExportTranscript={handleExportTranscript}
+        threadBookmarks={threadBookmarks}
+        onSelectBookmark={handlePromptJumpSelect}
+        onRemoveBookmark={handleRemoveBookmark}
         hubStatus={store.hubStatus}
         hosts={store.hosts}
         activeHostId={store.activeHostId}
@@ -1241,6 +1343,8 @@ export function App() {
                     onOpenFileLink={handleOpenFileLink}
                     onEditAndResend={handleEditAndResend}
                     onForkFromMessage={handleForkFromMessage}
+                    bookmarkedMessageIds={bookmarkedMessageIds}
+                    onToggleBookmark={handleToggleBookmark}
                     onToast={store.pushToast}
                   />
                 ) : (
@@ -1598,6 +1702,7 @@ export function App() {
               permissionState={store.permissionState}
               agents={store.agents}
               subagents={store.subagents}
+              messages={store.messages}
               usage={store.usage}
               loadingUsage={store.loadingUsage}
               goal={store.goal}
@@ -1609,6 +1714,7 @@ export function App() {
               onInsertMention={handleInsertMention}
               onOpenInEditor={isLocalHost ? handleOpenInEditor : undefined}
               onQuoteToComposer={handleQuoteToComposer}
+              onAskAgentCommit={handleAskAgentCommit}
               onGoalChanged={store.setGoal}
               onToast={store.pushToast}
             />
@@ -1622,6 +1728,9 @@ export function App() {
         store={store}
         paletteOpen={paletteOpen}
         setPaletteOpen={setPaletteOpen}
+        globalSearchOpen={globalSearchOpen}
+        setGlobalSearchOpen={setGlobalSearchOpen}
+        onSelectGlobalSearchHit={handleSelectGlobalSearchHit}
         promptJumpOpen={promptJumpOpen}
         setPromptJumpOpen={setPromptJumpOpen}
         projectModalOpen={projectModalOpen}

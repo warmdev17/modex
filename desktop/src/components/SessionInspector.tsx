@@ -373,7 +373,14 @@ export function SessionInspector({
         </div>
       )}
 
-      {activeThreadId && <SessionInsightsCard messages={messages} usage={usage} />}
+      {activeThreadId && (
+        <SessionInsightsCard
+          messages={messages}
+          usage={usage}
+          title={t.sessionInsightsTitle}
+          emptyText={t.sessionInsightsEmpty}
+        />
+      )}
 
       {supportsGoals && (
         <div className="mx-card">

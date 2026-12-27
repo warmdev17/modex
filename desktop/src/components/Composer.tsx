@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ListPlus, Loader2, Shield, ShieldAlert } from 'lucide-react';
+import {
+  ComposerAttachmentsBar,
+  ComposerUploadProgressRow,
+  useComposerUploadQueue,
+} from './ComposerAttachmentsBar';
 import { FollowUpQueueStrip } from './FollowUpQueueStrip';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ModexSelect, type ModexSelectOption } from './ModexSelect';
@@ -11,7 +16,6 @@ import { formatKeySpecLabel, isMacPlatform } from '../lib/keybindings';
 import { ANTIGRAVITY_START_MODES, formatEffortLabel, parseWorkspaceFiles, permissionProfileLabel } from '../lib/parsers';
 import type { QueuedFollowUp } from '../lib/followUpQueue';
 import { expandSnippet, normalizeSnippetName } from '../lib/snippets';
-import { IDLE_UPLOAD_PROGRESS, UploadQueue, type UploadQueueProgress } from '../lib/uploadQueue';
 import {
   appendVoiceTranscript,
   cancelSpeechRecognition,
@@ -116,78 +120,6 @@ interface AutocompleteOption {
   snippetName?: string;
 }
 
-function ComposerImageTile({
-  att,
-  index,
-  client,
-  onRemove,
-  onPreviewImage,
-}: {
-  att: AttachmentItem;
-  index: number;
-  client: ModexWSClient | null;
-  onRemove: () => void;
-  onPreviewImage: (src: string, alt: string) => void;
-}) {
-  const [blobUrl, setBlobUrl] = useState<string>('');
-
-  useEffect(() => {
-    if (!client || !att.path) return;
-    let cancelled = false;
-    let createdUrl = '';
-    const ctrl = new AbortController();
-    client
-      .fetchAttachmentObjectUrl(att.path, ctrl.signal)
-      .then((u) => {
-        if (cancelled) {
-          URL.revokeObjectURL(u);
-          return;
-        }
-        createdUrl = u;
-        setBlobUrl(u);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      ctrl.abort();
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [att.path, client]);
-
-  const caption = att.name && !att.name.startsWith('clip-') ? att.name : `Image #${index + 1}`;
-
-  return (
-    <div className="mx-att-tile" title={caption}>
-      <button
-        type="button"
-        className="mx-att-tile-btn"
-        disabled={!blobUrl}
-        onClick={() => {
-          if (blobUrl) onPreviewImage(blobUrl, caption);
-        }}
-        aria-label={`Preview ${caption}`}
-      >
-        {blobUrl ? (
-          <img className="mx-att-tile-img" src={blobUrl} alt={caption} />
-        ) : (
-          <ChatGlyph name="image" size={20} style={{ color: 'var(--mx-accent)' }} />
-        )}
-      </button>
-      <button
-        type="button"
-        className="mx-att-tile-remove"
-        aria-label="Remove attachment"
-        onClick={(e) => {
-          e.stopPropagation();
-          onRemove();
-        }}
-      >
-        <ChatGlyph name="close" size={11} />
-      </button>
-    </div>
-  );
-}
-
 export function Composer({
   t,
   lang = 'en',
@@ -253,15 +185,12 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const permRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [uploadProgress, setUploadProgress] = useState<UploadQueueProgress>(IDLE_UPLOAD_PROGRESS);
-  const clientRef = useRef(client);
-  clientRef.current = client;
-  const onChangeAttachmentsRef = useRef(onChangeAttachments);
-  onChangeAttachmentsRef.current = onChangeAttachments;
-  const mountedRef = useRef(true);
-  const uploadQueueRef = useRef<UploadQueue<AttachmentItem> | null>(null);
-  const prevClientRef = useRef(client);
-  const prevUploadThreadIdRef = useRef(activeThreadId);
+  const { uploadProgress, uploadFiles, cancelUploads } = useComposerUploadQueue({
+    client,
+    activeThreadId,
+    onChangeAttachments,
+    onToast,
+  });
   const [permOpen, setPermOpen] = useState(false);
   const [atFiles, setAtFiles] = useState<WorkspaceFile[]>([]);
   const [selIndex, setSelIndex] = useState(0);
@@ -864,53 +793,6 @@ export function Composer({
     textareaRef.current?.focus();
   };
 
-  useEffect(() => {
-    if (!uploadQueueRef.current) {
-      uploadQueueRef.current = new UploadQueue<AttachmentItem>({
-        uploadFn: (file, signal) => {
-          const activeClient = clientRef.current;
-          if (!activeClient) {
-            return Promise.reject(new Error('Not connected'));
-          }
-          return activeClient.uploadAttachment(file, signal);
-        },
-        onUploaded: (item) => {
-          if (mountedRef.current) {
-            onChangeAttachmentsRef.current((prev) => [...prev, item]);
-          }
-        },
-        onError: (err) => {
-          if (mountedRef.current) {
-            onToastRef.current(err instanceof Error ? err.message : 'Upload failed', true);
-          }
-        },
-        onProgress: (progress) => {
-          if (mountedRef.current) {
-            setUploadProgress(progress);
-          }
-        },
-      });
-    }
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      uploadQueueRef.current?.cancelAll();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (prevClientRef.current !== client || prevUploadThreadIdRef.current !== activeThreadId) {
-      prevClientRef.current = client;
-      prevUploadThreadIdRef.current = activeThreadId;
-      uploadQueueRef.current?.cancelAll();
-    }
-  }, [activeThreadId, client]);
-
-  const uploadFiles = (files: FileList | File[]) => {
-    if (!clientRef.current || !uploadQueueRef.current) return;
-    uploadQueueRef.current.enqueue(files);
-  };
-
   const enqueueCurrentDraft = () => {
     if (!onEnqueueFollowUp || !activeThreadId) return false;
     if (attachments.length > 0) {
@@ -1007,23 +889,7 @@ export function Composer({
       <div className="mx-composer-inner">
         {(uploadProgress.uploading || dictating) && (
           <div className="mx-composer-float-strip">
-            {uploadProgress.uploading && (
-              <div className="mx-upload-queue-row">
-                <div className="mx-upload-queue-chip" role="status" aria-live="polite">
-                  <Loader2 size={13} className="mx-spin mx-upload-queue-spinner" aria-hidden="true" />
-                  <span className="mx-upload-queue-label">
-                    {`Uploading ${uploadProgress.activeFileName} (${Math.min(uploadProgress.completedCount + 1, uploadProgress.totalCount)}/${uploadProgress.totalCount})`}
-                  </span>
-                  <button
-                    type="button"
-                    className="mx-upload-queue-cancel"
-                    onClick={() => uploadQueueRef.current?.cancelAll()}
-                  >
-                    {t.cancel}
-                  </button>
-                </div>
-              </div>
-            )}
+            <ComposerUploadProgressRow t={t} progress={uploadProgress} onCancel={cancelUploads} />
 
             {dictating && (
               <div className="mx-voice-bar">
@@ -1065,46 +931,13 @@ export function Composer({
           onRemove={onRemoveQueuedFollowUp}
         />
         <div className={`mx-composer-card ${isPlan ? 'plan-mode' : ''} ${transparentComposer ? 'transparent' : ''}`}>
-          {attachments.length > 0 && (
-            <div className="mx-att-row">
-              {attachments.map((att, idx) =>
-                att.kind === 'image' ? (
-                  <ComposerImageTile
-                    key={`${att.path}-${idx}`}
-                    att={att}
-                    index={idx}
-                    client={client}
-                    onPreviewImage={onPreviewImage}
-                    onRemove={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  />
-                ) : (
-                  <span key={`${att.path}-${idx}`} className={`mx-att-chip ${onOpenAttachment && att.path ? 'clickable' : ''}`}>
-                    {onOpenAttachment && att.path ? (
-                      <button
-                        type="button"
-                        style={{ background: 'transparent', border: 'none', color: 'inherit', padding: 0, cursor: 'pointer', font: 'inherit' }}
-                        onClick={() => onOpenAttachment(att)}
-                        title={att.path || att.name}
-                      >
-                        {att.name}
-                      </button>
-                    ) : (
-                      <span>{att.name}</span>
-                    )}
-                    <button
-                      type="button"
-                      className="mx-btn mx-btn-icon"
-                      style={{ width: 18, height: 18 }}
-                      aria-label="Remove attachment"
-                      onClick={() => onChangeAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <ChatGlyph name="close" size={12} />
-                    </button>
-                  </span>
-                ),
-              )}
-            </div>
-          )}
+          <ComposerAttachmentsBar
+            attachments={attachments}
+            client={client}
+            onChangeAttachments={onChangeAttachments}
+            onPreviewImage={onPreviewImage}
+            onOpenAttachment={onOpenAttachment}
+          />
 
           <textarea
             ref={textareaRef}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Columns2, Download, Pin, PinOff, ShieldAlert, Workflow } from 'lucide-react';
+import { CheckCheck, Columns2, Download, Pin, PinOff, ScanSearch, ShieldAlert, Workflow } from 'lucide-react';
 import { AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -50,6 +50,7 @@ interface SidebarProps {
   onDeleteOrchestratorRun?: (runId: string) => Promise<boolean | void> | void;
   onNewOrchestratorRun?: () => void;
   onTakeoverSession?: (session: SessionItem) => Promise<boolean>;
+  onOpenGlobalSearch?: () => void;
   onRefresh: () => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
@@ -127,6 +128,7 @@ export function Sidebar({
   onDeleteOrchestratorRun,
   onNewOrchestratorRun,
   onTakeoverSession,
+  onOpenGlobalSearch,
   onRefresh,
   onToast,
 }: SidebarProps) {
@@ -510,6 +512,18 @@ export function Sidebar({
               placeholder={t.searchSessions}
             />
           </div>
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 30, height: 30, flexShrink: 0 }}
+              onClick={onOpenGlobalSearch}
+              aria-label={t.globalSearchTitle}
+              title={`${t.globalSearchTitle} (Ctrl+Shift+F)`}
+            >
+              <ScanSearch size={15} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className={`mx-btn mx-btn-icon ${showArchived ? 'mx-btn-outlined' : ''}`}

@@ -40,6 +40,8 @@ interface ChatTranscriptProps {
   onOpenFileLink?: (link: ParsedFileLink) => void;
   onEditAndResend?: (text: string) => void;
   onForkFromMessage?: (nativeMessageId: string) => void;
+  bookmarkedMessageIds?: ReadonlySet<string>;
+  onToggleBookmark?: (msg: ChatMessage) => void;
   onToast?: (text: string, isError?: boolean) => void;
 }
 
@@ -82,6 +84,8 @@ export const ChatTranscript = memo(function ChatTranscript({
   onOpenFileLink,
   onEditAndResend,
   onForkFromMessage,
+  bookmarkedMessageIds,
+  onToggleBookmark,
   onToast,
 }: ChatTranscriptProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -441,6 +445,8 @@ export const ChatTranscript = memo(function ChatTranscript({
                   onStreamingAdvance={m.streaming ? handleStreamingAdvance : undefined}
                   onEditAndResend={onEditAndResend}
                   onForkFromMessage={onForkFromMessage}
+                  bookmarked={bookmarkedMessageIds?.has(m.id) ?? false}
+                  onToggleBookmark={onToggleBookmark}
                   onToast={onToast}
                 />
               ))}

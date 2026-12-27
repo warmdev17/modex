@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { FileCode2, Film } from 'lucide-react';
+import { FileCode2, Film, Star } from 'lucide-react';
 import { ChatGlyph } from './icons/ChatGlyph';
 import { ActivitySteps } from './ActivitySteps';
 import { MarkdownChunk, useModexMarkdownComponents } from './MarkdownView';
@@ -31,6 +31,8 @@ interface MessageBubbleProps {
   onStreamingAdvance?: () => void;
   onEditAndResend?: (text: string) => void;
   onForkFromMessage?: (nativeMessageId: string) => void;
+  bookmarked?: boolean;
+  onToggleBookmark?: (msg: ChatMessage) => void;
   onToast?: (text: string, isError?: boolean) => void;
 }
 
@@ -123,6 +125,8 @@ export const MessageBubble = memo(function MessageBubble({
   onStreamingAdvance,
   onEditAndResend,
   onForkFromMessage,
+  bookmarked = false,
+  onToggleBookmark,
   onToast,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
@@ -262,6 +266,19 @@ export const MessageBubble = memo(function MessageBubble({
         {msg.text && (
           <div className="mx-msg-actions mx-msg-user-actions">
             <div className="mx-msg-user-actions-pill">
+              {onToggleBookmark && (
+                <button
+                  type="button"
+                  className="mx-btn mx-btn-icon"
+                  style={{ width: 26, height: 26, color: bookmarked ? 'var(--mx-warning)' : 'var(--mx-subtext)' }}
+                  title={bookmarked ? t.bookmarkRemove : t.bookmarkAdd}
+                  aria-label={bookmarked ? t.bookmarkRemove : t.bookmarkAdd}
+                  aria-pressed={bookmarked}
+                  onClick={() => onToggleBookmark(msg)}
+                >
+                  <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
+                </button>
+              )}
               {onEditAndResend && (
                 <button
                   type="button"
@@ -327,6 +344,19 @@ export const MessageBubble = memo(function MessageBubble({
       )}
       {!msg.streaming && (msg.text || canFork) && (
         <div className="mx-msg-actions">
+          {msg.text && onToggleBookmark && (
+            <button
+              type="button"
+              className="mx-btn mx-btn-icon"
+              style={{ width: 26, height: 26, color: bookmarked ? 'var(--mx-warning)' : 'var(--mx-subtext)' }}
+              title={bookmarked ? t.bookmarkRemove : t.bookmarkAdd}
+              aria-label={bookmarked ? t.bookmarkRemove : t.bookmarkAdd}
+              aria-pressed={bookmarked}
+              onClick={() => onToggleBookmark(msg)}
+            >
+              <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
+            </button>
+          )}
           {canFork && (
             <button
               type="button"

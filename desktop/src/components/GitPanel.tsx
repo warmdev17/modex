@@ -749,7 +749,7 @@ export function GitPanel({
               <div
                 className="mx-seg"
                 role="group"
-                aria-label="Diff view mode"
+                aria-label={t.gitDiffViewMode}
                 style={{ padding: 2, gap: 2, flexShrink: 0 }}
               >
                 {(['unified', 'split'] as const).map((mode) => (
@@ -761,7 +761,7 @@ export function GitPanel({
                     style={{ height: 22, padding: '0 8px', fontSize: 11 }}
                     onClick={() => setDiffViewMode(mode)}
                   >
-                    {mode === 'unified' ? 'Unified' : 'Split'}
+                    {mode === 'unified' ? t.gitDiffUnified : t.gitDiffSplit}
                   </button>
                 ))}
               </div>
@@ -983,7 +983,7 @@ export function GitPanel({
                 onClick={() => commitPromptHandler(buildAgentCommitPrompt(status.stagedFiles, status.branch))}
               >
                 <Sparkles size={13} />
-                <span>Draft commit with Agent</span>
+                <span>{t.gitDraftCommitWithAgent}</span>
               </button>
             )}
             <button

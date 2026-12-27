@@ -60,7 +60,7 @@ export interface GlobalSearchModalProps {
   client?: Pick<ModexWSClient, 'call'> | null;
   remoteScanLimit?: number;
   remoteScanConcurrency?: number;
-  onSelect: (hit: GlobalSearchHit) => void;
+  onSelect: (hit: GlobalSearchHit, query?: string) => void;
   onClose: () => void;
   labels?: Partial<GlobalSearchLabels>;
 }
@@ -311,7 +311,7 @@ export function GlobalSearchModal({
                 e.preventDefault();
                 const hit = mergedHits[selected];
                 stopRemoteScan();
-                onSelect(hit);
+                onSelect(hit, trimmedQuery);
                 onClose();
               }
             }}
@@ -469,7 +469,7 @@ export function GlobalSearchModal({
                   onMouseEnter={() => setSelected(idx)}
                   onClick={() => {
                     stopRemoteScan();
-                    onSelect(hit);
+                    onSelect(hit, trimmedQuery);
                     onClose();
                   }}
                 >

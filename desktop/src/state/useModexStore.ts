@@ -72,6 +72,17 @@ import { useSnippetsController } from './useSnippetsController';
 import { useThemeAndPrefs } from './useThemeAndPrefs';
 import { useThreadSessionActions } from './useThreadSessionActions';
 import {
+  ATTACHMENTS_STORAGE_KEY,
+  DRAFTS_STORAGE_KEY,
+  loadStoredAttachments,
+  loadStoredDrafts,
+  saveStoredAttachments,
+  saveStoredDrafts,
+  useHostBookmarks,
+  useMessagesSearchCache,
+  useSessionPersistence,
+} from './useSessionPersistence';
+import {
   RECENT_CHATS_STORAGE_KEY,
   loadStoredRecentChats,
   mergeRecentChatsCache,
@@ -91,83 +102,13 @@ export {
   loadStoredRecentChats,
   saveStoredRecentChats,
   mergeRecentChatsCache,
+  DRAFTS_STORAGE_KEY,
+  ATTACHMENTS_STORAGE_KEY,
+  loadStoredDrafts,
+  saveStoredDrafts,
+  loadStoredAttachments,
+  saveStoredAttachments,
 };
-
-export const DRAFTS_STORAGE_KEY = 'modex.desktop.drafts.v1';
-export const ATTACHMENTS_STORAGE_KEY = 'modex.desktop.attachments.v1';
-const MAX_STORED_COMPOSER_KEYS = 64;
-const MAX_STORED_DRAFT_CHARS = 32768;
-
-export function loadStoredDrafts(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, string> = {};
-    const entries = Object.entries(parsed as Record<string, unknown>);
-    for (const [key, val] of entries.slice(-MAX_STORED_COMPOSER_KEYS)) {
-      if (!key || typeof val !== 'string' || val.length === 0) continue;
-      out[key] = val.slice(0, MAX_STORED_DRAFT_CHARS);
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function saveStoredDrafts(drafts: Record<string, string>) {
-  try {
-    const entries = Object.entries(drafts).filter(([k, v]) => Boolean(k) && typeof v === 'string' && v.length > 0);
-    const bounded = Object.fromEntries(
-      entries.slice(-MAX_STORED_COMPOSER_KEYS).map(([k, v]) => [k, v.slice(0, MAX_STORED_DRAFT_CHARS)]),
-    );
-    localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(bounded));
-  } catch {
-    // Ignore storage quota/unavailable errors.
-  }
-}
-
-export function loadStoredAttachments(): Record<string, AttachmentItem[]> {
-  try {
-    const raw = localStorage.getItem(ATTACHMENTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, AttachmentItem[]> = {};
-    for (const [key, val] of Object.entries(parsed as Record<string, unknown>).slice(-MAX_STORED_COMPOSER_KEYS)) {
-      if (!key || !Array.isArray(val)) continue;
-      const items: AttachmentItem[] = [];
-      for (const item of val.slice(0, 32)) {
-        if (!item || typeof item !== 'object') continue;
-        const rec = item as Record<string, unknown>;
-        if (typeof rec.path !== 'string' || !rec.path.trim()) continue;
-        if (typeof rec.name !== 'string') continue;
-        const kind = rec.kind === 'image' ? 'image' : 'file';
-        items.push({
-          path: rec.path,
-          name: rec.name,
-          kind,
-          size: typeof rec.size === 'number' ? rec.size : undefined,
-        });
-      }
-      if (items.length > 0) out[key] = items;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-export function saveStoredAttachments(byThread: Record<string, AttachmentItem[]>) {
-  try {
-    const entries = Object.entries(byThread).filter(([k, v]) => Boolean(k) && Array.isArray(v) && v.length > 0);
-    const bounded = Object.fromEntries(entries.slice(-MAX_STORED_COMPOSER_KEYS).map(([k, v]) => [k, v.slice(0, 32)]));
-    localStorage.setItem(ATTACHMENTS_STORAGE_KEY, JSON.stringify(bounded));
-  } catch {
-    // Ignore storage quota/unavailable errors.
-  }
-}
 
 export function useModexStore() {
   const [client, setClient] = useState<ModexWSClient | null>(null);
@@ -276,11 +217,17 @@ export function useModexStore() {
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [takeoverPrompt, setTakeoverPrompt] = useState<TakeoverPrompt | null>(null);
 
-  const [drafts, setDrafts] = useState<Record<string, string>>(loadStoredDrafts);
-  const [attachmentsByThread, setAttachmentsByThread] = useState<Record<string, AttachmentItem[]>>(loadStoredAttachments);
+  const {
+    drafts,
+    setDrafts,
+    attachmentsByThread,
+    setAttachmentsByThread,
+  } = useSessionPersistence(() => {
+    const timers = toastTimersRef.current;
+    timers.forEach((tid) => window.clearTimeout(tid));
+    timers.clear();
+  });
 
-  const draftsRef = useRef<Record<string, string>>(drafts);
-  draftsRef.current = drafts;
   const decisionsRef = useRef<DecisionItem[]>(decisions);
   decisionsRef.current = decisions;
   const pendingPlanRef = useRef<PendingPlanItem | null>(pendingPlan);
@@ -297,8 +244,6 @@ export function useModexStore() {
   const navHistoryRef = useRef<string[]>([]);
   const navCursorRef = useRef<number>(-1);
   const navNavigatingRef = useRef(false);
-  const attachmentsByThreadRef = useRef<Record<string, AttachmentItem[]>>(attachmentsByThread);
-  attachmentsByThreadRef.current = attachmentsByThread;
   const bootstrapSyncedRef = useRef(false);
   const pendingCrossHostNavRef = useRef<NotificationClickPayload | null>(null);
   const openGenRef = useRef(1);
@@ -321,31 +266,6 @@ export function useModexStore() {
   const modelsRef = useRef<ModelInfo[]>([]);
   const userPickedHomeAgentRef = useRef(false);
   const userPickedHomeModelRef = useRef(false);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      saveStoredDrafts(drafts);
-      saveStoredAttachments(attachmentsByThread);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [attachmentsByThread, drafts]);
-
-  useEffect(() => {
-    const flushComposerStorage = () => {
-      saveStoredDrafts(draftsRef.current);
-      saveStoredAttachments(attachmentsByThreadRef.current);
-    };
-    window.addEventListener('beforeunload', flushComposerStorage);
-    window.addEventListener('pagehide', flushComposerStorage);
-    const timers = toastTimersRef.current;
-    return () => {
-      flushComposerStorage();
-      window.removeEventListener('beforeunload', flushComposerStorage);
-      window.removeEventListener('pagehide', flushComposerStorage);
-      timers.forEach((tid) => window.clearTimeout(tid));
-      timers.clear();
-    };
-  }, []);
 
   activeThreadRef.current = activeThreadId;
   sessionsRef.current = sessions;
@@ -379,6 +299,28 @@ export function useModexStore() {
     pushToast,
     resetForHostSwitchRef,
   });
+
+  const {
+    bookmarks,
+    toggleMessageBookmark,
+    removeMessageBookmark,
+    pruneBookmarksForRemovedThreads,
+  } = useHostBookmarks(hostsCtrl.activeHostId);
+
+  const {
+    pruneCachedMessages,
+    clearCachedMessages,
+    getMessagesSnapshot,
+  } = useMessagesSearchCache(hostsCtrl.activeHostId, activeThreadId, messages);
+
+  const pruneThreadState = useCallback(
+    (ids: string[]) => {
+      prunePinnedThreads(ids);
+      pruneBookmarksForRemovedThreads(ids);
+      pruneCachedMessages(ids);
+    },
+    [pruneBookmarksForRemovedThreads, pruneCachedMessages, prunePinnedThreads],
+  );
 
   const snippetsCtrl = useSnippetsController({
     client,
@@ -1025,7 +967,7 @@ export function useModexStore() {
         onMarkUnread: markUnreadIfNeeded,
         onTurnSettled: (tid, status) => handleTurnSettledRef.current(tid, status),
         onPrunePinnedThreads: (ids) => {
-          prunePinnedThreads(ids);
+          pruneThreadState(ids);
           pruneFollowUpQueuesRef.current(ids);
           const removed = new Set(ids);
           recentVisitedRef.current = recentVisitedRef.current.filter((id) => !removed.has(id));
@@ -1044,7 +986,7 @@ export function useModexStore() {
       applyParsedOptions,
       hostsCtrl.activeHostRef,
       markUnreadIfNeeded,
-      prunePinnedThreads,
+      pruneThreadState,
       removeExpandedProject,
       notifCtrl.dismissNotificationsForTarget,
       notifCtrl.evaluateAndEmitHubNotification,
@@ -1079,6 +1021,7 @@ export function useModexStore() {
       setRunningThreadIds(new Set());
       setUnreadThreadIds(new Set());
       resetFollowUpQueuesRef.current();
+      clearCachedMessages();
       recentVisitedRef.current = [];
       navHistoryRef.current = [];
       navCursorRef.current = -1;
@@ -1782,8 +1725,12 @@ export function useModexStore() {
     refreshUsage: threadActions.refreshUsage,
     toggleProjectExpanded,
     togglePinThread,
-    prunePinnedThreads,
+    prunePinnedThreads: pruneThreadState,
     removeExpandedProject,
+    bookmarks,
+    toggleMessageBookmark,
+    removeMessageBookmark,
+    getMessagesSnapshot,
     adjustZoom,
     resetZoom,
     resetDesktopConfig,

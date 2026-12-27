@@ -1,4 +1,4 @@
-import { Columns2, Download, ListOrdered, PanelLeft, PanelRight, TextSearch, Workflow } from 'lucide-react';
+import { Bookmark, Columns2, Download, ListOrdered, PanelLeft, PanelRight, TextSearch, Workflow, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ModexMark, AgentIcon } from './icons/BrandIcons';
 import { ChatGlyph } from './icons/ChatGlyph';
@@ -8,6 +8,7 @@ import { formatKeySpecLabel } from '../lib/keybindings';
 import { applySubagentConnectionState, formatOrchStatusLabel, isActiveSubagentStatus, orchStatusTone } from '../lib/parsers';
 import type { SidebarPositionChoice } from '../theme/applyTheme';
 import type { HubStatusMsg } from '../lib/wsClient';
+import type { BookmarkEntry } from '../state/bookmarks';
 import type { HostProfile, OrchestratorRun, SessionUsage, SubagentItem } from '../lib/types';
 
 interface TopBarProps {
@@ -48,6 +49,9 @@ interface TopBarProps {
   onOpenTranscriptSearch?: () => void;
   onOpenPromptJump?: () => void;
   onExportTranscript?: () => void;
+  threadBookmarks?: BookmarkEntry[];
+  onSelectBookmark?: (messageId: string) => void;
+  onRemoveBookmark?: (threadId: string, messageId: string) => void;
   hubStatus: HubStatusMsg;
   hosts?: HostProfile[];
   activeHostId?: string;
@@ -98,6 +102,9 @@ export function TopBar({
   onOpenTranscriptSearch,
   onOpenPromptJump,
   onExportTranscript,
+  threadBookmarks = [],
+  onSelectBookmark,
+  onRemoveBookmark,
   hubStatus,
   hosts = [],
   activeHostId = 'local',
@@ -111,13 +118,24 @@ export function TopBar({
   onOpenSettings,
 }: TopBarProps) {
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const hostWrapRef = useRef<HTMLDivElement | null>(null);
+  const bookmarksWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!hostMenuOpen) return;
+    setBookmarksOpen(false);
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!hostMenuOpen && !bookmarksOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (e.target instanceof Node && !hostWrapRef.current?.contains(e.target)) {
-        setHostMenuOpen(false);
+      if (e.target instanceof Node) {
+        if (hostMenuOpen && !hostWrapRef.current?.contains(e.target)) {
+          setHostMenuOpen(false);
+        }
+        if (bookmarksOpen && !bookmarksWrapRef.current?.contains(e.target)) {
+          setBookmarksOpen(false);
+        }
       }
     };
     const onKey = (e: KeyboardEvent) => {
@@ -125,9 +143,13 @@ export function TopBar({
         e.preventDefault();
         e.stopPropagation();
         setHostMenuOpen(false);
+        setBookmarksOpen(false);
       }
     };
-    const onExternalClose = () => setHostMenuOpen(false);
+    const onExternalClose = () => {
+      setHostMenuOpen(false);
+      setBookmarksOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('modex:close-popovers', onExternalClose);
@@ -136,7 +158,7 @@ export function TopBar({
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('modex:close-popovers', onExternalClose);
     };
-  }, [hostMenuOpen]);
+  }, [bookmarksOpen, hostMenuOpen]);
 
   const dotClass = hubStatus.connected ? 'ok' : hubStatus.reconnecting ? 'warn' : 'err';
   const statusLabel = hubStatus.connected
@@ -238,6 +260,120 @@ export function TopBar({
           >
             <ListOrdered size={16} />
           </button>
+        )}
+
+        {showTranscriptTools && onSelectBookmark && (
+          <div className="mx-control-wrap" ref={bookmarksWrapRef}>
+            <button
+              type="button"
+              className={`mx-btn mx-btn-icon ${bookmarksOpen ? 'mx-btn-outlined' : ''}`}
+              style={{ position: 'relative' }}
+              onClick={() => {
+                setHostMenuOpen(false);
+                setBookmarksOpen((v) => !v);
+              }}
+              title={
+                threadBookmarks.length > 0
+                  ? `${t.bookmarksTitle} (${t.bookmarksCount.replace('{count}', String(threadBookmarks.length))})`
+                  : t.bookmarksTitle
+              }
+              aria-label={t.bookmarksTitle}
+              aria-haspopup="menu"
+              aria-expanded={bookmarksOpen}
+            >
+              <Bookmark size={16} aria-hidden="true" />
+              {threadBookmarks.length > 0 && (
+                <span
+                  className="mx-dot warn"
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    top: 4,
+                    right: 4,
+                    width: 6,
+                    height: 6,
+                  }}
+                />
+              )}
+            </button>
+
+            {bookmarksOpen && (
+              <div
+                className="mx-popover down right"
+                role="menu"
+                aria-label={t.bookmarksTitle}
+                style={{ width: 310, maxWidth: 'min(310px, calc(100vw - 24px))', padding: 6, gap: 4 }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '4px 6px',
+                  }}
+                >
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mx-subtext)' }}>
+                    {t.bookmarksTitle}
+                  </span>
+                  <span className="mx-pill tabular" style={{ height: 18, fontSize: 10.5, padding: '0 6px' }}>
+                    {threadBookmarks.length}
+                  </span>
+                </div>
+                {threadBookmarks.length === 0 ? (
+                  <div style={{ padding: '10px 8px', fontSize: 12, color: 'var(--mx-subtext)', textAlign: 'center' }}>
+                    {t.bookmarksEmpty}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 280, overflowY: 'auto' }}>
+                    {threadBookmarks.map((bm) => (
+                      <div
+                        key={bm.id}
+                        style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="mx-popover-item"
+                          style={{ flex: 1, minWidth: 0, textAlign: 'left', gap: 6, padding: '6px 8px' }}
+                          onClick={() => {
+                            setBookmarksOpen(false);
+                            onSelectBookmark(bm.messageId);
+                          }}
+                        >
+                          <span
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 12,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={bm.snippet}
+                          >
+                            {bm.snippet || bm.messageId}
+                          </span>
+                        </button>
+                        {onRemoveBookmark && (
+                          <button
+                            type="button"
+                            className="mx-btn mx-btn-icon"
+                            style={{ width: 24, height: 24, flexShrink: 0, color: 'var(--mx-subtext)' }}
+                            aria-label={t.bookmarkRemove}
+                            title={t.bookmarkRemove}
+                            onClick={() => onRemoveBookmark(bm.threadId, bm.messageId)}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {showTranscriptTools && onExportTranscript && (
@@ -345,7 +481,10 @@ export function TopBar({
             aria-haspopup="menu"
             aria-expanded={hostMenuOpen}
             aria-label={t.hostsTab}
-            onClick={() => setHostMenuOpen((v) => !v)}
+            onClick={() => {
+              setBookmarksOpen(false);
+              setHostMenuOpen((v) => !v);
+            }}
             title={hubStatus.error || `${pillLabel} — ${statusLabel}`}
           >
             <span className={`mx-dot ${switchingHost ? 'warn' : dotClass}`} />

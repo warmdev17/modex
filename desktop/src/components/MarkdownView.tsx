@@ -60,6 +60,11 @@ const CALLOUT_ICONS: Record<CalloutKind, ComponentType<{ size?: number; classNam
 
 interface MarkdownComponentsMeta {
   copiedLabel: string;
+  tableLabel: string;
+  copyMdLabel: string;
+  copyCsvLabel: string;
+  copyMdAria: string;
+  copyCsvAria: string;
   searchQuery: string;
   searchActive: boolean;
 }
@@ -137,9 +142,19 @@ function extractTableData(table: HTMLTableElement): { headers: string[]; rows: s
 function MarkdownTable({
   children,
   copiedLabel,
+  tableLabel,
+  copyMdLabel,
+  copyCsvLabel,
+  copyMdAria,
+  copyCsvAria,
 }: {
   children: ReactNode;
   copiedLabel: string;
+  tableLabel: string;
+  copyMdLabel: string;
+  copyCsvLabel: string;
+  copyMdAria: string;
+  copyCsvAria: string;
 }) {
   const tableRef = useRef<HTMLTableElement | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -181,25 +196,25 @@ function MarkdownTable({
   return (
     <div className="mx-md-table-wrap">
       <div className="mx-md-table-head">
-        <span className="mx-md-table-label">Table</span>
+        <span className="mx-md-table-label">{tableLabel}</span>
         <div className="mx-md-table-actions">
           <button
             type="button"
             className={`mx-md-table-copy-btn${mdCopied ? ' copied' : ''}`}
-            aria-label={mdCopied ? copiedLabel : 'Copy table as Markdown'}
+            aria-label={mdCopied ? copiedLabel : copyMdAria}
             onClick={() => handleCopy('md')}
           >
             {mdCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-            <span>{mdCopied ? copiedLabel : 'Copy MD'}</span>
+            <span>{mdCopied ? copiedLabel : copyMdLabel}</span>
           </button>
           <button
             type="button"
             className={`mx-md-table-copy-btn${csvCopied ? ' copied' : ''}`}
-            aria-label={csvCopied ? copiedLabel : 'Copy table as CSV'}
+            aria-label={csvCopied ? copiedLabel : copyCsvAria}
             onClick={() => handleCopy('csv')}
           >
             {csvCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-            <span>{csvCopied ? copiedLabel : 'Copy CSV'}</span>
+            <span>{csvCopied ? copiedLabel : copyCsvLabel}</span>
           </button>
         </div>
       </div>
@@ -407,6 +422,11 @@ export function useModexMarkdownComponents(
 ): Components {
   const q = searchQuery.trim();
   const copiedLabel = t.copied || 'Copied';
+  const tableLabel = t.markdownTable || 'Table';
+  const copyMdLabel = t.markdownCopyMd || 'Copy MD';
+  const copyCsvLabel = t.markdownCopyCsv || 'Copy CSV';
+  const copyMdAria = t.markdownCopyMdAria || 'Copy table as Markdown';
+  const copyCsvAria = t.markdownCopyCsvAria || 'Copy table as CSV';
   return useMemo<Components>(() => {
     const hl = (children: ReactNode) =>
       q ? highlightReactChildren(children, q, searchActive) : children;
@@ -462,7 +482,18 @@ export function useModexMarkdownComponents(
         return <blockquote>{q ? hl(children) : children}</blockquote>;
       },
       table({ children }) {
-        return <MarkdownTable copiedLabel={copiedLabel}>{children}</MarkdownTable>;
+        return (
+          <MarkdownTable
+            copiedLabel={copiedLabel}
+            tableLabel={tableLabel}
+            copyMdLabel={copyMdLabel}
+            copyCsvLabel={copyCsvLabel}
+            copyMdAria={copyMdAria}
+            copyCsvAria={copyCsvAria}
+          >
+            {children}
+          </MarkdownTable>
+        );
       },
       a({ href, children }) {
         const rawHref = typeof href === 'string' ? href.trim() : '';
@@ -546,9 +577,18 @@ export function useModexMarkdownComponents(
           del: ({ children }) => <del>{hl(children)}</del>,
         }
       : base;
-    COMPONENTS_META.set(result, { copiedLabel, searchQuery: q, searchActive });
+    COMPONENTS_META.set(result, {
+      copiedLabel,
+      tableLabel,
+      copyMdLabel,
+      copyCsvLabel,
+      copyMdAria,
+      copyCsvAria,
+      searchQuery: q,
+      searchActive,
+    });
     return result;
-  }, [t, copiedLabel, onOpenPreviewLink, onOpenFileLink, q, searchActive]);
+  }, [t, copiedLabel, tableLabel, copyMdLabel, copyCsvLabel, copyMdAria, copyCsvAria, onOpenPreviewLink, onOpenFileLink, q, searchActive]);
 }
 
 export function modexMarkdownUrlTransform(url: string): string {
