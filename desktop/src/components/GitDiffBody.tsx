@@ -34,6 +34,19 @@ function chooseDynamicBacktickFence(text: string): string {
   return '`'.repeat(maxRun + 1);
 }
 
+function formatInlineCode(text: string): string {
+  const matches = text.match(/`+/g);
+  let maxRun = 0;
+  if (matches) {
+    for (const m of matches) {
+      if (m.length > maxRun) maxRun = m.length;
+    }
+  }
+  const delim = '`'.repeat(maxRun + 1);
+  const needsPad = text.startsWith('`') || text.endsWith('`') || (text.startsWith(' ') && text.endsWith(' '));
+  return needsPad ? `${delim} ${text} ${delim}` : `${delim}${text}${delim}`;
+}
+
 export function buildDiffLineCommentQuote(
   filePath: string,
   lineNumber: number | null,
@@ -49,7 +62,7 @@ export function buildDiffLineCommentQuote(
       ? `${cleanPath}:${Math.floor(lineNumber)}`
       : cleanPath;
   const fence = chooseDynamicBacktickFence(cleanLine);
-  return `Review \`${location}\` (\`${marker}\`):\n${fence}diff\n${diffPrefix}${cleanLine}\n${fence}`;
+  return `Review ${formatInlineCode(location)} (${formatInlineCode(marker)}):\n${fence}diff\n${diffPrefix}${cleanLine}\n${fence}`;
 }
 
 export function buildAgentCommitPrompt(stagedFiles: GitFileEntry[], branch?: string): string {

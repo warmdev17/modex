@@ -562,6 +562,18 @@ describe('Glassy UI contract, 19-theme press & banner contrast, and ModelEffortP
           }
 
           expect(parseRgba(innerRest).a, `${spec.id} inner rest translucent`).toBeLessThan(0.65);
+          if (spec.id === 'catppuccin-latte' || spec.id === 'github-light') {
+            const innerComp = compositeOverHex(innerRest, palette.base);
+            const surfaceComp = compositeOverHex(getVar('--mx-glass-surface-bg'), palette.base);
+            expect(
+              contrastRatio(innerComp, palette.base),
+              `${spec.id} Light+Glassy inner control separation from base`,
+            ).toBeGreaterThanOrEqual(1.08);
+            expect(
+              contrastRatio(surfaceComp, palette.base),
+              `${spec.id} Light+Glassy surface pill separation from base`,
+            ).toBeGreaterThanOrEqual(1.08);
+          }
           expect(
             contrastRatio(
               compositeOverHex(innerRest, compositeOverHex(chromeBg, palette.base)),

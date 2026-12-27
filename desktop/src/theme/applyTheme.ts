@@ -509,24 +509,24 @@ export function applyThemeVariables(
     alpha: palette.isDark ? 0.64 : 0.78,
   };
   const innerRestFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : '#FFFFFF',
-    alpha: palette.isDark ? 0.20 : 0.54,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : palette.surface,
+    alpha: palette.isDark ? 0.20 : 0.48,
   };
   const innerHoverFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.14) : '#FFFFFF',
-    alpha: palette.isDark ? 0.28 : 0.76,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.14) : palette.surface,
+    alpha: palette.isDark ? 0.28 : 0.58,
   };
   const innerActiveFill: LayerFillSpec = {
-    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : lerpHex(palette.base, '#000000', 0.08),
-    alpha: palette.isDark ? 0.44 : 0.68,
+    hex: palette.isDark ? lerpHex(palette.surface, '#FFFFFF', 0.08) : palette.surface,
+    alpha: palette.isDark ? 0.44 : 0.74,
   };
   const activePillFill: LayerFillSpec = {
     hex: palette.isDark ? lerpHex(palette.surface, palette.text, 0.04) : '#FFFFFF',
     alpha: palette.isDark ? 0.68 : 0.76,
   };
   const surfaceFill: LayerFillSpec = {
-    hex: palette.isDark ? palette.surface : palette.base,
-    alpha: palette.isDark ? 0.56 : 0.68,
+    hex: palette.isDark ? palette.surface : lerpHex(palette.base, palette.surface, 0.72),
+    alpha: palette.isDark ? 0.56 : 0.78,
   };
   const modalFill: LayerFillSpec = {
     hex: palette.base,

@@ -249,7 +249,7 @@ export function GitPanel({
           truncated,
         });
       } catch (err) {
-        if (sameScope(reqTid, reqWs)) {
+        if (dGen === diffGenRef.current && sameScope(reqTid, reqWs)) {
           onToast(err instanceof Error ? err.message : 'Diff failed', true);
         }
       } finally {
@@ -367,7 +367,19 @@ export function GitPanel({
       } catch (err) {
         if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) {
           const msg = err instanceof Error ? err.message : errLabel;
-          onToast(/unsupported modex command/i.test(msg) ? t.gitHunkUnsupported : msg, true);
+          const isLegacy = /unsupported modex command/i.test(msg);
+          onToast(isLegacy ? t.gitHunkUnsupported : msg, true);
+          if (!isLegacy) {
+            await loadGit();
+            if (
+              opGen === opGenRef.current &&
+              sameScope(reqTid, reqWs) &&
+              selectedDiffRef.current?.path === reqPath &&
+              selectedDiffRef.current?.staged === reqStaged
+            ) {
+              await openDiff({ path: reqPath, staged: reqStaged }, { clearIfEmpty: true });
+            }
+          }
         }
       } finally {
         if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) {
@@ -376,7 +388,7 @@ export function GitPanel({
         }
       }
     },
-    [activeThreadId, busy, client, onToast, openDiff, status?.busyReason, status?.unstagedFiles, t.gitHunkUnsupported, workspace],
+    [activeThreadId, busy, client, loadGit, onToast, openDiff, status?.busyReason, status?.unstagedFiles, t.gitHunkUnsupported, workspace],
   );
 
   const handleStageHunk = useCallback(

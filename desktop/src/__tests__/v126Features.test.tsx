@@ -776,4 +776,111 @@ describe('Wave 3 — Hunk-Level Git Stage / Unstage / Discard', () => {
       }),
     );
   });
+
+  it('escapes backticks in diff line comment filenames and refreshes status/diff on non-legacy hunk error', async () => {
+    const quoted = buildDiffLineCommentQuote('src/`weird`file.ts', 12, 'add', 'const x = 1;');
+    expect(quoted).toContain('Review ``src/`weird`file.ts:12`` (`+`):');
+
+    let statusCalls = 0;
+    let diffCalls = 0;
+    const onToast = vi.fn();
+    let rejectHunk = true;
+
+    const client = makeMockClient(async (method) => {
+      if (method === 'git/status') {
+        statusCalls += 1;
+        return {
+          is_repo: true,
+          branch: 'feat/v126',
+          staged_files: [],
+          unstaged_files: [{ path: 'src/stale.ts', status: 'M', staged: false }],
+          total_files: 1,
+          stash_count: 0,
+        };
+      }
+      if (method === 'git/branches') return { branches: [{ name: 'feat/v126', current: true }] };
+      if (method === 'git/stashes') return { stashes: [] };
+      if (method === 'git/diff') {
+        diffCalls += 1;
+        return { diff: '@@ -1,1 +1,1 @@\n-old\n+new' };
+      }
+      if (method === 'git/stage_hunk' && rejectHunk) {
+        rejectHunk = false;
+        throw new Error('patch does not apply');
+      }
+      return {};
+    });
+
+    render(
+      <GitPanel
+        t={EN}
+        client={client}
+        activeThreadId="t-stale"
+        workspace="/repo"
+        onToast={onToast}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('src/stale.ts')).toBeTruthy());
+    fireEvent.click(screen.getByText('src/stale.ts'));
+    await waitFor(() => expect(screen.getByRole('button', { name: EN.gitStageHunkAria(1) })).toBeTruthy());
+    const statusBefore = statusCalls;
+    const diffBefore = diffCalls;
+
+    fireEvent.click(screen.getByRole('button', { name: EN.gitStageHunkAria(1) }));
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith('patch does not apply', true));
+    await waitFor(() => expect(statusCalls).toBeGreaterThan(statusBefore));
+    await waitFor(() => expect(diffCalls).toBeGreaterThan(diffBefore));
+  });
+
+  it('suppresses toast from a superseded failed openDiff request', async () => {
+    const deferred: { reject?: (err: Error) => void } = {};
+    const onToast = vi.fn();
+    const client = makeMockClient(async (method, params) => {
+      if (method === 'git/status') {
+        return {
+          is_repo: true,
+          branch: 'feat/v126',
+          staged_files: [],
+          unstaged_files: [
+            { path: 'src/slow.ts', status: 'M', staged: false },
+            { path: 'src/fast.ts', status: 'M', staged: false },
+          ],
+          total_files: 2,
+          stash_count: 0,
+        };
+      }
+      if (method === 'git/branches') return { branches: [{ name: 'feat/v126', current: true }] };
+      if (method === 'git/stashes') return { stashes: [] };
+      if (method === 'git/diff') {
+        if (params.path === 'src/slow.ts') {
+          return new Promise((_, reject) => {
+            deferred.reject = reject;
+          });
+        }
+        return { diff: '@@ -1,1 +1,1 @@\n-a\n+b' };
+      }
+      return {};
+    });
+
+    render(
+      <GitPanel
+        t={EN}
+        client={client}
+        activeThreadId="t-race"
+        workspace="/repo"
+        onToast={onToast}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('src/slow.ts')).toBeTruthy());
+    fireEvent.click(screen.getByText('src/slow.ts'));
+    fireEvent.click(screen.getByText('src/fast.ts'));
+    await waitFor(() => expect(screen.getByText(/@@ -1,1 \+1,1 @@/)).toBeTruthy());
+
+    deferred.reject?.(new Error('stale diff failure'));
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onToast).not.toHaveBeenCalledWith('stale diff failure', true);
+  });
 });
