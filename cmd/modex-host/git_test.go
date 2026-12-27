@@ -329,3 +329,147 @@ func TestGitReadsBypassBlockedTurnQueueAndRespectDrain(t *testing.T) {
 	}
 	close(releaseSlow)
 }
+
+func TestGitHunkRPCValidationBusyFenceAndDrain(t *testing.T) {
+	for _, raw := range []string{
+		`{"id":1,"method":"git/stage_hunk","params":{"thread_id":"t1","path":"a.go","hunk_index":0}}`,
+		`{"id":2,"method":"git/discard_hunk","params":{"thread_id":"t1","path":"a.go","hunk_index":0,"confirm":true}}`,
+	} {
+		if _, err := bridge.DecodeCommand([]byte(raw)); err != nil {
+			t.Fatalf("DecodeCommand(%s): %v", raw, err)
+		}
+	}
+	for _, m := range []string{"git/stage_hunk", "git/discard_hunk"} {
+		if !bridge.IsGitMethod(m) || bridge.IsGitReadMethod(m) {
+			t.Fatalf("expected %s to be a mutating git method", m)
+		}
+		if !tracksAdmitMethod(m) || !isBlockedWhileDraining(m, nil) {
+			t.Fatalf("expected %s tracked and blocked while draining", m)
+		}
+	}
+	dc := newDrainController(15*time.Millisecond, func() (int, []string) { return 0, nil }, nil)
+	defer dc.Close()
+	dc.SetDraining(true)
+	for _, m := range []string{"git/stage_hunk", "git/discard_hunk"} {
+		if _, err := dc.Admit(m, json.RawMessage(`{"thread_id":"t1","path":"a.go","hunk_index":0}`)); err == nil || !strings.Contains(err.Error(), "host_draining") {
+			t.Fatalf("expected %s blocked while draining, got %v", m, err)
+		}
+	}
+
+	ws := initHostTestGitRepo(t)
+	var lines []string
+	for i := 1; i <= 30; i++ {
+		lines = append(lines, "line-"+string(rune('a'+(i%26))))
+	}
+	target := filepath.Join(ws, "multi.txt")
+	if err := os.WriteFile(target, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "multi.txt"}, {"commit", "-m", "add multi"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = ws
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	lines[1] = "line-two-changed"
+	lines[27] = "line-twentyeight-changed"
+	if err := os.WriteFile(target, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gitSvc, err := gitpanel.NewService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	convs, err := conversation.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := convs.EnsureForThread("th-hunk-1", "codex", ws, "Hunk chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord := execution.NewCoordinator()
+	deps := gitHandlerDeps{gitSvc: gitSvc, convs: convs, coord: coord}
+	ctx := context.Background()
+
+	// Param validation.
+	badParams := []struct {
+		method string
+		params map[string]any
+	}{
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "bogus": true}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "hunk_index": 0}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "  ", "hunk_index": 0}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt"}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": nil}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": -1}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 1.5}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": "0"}},
+		{"git/stage_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "unstage": "yes"}},
+		{"git/discard_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0}},
+		{"git/discard_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "confirm": false}},
+		{"git/discard_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "confirm": "true"}},
+		{"git/discard_hunk", map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": -1, "confirm": true}},
+	}
+	for _, tc := range badParams {
+		if _, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+			Method: tc.method,
+			Params: mustJSON(tc.params),
+		}); err == nil {
+			t.Fatalf("expected validation error for %s params=%v", tc.method, tc.params)
+		}
+	}
+
+	// Busy guard blocks both hunk mutations.
+	coord.StartInWorkspace("th-hunk-1", "codex", "turn-hunk", ws, time.Now())
+	for _, cmd := range []bridge.Command{
+		{Method: "git/stage_hunk", Params: mustJSON(map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0})},
+		{Method: "git/discard_hunk", Params: mustJSON(map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "confirm": true})},
+	} {
+		if _, err := handleGitCommandWithDeps(ctx, deps, cmd); err == nil || !strings.Contains(err.Error(), "workspace_busy:") {
+			t.Fatalf("expected workspace_busy for %s, got %v", cmd.Method, err)
+		}
+	}
+	coord.Complete("th-hunk-1", "turn-hunk", "completed")
+
+	// Stage hunk 0, unstage hunk 0, discard hunk 0.
+	stAny, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/stage_hunk",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0}),
+	})
+	if err != nil {
+		t.Fatalf("git/stage_hunk failed: %v", err)
+	}
+	if st := stAny.(gitpanel.StatusResult); len(st.StagedFiles) != 1 || len(st.UnstagedFiles) != 1 {
+		t.Fatalf("expected partial stage status, got %+v", st)
+	}
+	stAny, err = handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/stage_hunk",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "unstage": true}),
+	})
+	if err != nil {
+		t.Fatalf("git/stage_hunk unstage failed: %v", err)
+	}
+	if st := stAny.(gitpanel.StatusResult); len(st.StagedFiles) != 0 || len(st.UnstagedFiles) != 1 {
+		t.Fatalf("expected unstaged status after hunk unstage, got %+v", st)
+	}
+	if _, err := handleGitCommandWithDeps(ctx, deps, bridge.Command{
+		Method: "git/discard_hunk",
+		Params: mustJSON(map[string]any{"thread_id": conv.ID, "path": "multi.txt", "hunk_index": 0, "confirm": true}),
+	}); err != nil {
+		t.Fatalf("git/discard_hunk failed: %v", err)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), "line-two-changed") || !strings.Contains(string(after), "line-twentyeight-changed") {
+		t.Fatalf("expected hunk 0 discarded and hunk 1 kept, got:\n%s", after)
+	}
+}

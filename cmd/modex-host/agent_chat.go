@@ -326,6 +326,14 @@ func serveAgentChatsWithHostOptions(ctx context.Context, in io.Reader, out io.Wr
 			defer release()
 			return handleExtensionsCommand(cwd, cmd, extensionsDeps{})
 		}
+		if bridge.IsSnippetsMethod(cmd.Method) {
+			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
+			if admitErr != nil {
+				return nil, admitErr
+			}
+			defer release()
+			return handleSnippetsCommand(cmd, snippetsDeps{})
+		}
 		if bridge.IsGitReadMethod(cmd.Method) {
 			release, admitErr := dc.Admit(cmd.Method, cmd.Params)
 			if admitErr != nil {
