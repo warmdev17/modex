@@ -85,15 +85,18 @@ export function buildUnifiedDiffRows(diffText: string, filePath: string): Unifie
   let oldRemaining = 0;
   let newRemaining = 0;
   let hunkCount = 0;
+  let wordDiffPairs = 0;
+  const maxWordDiffPairs = 200;
   let pendingDels: number[] = [];
   let pendingAdds: number[] = [];
 
   const flushPairs = () => {
     const pairCount = Math.min(pendingDels.length, pendingAdds.length);
-    for (let k = 0; k < pairCount; k += 1) {
+    for (let k = 0; k < pairCount && wordDiffPairs < maxWordDiffPairs; k += 1) {
       const delRow = rows[pendingDels[k]];
       const addRow = rows[pendingAdds[k]];
       const pair = computeWordDiff(delRow.body, addRow.body);
+      wordDiffPairs += 1;
       if (pair) {
         delRow.wordDiff = pair.left;
         addRow.wordDiff = pair.right;

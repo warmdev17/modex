@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Edit3, Pin, PinOff } from 'lucide-react';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Skeleton, SkeletonLines } from '../Skeleton';
@@ -73,6 +73,8 @@ export function SnippetsTab({
   const [pendingDelete, setPendingDelete] = useState<PromptSnippet | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [localMeta, setLocalMeta] = useState<SnippetMeta>(() => loadSnippetMeta());
+  const localMetaRef = useRef(localMeta);
+  localMetaRef.current = localMeta;
 
   const usesControlledPin = pinnedNames !== undefined;
 
@@ -112,11 +114,13 @@ export function SnippetsTab({
       onTogglePinSnippet(snippetName);
       return;
     }
-    setLocalMeta((prev) => {
-      const next = togglePinnedInMeta(prev, snippetName);
-      if (next !== prev) saveSnippetMeta(next);
-      return next;
-    });
+    const prev = localMetaRef.current;
+    const next = togglePinnedInMeta(prev, snippetName);
+    if (next !== prev) {
+      localMetaRef.current = next;
+      setLocalMeta(next);
+      saveSnippetMeta(next);
+    }
   };
 
   const handleMove = (snippetName: string, dir: -1 | 1) => {
@@ -124,11 +128,13 @@ export function SnippetsTab({
       onMoveSnippet(snippetName, dir);
       return;
     }
-    setLocalMeta((prev) => {
-      const next = moveSnippetInMeta(prev, snippets, snippetName, dir);
-      if (next !== prev) saveSnippetMeta(next);
-      return next;
-    });
+    const prev = localMetaRef.current;
+    const next = moveSnippetInMeta(prev, snippets, snippetName, dir);
+    if (next !== prev) {
+      localMetaRef.current = next;
+      setLocalMeta(next);
+      saveSnippetMeta(next);
+    }
   };
 
   useEffect(() => {
@@ -471,11 +477,13 @@ export function SnippetsTab({
           void onDeleteSnippet(target.name)
             .then(() => {
               if (!usesControlledPin) {
-                setLocalMeta((prev) => {
-                  const next = pruneSnippetMeta(prev, target.name);
-                  if (next !== prev) saveSnippetMeta(next);
-                  return next;
-                });
+                const prev = localMetaRef.current;
+                const next = pruneSnippetMeta(prev, target.name);
+                if (next !== prev) {
+                  localMetaRef.current = next;
+                  setLocalMeta(next);
+                  saveSnippetMeta(next);
+                }
               }
               setPendingDelete(null);
               onToast(`${t.snippetDeletedToast}: /${target.name}`);

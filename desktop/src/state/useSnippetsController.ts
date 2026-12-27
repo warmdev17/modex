@@ -23,6 +23,8 @@ const FOCUS_REFRESH_THROTTLE_MS = 3000;
 export function useSnippetsController({ client, clientRef }: UseSnippetsControllerDeps) {
   const [rawSnippets, setRawSnippets] = useState<PromptSnippet[]>([]);
   const [snippetMeta, setSnippetMeta] = useState<SnippetMeta>(() => loadSnippetMeta());
+  const snippetMetaRef = useRef(snippetMeta);
+  snippetMetaRef.current = snippetMeta;
   const [loadingSnippets, setLoadingSnippets] = useState(false);
   const lastFocusRefreshRef = useRef(0);
   const refreshEpochRef = useRef(0);
@@ -40,23 +42,23 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
   const pinnedSnippetNames = useMemo(() => new Set(snippetMeta.pinned), [snippetMeta.pinned]);
 
   const togglePinSnippet = useCallback((name: string) => {
-    setSnippetMeta((prev) => {
-      const next = togglePinnedInMeta(prev, name);
-      if (next !== prev) {
-        saveSnippetMeta(next);
-      }
-      return next;
-    });
+    const prev = snippetMetaRef.current;
+    const next = togglePinnedInMeta(prev, name);
+    if (next !== prev) {
+      snippetMetaRef.current = next;
+      setSnippetMeta(next);
+      saveSnippetMeta(next);
+    }
   }, []);
 
   const moveSnippet = useCallback((name: string, dir: -1 | 1) => {
-    setSnippetMeta((prev) => {
-      const next = moveSnippetInMeta(prev, rawSnippetsRef.current, name, dir);
-      if (next !== prev) {
-        saveSnippetMeta(next);
-      }
-      return next;
-    });
+    const prev = snippetMetaRef.current;
+    const next = moveSnippetInMeta(prev, rawSnippetsRef.current, name, dir);
+    if (next !== prev) {
+      snippetMetaRef.current = next;
+      setSnippetMeta(next);
+      saveSnippetMeta(next);
+    }
   }, []);
 
   const refreshSnippets = useCallback(
@@ -67,15 +69,15 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       if (!opts?.silent) setLoadingSnippets(true);
       try {
         const res = await c.getSnippets();
-        if (epoch === refreshEpochRef.current) {
+        if (epoch === refreshEpochRef.current && c === clientRef.current) {
           setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
         }
       } catch (err) {
-        if (!opts?.silent) {
+        if (!opts?.silent && c === clientRef.current) {
           throw err;
         }
       } finally {
-        if (!opts?.silent) {
+        if (!opts?.silent && epoch === refreshEpochRef.current) {
           setLoadingSnippets(false);
         }
       }
@@ -101,7 +103,7 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       if (!c) throw new Error('Bridge is unavailable');
       const mutSeq = ++mutSeqRef.current;
       const res = await c.saveSnippet(input);
-      if (mutSeq === mutSeqRef.current) {
+      if (mutSeq === mutSeqRef.current && c === clientRef.current) {
         ++refreshEpochRef.current;
         setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
       }
@@ -116,16 +118,16 @@ export function useSnippetsController({ client, clientRef }: UseSnippetsControll
       if (!c) throw new Error('Bridge is unavailable');
       const mutSeq = ++mutSeqRef.current;
       const res = await c.deleteSnippet(name);
-      if (mutSeq === mutSeqRef.current) {
+      if (mutSeq === mutSeqRef.current && c === clientRef.current) {
         ++refreshEpochRef.current;
         setRawSnippets(Array.isArray(res.snippets) ? res.snippets : []);
-        setSnippetMeta((prev) => {
-          const next = pruneSnippetMeta(prev, name);
-          if (next !== prev) {
-            saveSnippetMeta(next);
-          }
-          return next;
-        });
+        const prev = snippetMetaRef.current;
+        const next = pruneSnippetMeta(prev, name);
+        if (next !== prev) {
+          snippetMetaRef.current = next;
+          setSnippetMeta(next);
+          saveSnippetMeta(next);
+        }
       }
       return res.ok;
     },

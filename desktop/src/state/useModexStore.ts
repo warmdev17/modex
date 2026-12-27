@@ -11,6 +11,7 @@ import {
   mergeOlderHistoryMessages,
   mergeOlderSubagents,
   parseAgentsList,
+  parseGitStatus,
   parseGoal,
   parseModelsList,
   parseOrchestratorRuns,
@@ -183,6 +184,7 @@ export function useModexStore() {
   const [activeThreadId, setActiveThreadId] = useState<string>('');
   const [activeAgent, setActiveAgent] = useState<string>('');
   const [activeWorkspace, setActiveWorkspace] = useState<string>('');
+  const [activeBranch, setActiveBranch] = useState<string>('');
   const [activeModel, setActiveModel] = useState<string>('');
   const [activeEffort, setActiveEffort] = useState<string>('');
   const [activeMode, setActiveMode] = useState<string>('default');
@@ -532,6 +534,7 @@ export function useModexStore() {
     orchCtrl.setActiveOrchRunId('');
     orchCtrl.setLoadingOrchRun(false);
     setActiveThreadId('');
+    setActiveBranch('');
     setMessages([]);
     setSubagents([]);
     setHistoryCursor(null);
@@ -1228,6 +1231,30 @@ export function useModexStore() {
     };
   }, [activeThreadId, agents, defaultWorkspace, homeAgent, homeWorkspace, hubStatus.connected]);
 
+  useEffect(() => {
+    const ws = activeWorkspace.trim();
+    const tid = activeThreadId.trim();
+    if (!client || !hubStatus.connected || !tid || !ws) {
+      setActiveBranch('');
+      return;
+    }
+    let cancelled = false;
+    setActiveBranch('');
+    client
+      .call('git/status', { workspace: ws, thread_id: tid })
+      .then((raw) => {
+        if (cancelled) return;
+        const parsed = parseGitStatus(raw);
+        setActiveBranch(parsed.isRepo ? (parsed.branch || '') : '');
+      })
+      .catch(() => {
+        if (!cancelled) setActiveBranch('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId, activeWorkspace, client, hubStatus.connected]);
+
   const draftKey = activeThreadId || '__home__';
   const draftText = drafts[draftKey] ?? '';
   const attachments = attachmentsByThread[draftKey] ?? [];
@@ -1643,6 +1670,7 @@ export function useModexStore() {
     activeThreadId,
     activeAgent,
     activeWorkspace,
+    activeBranch,
     activeModel,
     activeEffort,
     activeMode,
@@ -1736,6 +1764,9 @@ export function useModexStore() {
     resetDesktopConfig,
     snippets: snippetsCtrl.snippets,
     loadingSnippets: snippetsCtrl.loadingSnippets,
+    pinnedSnippetNames: snippetsCtrl.pinnedSnippetNames,
+    togglePinSnippet: snippetsCtrl.togglePinSnippet,
+    moveSnippet: snippetsCtrl.moveSnippet,
     refreshSnippets: snippetsCtrl.refreshSnippets,
     saveSnippet: snippetsCtrl.saveSnippet,
     deleteSnippet: snippetsCtrl.deleteSnippet,

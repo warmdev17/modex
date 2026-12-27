@@ -26,13 +26,10 @@ import {
 } from './lib/transcriptExport';
 import { extractActiveTurnState } from './lib/turnActivity';
 import { isNewChatDeepLink, parseNotificationOpenUri, subscribeDeepLinks } from './lib/tauriNative';
+import { SplitChatPaneHost } from './components/SplitChatPane';
+import { SPLIT_RATIO_KEY, clampSplitRatio, loadSplitRatio } from './state/useSecondaryPane';
 import { useModexStore } from './state/useModexStore';
 import { applySessionBackdropState, resolveMonoFontStack } from './theme/applyTheme';
-
-type SplitRatioModule = Pick<
-  typeof import('./state/useSecondaryPane'),
-  'SPLIT_RATIO_KEY' | 'clampSplitRatio' | 'loadSplitRatio'
->;
 
 const appendQuoteInline = (currentDraft: string, quote: string): string => {
   const cleanQuote = quote.trim();
@@ -58,9 +55,6 @@ const InspectorPane = lazy(() =>
 );
 const TranscriptSearchBar = lazy(() =>
   import('./components/TranscriptSearchBar').then((m) => ({ default: m.TranscriptSearchBar })),
-);
-const SplitChatPaneHost = lazy(() =>
-  import('./components/SplitChatPane').then((m) => ({ default: m.SplitChatPaneHost })),
 );
 const DecisionPanel = lazy(() =>
   import('./components/DecisionPanel').then((m) => ({ default: m.DecisionPanel })),
@@ -241,48 +235,18 @@ export function App() {
   );
 
   const [splitOpen, setSplitOpen] = useState(false);
-  const [splitRatio, setSplitRatioState] = useState<number>(0.5);
-  const splitRatioModRef = useRef<SplitRatioModule | null>(null);
-  const userChangedSplitRatioRef = useRef(false);
+  const [splitRatio, setSplitRatioState] = useState<number>(() => loadSplitRatio());
   const [splitTarget, setSplitTarget] = useState<{ threadId: string; agent?: string; workspace?: string; nonce: number } | null>(null);
   const splitNonceRef = useRef(1);
-  const loadSplitRatioMod = useCallback(async (): Promise<SplitRatioModule> => {
-    if (!splitRatioModRef.current) {
-      splitRatioModRef.current = await import('./state/useSecondaryPane');
+  const setSplitRatio = useCallback((next: number) => {
+    const clamped = clampSplitRatio(next);
+    setSplitRatioState(clamped);
+    try {
+      localStorage.setItem(SPLIT_RATIO_KEY, clamped.toFixed(4));
+    } catch {
+      // Ignore storage quota/unavailable errors.
     }
-    return splitRatioModRef.current;
   }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void loadSplitRatioMod().then((mod) => {
-      if (!cancelled && !userChangedSplitRatioRef.current) {
-        setSplitRatioState(mod.loadSplitRatio());
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadSplitRatioMod]);
-  const setSplitRatio = useCallback(
-    (next: number) => {
-      userChangedSplitRatioRef.current = true;
-      const applyWith = (mod: SplitRatioModule) => {
-        const clamped = mod.clampSplitRatio(next);
-        setSplitRatioState(clamped);
-        try {
-          localStorage.setItem(mod.SPLIT_RATIO_KEY, clamped.toFixed(4));
-        } catch {
-          // Ignore storage quota/unavailable errors.
-        }
-      };
-      if (splitRatioModRef.current) {
-        applyWith(splitRatioModRef.current);
-      } else {
-        void loadSplitRatioMod().then(applyWith);
-      }
-    },
-    [loadSplitRatioMod],
-  );
   const closeSplitPane = useCallback(() => {
     setSplitOpen(false);
     setSplitTarget(null);
@@ -1432,6 +1396,7 @@ export function App() {
                 activeAgent={effectiveAgent}
                 agents={store.agents}
                 workspace={effectiveWorkspace}
+                activeBranch={store.activeBranch}
                 models={store.models}
                 loadingModels={store.loadingModels}
                 loadingPermissions={store.loadingPermissions}
@@ -1452,6 +1417,7 @@ export function App() {
                 attachments={store.attachments}
                 slashCommands={store.slashCommands}
                 snippets={store.snippets}
+                pinnedSnippetNames={store.pinnedSnippetNames}
                 transparentComposer={store.prefs.transparentComposer}
                 sendOnEnter={store.prefs.sendOnEnter}
                 showComposerHints={store.prefs.showComposerHints}
@@ -1537,8 +1503,7 @@ export function App() {
                   )
                 }
               />
-              <Suspense fallback={<PaneSuspenseFallback label={store.t.splitPane} />}>
-                <SplitChatPaneHost
+              <SplitChatPaneHost
                   key={`split:${store.activeHostId}`}
                   t={store.t}
                   client={store.client}
@@ -1561,7 +1526,6 @@ export function App() {
                   onOpenFileLink={handleOpenFileLink}
                   onToast={store.pushToast}
                 />
-              </Suspense>
             </>
           )}
         </div>

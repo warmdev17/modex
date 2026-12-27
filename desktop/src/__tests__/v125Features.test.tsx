@@ -5,10 +5,14 @@ import { Composer } from '../components/Composer';
 import { buildUnifiedDiffRows, findHunkLineIndices, isEditableKeyboardTarget, stepHunkIndex } from '../components/GitDiffBody';
 import { GitPanel } from '../components/GitPanel';
 import { SessionInsightsCard } from '../components/SessionInsightsCard';
+import { SettingsModal } from '../components/SettingsModal';
 import { filterSidebarProjects } from '../components/Sidebar';
 import { formatRelTime, shortPath } from '../components/SidebarHelpers';
+import { ShortcutsTab } from '../components/settings/ShortcutsTab';
 import { SnippetsTab } from '../components/settings/SnippetsTab';
 import { stringsFor } from '../i18n/strings';
+import * as bridgeConfig from '../lib/bridgeConfig';
+import { DEFAULT_DESKTOP_KEYBINDINGS } from '../lib/keybindings';
 import {
   classifyToolCategory,
   computeSessionInsights,
@@ -32,6 +36,7 @@ import {
   overlayWordDiffOnTokens,
 } from '../lib/wordDiff';
 import type { ModexWSClient } from '../lib/wsClient';
+import { useModexStore } from '../state/useModexStore';
 import { useSnippetsController } from '../state/useSnippetsController';
 
 const EN = stringsFor('en');
@@ -562,5 +567,324 @@ describe('SidebarHelpers extraction parity', () => {
     expect(shortPath('/home/dev/workspace/modex')).toBe('…/workspace/modex');
     expect(formatRelTime(Date.now() - 10_000)).toBe('now');
     expect(formatRelTime(0)).toBe('');
+  });
+});
+
+describe('Wave B.2 Desktop branch wiring, controlled snippet pins & shortcuts reference', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('renders read-only Navigation & Panel Shortcuts reference card in EN and VI', () => {
+    const { rerender, container } = render(
+      <ShortcutsTab
+        t={EN}
+        keybindings={DEFAULT_DESKTOP_KEYBINDINGS}
+        capturingAction={null}
+        shortcutLabel={(action) => action}
+        onToggleCapture={vi.fn()}
+        onResetAction={vi.fn()}
+        onResetAll={vi.fn()}
+      />,
+    );
+
+    const enRegion = screen.getByRole('region', { name: EN.shortcutsNavSection });
+    expect(enRegion.querySelector('.mx-sheet-group')).toBeTruthy();
+    for (const label of [
+      EN.kbGlobalSearch,
+      EN.kbTranscriptSearch,
+      EN.kbPromptJump,
+      EN.kbGitNextPrevFile,
+      EN.kbGitPrevNextHunk,
+    ]) {
+      expect(enRegion.textContent).toContain(label);
+    }
+    const enKbds = Array.from(enRegion.querySelectorAll('kbd')).map((el) => el.textContent);
+    expect(enKbds).toEqual(['Ctrl+Shift+F', 'Ctrl+F', 'Ctrl+G', 'j', 'k', '[', ']']);
+    expect(enRegion.querySelectorAll('button').length).toBe(0);
+
+    rerender(
+      <ShortcutsTab
+        t={VI}
+        keybindings={DEFAULT_DESKTOP_KEYBINDINGS}
+        capturingAction={null}
+        shortcutLabel={(action) => action}
+        onToggleCapture={vi.fn()}
+        onResetAction={vi.fn()}
+        onResetAll={vi.fn()}
+      />,
+    );
+
+    const viRegion = screen.getByRole('region', { name: VI.shortcutsNavSection });
+    for (const label of [
+      VI.kbGlobalSearch,
+      VI.kbTranscriptSearch,
+      VI.kbPromptJump,
+      VI.kbGitNextPrevFile,
+      VI.kbGitPrevNextHunk,
+    ]) {
+      expect(viRegion.textContent).toContain(label);
+    }
+    expect(container.querySelectorAll('kbd').length).toBe(7);
+  });
+
+  it('forwards controlled pin/reorder props from SettingsModal to SnippetsTab without mutating localStorage', () => {
+    const sampleSnippets: PromptSnippet[] = [
+      { name: 'alpha', title: 'Alpha', body: 'On {{branch}}' },
+      { name: 'beta', title: 'Beta', body: 'Body beta' },
+      { name: 'gamma', title: 'Gamma', body: 'Body gamma' },
+    ];
+    const onTogglePinSnippet = vi.fn();
+    const onMoveSnippet = vi.fn();
+
+    render(
+      <SettingsModal
+        t={EN}
+        open
+        initialTab="snippets"
+        client={null}
+        themeMode="dark"
+        darkThemeId="catppuccin-mocha"
+        lightThemeId="catppuccin-latte"
+        accentId="blue"
+        lang="en"
+        snippets={sampleSnippets}
+        pinnedSnippetNames={new Set(['gamma'])}
+        onTogglePinSnippet={onTogglePinSnippet}
+        onMoveSnippet={onMoveSnippet}
+        onChangeThemeMode={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onSelectAccent={vi.fn()}
+        onChangeLang={vi.fn()}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const rows = Array.from(document.querySelectorAll('.mx-sheet-row')).map((r) => r.textContent ?? '');
+    expect(rows[0]).toContain('/gamma');
+    expect(screen.getByRole('button', { name: `${EN.snippetUnpin} /gamma` }).getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: `${EN.snippetPin} /alpha` }));
+    expect(onTogglePinSnippet).toHaveBeenCalledWith('alpha');
+
+    fireEvent.click(screen.getByRole('button', { name: `${EN.snippetMoveDown} /alpha` }));
+    expect(onMoveSnippet).toHaveBeenCalledWith('alpha', 1);
+
+    expect(loadSnippetMeta()).toEqual({ pinned: [], order: [] });
+  });
+
+  it('expands {{branch}} in Composer with live activeBranch and honors controlled pinnedSnippetNames', () => {
+    const sampleSnippets: PromptSnippet[] = [
+      { name: 'alpha', title: 'Alpha', body: 'Branch is {{branch}} ({{input}})' },
+      { name: 'gamma', title: 'Gamma', body: 'Pinned body' },
+    ];
+    function Harness() {
+      const [draft, setDraft] = useState('');
+      return (
+        <Composer
+          t={EN}
+          client={null}
+          activeThreadId="t-1"
+          activeAgent="codex"
+          agents={[{ id: 'codex', label: 'Codex', ready: true, capabilities: [] }]}
+          workspace="/repo/modex"
+          activeBranch="feat/live-branch"
+          models={[]}
+          activeModel=""
+          activeEffort=""
+          activeMode="default"
+          availableModes={['default', 'plan']}
+          modeOptions={[]}
+          thoughtOptions={[]}
+          plannerOption={null}
+          executorOption={null}
+          permissionState={null}
+          activeTurnId=""
+          pendingTurn={false}
+          stoppingTurn={false}
+          draftText={draft}
+          attachments={[]}
+          slashCommands={[]}
+          snippets={sampleSnippets}
+          pinnedSnippetNames={new Set(['gamma'])}
+          onChangeDraft={setDraft}
+          onChangeAttachments={vi.fn()}
+          onSend={vi.fn()}
+          onInterrupt={vi.fn()}
+          onChangeModel={vi.fn()}
+          onChangeEffort={vi.fn()}
+          onChangeMode={vi.fn()}
+          onChangeOption={vi.fn()}
+          onLoadPermissions={vi.fn()}
+          onChangePermissionProfile={vi.fn()}
+          onToggleTerminal={vi.fn()}
+          onToggleInspector={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onPreviewImage={vi.fn()}
+          onToast={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: '/snip ' } });
+    const rows = Array.from(document.querySelectorAll('.mx-popup-row')).map((r) => r.textContent ?? '');
+    expect(rows[0]).toContain('/snip gamma');
+    expect(document.querySelector('.mx-popup-row')?.querySelector('[aria-label="Pinned"]')).toBeTruthy();
+
+    fireEvent.change(box, { target: { value: '/snip alpha ship' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('Branch is feat/live-branch (ship)');
+  });
+
+  it('fetches activeBranch via git/status in useModexStore and resets cleanly on non-git, error, and disconnect', async () => {
+    const origWS = globalThis.WebSocket;
+    const origFetch = globalThis.fetch;
+    const origMatchMedia = window.matchMedia;
+    let gitResponder: (params: Record<string, unknown>) => { ok: true; result: unknown } | { ok: false; error: string } = () => ({
+      ok: true,
+      result: { is_repo: true, branch: 'feat/wave-b2' },
+    });
+    const gitCalls: Array<Record<string, unknown>> = [];
+    let lastSocket: MockWS | null = null;
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('dark'),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    class MockWS {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code?: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      readyState = 1;
+      send = vi.fn((raw: string) => {
+        const msg = JSON.parse(raw) as { type: string; id?: number; method?: string; params?: Record<string, unknown> };
+        if (msg.type === 'auth') {
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({ type: 'auth_ok', connected: true, workspace: '/repo' }),
+            });
+          });
+          return;
+        }
+        if (msg.type === 'rpc' && typeof msg.id === 'number') {
+          if (msg.method === 'git/status') {
+            gitCalls.push(msg.params ?? {});
+            const reply = gitResponder(msg.params ?? {});
+            queueMicrotask(() => {
+              if (reply.ok) {
+                this.onmessage?.({
+                  data: JSON.stringify({ type: 'rpc_res', id: msg.id, result: reply.result }),
+                });
+              } else {
+                this.onmessage?.({
+                  data: JSON.stringify({ type: 'rpc_err', id: msg.id, error: reply.error }),
+                });
+              }
+            });
+            return;
+          }
+          queueMicrotask(() => {
+            const result =
+              msg.method === 'threads/read'
+                ? { thread: { id: msg.params?.thread_id, agent: 'codex' }, messages: [] }
+                : { data: [] };
+            this.onmessage?.({
+              data: JSON.stringify({ type: 'rpc_res', id: msg.id, result }),
+            });
+          });
+        }
+      });
+      close = vi.fn();
+      constructor() {
+        lastSocket = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+
+    vi.stubGlobal('WebSocket', MockWS as unknown as typeof WebSocket);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, snippets: [] }), { status: 200 })));
+    const spyCfg = vi.spyOn(bridgeConfig, 'resolveBridgeConfig').mockResolvedValue({
+      url: 'http://127.0.0.1:41999',
+      ws_url: 'ws://127.0.0.1:41999/ws',
+      token: 'tok-test',
+      version: '0.1.0-test',
+    });
+
+    try {
+      const { result, unmount } = renderHook(() => useModexStore());
+      await waitFor(() => expect(result.current.hubStatus.connected).toBe(true));
+      expect(result.current.activeBranch).toBe('');
+      expect(gitCalls).toHaveLength(0);
+
+      await act(async () => {
+        await result.current.openThread('t-git', { agent: 'codex', workspace: '/repo' });
+      });
+      await waitFor(() => expect(result.current.activeBranch).toBe('feat/wave-b2'));
+      expect(gitCalls[0]).toEqual({ workspace: '/repo', thread_id: 't-git' });
+
+      // Non-git workspace resets branch silently with no toast.
+      gitResponder = () => ({ ok: true, result: { is_repo: false, branch: '' } });
+      await act(async () => {
+        await result.current.openThread('t-nongit', { agent: 'codex', workspace: '/plain' });
+      });
+      await waitFor(() => expect(gitCalls.length).toBe(2));
+      expect(result.current.activeBranch).toBe('');
+      expect(result.current.toasts).toEqual([]);
+
+      // RPC error resets branch silently with no toast.
+      gitResponder = () => ({ ok: false, error: 'git unavailable' });
+      await act(async () => {
+        await result.current.openThread('t-err', { agent: 'codex', workspace: '/broken' });
+      });
+      await waitFor(() => expect(gitCalls.length).toBe(3));
+      expect(result.current.activeBranch).toBe('');
+      expect(result.current.toasts).toEqual([]);
+
+      // Re-fetch valid branch, then disconnect resets activeBranch to ''.
+      gitResponder = () => ({ ok: true, result: { is_repo: true, branch: 'main' } });
+      await act(async () => {
+        await result.current.openThread('t-main', { agent: 'codex', workspace: '/repo-main' });
+      });
+      await waitFor(() => expect(result.current.activeBranch).toBe('main'));
+      act(() => {
+        lastSocket?.onmessage?.({
+          data: JSON.stringify({ type: 'hub_status', connected: false, reconnecting: true }),
+        });
+      });
+      await waitFor(() => expect(result.current.activeBranch).toBe(''));
+      unmount();
+    } finally {
+      spyCfg.mockRestore();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+      globalThis.WebSocket = origWS;
+      globalThis.fetch = origFetch;
+    }
   });
 });

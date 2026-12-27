@@ -78,13 +78,18 @@ export function parseSideBySideDiff(diffText: string, filePath?: string): SideBy
     return tokenizeCodeLine(text, lang);
   };
 
+  let wordDiffPairs = 0;
+  const maxWordDiffPairs = 200;
+
   const flushChanges = () => {
     if (dels.length === 0 && adds.length === 0) return;
     const count = Math.max(dels.length, adds.length);
     for (let k = 0; k < count; k += 1) {
       const del = dels[k];
       const add = adds[k];
-      const wordPair = del && add ? computeWordDiff(del.text, add.text) : null;
+      const shouldWordDiff = Boolean(del && add && wordDiffPairs < maxWordDiffPairs);
+      if (shouldWordDiff) wordDiffPairs += 1;
+      const wordPair = shouldWordDiff && del && add ? computeWordDiff(del.text, add.text) : null;
       const left: SideBySideCell | undefined = del
         ? {
             lineNo: oldLine++,
