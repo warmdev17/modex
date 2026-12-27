@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v0.1.0-dev.125] - 2026-12-27
+
+### Added
+- **Word-level inline diff (Desktop & Android):** Added bounded LCS word-level inline diff highlights on Desktop (`Unified` and `Split` modes, 600-char/line and 200-pair/diff guards) and Android (`WordDiff.kt`, Unicode `\p{M}` Vietnamese combining-mark support, WCAG contrast verified across all 19 themes).
+- **Android Git Diff Pro & Desktop Git shortcuts:** Added `All`/`Staged`/`Modified`/`Untracked` status filters, `Prev`/`Next` hunk navigation, and draft-only `"Ask agent to review diff"` with dynamic Markdown fences on Android; added Git panel keyboard navigation (`j`/`k` files, `[`/`]` hunks) on Desktop.
+- **Prompt Snippets v2 (Desktop & Android):** Added `{{branch}}`, `{{workspace}}`, and `{{agent}}` variables plus pin/reorder controls; Android protects pinned snippets from eviction at cap, and Desktop wires live `activeBranch` (`git/status`), controlled pin/vars, and host-switching fences (`useSnippetsController.ts`).
+- **Session Insights v2 (Desktop & Android):** Added 6-category tool breakdown and fixed-slot `Copy summary` Markdown export with EN/VI parity across both Desktop and Android.
+- **Desktop read-only Shortcuts reference:** Added a read-only keyboard shortcuts reference card in Settings → Shortcuts (`ShortcutsTab.tsx`).
+- **Go TUI `/search`, `/bookmark`, and `/insights` parity:** Added `Ctrl+Shift+F` `/search` with Vietnamese normalization, UTF-8-safe byte caps, and synthetic `msg-<idx>` in-thread jump; `/bookmark` (`0600` atomic store, cap 200/host, thread-delete pruning); and `/insights` (context bar, 6-category tool breakdown, real wire `duration_ms` decoding, and copy/export Markdown).
+
+### Changed
+- **Monolith slim-down & Android polish:** Slimmed `GitPanel.tsx` and `Sidebar.tsx` on Desktop and `WorkspaceGitSheet.kt` and `SessionsScreen.kt` on Android; switched Android diff quote bar to opaque glass, wired explicit `onDraftReview` callbacks, raised unpinned pin icon contrast, and reached **0 Kotlin deprecation warnings**.
+- **Release Android `versionCode` offset bump:** Updated `.github/workflows/release.yml` `MODEX_VERSION_CODE` offset `+1034 → +1036` (`versionCode 1071` at run `#35`, above `v0.1.0-dev.124` `1068` and local `preview.2` `1070`).
+
+### Fixed
+- **Desktop `SplitChatPane` suspense stall (`Ctrl+\`):** Converted `SplitChatPaneHost` and `useSecondaryPane` split-ratio helpers to static imports in `App.tsx`, eliminating WebKitGTK React 19 `<Suspense>` `DidCapture`/`RetryLane` stalls under MRU + `Ctrl+F` activity while keeping the entry chunk at `~374 kB` (`0` Vite warnings).
+- **Go TUI host-switch & insights edge cases:** Reset overlays when switching hosts, closed `OverlayInsights` on remote thread deletion, ensured fallback directory creation (`os.MkdirAll`), and cleared `lastUserAt` when wire `duration_ms` is present.
+- **Test stability:** Fixed the `codeQuoteAndSplitPane.test.tsx` React batching race and hardened `AutoFollowSmoke.kt` guest-GPU swipe and sheet awaits.
+
 ## [v0.1.0-dev.124] - 2026-12-27
 
 ### Added
