@@ -437,4 +437,49 @@ class V124FeaturesTest {
         assertTrue(allZero.turnDurationsMs.isEmpty())
         assertNull(allZero.avgTurnDurationMs)
     }
+
+    @Test
+    fun computeReverseLayoutAnchorOffsetKeepsReadingPositionStableWhenStreamingGrows() {
+        assertEquals(
+            2900,
+            computeReverseLayoutAnchorOffset(
+                prevKey = "stream",
+                prevIndex = 0,
+                prevSize = 3200,
+                curKey = "stream",
+                curIndex = 0,
+                curSize = 4600,
+                curOffset = 1500,
+                followLatest = false,
+                openAtLatest = false,
+                isScrollInProgress = false,
+                autoScrolling = false,
+            ),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 0, 4600, 1500, true, false, false, false),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 0, 4600, 1500, false, true, false, false),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 0, 4600, 1500, false, false, true, false),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 0, 4600, 1500, false, false, false, true),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 0, 4600, 0, false, false, false, false),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("stream", 0, 3200, "stream", 1, 4600, 1500, false, false, false, false),
+        )
+        assertNull(
+            computeReverseLayoutAnchorOffset("other", 0, 3200, "stream", 0, 4600, 1500, false, false, false, false),
+        )
+        assertEquals(
+            0,
+            computeReverseLayoutAnchorOffset("stream", 0, 4000, "stream", 0, 3750, 100, false, false, false, false),
+        )
+    }
 }

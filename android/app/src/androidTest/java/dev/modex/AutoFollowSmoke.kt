@@ -113,7 +113,33 @@ internal fun Instrumentation.autoFollowSmoke() {
         runOnMainSync { messages = messages.dropLast(1) + messages.last().copy(text = longText + "\n\n" + (40..59).joinToString("\n\n") { "Stream paragraph $it" } + "\n\nSTREAM_END_SECOND") }
         Thread.sleep(1800)
         val after = viewport()
-        check(before.sameAs(after)) { "Streaming moved the reading viewport" }
+        check(before.sameAs(after)) {
+            File(targetContext.filesDir, "auto-follow-before.png").outputStream().use {
+                before.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            File(targetContext.filesDir, "auto-follow-after.png").outputStream().use {
+                after.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+            }
+            if (before.width != after.width || before.height != after.height) {
+                "Streaming moved the reading viewport (size ${before.width}x${before.height} -> ${after.width}x${after.height})"
+            } else {
+                var count = 0
+                var minX = before.width; var minY = before.height
+                var maxX = -1; var maxY = -1
+                for (y in 0 until before.height) {
+                    for (x in 0 until before.width) {
+                        if (before.getPixel(x, y) != after.getPixel(x, y)) {
+                            count++
+                            if (x < minX) minX = x
+                            if (y < minY) minY = y
+                            if (x > maxX) maxX = x
+                            if (y > maxY) maxY = y
+                        }
+                    }
+                }
+                "Streaming moved the reading viewport (diff=$count/${before.width * before.height}, bbox=$minX..$maxX,$minY..$maxY)"
+            }
+        }
         before.recycle(); after.recycle()
         check(!atBottom("STREAM_END_SECOND")) { "Streaming pulled reader to bottom" }
         val listBoundsWithPreview = Rect().also { list().getBoundsInScreen(it) }
@@ -131,15 +157,21 @@ internal fun Instrumentation.autoFollowSmoke() {
             "Previous prompt overlay shifted transcript bounds: with=$listBoundsWithPreview without=$listBoundsWithoutPreview"
         }
         fun jumpToLatest(label: String) {
-            var jump = find(root()) { it.contentDescription == "Scroll to latest" } ?: error("No jump button while reading history")
-            while (!jump.isClickable) jump = jump.parent ?: error("Jump button is not clickable")
-            check(jump.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val deadline = System.currentTimeMillis() + 2000L
+            var jump = find(root()) { it.contentDescription == "Scroll to latest" }
+            while (jump == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(100)
+                jump = find(root()) { it.contentDescription == "Scroll to latest" }
+            }
+            var target = jump ?: error("No jump button while reading history")
+            while (!target.isClickable) target = target.parent ?: error("Jump button is not clickable")
+            check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await(label)
             check(previousPrompt() == null) { "Previous prompt remained visible at the latest message" }
         }
         jumpToLatest("STREAM_END_SECOND")
         val bounds = Rect().also(list()::getBoundsInScreen)
-        val swipe = "input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} ${bounds.centerY() + bounds.height() / 4} 600"
+        val swipe = "input swipe ${bounds.centerX()} ${bounds.centerY()} ${bounds.centerX()} ${bounds.centerY() + bounds.height() / 2} 350"
         android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(swipe)).use { it.readBytes() }
         waitForIdleSync()
         jumpToLatest("STREAM_END_SECOND")

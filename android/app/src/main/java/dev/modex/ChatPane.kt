@@ -142,6 +142,38 @@ internal fun computeScrollToLatestVisible(
     return currentlyVisible
 }
 
+private data class ReverseAnchorSnapshot(
+    val key: Any,
+    val index: Int,
+    val size: Int,
+    val offset: Int,
+    val followLatest: Boolean,
+    val openAtLatest: Boolean,
+    val inProgress: Boolean,
+    val autoScrolling: Boolean,
+)
+
+internal fun computeReverseLayoutAnchorOffset(
+    prevKey: Any?,
+    prevIndex: Int,
+    prevSize: Int,
+    curKey: Any?,
+    curIndex: Int,
+    curSize: Int,
+    curOffset: Int,
+    followLatest: Boolean,
+    openAtLatest: Boolean,
+    isScrollInProgress: Boolean,
+    autoScrolling: Boolean,
+): Int? {
+    if (followLatest || openAtLatest || isScrollInProgress || autoScrolling) return null
+    if (curKey == null || curKey != prevKey || curIndex != prevIndex) return null
+    if (curIndex == 0 && curOffset <= 0) return null
+    val delta = curSize - prevSize
+    if (delta == 0) return null
+    return (curOffset + delta).coerceAtLeast(0)
+}
+
 internal fun resolveTopVisibleDisplayIndex(
     visibleKeys: List<Any>,
     indexByKey: Map<String, Int>,
@@ -229,6 +261,7 @@ internal fun ChatPane(
     var showScrollToLatest by remember(activeDraftThread) { mutableStateOf(false) }
     var scrollState by remember(activeDraftThread) { mutableStateOf(TranscriptScrollOverlayState()) }
     var autoScrolling by remember(activeDraftThread) { mutableStateOf(false) }
+    var anchoringScroll by remember(activeDraftThread) { mutableStateOf(false) }
     var requestingOlder by remember(selected) { mutableStateOf(false) }
     var wasJumped by remember(activeDraftThread) { mutableStateOf(promptJump.active) }
     val reversedDisplayItems = remember(displayItems) { displayItems.asReversed() }
@@ -374,7 +407,7 @@ internal fun ChatPane(
         var prevOffset = scroll.firstVisibleItemScrollOffset
         var wasInProgress = false
         snapshotFlow {
-            if (autoScrolling) null else Triple(
+            if (autoScrolling || anchoringScroll) null else Triple(
                 scroll.isScrollInProgress,
                 scroll.canScrollBackward,
                 scroll.firstVisibleItemIndex to scroll.firstVisibleItemScrollOffset,
@@ -406,6 +439,56 @@ internal fun ChatPane(
             prevIndex = curIndex
             prevOffset = curOffset
             wasInProgress = inProgress
+        }
+    }
+    LaunchedEffect(activeDraftThread, historyLoading, olderHistoryLoading, requestingOlder) {
+        if (historyLoading || olderHistoryLoading || requestingOlder) return@LaunchedEffect
+        var prevKey: Any? = null
+        var prevIndex = -1
+        var prevSize = 0
+        snapshotFlow {
+            val first = scroll.layoutInfo.visibleItemsInfo.firstOrNull() ?: return@snapshotFlow null
+            ReverseAnchorSnapshot(
+                key = first.key,
+                index = first.index,
+                size = first.size,
+                offset = scroll.firstVisibleItemScrollOffset,
+                followLatest = scrollState.followLatest,
+                openAtLatest = openAtLatest,
+                inProgress = scroll.isScrollInProgress,
+                autoScrolling = autoScrolling,
+            )
+        }.collect { snap ->
+            if (snap == null) {
+                prevKey = null
+                prevIndex = -1
+                prevSize = 0
+                return@collect
+            }
+            val targetOffset = computeReverseLayoutAnchorOffset(
+                prevKey = prevKey,
+                prevIndex = prevIndex,
+                prevSize = prevSize,
+                curKey = snap.key,
+                curIndex = snap.index,
+                curSize = snap.size,
+                curOffset = snap.offset,
+                followLatest = snap.followLatest,
+                openAtLatest = snap.openAtLatest,
+                isScrollInProgress = snap.inProgress,
+                autoScrolling = snap.autoScrolling,
+            )
+            prevKey = snap.key
+            prevIndex = snap.index
+            prevSize = snap.size
+            if (targetOffset != null) {
+                anchoringScroll = true
+                try {
+                    scroll.scrollToItem(snap.index, targetOffset)
+                } finally {
+                    anchoringScroll = false
+                }
+            }
         }
     }
     LaunchedEffect(selected, historyLoading, olderHistoryLoading, requestingOlder, promptJump.active) {
