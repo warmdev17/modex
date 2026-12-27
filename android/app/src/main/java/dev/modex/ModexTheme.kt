@@ -280,10 +280,10 @@ internal fun modexGlassSurfaceColor(
 ): Color {
     if (uiStyle == ModexUiStyle.BASIC || base == Color.Unspecified || base == Color.Transparent) return base
     val alpha = when {
-        !enhancedEffects && palette.isDark -> if (strong) 0.94f else 0.91f
-        !enhancedEffects -> if (strong) 0.95f else 0.93f
-        palette.isDark -> if (strong) 0.89f else 0.80f
-        else -> if (strong) 0.91f else 0.85f
+        !enhancedEffects && palette.isDark -> if (strong) 0.82f else 0.72f
+        !enhancedEffects -> if (strong) 0.86f else 0.78f
+        palette.isDark -> if (strong) 0.72f else 0.56f
+        else -> if (strong) 0.78f else 0.66f
     }
     val sheen = if (enhancedEffects) {
         if (palette.isDark) {
@@ -452,10 +452,10 @@ internal fun modexGlassEdgeBarPeakColor(
 ): Color {
     if (uiStyle == ModexUiStyle.BASIC) return palette.base
     val alpha = when {
-        !enhancedEffects && palette.isDark -> 0.78f
-        !enhancedEffects -> 0.86f
-        palette.isDark -> 0.62f
-        else -> 0.78f
+        !enhancedEffects && palette.isDark -> 0.56f
+        !enhancedEffects -> 0.70f
+        palette.isDark -> 0.36f
+        else -> 0.54f
     }
     return palette.base.copy(alpha = alpha)
 }
@@ -471,17 +471,17 @@ internal fun modexGlassEdgeBarBrush(
     }
     val (peakAlpha, midAlpha, edgeAlpha) = if (fromTop) {
         when {
-            !enhancedEffects && palette.isDark -> Triple(0.76f, 0.52f, 0.14f)
-            !enhancedEffects -> Triple(0.86f, 0.66f, 0.22f)
-            palette.isDark -> Triple(0.62f, 0.34f, 0.0f)
-            else -> Triple(0.78f, 0.50f, 0.06f)
+            !enhancedEffects && palette.isDark -> Triple(0.54f, 0.30f, 0.06f)
+            !enhancedEffects -> Triple(0.68f, 0.44f, 0.10f)
+            palette.isDark -> Triple(0.36f, 0.16f, 0.0f)
+            else -> Triple(0.54f, 0.28f, 0.0f)
         }
     } else {
         when {
-            !enhancedEffects && palette.isDark -> Triple(0.80f, 0.56f, 0.14f)
-            !enhancedEffects -> Triple(0.88f, 0.70f, 0.22f)
-            palette.isDark -> Triple(0.70f, 0.40f, 0.0f)
-            else -> Triple(0.82f, 0.54f, 0.06f)
+            !enhancedEffects && palette.isDark -> Triple(0.60f, 0.34f, 0.06f)
+            !enhancedEffects -> Triple(0.72f, 0.48f, 0.10f)
+            palette.isDark -> Triple(0.42f, 0.20f, 0.0f)
+            else -> Triple(0.60f, 0.32f, 0.0f)
         }
     }
     return if (fromTop) {
@@ -542,12 +542,12 @@ internal fun modexGlassComposerColor(
         lifted
     }
     val alpha = when {
-        !enhancedEffects && palette.isDark -> 0.84f
-        !enhancedEffects -> 0.88f
-        palette.isDark -> 0.68f
-        else -> 0.80f
+        !enhancedEffects && palette.isDark -> 0.64f
+        !enhancedEffects -> 0.74f
+        palette.isDark -> 0.46f
+        else -> 0.60f
     }
-    val sheen = if (palette.isDark) 0.04f else 0.18f
+    val sheen = if (palette.isDark) (if (enhancedEffects) 0.05f else 0.03f) else (if (enhancedEffects) 0.18f else 0.10f)
     return lerp(base, Color.White, sheen).copy(alpha = alpha)
 }
 

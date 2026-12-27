@@ -195,15 +195,15 @@ class GlassyPressAndContrastTest {
         assertTrue(glassyReduced.alpha > glassy.alpha)
         assertEquals(0.5.dp, modexGlassBorder(p, ModexUiStyle.BASIC).width)
         assertEquals(0.75.dp, modexGlassBorder(p, ModexUiStyle.GLASSY).width)
-        assertEquals(0.89f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.80f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.94f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
-        assertEquals(0.91f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.72f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.56f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.82f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.72f, modexGlassSurfaceColor(p.mantle, p, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
         val light = MODEX_THEMES.first { !it.palette.isDark }.palette
-        assertEquals(0.91f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.85f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
-        assertEquals(0.95f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
-        assertEquals(0.93f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.78f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.66f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha, 0.004f)
+        assertEquals(0.86f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = true, enhancedEffects = false).alpha, 0.004f)
+        assertEquals(0.78f, modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha, 0.004f)
         assertTrue(modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = false).alpha >
             modexGlassSurfaceColor(light.mantle, light, ModexUiStyle.GLASSY, strong = false, enhancedEffects = true).alpha)
     }
