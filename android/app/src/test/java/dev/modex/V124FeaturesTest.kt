@@ -482,4 +482,103 @@ class V124FeaturesTest {
             computeReverseLayoutAnchorOffset("stream", 0, 4000, "stream", 0, 3750, 100, false, false, false, false),
         )
     }
+
+    @Test
+    fun resolveTurnSheetWorkEntryUsesTotalTurnDurationAcrossSteeringPrompts() {
+        val t0 = 1_000_000L
+        val tSteer = t0 + 3_600_000L
+        val origin = ChatEntry(
+            id = "p-origin",
+            role = "You",
+            text = "Start work",
+            status = "inProgress",
+            turnId = "turn-1",
+            startedAtMs = t0,
+        )
+        val steered = ChatEntry(
+            id = "p-steer",
+            role = "You",
+            text = "Steer mid-turn",
+            status = "inProgress",
+            turnId = "turn-1",
+            startedAtMs = tSteer,
+        )
+        val liveWork = origin.copy(status = "inProgress", startedAtMs = t0)
+        val stepActive = TurnActivityStep(
+            key = "s1",
+            kind = TurnStepKind.COMMAND,
+            entry = ChatEntry(id = "c1", role = "command", status = "inProgress", turnId = "turn-1"),
+            title = "run",
+            subtitle = "",
+            body = "",
+            commandText = "run",
+            codeLangLabel = "",
+            startedAtMs = tSteer,
+            durationMs = null,
+            running = true,
+            failed = false,
+        )
+        val activeBundle = TurnActivityBundle(
+            turnKey = "turn-1-steer",
+            promptEntry = steered,
+            steps = listOf(stepActive),
+            thoughtCount = 0,
+            commandCount = 1,
+            webCount = 0,
+            fileCount = 0,
+            running = true,
+            hasError = false,
+        )
+        val resolvedActive = resolveTurnSheetWorkEntry(
+            bundle = activeBundle,
+            allEntries = listOf(origin, steered),
+            liveWork = liveWork,
+            activeTurnId = "turn-1",
+        )
+        assertEquals(liveWork, resolvedActive)
+        assertEquals(t0, resolvedActive?.startedAtMs)
+
+        // Past completed turn opened while another turn is live must keep the past turn's duration.
+        val pastPrompt = ChatEntry(
+            id = "p-old",
+            role = "You",
+            text = "Old task",
+            status = "completed",
+            turnId = "turn-old",
+            startedAtMs = 500_000L,
+            durationMs = 15_000L,
+        )
+        val pastBundle = activeBundle.copy(
+            turnKey = "turn-old",
+            promptEntry = pastPrompt,
+            steps = listOf(stepActive.copy(running = false, entry = ChatEntry(id = "c-old", role = "command", status = "completed", turnId = "turn-old"))),
+            running = false,
+        )
+        val resolvedPast = resolveTurnSheetWorkEntry(
+            bundle = pastBundle,
+            allEntries = listOf(pastPrompt, origin, steered),
+            liveWork = liveWork,
+            activeTurnId = "turn-1",
+        )
+        assertEquals(pastPrompt, resolvedPast)
+        assertEquals(15_000L, resolvedPast?.durationMs)
+
+        // Completed steered turn merges earliest startedAtMs and max non-zero durationMs from origin prompt.
+        val doneOrigin = origin.copy(status = "completed", startedAtMs = t0, durationMs = 4_800_000L)
+        val doneSteer = steered.copy(status = "completed", startedAtMs = tSteer, durationMs = 1_200_000L)
+        val doneBundle = pastBundle.copy(
+            turnKey = "turn-1-done",
+            promptEntry = doneSteer,
+            steps = listOf(stepActive.copy(running = false, entry = ChatEntry(id = "c-done", role = "command", status = "completed", turnId = "turn-1"))),
+            running = false,
+        )
+        val resolvedDone = resolveTurnSheetWorkEntry(
+            bundle = doneBundle,
+            allEntries = listOf(doneOrigin, doneSteer),
+            liveWork = null,
+            activeTurnId = "",
+        )
+        assertEquals(t0, resolvedDone?.startedAtMs)
+        assertEquals(4_800_000L, resolvedDone?.durationMs)
+    }
 }

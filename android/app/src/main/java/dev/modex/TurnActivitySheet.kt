@@ -78,9 +78,41 @@ internal fun resolveAutoExpandStepKey(
     }
 }
 
+internal fun resolveTurnSheetWorkEntry(
+    bundle: TurnActivityBundle,
+    allEntries: List<ChatEntry>,
+    liveWork: ChatEntry?,
+    activeTurnId: String,
+): ChatEntry? {
+    val prompt = bundle.promptEntry
+    val bundleTurnId = prompt?.turnId?.takeIf(String::isNotBlank)
+        ?: bundle.steps.firstOrNull { it.entry.turnId.isNotBlank() }?.entry?.turnId.orEmpty()
+    val isActiveTurn = liveWork != null && (
+        (activeTurnId.isNotBlank() && bundleTurnId == activeTurnId) ||
+            prompt?.status == "inProgress" ||
+            bundle.running
+    )
+    if (isActiveTurn) return liveWork
+    if (prompt == null || prompt.status.isBlank()) return null
+    val originPrompt = if (bundleTurnId.isNotBlank()) {
+        allEntries.firstOrNull { it.role == "You" && it.turnId == bundleTurnId }
+    } else {
+        null
+    }
+    if (originPrompt == null || originPrompt.id == prompt.id) return prompt
+    val originStart = originPrompt.startedAtMs
+        ?.takeIf { prompt.startedAtMs == null || it < prompt.startedAtMs }
+        ?: prompt.startedAtMs
+    val originDuration = maxOf(prompt.durationMs ?: 0L, originPrompt.durationMs ?: 0L)
+        .takeIf { it > 0L }
+        ?: prompt.durationMs
+    return prompt.copy(startedAtMs = originStart, durationMs = originDuration)
+}
+
 @Composable
 internal fun TurnActivitySheet(
     bundle: TurnActivityBundle,
+    workEntry: ChatEntry? = bundle.promptEntry,
     initialStepKey: String? = null,
     autoExpandSteps: Boolean = false,
     onOpenFile: ((String) -> Unit)? = null,
@@ -111,7 +143,7 @@ internal fun TurnActivitySheet(
         title = tr("Turn activity", "Hoạt động lượt chạy"),
         onDismiss = onDismiss,
     ) {
-        bundle.promptEntry?.takeIf { it.status.isNotBlank() }?.let { prompt ->
+        workEntry?.takeIf { it.status.isNotBlank() }?.let { prompt ->
             Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                 WorkTimer(prompt)
             }

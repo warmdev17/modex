@@ -1733,6 +1733,7 @@ private fun WorkspaceMainScaffold(
             if (bundle != null && bundle.steps.isNotEmpty()) {
                 TurnActivitySheet(
                     bundle = bundle,
+                    workEntry = resolveTurnSheetWorkEntry(bundle, reasoningTimeline, work, chat.activeTurnId),
                     initialStepKey = target.focusStepKey,
                     autoExpandSteps = appPrefs?.autoExpandTurnActivity == true,
                     onOpenFile = { path ->
