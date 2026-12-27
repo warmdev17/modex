@@ -41,6 +41,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.openGen++
 			m.forking = false
+			m.pendingJumpThreadID = ""
+			m.pendingJumpMsgID = ""
 			m.clearThreadLoading()
 			m.setToast("Cancelled opening session")
 		}

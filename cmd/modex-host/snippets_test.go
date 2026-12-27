@@ -148,4 +148,15 @@ func TestSnippetsDecodeDrainAndHandlers(t *testing.T) {
 	if !ok || rem == nil || len(rem) != 0 {
 		t.Fatalf("expected non-nil empty snippets slice after delete, got %#v", delMap["snippets"])
 	}
+
+	// snippets/list fails closed when config directory cannot be resolved.
+	t.Setenv("MODEX_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	if _, err := handleSnippetsCommand(bridge.Command{
+		Method: "snippets/list",
+		Params: json.RawMessage(`{}`),
+	}, snippetsDeps{}); err == nil || !strings.Contains(err.Error(), "config directory is unavailable") {
+		t.Fatalf("expected snippets/list to fail closed when config dir is unavailable, got %v", err)
+	}
 }

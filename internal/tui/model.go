@@ -1400,6 +1400,8 @@ func (m *Model) resetToHomeInternal(remember bool) tea.Cmd {
 	m.forking = false
 	m.modeReqGen++
 	m.optionReqGen++
+	m.pendingJumpThreadID = ""
+	m.pendingJumpMsgID = ""
 	m.clearThreadLoading()
 	m.clearNotice()
 	m.hasOpenedThread = false

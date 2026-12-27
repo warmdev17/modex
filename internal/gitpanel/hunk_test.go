@@ -74,7 +74,7 @@ func TestExtractSingleHunkPatch(t *testing.T) {
 		t.Fatalf("hunk 1 must end with a single newline, got %q", h1)
 	}
 
-	// CRLF normalization + no-newline marker kept on hunk 0 before hunk 1
+	// CRLF preserves CR bytes on hunk body lines while keeping headers LF and no-newline marker on hunk 0.
 	crlfDiff := strings.ReplaceAll(strings.Join([]string{
 		"diff --git a/crlf.txt b/crlf.txt",
 		"--- a/crlf.txt",
@@ -92,8 +92,11 @@ func TestExtractSingleHunkPatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CRLF hunk 0 failed: %v", err)
 	}
-	if strings.Contains(c0, "\r") {
-		t.Fatalf("expected LF-normalized patch, got CR in %q", c0)
+	if !strings.Contains(c0, "diff --git a/crlf.txt b/crlf.txt\n--- a/crlf.txt\n+++ b/crlf.txt\n@@ -1,2 +1,2 @@\n") {
+		t.Fatalf("expected LF-normalized headers in CRLF patch, got %q", c0)
+	}
+	if !strings.Contains(c0, "-old\r\n+new\r\n") {
+		t.Fatalf("expected CRLF preserved on hunk body lines, got %q", c0)
 	}
 	if !strings.Contains(c0, "\\ No newline at end of file\n") {
 		t.Fatalf("expected no-newline marker retained on hunk 0:\n%s", c0)
@@ -128,6 +131,27 @@ func TestExtractSingleHunkPatch(t *testing.T) {
 		{name: "missing hunk header", diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n", index: 0},
 		{name: "negative index", diff: multiDiff, index: -1},
 		{name: "out of range", diff: multiDiff, index: 2},
+		{
+			name: "multi-section typechange",
+			diff: strings.Join([]string{
+				"diff --git a/link b/link",
+				"deleted file mode 100644",
+				"index 1111111..0000000",
+				"--- a/link",
+				"+++ /dev/null",
+				"@@ -1 +0,0 @@",
+				"-file",
+				"diff --git a/link b/link",
+				"new file mode 120000",
+				"index 0000000..2222222",
+				"--- /dev/null",
+				"+++ b/link",
+				"@@ -0,0 +1 @@",
+				"+target",
+				"",
+			}, "\n"),
+			index: 0,
+		},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -316,5 +340,77 @@ func TestServiceStageUnstageDiscardHunk(t *testing.T) {
 	}
 	if _, err := svc.DiscardHunk(ctx, repo, "big.txt", 0, true); err == nil || !strings.Contains(err.Error(), "file diff too large for hunk operation") {
 		t.Fatalf("expected oversized diff rejection on DiscardHunk, got %v", err)
+	}
+}
+
+func TestServiceHunkCRLFAndNoPrefixConfig(t *testing.T) {
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Modex Test"},
+		{"config", "user.email", "test@modex.local"},
+		{"config", "core.autocrlf", "false"},
+		{"config", "diff.noprefix", "true"},
+	} {
+		runGitOutput(t, repo, args...)
+	}
+
+	var baseLines []string
+	for i := 1; i <= 25; i++ {
+		baseLines = append(baseLines, fmt.Sprintf("row-%02d", i))
+	}
+	target := filepath.Join(repo, "crlf.txt")
+	if err := os.WriteFile(target, []byte(strings.Join(baseLines, "\r\n")+"\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitOutput(t, repo, "add", "crlf.txt")
+	runGitOutput(t, repo, "commit", "-m", "add crlf file")
+
+	modLines := make([]string, len(baseLines))
+	copy(modLines, baseLines)
+	modLines[1] = "row-02-edited"
+	modLines[23] = "row-24-edited"
+	if err := os.WriteFile(target, []byte(strings.Join(modLines, "\r\n")+"\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := NewService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Stage hunk 0 with core.autocrlf=false and diff.noprefix=true.
+	st, err := svc.StageHunk(ctx, repo, "crlf.txt", 0, false)
+	if err != nil {
+		t.Fatalf("StageHunk(0, stage) on CRLF/noprefix failed: %v", err)
+	}
+	if len(st.StagedFiles) != 1 || len(st.UnstagedFiles) != 1 {
+		t.Fatalf("expected partial stage on CRLF file, got %+v", st)
+	}
+
+	// Unstage hunk 0.
+	st, err = svc.StageHunk(ctx, repo, "crlf.txt", 0, true)
+	if err != nil {
+		t.Fatalf("StageHunk(0, unstage) on CRLF/noprefix failed: %v", err)
+	}
+	if len(st.StagedFiles) != 0 || len(st.UnstagedFiles) != 1 {
+		t.Fatalf("expected unstaged CRLF file after unstage, got %+v", st)
+	}
+
+	// Discard hunk 0 while preserving hunk 1 and CRLF line endings.
+	if _, err := svc.DiscardHunk(ctx, repo, "crlf.txt", 0, true); err != nil {
+		t.Fatalf("DiscardHunk(0, true) on CRLF/noprefix failed: %v", err)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(after)
+	if !strings.Contains(text, "row-02\r\n") || strings.Contains(text, "row-02-edited") {
+		t.Fatalf("hunk 0 was not cleanly reverted with CRLF preserved: %q", text)
+	}
+	if !strings.Contains(text, "row-24-edited\r\n") {
+		t.Fatalf("hunk 1 CRLF bytes were lost: %q", text)
 	}
 }

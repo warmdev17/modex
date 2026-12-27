@@ -14,15 +14,18 @@ const MaxHunkDiffBytes = 2 * 1024 * 1024
 
 var hunkHeaderRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
+func stripTrailingCR(s string) string {
+	return strings.TrimSuffix(s, "\r")
+}
+
 // ExtractSingleHunkPatch slices a unified diff down to its file header plus a single hunk.
 func ExtractSingleHunkPatch(diffText string, hunkIndex int) (string, error) {
-	norm := strings.ReplaceAll(diffText, "\r\n", "\n")
-	if strings.TrimSpace(norm) == "" {
+	if strings.TrimSpace(diffText) == "" {
 		return "", errors.New("diff is empty")
 	}
-	norm = strings.TrimRight(norm, "\n")
-	lines := strings.Split(norm, "\n")
-	for len(lines) > 0 && lines[0] == "" {
+	trimmed := strings.TrimRight(diffText, "\n")
+	lines := strings.Split(trimmed, "\n")
+	for len(lines) > 0 && stripTrailingCR(lines[0]) == "" {
 		lines = lines[1:]
 	}
 
@@ -32,24 +35,32 @@ func ExtractSingleHunkPatch(diffText string, hunkIndex int) (string, error) {
 	hasPlus := false
 
 	for _, line := range lines {
-		isHeaderOrMeta := len(hunks) == 0 || (!strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\\"))
-		if isHeaderOrMeta && (strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch")) {
+		clean := stripTrailingCR(line)
+		if strings.HasPrefix(clean, "diff --git ") && (len(header) > 0 || len(hunks) > 0) {
+			return "", errors.New("multi-section diffs do not support hunk operations")
+		}
+		isHeaderOrMeta := len(hunks) == 0 || (!strings.HasPrefix(clean, "+") && !strings.HasPrefix(clean, "-") && !strings.HasPrefix(clean, " ") && !strings.HasPrefix(clean, "\\"))
+		if isHeaderOrMeta && (strings.HasPrefix(clean, "Binary files ") || strings.HasPrefix(clean, "GIT binary patch")) {
 			return "", errors.New("binary diffs do not support hunk operations")
 		}
-		if hunkHeaderRe.MatchString(line) {
-			hunks = append(hunks, []string{line})
+		if hunkHeaderRe.MatchString(clean) {
+			hunks = append(hunks, []string{clean})
 			continue
 		}
 		if len(hunks) == 0 {
-			if strings.HasPrefix(line, "--- ") {
+			if strings.HasPrefix(clean, "--- ") {
 				hasMinus = true
-			} else if strings.HasPrefix(line, "+++ ") {
+			} else if strings.HasPrefix(clean, "+++ ") {
 				hasPlus = true
 			}
-			header = append(header, line)
+			header = append(header, clean)
 			continue
 		}
-		hunks[len(hunks)-1] = append(hunks[len(hunks)-1], line)
+		if strings.HasPrefix(clean, "\\") {
+			hunks[len(hunks)-1] = append(hunks[len(hunks)-1], clean)
+		} else {
+			hunks[len(hunks)-1] = append(hunks[len(hunks)-1], line)
+		}
 	}
 
 	if !hasMinus || !hasPlus {
@@ -88,7 +99,7 @@ func (s *Service) applyHunk(ctx context.Context, workspace, rawPath string, hunk
 		return StatusResult{}, errors.New("cannot apply hunk operation to an untracked file")
 	}
 
-	diffArgs := []string{"diff", "--no-color", "--no-ext-diff", "--unified=3"}
+	diffArgs := []string{"-c", "diff.noprefix=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3"}
 	if cached {
 		diffArgs = append(diffArgs, "--cached")
 	}

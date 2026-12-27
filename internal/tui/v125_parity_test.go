@@ -709,6 +709,29 @@ func TestCrossThreadJumpScrollsAfterOpenAndClearsOnError(t *testing.T) {
 	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
 		t.Fatalf("beginThreadLoading did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
 	}
+
+	// Escape cancel while loading clears pending jump.
+	_ = m.jumpToThreadMessage("t-other", "m-esc")
+	m.hasOpenedThread = true
+	_, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("Escape cancel did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// Disconnection clears pending jump.
+	_ = m.jumpToThreadMessage("t-other", "m-disc")
+	_, _ = m.Update(hubDisconnectedMsg{hostGen: m.hostGen})
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("hubDisconnectedMsg did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
+
+	// resetToHomeDiscardSession clears pending jump.
+	m.connected = true
+	_ = m.jumpToThreadMessage("t-other", "m-reset")
+	_ = m.resetToHomeDiscardSession()
+	if m.pendingJumpMsgID != "" || m.pendingJumpThreadID != "" {
+		t.Fatalf("resetToHomeDiscardSession did not clear pending jump: thread=%q msg=%q", m.pendingJumpThreadID, m.pendingJumpMsgID)
+	}
 }
 
 func TestBookmarkOverlayOptionsUsesCacheAndCapsRead(t *testing.T) {
@@ -725,17 +748,25 @@ func TestBookmarkOverlayOptionsUsesCacheAndCapsRead(t *testing.T) {
 		t.Fatalf("unexpected initial bookmark options: %+v", opts)
 	}
 
-	// Overwrite disk file with corrupt data; cached overlay render must keep returning the in-memory list with zero disk read.
+	// Overwrite disk file with corrupt data; cached overlay render must keep returning the in-memory list with zero disk read,
+	// and saving must refuse to overwrite corrupt data.
 	path := m.bookmarksFilePath()
-	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+	corruptBytes := []byte("{corrupt")
+	if err := os.WriteFile(path, corruptBytes, 0o600); err != nil {
 		t.Fatalf("corrupt write: %v", err)
 	}
 	cached := m.bookmarkOverlayOptions()
 	if len(cached) != 1 || cached[0].ID != opts[0].ID {
 		t.Fatalf("expected bookmarkOverlayOptions to use in-memory cache, got %+v", cached)
 	}
+	if err := m.saveBookmarksForActiveHost([]BookmarkEntry{{ThreadID: "t2", MessageID: "m2", Snippet: "Must not overwrite"}}); err == nil {
+		t.Fatal("expected saveBookmarksForActiveHost to fail on corrupt bookmarks.json")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(corruptBytes) {
+		t.Fatalf("corrupt bookmarks.json was altered: got=%q err=%v", got, err)
+	}
 
-	// Oversized bookmarks.json (> 2 MiB) is rejected safely by readBookmarkStore.
+	// Oversized bookmarks.json (> 2 MiB) is rejected safely by readBookmarkStore and never overwritten.
 	big := make([]byte, maxBookmarkFileBytes+10)
 	for i := range big {
 		big[i] = ' '
@@ -743,8 +774,40 @@ func TestBookmarkOverlayOptionsUsesCacheAndCapsRead(t *testing.T) {
 	if err := os.WriteFile(path, big, 0o600); err != nil {
 		t.Fatalf("oversized write: %v", err)
 	}
-	store := readBookmarkStore(path)
-	if len(store.Hosts) != 0 {
-		t.Fatalf("expected oversized bookmarks file to yield empty store, got %d hosts", len(store.Hosts))
+	store, err := readBookmarkStore(path)
+	if err == nil || len(store.Hosts) != 0 {
+		t.Fatalf("expected oversized bookmarks file to return error and empty store, got err=%v hosts=%d", err, len(store.Hosts))
+	}
+	if err := m.saveBookmarksForActiveHost([]BookmarkEntry{{ThreadID: "t2", MessageID: "m2", Snippet: "Must not overwrite"}}); err == nil {
+		t.Fatal("expected saveBookmarksForActiveHost to fail on oversized bookmarks.json")
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Size() != int64(len(big)) {
+		t.Fatalf("oversized bookmarks.json size changed: fi=%v err=%v", fi, err)
+	}
+
+	// Host-keyed bookmark cache isolates entries across hosts.
+	isoDir := t.TempDir()
+	hm := NewModel(context.Background(), Options{StateDir: isoDir})
+	hm.activeHostID = "host-a"
+	hm.activeHostName = "Host A"
+	if err := hm.addBookmarkEntry(BookmarkEntry{ThreadID: "ta", MessageID: "ma", Snippet: "Alpha"}); err != nil {
+		t.Fatalf("add host-a bookmark: %v", err)
+	}
+	hm.activeHostID = "host-b"
+	hm.activeHostName = "Host B"
+	if err := hm.addBookmarkEntry(BookmarkEntry{ThreadID: "tb", MessageID: "mb", Snippet: "Beta"}); err != nil {
+		t.Fatalf("add host-b bookmark: %v", err)
+	}
+	hm.activeHostID = "host-a"
+	hm.openBookmarksOverlay()
+	aOpts := hm.bookmarkOverlayOptions()
+	if len(aOpts) != 1 || aOpts[0].Subtitle != "Alpha" {
+		t.Fatalf("expected host-a bookmark isolation, got %+v", aOpts)
+	}
+	hm.activeHostID = "host-b"
+	hm.openBookmarksOverlay()
+	bOpts := hm.bookmarkOverlayOptions()
+	if len(bOpts) != 1 || bOpts[0].Subtitle != "Beta" {
+		t.Fatalf("expected host-b bookmark isolation, got %+v", bOpts)
 	}
 }

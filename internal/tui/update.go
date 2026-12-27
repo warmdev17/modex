@@ -275,6 +275,8 @@ func (m *Model) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.checkpointGen++
 		m.checkpointRestoreGen++
 		clear(m.localDeletingThreads)
+		m.pendingJumpThreadID = ""
+		m.pendingJumpMsgID = ""
 		m.clearThreadLoading()
 		m.orchLoadingRunID = ""
 		if m.isRemoteHost() {

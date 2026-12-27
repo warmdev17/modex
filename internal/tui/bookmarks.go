@@ -122,26 +122,32 @@ func (m *Model) bookmarksFilePath() string {
 	return ""
 }
 
-func readBookmarkStore(path string) bookmarkStorePayload {
+func readBookmarkStore(path string) (bookmarkStorePayload, error) {
 	empty := bookmarkStorePayload{Version: bookmarksStoreVersion, Hosts: map[string][]BookmarkEntry{}}
 	if path == "" {
-		return empty
+		return empty, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return empty
+		if os.IsNotExist(err) {
+			return empty, nil
+		}
+		return empty, err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxBookmarkFileBytes+1))
-	if err != nil || len(raw) > maxBookmarkFileBytes {
-		return empty
+	if err != nil {
+		return empty, err
+	}
+	if len(raw) > maxBookmarkFileBytes {
+		return empty, fmt.Errorf("bookmarks file exceeds %d byte limit", maxBookmarkFileBytes)
 	}
 	var payload bookmarkStorePayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return empty
+		return empty, err
 	}
 	if payload.Version != bookmarksStoreVersion || payload.Hosts == nil {
-		return empty
+		return empty, fmt.Errorf("invalid bookmarks store format or version %d", payload.Version)
 	}
 	cleaned := make(map[string][]BookmarkEntry, len(payload.Hosts))
 	for hostKey, list := range payload.Hosts {
@@ -150,7 +156,7 @@ func readBookmarkStore(path string) bookmarkStorePayload {
 			cleaned[normalizeBookmarkHostKey(hostKey)] = norm
 		}
 	}
-	return bookmarkStorePayload{Version: bookmarksStoreVersion, Hosts: cleaned}
+	return bookmarkStorePayload{Version: bookmarksStoreVersion, Hosts: cleaned}, nil
 }
 
 func writeBookmarkStore(path string, payload bookmarkStorePayload) error {
@@ -187,7 +193,10 @@ func (m *Model) loadBookmarksForActiveHost() []BookmarkEntry {
 		copy(out, list)
 		return out
 	}
-	store := readBookmarkStore(path)
+	store, err := readBookmarkStore(path)
+	if err != nil {
+		return nil
+	}
 	list := store.Hosts[hostKey]
 	if m.bookmarksByHost == nil {
 		m.bookmarksByHost = make(map[string][]BookmarkEntry)
@@ -212,7 +221,10 @@ func (m *Model) saveBookmarksForActiveHost(entries []BookmarkEntry) error {
 	if path != "" {
 		bookmarksWriteMu.Lock()
 		defer bookmarksWriteMu.Unlock()
-		store := readBookmarkStore(path)
+		store, err := readBookmarkStore(path)
+		if err != nil {
+			return err
+		}
 		if len(norm) == 0 {
 			delete(store.Hosts, hostKey)
 		} else {

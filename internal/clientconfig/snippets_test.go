@@ -68,13 +68,50 @@ func TestSnippetsStoreAtomicCRUDLimitsCorruptionAndReset(t *testing.T) {
 		t.Fatalf("expected initialized empty SnippetsFile, got %+v", initial)
 	}
 
-	// Corrupt JSON recovers cleanly.
+	// Corrupt JSON fails closed in strict/write operations while preserving file bytes.
 	snipPath := filepath.Join(dir, SnippetsFileName)
-	if err := os.WriteFile(snipPath, []byte("{corrupt json"), 0o600); err != nil {
+	corruptBytes := []byte("{corrupt json")
+	if err := os.WriteFile(snipPath, corruptBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if recovered := store.LoadSnippets(); recovered.Version != 1 || len(recovered.Snippets) != 0 {
-		t.Fatalf("expected empty recovery on corrupt file, got %+v", recovered)
+		t.Fatalf("expected empty fallback on corrupt file via LoadSnippets, got %+v", recovered)
+	}
+	if _, err := store.LoadSnippetsStrict(); err == nil {
+		t.Fatal("expected LoadSnippetsStrict to fail closed on corrupt JSON")
+	}
+	if _, _, err := store.UpsertSnippet(Snippet{Name: "alpha", Body: "should fail"}); err == nil {
+		t.Fatal("expected UpsertSnippet to fail closed on corrupt JSON")
+	}
+	if _, _, err := store.DeleteSnippet("alpha"); err == nil {
+		t.Fatal("expected DeleteSnippet to fail closed on corrupt JSON")
+	}
+	if got, err := os.ReadFile(snipPath); err != nil || string(got) != string(corruptBytes) {
+		t.Fatalf("corrupt file was modified: got=%q err=%v", got, err)
+	}
+
+	// Oversized file (> 2 MiB) fails closed without modifying bytes.
+	oversized := make([]byte, MaxSnippetsFileBytes+16)
+	for i := range oversized {
+		oversized[i] = ' '
+	}
+	if err := os.WriteFile(snipPath, oversized, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadSnippetsStrict(); err == nil {
+		t.Fatal("expected LoadSnippetsStrict to reject oversized snippets.json")
+	}
+	if _, _, err := store.UpsertSnippet(Snippet{Name: "alpha", Body: "should fail"}); err == nil {
+		t.Fatal("expected UpsertSnippet to reject oversized snippets.json")
+	}
+	if _, _, err := store.DeleteSnippet("alpha"); err == nil {
+		t.Fatal("expected DeleteSnippet to reject oversized snippets.json")
+	}
+	if fi, err := os.Stat(snipPath); err != nil || fi.Size() != int64(len(oversized)) {
+		t.Fatalf("oversized file changed: size=%v err=%v", fi, err)
+	}
+	if err := os.Remove(snipPath); err != nil {
+		t.Fatal(err)
 	}
 
 	// Upsert + update + sort order.
@@ -125,14 +162,15 @@ func TestSnippetsStoreAtomicCRUDLimitsCorruptionAndReset(t *testing.T) {
 		t.Fatalf("expected updating existing snippet at cap to succeed, got %v", err)
 	}
 
-	// Concurrent upserts remain atomic and valid.
-	concStore := NewStore(t.TempDir())
+	// Concurrent upserts across distinct Store instances pointing to the same dir remain atomic and valid.
+	concDir := t.TempDir()
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, _, uerr := concStore.UpsertSnippet(Snippet{
+			localStore := NewStore(concDir)
+			_, _, uerr := localStore.UpsertSnippet(Snippet{
 				Name: fmt.Sprintf("conc-%02d", idx),
 				Body: fmt.Sprintf("body %d", idx),
 			})
@@ -142,7 +180,7 @@ func TestSnippetsStoreAtomicCRUDLimitsCorruptionAndReset(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if final := concStore.LoadSnippets(); len(final.Snippets) != 16 {
+	if final := NewStore(concDir).LoadSnippets(); len(final.Snippets) != 16 {
 		t.Fatalf("expected all 16 concurrent snippets persisted, got %d", len(final.Snippets))
 	}
 }

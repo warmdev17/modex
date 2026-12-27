@@ -1190,7 +1190,7 @@ func ServeCommandsWithBackgroundSlots(ctx context.Context, in io.Reader, out io.
 			}
 			continue
 		}
-		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || IsExtensionsMethod(cmd.Method) || IsGitReadMethod(cmd.Method) || IsWorktreeReadMethod(cmd.Method) {
+		if cmd.Method == "storage/status" || cmd.Method == "storage/cleanup" || cmd.Method == "host/update/check" || cmd.Method == "host/update/apply" || cmd.Method == "host/doctor" || cmd.Method == "snippets/list" || IsExtensionsMethod(cmd.Method) || IsGitReadMethod(cmd.Method) || IsWorktreeReadMethod(cmd.Method) {
 			select {
 			case storageSlots <- struct{}{}:
 				checks.Add(1)

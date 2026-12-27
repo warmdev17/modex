@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/warmdev/modex/internal/bridge"
 	"github.com/warmdev/modex/internal/clientconfig"
@@ -24,6 +26,11 @@ type snippetsDeleteParams struct {
 	Name string `json:"name"`
 }
 
+var (
+	snippetsStoresMu sync.Mutex
+	snippetsStores   = make(map[string]*clientconfig.Store)
+)
+
 func nonNilSnippets(in []clientconfig.Snippet) []clientconfig.Snippet {
 	if in == nil {
 		return []clientconfig.Snippet{}
@@ -31,23 +38,43 @@ func nonNilSnippets(in []clientconfig.Snippet) []clientconfig.Snippet {
 	return in
 }
 
-func newSnippetsStore(deps snippetsDeps) *clientconfig.Store {
+func getSnippetsStore(deps snippetsDeps) *clientconfig.Store {
 	dir := strings.TrimSpace(deps.ConfigDir)
 	if dir == "" {
 		dir = clientconfig.DefaultDir()
 	}
-	return clientconfig.NewStore(dir)
+	if dir == "" {
+		return clientconfig.NewStore("")
+	}
+	clean := filepath.Clean(dir)
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	snippetsStoresMu.Lock()
+	defer snippetsStoresMu.Unlock()
+	if existing, ok := snippetsStores[clean]; ok {
+		return existing
+	}
+	store := clientconfig.NewStore(clean)
+	snippetsStores[clean] = store
+	return store
 }
 
 func handleSnippetsCommand(cmd bridge.Command, deps snippetsDeps) (any, error) {
-	store := newSnippetsStore(deps)
+	store := getSnippetsStore(deps)
 	switch cmd.Method {
 	case "snippets/list":
 		var p struct{}
 		if err := decodeStrictJSONObject(cmd.Params, &p, "snippets/list"); err != nil {
 			return nil, err
 		}
-		f := store.LoadSnippets()
+		if store.Dir() == "" {
+			return nil, errors.New("config directory is unavailable")
+		}
+		f, err := store.LoadSnippetsStrict()
+		if err != nil {
+			return nil, err
+		}
 		return map[string]any{
 			"version":  f.Version,
 			"snippets": nonNilSnippets(f.Snippets),
