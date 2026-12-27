@@ -2124,8 +2124,128 @@
   cursor: not-allowed;
 }
 
+/* Hunk-level stage / unstage / discard header controls (borderless soft-tonal) */
+.mx-diff-hunk-row {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 6px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 6px 2px 10px;
+  background: color-mix(in srgb, var(--mx-syn-diff-hunk) 8%, var(--mx-crust));
+}
+
+.mx-diff-hunk-row.split {
+  grid-column: 1 / -1;
+}
+
+.mx-diff-hunk-row.hunk-active {
+  box-shadow: inset 2px 0 0 var(--mx-accent);
+  background: color-mix(in srgb, var(--mx-accent) 12%, var(--mx-crust));
+}
+
+.mx-diff-hunk-row > .mx-diff-line.hunk {
+  flex: 1 1 120px;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  background: transparent;
+}
+
+.mx-diff-hunk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.mx-diff-hunk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--mx-r-pill);
+  background: color-mix(in srgb, var(--mx-surface) 88%, transparent);
+  color: var(--mx-text);
+  font-family: var(--mx-font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+
+.mx-diff-hunk-btn.stage {
+  background: color-mix(in srgb, var(--mx-accent) 16%, transparent);
+  color: var(--mx-accent);
+}
+
+.mx-diff-hunk-btn.stage:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-accent) 24%, transparent);
+}
+
+.mx-diff-hunk-btn.stage:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-accent) 32%, transparent);
+}
+
+.mx-diff-hunk-btn.discard {
+  background: color-mix(in srgb, var(--mx-danger) 12%, transparent);
+  color: var(--mx-danger);
+}
+
+.mx-diff-hunk-btn.discard:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 20%, transparent);
+}
+
+.mx-diff-hunk-btn.discard:active:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 28%, transparent);
+}
+
+.mx-diff-hunk-btn.discard.confirming {
+  background: var(--mx-error-container);
+  color: var(--mx-danger);
+}
+
+.mx-diff-hunk-btn.discard.confirming:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mx-danger) 28%, var(--mx-error-container));
+}
+
+.mx-diff-hunk-btn.discard.confirming:active:not(:disabled) {
+  opacity: 0.84;
+}
+
+.mx-diff-hunk-btn:focus-visible {
+  outline: 2px solid var(--mx-accent);
+  outline-offset: -1px;
+}
+
+.mx-diff-hunk-btn.discard:focus-visible {
+  outline: 2px solid var(--mx-danger);
+  outline-offset: -1px;
+}
+
+.mx-diff-hunk-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mx-diff-gutter-btn,
+  .mx-diff-hunk-btn,
   .mx-orch-preset-chip {
     transition: none;
   }

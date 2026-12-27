@@ -589,6 +589,15 @@ const en = {
   markdownCopyCsvAria: 'Copy table as CSV',
   gitCommentLine: (lineNo: number | null) =>
     lineNo !== null ? `Comment on line ${lineNo}` : 'Comment on line',
+  gitStageHunk: 'Stage hunk',
+  gitUnstageHunk: 'Unstage hunk',
+  gitDiscardHunk: 'Discard',
+  gitDiscardHunkConfirm: 'Confirm discard?',
+  gitStageHunkAria: (num: number) => `Stage hunk ${num}`,
+  gitUnstageHunkAria: (num: number) => `Unstage hunk ${num}`,
+  gitDiscardHunkAria: (num: number) => `Discard hunk ${num}`,
+  gitDiscardHunkConfirmAria: (num: number) => `Confirm discard? (hunk ${num})`,
+  gitHunkUnsupported: 'Hunk actions are unsupported on this host — update modex-host.',
   orchPresetsLabel: 'Presets',
   orchPresetBugfix: 'Bugfix',
   orchPresetBugfixGoal:
@@ -1193,6 +1202,15 @@ const vi: typeof en = {
   markdownCopyCsvAria: 'Chép bảng dạng CSV',
   gitCommentLine: (lineNo: number | null) =>
     lineNo !== null ? `Nhận xét dòng ${lineNo}` : 'Nhận xét dòng này',
+  gitStageHunk: 'Stage hunk',
+  gitUnstageHunk: 'Bỏ stage hunk',
+  gitDiscardHunk: 'Hủy',
+  gitDiscardHunkConfirm: 'Xác nhận hủy?',
+  gitStageHunkAria: (num: number) => `Stage hunk ${num}`,
+  gitUnstageHunkAria: (num: number) => `Bỏ stage hunk ${num}`,
+  gitDiscardHunkAria: (num: number) => `Hủy hunk ${num}`,
+  gitDiscardHunkConfirmAria: (num: number) => `Xác nhận hủy? (hunk ${num})`,
+  gitHunkUnsupported: 'Host này chưa hỗ trợ thao tác theo hunk — hãy cập nhật modex-host.',
   orchPresetsLabel: 'Mẫu nhanh',
   orchPresetBugfix: 'Sửa lỗi',
   orchPresetBugfixGoal:

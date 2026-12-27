@@ -56,7 +56,14 @@ export function GitPanel({
   const [stashes, setStashes] = useState<GitStashEntry[]>([]);
   const [loading, setLoading] = useState(Boolean(client && workspace && activeThreadId));
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [selectedDiff, setSelectedDiff] = useState<{ path: string; staged: boolean; text: string } | null>(null);
+  const [selectedDiff, setSelectedDiff] = useState<{
+    path: string;
+    staged: boolean;
+    text: string;
+    untracked?: boolean;
+    binary?: boolean;
+    truncated?: boolean;
+  } | null>(null);
   const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>('unified');
   const [diffSelAnchor, setDiffSelAnchor] = useState<number | null>(null);
   const [diffSelRange, setDiffSelRange] = useState<{ start: number; end: number } | null>(null);
@@ -68,12 +75,15 @@ export function GitPanel({
   const [discardTarget, setDiscardTarget] = useState<GitFileEntry | null>(null);
   const [dropTarget, setDropTarget] = useState<GitStashEntry | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hunkBusy, setHunkBusy] = useState(false);
   const loadGenRef = useRef(0);
   const diffGenRef = useRef(0);
   const opGenRef = useRef(0);
   const mountedRef = useRef(true);
   const scopeRef = useRef({ threadId: activeThreadId, workspace });
   scopeRef.current = { threadId: activeThreadId, workspace };
+  const selectedDiffRef = useRef(selectedDiff);
+  selectedDiffRef.current = selectedDiff;
 
   const commitPromptHandler = onAskAgentCommit ?? onQuoteToComposer;
 
@@ -87,12 +97,27 @@ export function GitPanel({
     return findHunkLineIndices(selectedDiff.text).length;
   }, [selectedDiff]);
 
+  const selectedDiffStaged = Boolean(selectedDiff?.staged);
+  const selectedDiffUntracked = Boolean(
+    selectedDiff &&
+      (selectedDiff.untracked ||
+        (!selectedDiff.staged &&
+          status?.unstagedFiles.some((f) => f.path === selectedDiff.path && f.untracked))),
+  );
   const selectedDiffDeleted = Boolean(
     selectedDiff &&
       status &&
       (selectedDiff.staged ? status.stagedFiles : status.unstagedFiles).some(
         (f) => f.path === selectedDiff.path && f.status === 'D',
       ),
+  );
+  const canShowHunkActions = Boolean(
+    selectedDiff &&
+      client &&
+      !selectedDiffUntracked &&
+      !selectedDiff.binary &&
+      !selectedDiff.truncated &&
+      !status?.busyReason,
   );
 
   useEffect(() => {
@@ -174,6 +199,7 @@ export function GitPanel({
     setBranches([]);
     setStashes([]);
     setBusy(false);
+    setHunkBusy(false);
     setLoading(Boolean(client && workspace && activeThreadId));
     setLoadingDiff(false);
     setSelectedDiff(null);
@@ -192,7 +218,7 @@ export function GitPanel({
   });
 
   const openDiff = useCallback(
-    async (f: GitFileEntry) => {
+    async (f: { path: string; staged: boolean }, opts?: { clearIfEmpty?: boolean }) => {
       if (!client) return;
       const dGen = ++diffGenRef.current;
       const reqTid = activeThreadId;
@@ -206,10 +232,21 @@ export function GitPanel({
           staged: f.staged,
         });
         if (dGen !== diffGenRef.current || !sameScope(reqTid, reqWs)) return;
+        const rawDiff = String(res.diff ?? '');
+        const binary = Boolean(res.binary);
+        const untracked = Boolean(res.untracked);
+        const truncated = Boolean(res.truncated);
+        if (opts?.clearIfEmpty && !binary && !rawDiff.trim()) {
+          setSelectedDiff(null);
+          return;
+        }
         setSelectedDiff({
           path: f.path,
           staged: f.staged,
-          text: String(res.diff ?? '') || (res.binary ? '(binary file)' : '(empty diff)'),
+          text: rawDiff || (binary ? '(binary file)' : '(empty diff)'),
+          untracked,
+          binary,
+          truncated,
         });
       } catch (err) {
         if (sameScope(reqTid, reqWs)) {
@@ -287,6 +324,83 @@ export function GitPanel({
 
   const stageOp = (opts: { paths?: string[]; all?: boolean; unstage?: boolean }) =>
     runGitOp(() => client!.call('git/stage', { ...baseParams(), ...opts }).then(() => undefined), 'Stage failed');
+
+  const runHunkOp = useCallback(
+    async (
+      method: 'git/stage_hunk' | 'git/discard_hunk',
+      hunkIndex: number,
+      extraParams: Record<string, unknown>,
+      errLabel: string,
+    ) => {
+      const current = selectedDiffRef.current;
+      if (!client || !current || busy || status?.busyReason) return;
+      const isUntracked = Boolean(
+        current.untracked ||
+          (!current.staged && status?.unstagedFiles.some((f) => f.path === current.path && f.untracked)),
+      );
+      if (isUntracked || current.binary || current.truncated) return;
+      const reqTid = activeThreadId;
+      const reqWs = workspace;
+      const reqPath = current.path;
+      const reqStaged = current.staged;
+      const opGen = ++opGenRef.current;
+      setBusy(true);
+      setHunkBusy(true);
+      try {
+        const res = await client.call<unknown>(method, {
+          thread_id: reqTid,
+          workspace: reqWs,
+          path: reqPath,
+          hunk_index: hunkIndex,
+          ...extraParams,
+        });
+        if (opGen !== opGenRef.current || !sameScope(reqTid, reqWs)) return;
+        if (res && typeof res === 'object' && !Array.isArray(res) && 'is_repo' in (res as Record<string, unknown>)) {
+          setStatus(parseGitStatus(res));
+        }
+        if (
+          selectedDiffRef.current?.path === reqPath &&
+          selectedDiffRef.current?.staged === reqStaged
+        ) {
+          await openDiff({ path: reqPath, staged: reqStaged }, { clearIfEmpty: true });
+        }
+      } catch (err) {
+        if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) {
+          const msg = err instanceof Error ? err.message : errLabel;
+          onToast(/unsupported modex command/i.test(msg) ? t.gitHunkUnsupported : msg, true);
+        }
+      } finally {
+        if (opGen === opGenRef.current && sameScope(reqTid, reqWs)) {
+          setBusy(false);
+          setHunkBusy(false);
+        }
+      }
+    },
+    [activeThreadId, busy, client, onToast, openDiff, status?.busyReason, status?.unstagedFiles, t.gitHunkUnsupported, workspace],
+  );
+
+  const handleStageHunk = useCallback(
+    (hunkIndex: number) => {
+      const current = selectedDiffRef.current;
+      if (!current) return;
+      void runHunkOp(
+        'git/stage_hunk',
+        hunkIndex,
+        { unstage: current.staged },
+        current.staged ? 'Unstage hunk failed' : 'Stage hunk failed',
+      );
+    },
+    [runHunkOp],
+  );
+
+  const handleDiscardHunk = useCallback(
+    (hunkIndex: number) => {
+      const current = selectedDiffRef.current;
+      if (!current || current.staged) return;
+      void runHunkOp('git/discard_hunk', hunkIndex, { confirm: true }, 'Discard hunk failed');
+    },
+    [runHunkOp],
+  );
 
   const confirmDiscard = () => {
     if (!discardTarget) return;
@@ -622,6 +736,9 @@ export function GitPanel({
         onOpenFile={onOpenFile}
         onOpenInEditor={onOpenInEditor}
         onQuoteToComposer={onQuoteToComposer}
+        onStageHunk={canShowHunkActions ? handleStageHunk : undefined}
+        onDiscardHunk={canShowHunkActions && !selectedDiffStaged ? handleDiscardHunk : undefined}
+        hunkBusy={hunkBusy || locked}
       />
 
       {status && status.isRepo && (

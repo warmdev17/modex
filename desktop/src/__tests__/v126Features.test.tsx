@@ -1,14 +1,16 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   GitDiffBody,
   buildDiffLineCommentQuote,
   buildUnifiedDiffRows,
 } from '../components/GitDiffBody';
+import { GitPanel } from '../components/GitPanel';
 import { NewOrchestratorModal } from '../components/NewOrchestratorModal';
 import { stringsFor } from '../i18n/strings';
 import { ORCHESTRATOR_PRESETS } from '../lib/orchestratorPresets';
 import { parseSideBySideDiff } from '../lib/sideBySideDiff';
+import type { ModexWSClient } from '../lib/wsClient';
 
 const EN = stringsFor('en');
 const VI = stringsFor('vi');
@@ -328,5 +330,450 @@ describe('Feature 2C — Orchestrator Workflow Presets', () => {
     expect((screen.getByLabelText(VI.orchSkipPlanner) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText(VI.orchSkipDeployer) as HTMLInputElement).checked).toBe(true);
     expect(onStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('Wave 3 — Hunk-Level Git Stage / Unstage / Discard', () => {
+  const multiHunkDiff = [
+    'diff --git a/src/hunks.ts b/src/hunks.ts',
+    'index 1111111..2222222 100644',
+    '--- a/src/hunks.ts',
+    '+++ b/src/hunks.ts',
+    '@@ -1,2 +1,2 @@',
+    '-const a = 1;',
+    '+const a = 2;',
+    ' keepA();',
+    '@@ -10,2 +10,2 @@',
+    '-const b = 1;',
+    '+const b = 2;',
+    ' keepB();',
+  ].join('\n');
+
+  function makeMockClient(
+    handler: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  ): ModexWSClient {
+    return { call: vi.fn(handler) } as unknown as ModexWSClient;
+  }
+
+  it('wires 0-based hunk stage/unstage callbacks in Unified & Split modes without nested interactive controls', () => {
+    const onStageHunk = vi.fn();
+    const onDiscardHunk = vi.fn();
+    const onLineClick = vi.fn();
+    const onQuote = vi.fn();
+
+    const { rerender } = render(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ path: 'src/hunks.ts', staged: false, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={onLineClick}
+        onClearDiffSelection={vi.fn()}
+        onQuoteToComposer={onQuote}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+
+    // Every hunk action button has explicit aria-label and is not nested inside [role="button"].
+    const stageButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.mx-diff-hunk-btn'));
+    expect(stageButtons.length).toBe(4);
+    for (const btn of stageButtons) {
+      expect(btn.getAttribute('aria-label')).toBeTruthy();
+      expect(btn.closest('[role="button"]')).toBeNull();
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: EN.gitStageHunkAria(1) }));
+    fireEvent.click(screen.getByRole('button', { name: EN.gitStageHunkAria(2) }));
+    expect(onStageHunk).toHaveBeenNthCalledWith(1, 0);
+    expect(onStageHunk).toHaveBeenNthCalledWith(2, 1);
+    expect(onLineClick).not.toHaveBeenCalled();
+
+    // Switch to Split mode: 0-based hunk indices stay aligned across separator rows.
+    onStageHunk.mockClear();
+    rerender(
+      <GitDiffBody
+        t={VI}
+        selectedDiff={{ path: 'src/hunks.ts', staged: false, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="split"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={onLineClick}
+        onClearDiffSelection={vi.fn()}
+        onQuoteToComposer={onQuote}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+
+    const splitGrid = screen.getByTestId('mx-diff-split-grid');
+    expect(splitGrid.querySelectorAll('.mx-diff-hunk-row').length).toBe(2);
+    for (const btn of Array.from(splitGrid.querySelectorAll<HTMLButtonElement>('.mx-diff-hunk-btn'))) {
+      expect(btn.getAttribute('aria-label')).toBeTruthy();
+      expect(btn.closest('[role="button"]')).toBeNull();
+    }
+    fireEvent.click(screen.getByRole('button', { name: VI.gitStageHunkAria(1) }));
+    fireEvent.click(screen.getByRole('button', { name: VI.gitStageHunkAria(2) }));
+    expect(onStageHunk).toHaveBeenNthCalledWith(1, 0);
+    expect(onStageHunk).toHaveBeenNthCalledWith(2, 1);
+    expect(onLineClick).not.toHaveBeenCalled();
+
+    // Staged diff renders only Unstage hunk (no Discard button).
+    onStageHunk.mockClear();
+    rerender(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ path: 'src/hunks.ts', staged: true, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="split"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={onLineClick}
+        onClearDiffSelection={vi.fn()}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: EN.gitDiscardHunkAria(1) })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: EN.gitUnstageHunkAria(2) }));
+    expect(onStageHunk).toHaveBeenCalledWith(1);
+
+    // hunkBusy disables buttons in place without unmounting them.
+    rerender(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ path: 'src/hunks.ts', staged: true, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={onLineClick}
+        onClearDiffSelection={vi.fn()}
+        onStageHunk={onStageHunk}
+        hunkBusy
+      />,
+    );
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('.mx-diff-hunk-btn'))) {
+      expect(btn.disabled).toBe(true);
+    }
+  });
+
+  it('requires two-click inline discard confirmation and resets on Escape, diff change, and mode switch', () => {
+    const onDiscardHunk = vi.fn();
+    const { rerender } = render(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ path: 'src/hunks.ts', staged: false, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+
+    // First click arms confirm without discarding.
+    const discard1 = screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) });
+    fireEvent.click(discard1);
+    expect(onDiscardHunk).not.toHaveBeenCalled();
+    const confirm1 = screen.getByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) });
+    expect(confirm1.textContent).toBe('Confirm discard?');
+    expect(confirm1.getAttribute('aria-pressed')).toBe('true');
+
+    // Escape resets confirmation.
+    fireEvent.keyDown(confirm1, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) })).toBeNull();
+    expect(screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) }).textContent).toBe('Discard');
+
+    // Arm hunk 1, then arm hunk 2 -> only hunk 2 stays armed.
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) }));
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkAria(2) }));
+    expect(screen.queryByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) })).toBeNull();
+    expect(screen.getByRole('button', { name: EN.gitDiscardHunkConfirmAria(2) })).toBeTruthy();
+
+    // Global Escape also resets confirmation.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: EN.gitDiscardHunkConfirmAria(2) })).toBeNull();
+
+    // Diff text change resets confirmation.
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) }));
+    expect(screen.getByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) })).toBeTruthy();
+    rerender(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ path: 'src/other.ts', staged: false, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) })).toBeNull();
+
+    // Mode switch resets confirmation.
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) }));
+    expect(screen.getByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) })).toBeTruthy();
+    rerender(
+      <GitDiffBody
+        t={VI}
+        selectedDiff={{ path: 'src/other.ts', staged: false, text: multiHunkDiff }}
+        loadingDiff={false}
+        diffViewMode="split"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: VI.gitDiscardHunkConfirmAria(1) })).toBeNull();
+
+    // Second click in Vietnamese locale executes discard with exact 0-based index.
+    fireEvent.click(screen.getByRole('button', { name: VI.gitDiscardHunkAria(2) }));
+    const viConfirm = screen.getByRole('button', { name: VI.gitDiscardHunkConfirmAria(2) });
+    expect(viConfirm.textContent).toBe('Xác nhận hủy?');
+    fireEvent.click(viConfirm);
+    expect(onDiscardHunk).toHaveBeenCalledTimes(1);
+    expect(onDiscardHunk).toHaveBeenCalledWith(1);
+    expect(screen.queryByRole('button', { name: VI.gitDiscardHunkConfirmAria(2) })).toBeNull();
+  });
+
+  it('hides hunk buttons on untracked, binary, and truncated diffs even when callbacks are passed', () => {
+    const onStageHunk = vi.fn();
+    const onDiscardHunk = vi.fn();
+    const baseFlags = {
+      path: 'src/hunks.ts',
+      staged: false,
+      text: multiHunkDiff,
+    };
+
+    const { rerender } = render(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ ...baseFlags, untracked: true }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+
+    rerender(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ ...baseFlags, binary: true }}
+        loadingDiff={false}
+        diffViewMode="split"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+
+    rerender(
+      <GitDiffBody
+        t={EN}
+        selectedDiff={{ ...baseFlags, truncated: true }}
+        loadingDiff={false}
+        diffViewMode="unified"
+        onChangeDiffViewMode={vi.fn()}
+        selectedDiffDeleted={false}
+        activeHunkIndex={null}
+        diffSelRange={null}
+        onDiffLineClick={vi.fn()}
+        onClearDiffSelection={vi.fn()}
+        onStageHunk={onStageHunk}
+        onDiscardHunk={onDiscardHunk}
+      />,
+    );
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+  });
+
+  it('integrates GitPanel hunk RPCs, updates status, clears emptied diff, hides non-eligible diffs, and toasts legacy host errors', async () => {
+    let statusCalls = 0;
+    let unstagedDiff = multiHunkDiff;
+    let failStage = false;
+    const onToast = vi.fn();
+
+    const client = makeMockClient(async (method, params) => {
+      if (method === 'git/status') {
+        statusCalls += 1;
+        return {
+          is_repo: true,
+          branch: 'feat/v126',
+          staged_files: [{ path: 'src/staged.ts', status: 'M', staged: true }],
+          unstaged_files: [
+            { path: 'src/hunks.ts', status: 'M', staged: false },
+            { path: 'src/new.ts', status: '?', staged: false, untracked: true },
+            { path: 'src/bin.dat', status: 'M', staged: false, binary: true },
+            { path: 'src/huge.ts', status: 'M', staged: false },
+          ],
+          total_files: 5,
+          stash_count: 0,
+        };
+      }
+      if (method === 'git/branches') return { branches: [{ name: 'feat/v126', current: true }] };
+      if (method === 'git/stashes') return { stashes: [] };
+      if (method === 'git/diff') {
+        const p = String(params.path);
+        if (p === 'src/new.ts') return { diff: '@@ -0,0 +1,2 @@\n+a\n+b', untracked: true };
+        if (p === 'src/bin.dat') return { diff: '', binary: true };
+        if (p === 'src/huge.ts') return { diff: multiHunkDiff, truncated: true };
+        if (p === 'src/staged.ts') return { diff: '@@ -1,1 +1,1 @@\n-old\n+new', staged: true };
+        return { diff: unstagedDiff };
+      }
+      if (method === 'git/stage_hunk') {
+        if (failStage) {
+          throw new Error('unsupported Modex command: git/stage_hunk');
+        }
+        if (params.unstage) {
+          return {
+            is_repo: true,
+            branch: 'feat/v126',
+            staged_files: [],
+            unstaged_files: [{ path: 'src/staged.ts', status: 'M', staged: false }],
+            total_files: 1,
+            stash_count: 0,
+          };
+        }
+        unstagedDiff = '@@ -10,2 +10,2 @@\n-const b = 1;\n+const b = 2;\n keepB();';
+        return {
+          is_repo: true,
+          branch: 'feat/v126',
+          staged_files: [
+            { path: 'src/staged.ts', status: 'M', staged: true },
+            { path: 'src/hunks.ts', status: 'M', staged: true },
+          ],
+          unstaged_files: [{ path: 'src/hunks.ts', status: 'M', staged: false }],
+          total_files: 3,
+          stash_count: 0,
+        };
+      }
+      if (method === 'git/discard_hunk') {
+        unstagedDiff = '';
+        return {
+          is_repo: true,
+          branch: 'feat/v126',
+          staged_files: [{ path: 'src/staged.ts', status: 'M', staged: true }],
+          unstaged_files: [],
+          total_files: 1,
+          stash_count: 0,
+        };
+      }
+      return {};
+    });
+
+    render(
+      <GitPanel
+        t={EN}
+        client={client}
+        activeThreadId="t-hunk"
+        workspace="/repo"
+        onToast={onToast}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('src/hunks.ts')).toBeTruthy());
+    const initialStatusCalls = statusCalls;
+
+    // Non-eligible files hide hunk buttons.
+    fireEvent.click(screen.getByText('src/new.ts'));
+    await waitFor(() => expect(screen.getByText(/@@ -0,0 \+1,2 @@/)).toBeTruthy());
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+
+    fireEvent.click(screen.getByText('src/bin.dat'));
+    await waitFor(() => expect(screen.getByText('(binary file)')).toBeTruthy());
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+
+    fireEvent.click(screen.getByText('src/huge.ts'));
+    await waitFor(() => expect(screen.getByText(/@@ -10,2 \+10,2 @@/)).toBeTruthy());
+    expect(document.querySelectorAll('.mx-diff-hunk-btn').length).toBe(0);
+
+    // Eligible unstaged file: stage hunk 0 updates status from payload (no extra git/status) and reloads diff.
+    fireEvent.click(screen.getByText('src/hunks.ts'));
+    await waitFor(() => expect(screen.getByRole('button', { name: EN.gitStageHunkAria(1) })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: EN.gitStageHunkAria(1) }));
+
+    await waitFor(() =>
+      expect(client.call).toHaveBeenCalledWith('git/stage_hunk', {
+        thread_id: 't-hunk',
+        workspace: '/repo',
+        path: 'src/hunks.ts',
+        hunk_index: 0,
+        unstage: false,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText(/@@ -1,2 \+1,2 @@/)).toBeNull());
+    expect(screen.getByText(/@@ -10,2 \+10,2 @@/)).toBeTruthy();
+    expect(statusCalls).toBe(initialStatusCalls);
+
+    // Legacy host error displays concise toast without crashing.
+    failStage = true;
+    fireEvent.click(screen.getByRole('button', { name: EN.gitStageHunkAria(1) }));
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith(EN.gitHunkUnsupported, true));
+    failStage = false;
+
+    // Two-click discard clears emptied diff cleanly.
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkAria(1) }));
+    fireEvent.click(screen.getByRole('button', { name: EN.gitDiscardHunkConfirmAria(1) }));
+    await waitFor(() =>
+      expect(client.call).toHaveBeenCalledWith('git/discard_hunk', {
+        thread_id: 't-hunk',
+        workspace: '/repo',
+        path: 'src/hunks.ts',
+        hunk_index: 0,
+        confirm: true,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText(/@@ -10,2 \+10,2 @@/)).toBeNull());
+
+    // Staged file invokes git/stage_hunk with unstage: true.
+    fireEvent.click(screen.getByText('src/staged.ts'));
+    await waitFor(() => expect(screen.getByRole('button', { name: EN.gitUnstageHunkAria(1) })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: EN.gitUnstageHunkAria(1) }));
+    await waitFor(() =>
+      expect(client.call).toHaveBeenCalledWith('git/stage_hunk', {
+        thread_id: 't-hunk',
+        workspace: '/repo',
+        path: 'src/staged.ts',
+        hunk_index: 0,
+        unstage: true,
+      }),
+    );
   });
 });

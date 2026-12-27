@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ExternalLink, Eye, MessageSquarePlus, X } from 'lucide-react';
 import { Skeleton, SkeletonLines } from './Skeleton';
 import type { Dict } from '../i18n/strings';
@@ -341,7 +341,14 @@ function renderDiffSegments(
 
 export interface GitDiffBodyProps {
   t: Dict;
-  selectedDiff: { path: string; staged: boolean; text: string } | null;
+  selectedDiff: {
+    path: string;
+    staged: boolean;
+    text: string;
+    untracked?: boolean;
+    binary?: boolean;
+    truncated?: boolean;
+  } | null;
   loadingDiff: boolean;
   diffViewMode: 'unified' | 'split';
   onChangeDiffViewMode: (mode: 'unified' | 'split') => void;
@@ -353,6 +360,9 @@ export interface GitDiffBodyProps {
   onOpenFile?: (relPath: string, name: string) => void;
   onOpenInEditor?: (relPath: string) => void;
   onQuoteToComposer?: (quote: string) => void;
+  onStageHunk?: (hunkIndex: number) => void;
+  onDiscardHunk?: (hunkIndex: number) => void;
+  hunkBusy?: boolean;
 }
 
 export function GitDiffBody({
@@ -369,8 +379,19 @@ export function GitDiffBody({
   onOpenFile,
   onOpenInEditor,
   onQuoteToComposer,
+  onStageHunk,
+  onDiscardHunk,
+  hunkBusy,
 }: GitDiffBodyProps) {
   const diffBoxRef = useRef<HTMLDivElement | null>(null);
+  const [pendingDiscardHunk, setPendingDiscardHunk] = useState<number | null>(null);
+
+  const allowHunkActions = Boolean(
+    selectedDiff && !selectedDiff.untracked && !selectedDiff.binary && !selectedDiff.truncated,
+  );
+  const showHunkStage = allowHunkActions && Boolean(onStageHunk);
+  const showHunkDiscard = allowHunkActions && Boolean(selectedDiff && !selectedDiff.staged && onDiscardHunk);
+  const hasHunkActions = showHunkStage || showHunkDiscard;
 
   const selectedDiffRows = useMemo(() => {
     if (!selectedDiff || diffViewMode !== 'unified') return [];
@@ -381,6 +402,23 @@ export function GitDiffBody({
     if (!selectedDiff || diffViewMode !== 'split') return [];
     return parseSideBySideDiff(selectedDiff.text, selectedDiff.path);
   }, [diffViewMode, selectedDiff]);
+
+  useEffect(() => {
+    setPendingDiscardHunk(null);
+  }, [selectedDiff?.path, selectedDiff?.staged, selectedDiff?.text, hasHunkActions, loadingDiff, diffViewMode]);
+
+  useEffect(() => {
+    if (pendingDiscardHunk === null) return;
+    const onWinKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingDiscardHunk(null);
+      }
+    };
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => window.removeEventListener('keydown', onWinKeyDown);
+  }, [pendingDiscardHunk]);
 
   useEffect(() => {
     if (activeHunkIndex === null || !diffBoxRef.current) return;
@@ -504,6 +542,83 @@ export function GitDiffBody({
     );
   };
 
+  const renderHunkActions = (hunkIndex: number) => {
+    const confirming = pendingDiscardHunk === hunkIndex;
+    const controlsDisabled = Boolean(hunkBusy || loadingDiff);
+    const stageLabel = selectedDiff.staged ? t.gitUnstageHunk : t.gitStageHunk;
+    const stageAria = selectedDiff.staged
+      ? t.gitUnstageHunkAria(hunkIndex + 1)
+      : t.gitStageHunkAria(hunkIndex + 1);
+    const discardLabel = confirming ? t.gitDiscardHunkConfirm : t.gitDiscardHunk;
+    const discardAria = confirming
+      ? t.gitDiscardHunkConfirmAria(hunkIndex + 1)
+      : t.gitDiscardHunkAria(hunkIndex + 1);
+
+    return (
+      <div className="mx-diff-hunk-actions">
+        {showHunkStage && onStageHunk && (
+          <button
+            type="button"
+            className="mx-diff-hunk-btn stage"
+            disabled={controlsDisabled}
+            aria-label={stageAria}
+            title={stageAria}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPendingDiscardHunk(null);
+              onStageHunk(hunkIndex);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && pendingDiscardHunk !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                setPendingDiscardHunk(null);
+                return;
+              }
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation();
+              }
+            }}
+          >
+            {stageLabel}
+          </button>
+        )}
+        {showHunkDiscard && onDiscardHunk && (
+          <button
+            type="button"
+            className={`mx-diff-hunk-btn discard${confirming ? ' confirming' : ''}`}
+            disabled={controlsDisabled}
+            aria-label={discardAria}
+            aria-pressed={confirming || undefined}
+            title={discardAria}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (confirming) {
+                setPendingDiscardHunk(null);
+                onDiscardHunk(hunkIndex);
+              } else {
+                setPendingDiscardHunk(hunkIndex);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && confirming) {
+                e.preventDefault();
+                e.stopPropagation();
+                setPendingDiscardHunk(null);
+                return;
+              }
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation();
+              }
+            }}
+          >
+            {discardLabel}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   let splitHunkCounter = 0;
 
   return (
@@ -582,10 +697,18 @@ export function GitDiffBody({
             pointerEvents: loadingDiff ? 'none' : undefined,
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' && diffSelRange) {
-              e.preventDefault();
-              e.stopPropagation();
-              onClearDiffSelection();
+            if (e.key === 'Escape') {
+              if (pendingDiscardHunk !== null) {
+                e.preventDefault();
+                e.stopPropagation();
+                setPendingDiscardHunk(null);
+                return;
+              }
+              if (diffSelRange) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClearDiffSelection();
+              }
             }
           }}
         >
@@ -628,6 +751,27 @@ export function GitDiffBody({
                   </>
                 );
               if (!isCodeRow) {
+                if (isHunk && hasHunkActions && row.hunkOrder !== null) {
+                  const hunkWrapCls = ['mx-diff-hunk-row', isHunkActive ? 'hunk-active' : '']
+                    .filter(Boolean)
+                    .join(' ');
+                  const hunkTextCls = [
+                    'mx-diff-line',
+                    'hunk',
+                    onQuoteToComposer ? 'clickable' : '',
+                    selected ? 'selected' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  return (
+                    <div key={i} className={hunkWrapCls} {...hunkProps}>
+                      <div className={hunkTextCls} title={row.raw} {...makeInteractiveProps(i, selected)}>
+                        {lineContent}
+                      </div>
+                      {renderHunkActions(row.hunkOrder)}
+                    </div>
+                  );
+                }
                 return (
                   <div key={i} className={lineCls} {...hunkProps} {...makeInteractiveProps(i, selected)}>
                     {lineContent}
@@ -711,6 +855,27 @@ export function GitDiffBody({
                           'data-hunk-active': isHunkActive ? 'true' : undefined,
                         }
                       : {};
+                  if (isHunk && hasHunkActions && hunkOrder !== null) {
+                    const hunkWrapCls = ['mx-diff-hunk-row', 'split', isHunkActive ? 'hunk-active' : '']
+                      .filter(Boolean)
+                      .join(' ');
+                    const hunkTextCls = [
+                      'mx-diff-line',
+                      'hunk',
+                      onQuoteToComposer ? 'clickable' : '',
+                      selected ? 'selected' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+                    return (
+                      <div key={`meta-${i}`} className={hunkWrapCls} {...hunkProps}>
+                        <div className={hunkTextCls} title={row.raw} {...makeInteractiveProps(idx, selected)}>
+                          {row.raw}
+                        </div>
+                        {renderHunkActions(hunkOrder)}
+                      </div>
+                    );
+                  }
                   return (
                     <div
                       key={`meta-${i}`}
