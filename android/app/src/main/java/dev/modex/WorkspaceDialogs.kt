@@ -140,6 +140,7 @@ internal fun NewConversationDialog(
     newChatCapabilities: BackendCapabilities,
     chatAgents: List<ChatAgent>,
     agentChoicesAvailable: Boolean,
+    agentsLoading: Boolean = false,
     newAgent: String,
     newChatAgent: String,
     onAgentSelected: (String) -> Unit,
@@ -290,6 +291,14 @@ internal fun NewConversationDialog(
                         color = palette.subtext,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
+                }
+            } else if (!isOrchTab && agentsLoading) {
+                val pulse = rememberSkeletonPulse("newChatAgentsSkeleton")
+                SheetGroupCard(label = tr("Agent", "Tác nhân")) {
+                    repeat(2) { idx ->
+                        if (idx > 0) HorizontalDivider(color = palette.hairline)
+                        SkeletonListRow(leadingSize = 18.dp, pulseAlpha = pulse.value)
+                    }
                 }
             } else if (!isOrchTab) {
                 Text(

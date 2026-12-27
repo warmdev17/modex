@@ -446,8 +446,9 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal var pendingAutoSend by mutableStateOf<PendingAutoSend?>(null); internal set
     val autoStartingSession: Boolean get() = pendingAutoSend != null
     internal var chatAgents by mutableStateOf(listOf(ChatAgent(CODEX_AGENT, "Codex", true))); internal set
-    internal var agentsLoading = false
-    internal var agentsDiscovered = false
+    var agentsLoading by mutableStateOf(false); internal set
+    internal var agentsDiscovered by mutableStateOf(false)
+    internal var agentsDiscoverAttempted by mutableStateOf(false)
     internal var threadAgents by mutableStateOf(emptyMap<String, String>()); internal set
     internal var agyOptions by mutableStateOf(emptyList<AntigravityOption>()); internal set
     var agyOptionsError by mutableStateOf(""); internal set
@@ -459,7 +460,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val agyPendingMode: String get() = agyOptionRequest?.takeIf { it.option == "mode" }?.value.orEmpty()
     var agyOptionsUncertain by mutableStateOf(false); internal set
     var agyModeRestoreRequired by mutableStateOf(false); internal set
-    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting) reconnectThread else "" }
+    internal val effectiveSelectedThread: String get() = selected.ifBlank { if (reconnecting || connecting) reconnectThread else "" }
     val sessionAgent: String get() = threadAgents[effectiveSelectedThread] ?: legacyInferAgentFromThreadId(effectiveSelectedThread, defaultChatAgent(backendCapabilities))
     internal val sessionCapabilities: BackendCapabilities get() = runtimeCapabilities(backendCapabilities, chatAgents, sessionAgent)
     internal fun runtimeDefaultModel(agent: String) = runtimeDefaultModelImpl(agent)
@@ -471,6 +472,7 @@ class ModexViewModel(application: Application, internal val storageName: String 
     internal val workspaceFiles = WorkspaceFilesState()
     internal var models by mutableStateOf(emptyList<ModelOption>()); internal set
     var modelCatalogStatus by mutableStateOf(""); internal set
+    var modelsLoading by mutableStateOf(false); internal set
     internal var newChatModels by mutableStateOf(emptyList<ModelOption>()); internal set
     var newChatModelCatalogStatus by mutableStateOf(""); internal set
     internal var newChatModelsScope by mutableStateOf<RuntimeScope?>(null); internal set

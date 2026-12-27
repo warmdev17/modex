@@ -33,6 +33,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -225,6 +226,7 @@ private fun ComposerModePill(
 @Composable
 internal fun PromptComposer(
     prompt: String, onChange: (String, PromptReference?) -> Unit, busy: Boolean, model: String, modelEnabled: Boolean, onModel: () -> Unit, enabled: Boolean,
+    modelLoading: Boolean = false,
     attachments: List<Attachment>, attachmentWorking: Boolean, attachmentProgress: String, attachmentError: String,
     attachmentProgressFraction: Float? = null,
     onCancelUpload: (() -> Unit)? = null,
@@ -1154,45 +1156,73 @@ internal fun PromptComposer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            val modelActionEnabled = expanded && modelEnabled
+                            val modelActionEnabled = expanded && modelEnabled && !modelLoading
                             val modelInteraction = remember { MutableInteractionSource() }
                             val modelPressed by modelInteraction.collectModexPressedAsState(modelActionEnabled)
                             val modelRestBg = modexGlassInnerControlColor(palette.surface, palette)
                             val modelBg = if (modelPressed && modelActionEnabled) pressedContainerColor(modelRestBg, palette) else modelRestBg
-                            Box(
-                                Modifier.weight(1f, fill = false)
-                                    .heightIn(min = 48.dp)
-                                    .clickable(
-                                        interactionSource = modelInteraction,
-                                        indication = null,
-                                        enabled = modelActionEnabled,
-                                        role = Role.Button,
-                                        onClick = onModel,
-                                    )
-                                    .semantics { contentDescription = chooseModelDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(CircleShape)
-                                        .background(modelBg, CircleShape)
-                                        .modexGlassSheen(CircleShape, palette, strong = false)
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            if (modelLoading) {
+                                val pulse = rememberSkeletonPulse("composerModelSkeleton")
+                                val loadingModelDesc = tr("Loading model…", "Đang tải mô hình…")
+                                Box(
+                                    Modifier.weight(1f, fill = false)
+                                        .heightIn(min = 48.dp)
+                                        .semantics { contentDescription = loadingModelDesc },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    ModelLogo(modelBrand, size = 16.dp)
-                                    Text(
-                                        model,
-                                        color = modelColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 40.dp)
+                                            .widthIn(min = 116.dp)
+                                            .clip(CircleShape)
+                                            .background(modelRestBg, CircleShape)
+                                            .modexGlassSheen(CircleShape, palette, strong = false)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                            .graphicsLayer { alpha = pulse.value },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SkeletonBox(Modifier.size(16.dp), height = 16.dp, shape = CircleShape)
+                                        SkeletonBox(Modifier.width(66.dp), height = 12.dp, shape = CircleShape)
+                                        SkeletonBox(Modifier.size(12.dp), height = 12.dp, shape = CircleShape)
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    Modifier.weight(1f, fill = false)
+                                        .heightIn(min = 48.dp)
+                                        .clickable(
+                                            interactionSource = modelInteraction,
+                                            indication = null,
+                                            enabled = modelActionEnabled,
+                                            role = Role.Button,
+                                            onClick = onModel,
+                                        )
+                                        .semantics { contentDescription = chooseModelDesc },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        Modifier
+                                            .heightIn(min = 40.dp)
+                                            .clip(CircleShape)
+                                            .background(modelBg, CircleShape)
+                                            .modexGlassSheen(CircleShape, palette, strong = false)
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        ModelLogo(modelBrand, size = 16.dp)
+                                        Text(
+                                            model,
+                                            color = modelColor,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        ChatGlyph(ChatIcon.ChevronDown, color = palette.subtext, glyphSize = 14.dp)
+                                    }
                                 }
                             }
                             if (agyModeControl != null) {

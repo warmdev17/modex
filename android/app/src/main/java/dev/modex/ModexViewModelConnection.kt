@@ -598,6 +598,7 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     projectCreating = false
     agentsLoading = false
     agentsDiscovered = false
+    agentsDiscoverAttempted = false
     projectCreateRequests.clear()
     snippetRequests.clear()
     snippetSyncSeq++
@@ -704,6 +705,7 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     agentsLoading = false
     agentsDiscovered = false
+    agentsDiscoverAttempted = false
     titles = emptyMap()
     threads = emptyList()
     sessions.reset()
@@ -877,6 +879,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             }
                             agentsLoading = false
                             agentsDiscovered = false
+                            agentsDiscoverAttempted = false
                             snippetRequests.clear()
                             snippetSyncSeq++
                             hostSnippetsSupported = true
@@ -980,7 +983,7 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                 rpcQueue?.close()
                 rpcQueue = null
                 attachments.cancelActiveOperations()
-                connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; attachSynced = false
+                connected = false; usingRelay = false; connecting = false; transport = null; threadListLoading = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; agentsDiscoverAttempted = false; attachSynced = false
                 projectCreateRequests.clear()
                 if (wasProjectCreating) {
                     projectCreateError = "Connection dropped before creation was confirmed. Reconnect and tap Create project again to safely retry."
@@ -1059,7 +1062,7 @@ internal fun ModexViewModel.disconnectImpl() {
     val staleConnectJob = connectJob
     connectJob = null
     staleConnectJob?.cancel()
-    val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
+    val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false; agentsDiscoverAttempted = false
     orchestratorState.resetState()
     snippetRequests.clear()
     snippetSyncSeq++

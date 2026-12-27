@@ -50,6 +50,46 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+internal fun shouldShowEmptyChatAgentsSkeleton(
+    selectedBlank: Boolean,
+    readyAgentCount: Int,
+    connecting: Boolean,
+    reconnecting: Boolean,
+    agentDiscovery: Boolean,
+    agentsLoading: Boolean,
+    agentsDiscoverAttempted: Boolean,
+): Boolean =
+    selectedBlank &&
+        readyAgentCount <= 1 &&
+        (connecting || reconnecting || (agentDiscovery && (agentsLoading || !agentsDiscoverAttempted)))
+
+internal fun shouldShowComposerModelSkeleton(
+    connecting: Boolean,
+    reconnecting: Boolean,
+    historyLoading: Boolean,
+    isEmptyChat: Boolean,
+    emptyChatAgentsLoading: Boolean,
+    emptyChatUsesStartModels: Boolean,
+    emptyChatModelsLoading: Boolean,
+    emptyChatScopeMatches: Boolean,
+    emptyChatModelsEmpty: Boolean,
+    usesOptionsModel: Boolean,
+    agyOptionsLoading: Boolean,
+    hasAgyModelOption: Boolean,
+    sessionModelsLoading: Boolean,
+    sessionModelsEmpty: Boolean,
+): Boolean {
+    if (connecting || reconnecting || historyLoading) return true
+    if (isEmptyChat) {
+        return emptyChatAgentsLoading ||
+            (emptyChatUsesStartModels && (emptyChatModelsLoading || !emptyChatScopeMatches) && emptyChatModelsEmpty)
+    }
+    if (usesOptionsModel) {
+        return agyOptionsLoading && !hasAgyModelOption
+    }
+    return sessionModelsLoading && sessionModelsEmpty
+}
+
 @Composable
 internal fun ChatWorkspace(
     connection: WorkspaceConnectionBindings,
@@ -281,15 +321,56 @@ internal fun ChatWorkspace(
     val emptyChatScopeMatches = runtime.newChatModelsScope == null || runtime.newChatModelsScope == expectedEmptyChatScope
     val emptyChatModels = if (emptyChatUsesStartModels && emptyChatScopeMatches) runtime.newChatModels else emptyList()
     val emptyChatModelCatalogStatus = if (!emptyChatUsesStartModels) "" else if (!emptyChatScopeMatches) tr("Loading models…", "Đang tải danh sách mô hình…") else runtime.newChatModelCatalogStatus
+    val effectiveEmptyChatAgents = if (
+        backendCapabilities.agentDiscovery ||
+        ((connection.connecting || connection.reconnecting) && runtime.chatAgents.count { it.ready } > 1)
+    ) runtime.chatAgents else emptyList()
+    val emptyChatAgentsLoading = shouldShowEmptyChatAgentsSkeleton(
+        selectedBlank = selected.isBlank(),
+        readyAgentCount = effectiveEmptyChatAgents.count { it.ready },
+        connecting = connection.connecting,
+        reconnecting = connection.reconnecting,
+        agentDiscovery = backendCapabilities.agentDiscovery,
+        agentsLoading = runtime.agentsLoading,
+        agentsDiscoverAttempted = runtime.agentsDiscoverAttempted,
+    )
+    val emptyChatAgentsRefreshing = selected.isBlank() &&
+        effectiveEmptyChatAgents.count { it.ready } > 1 &&
+        (connection.connecting || connection.reconnecting || runtime.agentsLoading)
     val emptyChatHostDefault = if (emptyChatAgent == backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
         ModelChoice(runtime.hostModel, runtime.hostEffort)
     } else null
-    val emptyChatChoice = resolvePreferredModelForAgent(
-        explicit = ui.emptyChatChoices[emptyChatAgent]?.let { ModelChoice(it.first, it.second) },
-        savedDefault = appPrefs?.defaultModelFor(emptyChatAgent),
-        hostChoice = emptyChatHostDefault,
-        models = emptyChatModels,
-        allowCustom = !emptyChatOptionsOnly && emptyChatCapabilities.customModelInput,
+    val emptyChatChoicePending = connection.connecting ||
+        connection.reconnecting ||
+        emptyChatAgentsLoading ||
+        (emptyChatUsesStartModels && (runtime.newChatModelsLoading || !emptyChatScopeMatches) && emptyChatModels.isEmpty())
+    val emptyChatChoice = if (emptyChatChoicePending) {
+        ModelChoice()
+    } else {
+        resolvePreferredModelForAgent(
+            explicit = ui.emptyChatChoices[emptyChatAgent]?.let { ModelChoice(it.first, it.second) },
+            savedDefault = appPrefs?.defaultModelFor(emptyChatAgent),
+            hostChoice = emptyChatHostDefault,
+            models = emptyChatModels,
+            allowCustom = !emptyChatOptionsOnly && emptyChatCapabilities.customModelInput,
+        )
+    }
+    val isEmptyChatTop = selected.isBlank() && !connection.reconnecting && !(connection.connecting && activeDraftThread.isNotBlank())
+    val composerModelLoading = shouldShowComposerModelSkeleton(
+        connecting = connection.connecting,
+        reconnecting = connection.reconnecting,
+        historyLoading = chat.historyLoading,
+        isEmptyChat = isEmptyChatTop,
+        emptyChatAgentsLoading = emptyChatAgentsLoading,
+        emptyChatUsesStartModels = emptyChatUsesStartModels,
+        emptyChatModelsLoading = runtime.newChatModelsLoading,
+        emptyChatScopeMatches = emptyChatScopeMatches,
+        emptyChatModelsEmpty = emptyChatModels.isEmpty(),
+        usesOptionsModel = usesOptionsModel,
+        agyOptionsLoading = runtime.agyOptionsLoading,
+        hasAgyModelOption = agyModel != null,
+        sessionModelsLoading = runtime.modelsLoading,
+        sessionModelsEmpty = runtime.models.isEmpty(),
     )
     LaunchedEffect(connected, selected, emptyChatAgent, activeWorkspace, emptyChatReady) {
         if (connected && selected.isBlank() && emptyChatReady) {
@@ -672,6 +753,10 @@ internal fun ChatWorkspace(
                 emptyChatUsesStartModels = emptyChatUsesStartModels,
                 emptyChatModels = emptyChatModels,
                 emptyChatChoice = emptyChatChoice,
+                emptyChatAgents = effectiveEmptyChatAgents,
+                emptyChatAgentsLoading = emptyChatAgentsLoading,
+                emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
+                composerModelLoading = composerModelLoading,
                 activeHostVm = activeHostVm,
                 bookmarkedIds = bookmarkedIds,
                 onToggleBookmark = { entry ->
@@ -747,6 +832,7 @@ internal fun ChatWorkspace(
                 onDismissFocus = { dismissComposerFocus() },
                 onOpenModel = { openModel() },
                 defaultEffort = { id -> defaultEffort(id) },
+                composerModelLoading = composerModelLoading,
                 savedMessagesCount = threadBookmarks.size,
                 onOpenSavedMessages = if (selected.isNotBlank()) ({ ui.showSavedMessages = true }) else null,
             )
@@ -826,6 +912,7 @@ internal fun ChatWorkspace(
         emptyChatAgent = emptyChatAgent,
         emptyChatModels = emptyChatModels,
         emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
+        emptyChatScopeMatches = emptyChatScopeMatches,
         appPrefs = appPrefs,
     )
 }
@@ -1036,6 +1123,10 @@ private fun WorkspaceMainScaffold(
     emptyChatUsesStartModels: Boolean,
     emptyChatModels: List<ModelOption>,
     emptyChatChoice: ModelChoice,
+    emptyChatAgents: List<ChatAgent> = emptyList(),
+    emptyChatAgentsLoading: Boolean = false,
+    emptyChatAgentsRefreshing: Boolean = false,
+    composerModelLoading: Boolean = false,
     activeHostVm: ModexViewModel? = null,
     bookmarkedIds: Set<String> = emptySet(),
     onToggleBookmark: ((ChatEntry) -> Unit)? = null,
@@ -1292,7 +1383,7 @@ private fun WorkspaceMainScaffold(
             }
         } else null
 
-        val isEmptyChat = selected.isBlank() && !connection.reconnecting
+        val isEmptyChat = selected.isBlank() && !connection.reconnecting && !(connection.connecting && activeDraftThread.isNotBlank())
         val emptyChatOptionsOnly = emptyChatCapabilities.sessionOptions && !emptyChatCapabilities.turnModelOverride
         val codexModelLabel = runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
             ?: runtime.newChatModels.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null }
@@ -1378,7 +1469,9 @@ private fun WorkspaceMainScaffold(
                     }
                 }
             } else null,
-            emptyChatAgents = if (backendCapabilities.agentDiscovery) runtime.chatAgents else emptyList(),
+            emptyChatAgents = emptyChatAgents,
+            emptyChatAgentsLoading = emptyChatAgentsLoading,
+            emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
             selectedEmptyAgent = emptyChatAgent,
             onSelectEmptyAgent = if (appPrefs != null) ({ nextAgent ->
                 if (nextAgent != emptyChatAgent) ui.emptyChatPlanMode = false
@@ -1485,10 +1578,11 @@ private fun WorkspaceMainScaffold(
                 usesOptionsModel -> listOfNotNull(agyModelLabel.ifBlank { defaultModelLabel }, agySecondaryLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
                 else -> listOfNotNull(codexModelLabel.ifBlank { modelFallbackLabel }, codexEffortLabel.takeIf { it.isNotBlank() }).joinToString(" · ")
             },
+            modelLoading = composerModelLoading,
             modelEnabled = if (isEmptyChat) {
-                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession
+                connected && emptyChatReady && emptyChatUsesStartModels && !runtime.autoStartingSession && !composerModelLoading
             } else {
-                connected && (!usesOptionsModel || sessionCapabilities.sessionOptions)
+                connected && (!usesOptionsModel || sessionCapabilities.sessionOptions) && !composerModelLoading
             },
             onModel = onOpenModel,
             enabled = if (isEmptyChat) {

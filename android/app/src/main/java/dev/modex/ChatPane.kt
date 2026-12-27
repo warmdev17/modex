@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -228,6 +229,8 @@ internal fun ChatPane(
     onRunPlanWithOrchestrator: ((ChatEntry) -> Unit)? = null,
     onForkFromMessage: ((String) -> Unit)? = null,
     emptyChatAgents: List<ChatAgent> = emptyList(),
+    emptyChatAgentsLoading: Boolean = false,
+    emptyChatAgentsRefreshing: Boolean = false,
     selectedEmptyAgent: String = "",
     onSelectEmptyAgent: ((String) -> Unit)? = null,
     turnActivities: TurnActivityIndex = TurnActivityIndex.EMPTY,
@@ -551,9 +554,37 @@ internal fun ChatPane(
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(top = 16.dp),
                     )
-                    if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgents.count { it.ready } > 1) {
+                    if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgentsLoading) {
+                        val pulse = rememberSkeletonPulse("emptyChatAgentsSkeleton")
+                        val loadingAgentsDesc = tr("Loading agents…", "Đang tải tác nhân…")
                         FlowRow(
-                            modifier = Modifier.fillMaxWidth().padding(top = 18.dp).selectableGroup(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 18.dp)
+                                .semantics { contentDescription = loadingAgentsDesc },
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(92.dp, 122.dp, 112.dp, 124.dp).forEach { pillWidth ->
+                                Box(
+                                    Modifier.heightIn(min = 48.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SkeletonBox(
+                                        modifier = Modifier.width(pillWidth).graphicsLayer { alpha = pulse.value },
+                                        height = 38.dp,
+                                        shape = CircleShape,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (selected.isBlank() && onSelectEmptyAgent != null && emptyChatAgents.count { it.ready } > 1) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 18.dp)
+                                .graphicsLayer { alpha = if (emptyChatAgentsRefreshing) 0.55f else 1f }
+                                .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {

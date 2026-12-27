@@ -102,6 +102,7 @@ internal fun ModexViewModel.updateCatalogueImpl(
         "session-models" -> {
             models = value
             modelCatalogStatus = status
+            if (loading != null) modelsLoading = loading
         }
         "orch-role-models" -> {
             orchestratorState.orchestratorRoleModels = value
@@ -123,6 +124,7 @@ internal fun ModexViewModel.invalidateCatalogueRequestsImpl() {
     catalogueCursors.clear()
     pendingCatalogueEntries.clear()
     catalogueBackgroundRefresh.clear()
+    modelsLoading = false
     newChatModelsLoading = false
     orchestratorState.orchestratorRoleModelsLoading = false
 }
@@ -147,6 +149,7 @@ internal fun ModexViewModel.catalogueImpl(key: String): List<ModelOption> = when
 
 internal fun ModexViewModel.clearCatalogueLoadingFlagImpl(key: String) {
     when (key) {
+        "session-models" -> modelsLoading = false
         "new-models" -> newChatModelsLoading = false
         "orch-role-models" -> orchestratorState.orchestratorRoleModelsLoading = false
     }

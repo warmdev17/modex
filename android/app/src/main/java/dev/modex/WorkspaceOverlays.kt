@@ -8,6 +8,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -611,6 +612,7 @@ internal fun WorkspaceSessionDrawerOverlay(
     onDismissFocus: () -> Unit,
     onOpenModel: () -> Unit,
     defaultEffort: (String) -> String,
+    composerModelLoading: Boolean = false,
     savedMessagesCount: Int = 0,
     onOpenSavedMessages: (() -> Unit)? = null,
 ) {
@@ -674,7 +676,8 @@ internal fun WorkspaceSessionDrawerOverlay(
             selected = sessions.selected,
             modelLabel = if (usesOptionsModel) agySheetModelLabel else (runtime.models.firstOrNull { it.model == runtime.sessionModel }?.name?.ifBlank { null } ?: runtime.sessionModel),
             effortLabel = if (usesOptionsModel) agySheetEffortLabel else effortDisplayLabel(runtime.sessionEffort.ifBlank { defaultEffort(runtime.sessionModel) }, lang = appLang),
-            modelEnabled = connection.connected && sessions.selected.isNotBlank() && (!usesOptionsModel || runtime.sessionCapabilities.sessionOptions),
+            modelEnabled = connection.connected && sessions.selected.isNotBlank() && (!usesOptionsModel || runtime.sessionCapabilities.sessionOptions) && !composerModelLoading,
+            modelLoading = composerModelLoading,
             onOpenModel = onOpenModel,
             antigravity = usesSessionOptions,
             agyMode = agyMode,
@@ -1031,6 +1034,7 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
     emptyChatAgent: String = newChatAgent,
     emptyChatModels: List<ModelOption> = runtime.newChatModels,
     emptyChatModelCatalogStatus: String = runtime.newChatModelCatalogStatus,
+    emptyChatScopeMatches: Boolean = true,
     appPrefs: AppPreferences? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
@@ -1120,11 +1124,15 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
         }
         val selectedNewChatModel = resolvedNewChatChoice.model
         val selectedNewChatEffort = resolvedNewChatChoice.effort
+        val newChatAgentsLoading = connection.connecting ||
+            connection.reconnecting ||
+            (runtime.backendCapabilities.agentDiscovery && (runtime.agentsLoading || !runtime.agentsDiscoverAttempted))
         NewConversationDialog(
             backendCapabilities = runtime.backendCapabilities,
             newChatCapabilities = newChatCapabilities,
             chatAgents = runtime.chatAgents,
             agentChoicesAvailable = agentChoicesAvailable,
+            agentsLoading = newChatAgentsLoading,
             newAgent = ui.newAgent,
             newChatAgent = newChatAgent,
             onAgentSelected = { chosenAgent ->
@@ -1218,6 +1226,7 @@ internal fun WorkspaceCheckpointsAndNewChatOverlay(
         emptyChatAgent = emptyChatAgent,
         emptyChatModels = emptyChatModels,
         emptyChatModelCatalogStatus = emptyChatModelCatalogStatus,
+        emptyChatScopeMatches = emptyChatScopeMatches,
         appPrefs = appPrefs,
     )
 }
@@ -1241,6 +1250,7 @@ private fun WorkspaceSessionSettingsDialogs(
     emptyChatAgent: String,
     emptyChatModels: List<ModelOption>,
     emptyChatModelCatalogStatus: String,
+    emptyChatScopeMatches: Boolean = true,
     appPrefs: AppPreferences?,
 ) {
     val palette = LocalModexPalette.current
@@ -1287,6 +1297,9 @@ private fun WorkspaceSessionSettingsDialogs(
         val targetCaps = runtimeCapabilities(runtime.backendCapabilities, runtime.chatAgents, targetAgent)
         val targetModels = if (isEmpty) emptyChatModels else runtime.models
         val targetStatus = if (isEmpty) emptyChatModelCatalogStatus else runtime.modelCatalogStatus
+        val targetModelsLoading = connection.connecting ||
+            connection.reconnecting ||
+            (if (isEmpty) (runtime.newChatModelsLoading || !emptyChatScopeMatches) else runtime.modelsLoading)
         val savedDefault = appPrefs?.defaultModelFor(targetAgent)
         val allowCustom = !(targetCaps.sessionOptions && !targetCaps.turnModelOverride) && targetCaps.customModelInput
         val pickedModelMeta = targetModels.firstOrNull { it.model == ui.modelInput.trim() }
@@ -1302,6 +1315,23 @@ private fun WorkspaceSessionSettingsDialogs(
                     allowCustom = allowCustom,
                 ).let { if (it.model == modelId) it.effort else targetModels.firstOrNull { m -> m.model == modelId }?.defaultEffort.orEmpty() }
             } else defaultEffort(modelId)
+        }
+        LaunchedEffect(ui.showModel, targetModels, targetModelsLoading) {
+            if (ui.showModel && !targetModelsLoading && ui.modelInput.isBlank() && targetModels.isNotEmpty()) {
+                val resolved = resolvePreferredModelForAgent(
+                    explicit = null,
+                    savedDefault = savedDefault,
+                    hostChoice = if (targetAgent == runtime.backendCapabilities.backend && runtime.hostModel.isNotBlank()) {
+                        ModelChoice(runtime.hostModel, runtime.hostEffort)
+                    } else null,
+                    models = targetModels,
+                    allowCustom = allowCustom,
+                )
+                if (resolved.model.isNotBlank()) {
+                    ui.modelInput = resolved.model
+                    ui.effortInput = resolved.effort
+                }
+            }
         }
         ModelSettingsDialog(
             onClose = { ui.showModel = false },
@@ -1329,11 +1359,21 @@ private fun WorkspaceSessionSettingsDialogs(
                     color = palette.subtext,
                 )
             }
-            ModelPicker(targetModels, targetStatus, ui.modelInput, allowCustom = allowCustom) {
+            ModelPicker(
+                targetModels,
+                targetStatus,
+                ui.modelInput,
+                allowCustom = allowCustom,
+                loading = targetModelsLoading,
+            ) {
                 ui.modelInput = it
                 ui.effortInput = resolveTargetEffort(it)
             }
-            ReasoningControl(pickedModelMeta, ui.effortInput) { ui.effortInput = it }
+            ReasoningControl(
+                pickedModelMeta,
+                ui.effortInput,
+                loading = targetModelsLoading,
+            ) { ui.effortInput = it }
         }
     }
 }

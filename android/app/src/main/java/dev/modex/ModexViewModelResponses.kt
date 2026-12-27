@@ -377,7 +377,7 @@ private fun ModexViewModel.applyResponseError(
         )
         return
     }
-    if (operation.first == "agents/list") { agentsLoading = false; return }
+    if (operation.first == "agents/list") { agentsLoading = false; agentsDiscoverAttempted = true; return }
     if (operation.first == "turn/interrupt") {
         val target = runCatching { JSONObject(operation.second) }.getOrNull()
         val threadId = target?.optString("thread_id").orEmpty()
@@ -500,6 +500,7 @@ private fun ModexViewModel.applyResponseSuccess(
         }
         "agents/list" -> {
             agentsLoading = false
+            agentsDiscoverAttempted = true
             val reported = readChatAgents(result)
             agentsDiscovered = reported.isNotEmpty() && reported.all { it.ready }
             val default = defaultChatAgent(backendCapabilities)

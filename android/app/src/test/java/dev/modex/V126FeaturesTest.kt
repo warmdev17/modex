@@ -301,4 +301,143 @@ class V126FeaturesTest {
             ).isEmpty(),
         )
     }
+
+    @Test
+    fun shouldShowEmptyChatAgentsSkeletonCoversConnectDiscoveryAndCachedStates() {
+        // Connecting / reconnecting on empty chat with <=1 ready agent shows skeleton.
+        assertTrue(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 1,
+                connecting = true,
+                reconnecting = false,
+                agentDiscovery = false,
+                agentsLoading = false,
+                agentsDiscoverAttempted = false,
+            ),
+        )
+        assertTrue(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 0,
+                connecting = false,
+                reconnecting = true,
+                agentDiscovery = false,
+                agentsLoading = false,
+                agentsDiscoverAttempted = true,
+            ),
+        )
+        // agentDiscovery pending or loading shows skeleton until attempted finishes.
+        assertTrue(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 1,
+                connecting = false,
+                reconnecting = false,
+                agentDiscovery = true,
+                agentsLoading = false,
+                agentsDiscoverAttempted = false,
+            ),
+        )
+        assertTrue(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 1,
+                connecting = false,
+                reconnecting = false,
+                agentDiscovery = true,
+                agentsLoading = true,
+                agentsDiscoverAttempted = true,
+            ),
+        )
+        // Single-agent Codex host after discovery completed hides skeleton.
+        assertFalse(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 1,
+                connecting = false,
+                reconnecting = false,
+                agentDiscovery = true,
+                agentsLoading = false,
+                agentsDiscoverAttempted = true,
+            ),
+        )
+        // Cached multi-agent list stays mounted (muted) instead of swapping back to skeleton.
+        assertFalse(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = true,
+                readyAgentCount = 4,
+                connecting = true,
+                reconnecting = true,
+                agentDiscovery = true,
+                agentsLoading = true,
+                agentsDiscoverAttempted = false,
+            ),
+        )
+        // Active chat never shows empty-chat agent skeleton.
+        assertFalse(
+            shouldShowEmptyChatAgentsSkeleton(
+                selectedBlank = false,
+                readyAgentCount = 1,
+                connecting = true,
+                reconnecting = true,
+                agentDiscovery = true,
+                agentsLoading = true,
+                agentsDiscoverAttempted = false,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldShowComposerModelSkeletonPreventsFallbackFlashAcrossStates() {
+        fun call(
+            connecting: Boolean = false,
+            reconnecting: Boolean = false,
+            historyLoading: Boolean = false,
+            isEmptyChat: Boolean = true,
+            emptyChatAgentsLoading: Boolean = false,
+            emptyChatUsesStartModels: Boolean = true,
+            emptyChatModelsLoading: Boolean = false,
+            emptyChatScopeMatches: Boolean = true,
+            emptyChatModelsEmpty: Boolean = true,
+            usesOptionsModel: Boolean = false,
+            agyOptionsLoading: Boolean = false,
+            hasAgyModelOption: Boolean = false,
+            sessionModelsLoading: Boolean = false,
+            sessionModelsEmpty: Boolean = true,
+        ) = shouldShowComposerModelSkeleton(
+            connecting = connecting,
+            reconnecting = reconnecting,
+            historyLoading = historyLoading,
+            isEmptyChat = isEmptyChat,
+            emptyChatAgentsLoading = emptyChatAgentsLoading,
+            emptyChatUsesStartModels = emptyChatUsesStartModels,
+            emptyChatModelsLoading = emptyChatModelsLoading,
+            emptyChatScopeMatches = emptyChatScopeMatches,
+            emptyChatModelsEmpty = emptyChatModelsEmpty,
+            usesOptionsModel = usesOptionsModel,
+            agyOptionsLoading = agyOptionsLoading,
+            hasAgyModelOption = hasAgyModelOption,
+            sessionModelsLoading = sessionModelsLoading,
+            sessionModelsEmpty = sessionModelsEmpty,
+        )
+
+        assertTrue(call(connecting = true))
+        assertTrue(call(reconnecting = true))
+        assertTrue(call(historyLoading = true))
+        assertTrue(call(isEmptyChat = true, emptyChatAgentsLoading = true))
+        assertTrue(call(isEmptyChat = true, emptyChatModelsLoading = true, emptyChatModelsEmpty = true))
+        assertTrue(call(isEmptyChat = true, emptyChatScopeMatches = false, emptyChatModelsEmpty = true))
+        assertFalse(call(isEmptyChat = true, emptyChatModelsLoading = true, emptyChatModelsEmpty = false))
+        assertFalse(call(isEmptyChat = true, emptyChatUsesStartModels = false, emptyChatModelsLoading = true))
+
+        // Antigravity options loading with vs without model option.
+        assertTrue(call(isEmptyChat = false, usesOptionsModel = true, agyOptionsLoading = true, hasAgyModelOption = false))
+        assertFalse(call(isEmptyChat = false, usesOptionsModel = true, agyOptionsLoading = true, hasAgyModelOption = true))
+
+        // Codex/OpenCode session model list loading with vs without cached models.
+        assertTrue(call(isEmptyChat = false, usesOptionsModel = false, sessionModelsLoading = true, sessionModelsEmpty = true))
+        assertFalse(call(isEmptyChat = false, usesOptionsModel = false, sessionModelsLoading = true, sessionModelsEmpty = false))
+        assertFalse(call(isEmptyChat = false, usesOptionsModel = false, sessionModelsLoading = false, sessionModelsEmpty = true))
+    }
 }

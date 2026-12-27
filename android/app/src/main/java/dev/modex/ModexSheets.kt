@@ -797,6 +797,7 @@ internal fun SheetActionRow(
     title: String,
     subtitle: String? = null,
     value: String? = null,
+    valueContent: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     selected: Boolean = false,
     showChevron: Boolean = false,
@@ -856,7 +857,9 @@ internal fun SheetActionRow(
                 )
             }
         }
-        if (!value.isNullOrBlank()) {
+        if (valueContent != null) {
+            valueContent()
+        } else if (!value.isNullOrBlank()) {
             Text(
                 value,
                 style = MaterialTheme.typography.bodySmall,
