@@ -97,6 +97,7 @@ func FuzzSubagentTranscriptHelpers(f *testing.F) {
 		"  cancelled  ",
 		"ERROR",
 		"12. - {\"x\":1}",
+		"\xa6",
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -125,10 +126,7 @@ func FuzzSubagentTranscriptHelpers(f *testing.F) {
 		if label == "" || len(label) > 96 || strings.ContainsAny(label, "\r\n") {
 			t.Fatalf("cleanSingleLabel violated invariant: %q (len=%d)", label, len(label))
 		}
-		// Latent behavior: cleanSingleLabel only calls boundedUTF8 (ToValidUTF8) when trimmed len > 96;
-		// short inputs containing invalid UTF-8 bytes pass through unmodified (reported to primary).
-		trimmedRaw := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " "))
-		if (len(trimmedRaw) > 96 || utf8.ValidString(raw)) && !utf8.ValidString(label) {
+		if !utf8.ValidString(label) {
 			t.Fatalf("cleanSingleLabel returned invalid UTF-8: %q (len=%d)", label, len(label))
 		}
 		bounded := boundedUTF8(raw, 96)
@@ -720,4 +718,115 @@ func TestSubagentFirstUnclaimedStressNoCrossWire(t *testing.T) {
 		}()
 		turnWG.Wait()
 	}
+}
+
+func TestCleanSingleLabelStripsInvalidUTF8(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "single invalid byte", in: "\xa6", want: "Antigravity subagent"},
+		{name: "invalid byte with whitespace", in: " \xa6\r\n ", want: "Antigravity subagent"},
+		{name: "invalid byte embedded in short label", in: "A\xa6B", want: "AB"},
+		{name: "invalid prefix over limit", in: strings.Repeat("\xa6", 97) + "ok", want: "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cleanSingleLabel(tc.in)
+			if !utf8.ValidString(got) {
+				t.Fatalf("cleanSingleLabel(%q) returned invalid UTF-8: %q", tc.in, got)
+			}
+			if got != tc.want {
+				t.Fatalf("cleanSingleLabel(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScanParentTranscriptDuplicateChildPreservesQueue(t *testing.T) {
+	parentNative := "40000000-0000-4000-8000-000000000001"
+	childA := "41000000-0000-4000-8000-000000000001"
+	childB := "41000000-0000-4000-8000-000000000002"
+
+	t.Run("named duplicate does not steal subsequent role", func(t *testing.T) {
+		brain := t.TempDir()
+		parentPath, _ := transcriptPath(brain, parentNative)
+		lines := []string{
+			invokeCallLine(0, "Alpha", "Do A"),
+			invokeCallLine(1, "Beta", "Do B"),
+			createdSubagentLine(2, false, childA),
+			createdSubagentLine(3, false, childA),
+			createdSubagentLine(4, false, childB),
+		}
+		if err := writeTranscriptAtomic(parentPath, lines); err != nil {
+			t.Fatalf("write parent transcript: %v", err)
+		}
+
+		subs, _, _ := scanParentTranscript([]string{brain}, parentNative)
+		if len(subs) != 2 {
+			t.Fatalf("got %d subagents (%+v), want 2", len(subs), subs)
+		}
+		if subs[0].Native != childA || subs[0].Role != "Alpha" || subs[0].Prompt != "Do A" {
+			t.Fatalf("subs[0] = %+v, want childA Alpha / Do A", subs[0])
+		}
+		if subs[1].Native != childB || subs[1].Role != "Beta" || subs[1].Prompt != "Do B" {
+			t.Fatalf("subs[1] = %+v, want childB Beta / Do B", subs[1])
+		}
+	})
+
+	t.Run("unnamed duplicate backfills matching prompt without shifting queue", func(t *testing.T) {
+		brain := t.TempDir()
+		parentPath, _ := transcriptPath(brain, parentNative)
+		childAPath, _ := transcriptPath(brain, childA)
+		if err := writeTranscriptAtomic(childAPath, stressChildLines(parentNative, "Do A")); err != nil {
+			t.Fatalf("write childA transcript: %v", err)
+		}
+		lines := []string{
+			createdSubagentLine(0, false, childA),
+			invokeCallLine(1, "Beta", "Do B"),
+			invokeCallLine(2, "Alpha", "Do A"),
+			createdSubagentLine(3, false, childA),
+			createdSubagentLine(4, false, childB),
+		}
+		if err := writeTranscriptAtomic(parentPath, lines); err != nil {
+			t.Fatalf("write parent transcript: %v", err)
+		}
+
+		subs, _, _ := scanParentTranscript([]string{brain}, parentNative)
+		if len(subs) != 2 {
+			t.Fatalf("got %d subagents (%+v), want 2", len(subs), subs)
+		}
+		if subs[0].Native != childA || subs[0].Role != "Alpha" || subs[0].Prompt != "Do A" {
+			t.Fatalf("subs[0] = %+v, want childA Alpha / Do A", subs[0])
+		}
+		if subs[1].Native != childB || subs[1].Role != "Beta" || subs[1].Prompt != "Do B" {
+			t.Fatalf("subs[1] = %+v, want childB Beta / Do B", subs[1])
+		}
+	})
+
+	t.Run("unnamed duplicate without prompt match does not steal subsequent role", func(t *testing.T) {
+		brain := t.TempDir()
+		parentPath, _ := transcriptPath(brain, parentNative)
+		lines := []string{
+			createdSubagentLine(0, false, childA),
+			invokeCallLine(1, "Beta", "Do B"),
+			createdSubagentLine(2, false, childA),
+			createdSubagentLine(3, false, childB),
+		}
+		if err := writeTranscriptAtomic(parentPath, lines); err != nil {
+			t.Fatalf("write parent transcript: %v", err)
+		}
+
+		subs, _, _ := scanParentTranscript([]string{brain}, parentNative)
+		if len(subs) != 2 {
+			t.Fatalf("got %d subagents (%+v), want 2", len(subs), subs)
+		}
+		if subs[0].Native != childA || subs[0].Role != "Antigravity subagent" || subs[0].Prompt != "" {
+			t.Fatalf("subs[0] = %+v, want childA default role / empty prompt", subs[0])
+		}
+		if subs[1].Native != childB || subs[1].Role != "Beta" || subs[1].Prompt != "Do B" {
+			t.Fatalf("subs[1] = %+v, want childB Beta / Do B", subs[1])
+		}
+	})
 }
