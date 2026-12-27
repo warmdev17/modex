@@ -134,7 +134,11 @@ internal fun AgentActivityButton(
         palette.mantle
     }
     val restBg = if (uiStyle == ModexUiStyle.GLASSY) {
-        modexGlassSurfaceColor(baseFill, palette, strong = floating)
+        if (floating) {
+            modexFloatingGlassOverlayColor(baseFill, palette)
+        } else {
+            modexGlassSurfaceColor(baseFill, palette, strong = false)
+        }
     } else {
         baseFill
     }

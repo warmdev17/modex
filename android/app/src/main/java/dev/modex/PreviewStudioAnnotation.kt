@@ -147,7 +147,7 @@ internal fun PreviewAnnotationOverlay(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(modexGlassSurfaceColor(palette.base, palette, strong = true))
+                .background(modexFloatingGlassOverlayColor(palette.base, palette))
                 .modexGlassSheen(RoundedCornerShape(0.dp), palette, strong = false)
                 .heightIn(min = 52.dp)
                 .padding(horizontal = 8.dp, vertical = 4.dp),

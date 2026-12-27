@@ -1349,7 +1349,7 @@ internal fun ModexGlassTopBar(
                     .let { if (applyHorizontalCutoutPadding) it.modexSymmetricCutoutHorizontalPadding() else it },
                 content = content,
             )
-            if (showDivider) {
+            if (showDivider && !glassy) {
                 ModexGlassTopBarDivider(palette, uiStyle, enhanced)
             }
         }

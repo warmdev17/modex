@@ -132,7 +132,7 @@ internal fun ModexAlertDialog(
     BasicAlertDialog(onDismissRequest = onDismissRequest) {
         SyncDialogSystemBars(palette, clearDimBehind = false)
         androidx.compose.material3.Surface(
-            color = modexGlassSurfaceColor(palette.base, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+            color = modexFloatingGlassOverlayColor(palette.base, palette, uiStyle, enhancedEffects = enhanced),
             contentColor = palette.text,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -1068,7 +1068,7 @@ internal fun WorkspaceFilePicker(
     val enhanced = LocalModexEnhancedEffects.current
     val rowBg = if (uiStyle == ModexUiStyle.GLASSY) Color.Transparent else palette.mantle
     Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, uiStyle, strong = true, enhancedEffects = enhanced),
+        color = modexFloatingGlassOverlayColor(palette.mantle, palette, uiStyle, enhancedEffects = enhanced),
         shape = pickerShape,
         border = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced),
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { contentDescription = pickerDesc },

@@ -59,7 +59,7 @@ internal fun ModexDropdownMenu(
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
     val baseBg = if (palette.isDark) palette.surface else palette.base
-    val menuBg = modexGlassSurfaceColor(baseBg, palette, uiStyle, strong = true, enhancedEffects = enhanced)
+    val menuBg = modexFloatingGlassOverlayColor(baseBg, palette, uiStyle, enhancedEffects = enhanced)
     val menuBorder = modexGlassBorder(palette, uiStyle, enhancedEffects = enhanced)
     DropdownMenu(
         expanded = expanded,
@@ -155,7 +155,7 @@ internal fun ModexPopoverActionRow(
         else -> palette.text
     }
     val baseMenuBg = if (palette.isDark) palette.surface else palette.base
-    val menuBg = modexGlassSurfaceColor(baseMenuBg, palette, strong = true)
+    val menuBg = modexFloatingGlassOverlayColor(baseMenuBg, palette)
     val selectedBg = activeAccent.copy(alpha = if (palette.isDark) 0.14f else 0.10f)
     val rowBg = when {
         pressed && enabled && selected -> pressedContainerColor(selectedBg, palette)

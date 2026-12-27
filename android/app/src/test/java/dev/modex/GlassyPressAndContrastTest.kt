@@ -1130,4 +1130,64 @@ class GlassyPressAndContrastTest {
         assertEquals(1730f / h, bottomOnly.botFullFrac, 0.0001f)
         assertEquals(1760f / h, bottomOnly.botZeroFrac, 0.0001f)
     }
+
+    @Test
+    fun floatingOverlaysUseOpaqueOverlayFillAndGlassyTopBarsSkipDivider() {
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        val popupMenu = java.io.File(srcDir, "PopupMenu.kt").readText()
+        assertTrue(
+            "PopupMenu.kt must use modexFloatingGlassOverlayColor",
+            popupMenu.contains("modexFloatingGlassOverlayColor("),
+        )
+        assertFalse(
+            "PopupMenu.kt must not fall back to sheer modexGlassSurfaceColor",
+            popupMenu.contains("modexGlassSurfaceColor("),
+        )
+
+        val modexSheets = java.io.File(srcDir, "ModexSheets.kt").readText()
+        val sheetOverlayCount = Regex("""modexFloatingGlassOverlayColor\(""").findAll(modexSheets).count()
+        assertTrue(
+            "ModexSheets.kt must use modexFloatingGlassOverlayColor for ModexAlertDialog, ModexBottomSheet, and WorkspaceFilePicker (found $sheetOverlayCount)",
+            sheetOverlayCount >= 3,
+        )
+
+        for (fileName in listOf(
+            "NativeCommandPicker.kt",
+            "ReferencePicker.kt",
+            "ComposerStrips.kt",
+            "FollowUpQueueStrip.kt",
+            "TranscriptSearch.kt",
+            "WorkspaceHeaderBanners.kt",
+        )) {
+            val text = java.io.File(srcDir, fileName).readText()
+            assertTrue(
+                "$fileName must use modexFloatingGlassOverlayColor",
+                text.contains("modexFloatingGlassOverlayColor("),
+            )
+            assertFalse(
+                "$fileName must not use sheer modexGlassSurfaceColor",
+                text.contains("modexGlassSurfaceColor("),
+            )
+        }
+        val hostReload = java.io.File(srcDir, "HostReloadCard.kt").readText()
+        assertTrue(
+            "HostReloadCard.kt floating banner must use modexFloatingGlassOverlayColor",
+            hostReload.contains("modexFloatingGlassOverlayColor("),
+        )
+
+        val themeSource = java.io.File(srcDir, "ModexTheme.kt").readText()
+        val topBarBody = themeSource.substringAfter("internal fun ModexGlassTopBar(")
+            .substringBefore("internal data class ModexPressIndication")
+        assertTrue(
+            "ModexGlassTopBar must guard its divider with if (showDivider && !glassy)",
+            topBarBody.contains("if (showDivider && !glassy)"),
+        )
+    }
 }

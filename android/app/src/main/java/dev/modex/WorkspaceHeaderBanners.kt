@@ -264,7 +264,7 @@ internal fun WorkspaceChatBanners(
         if (connection.error.isNotBlank()) {
             val errorBannerShape = RoundedCornerShape(14.dp)
             Surface(
-                color = modexGlassSurfaceColor(MaterialTheme.colorScheme.errorContainer, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(MaterialTheme.colorScheme.errorContainer, palette),
                 contentColor = palette.text,
                 shape = errorBannerShape,
                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),
@@ -309,7 +309,7 @@ internal fun WorkspaceChatBanners(
         ) {
             val reconnectShape = RoundedCornerShape(14.dp)
             Surface(
-                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 contentColor = palette.text,
                 shape = reconnectShape,
                 border = modexGlassBorder(palette),
@@ -346,7 +346,7 @@ internal fun WorkspaceChatBanners(
             val usageShape = RoundedCornerShape(14.dp)
             Surface(
                 onClick = { onOpenSessionSheet(true) },
-                color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+                color = modexFloatingGlassOverlayColor(palette.mantle, palette),
                 contentColor = palette.text,
                 shape = usageShape,
                 border = modexGlassBorder(palette, accent = palette.danger.copy(alpha = 0.45f)),

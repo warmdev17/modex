@@ -29,7 +29,7 @@ internal fun ReferencePicker(
     val pickerShape = RoundedCornerShape(20.dp)
     val rowBg = if (uiStyle == ModexUiStyle.GLASSY) androidx.compose.ui.graphics.Color.Transparent else palette.mantle
     Surface(
-        color = modexGlassSurfaceColor(palette.mantle, palette, strong = true),
+        color = modexFloatingGlassOverlayColor(palette.mantle, palette),
         shape = pickerShape,
         border = modexGlassBorder(palette),
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = refsDesc },
