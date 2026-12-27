@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -111,12 +113,14 @@ internal fun buildDraftDiffReviewPrompt(
     } else {
         trimmedDiff.take((limit - suffix.length).coerceAtLeast(1)).trimEnd() + suffix
     }
+    val longestFence = Regex("`{3,}").findAll(bounded).maxOfOrNull { it.value.length } ?: 0
+    val fence = "`".repeat(maxOf(3, longestFence + 1))
     return buildString {
         appendLine("Review the $stateLabel diff for `$safePath` for bugs, edge cases, and regressions. Reply with actionable findings only — do not edit files or run `git commit`.")
         appendLine()
-        appendLine("```diff")
+        appendLine("${fence}diff")
         appendLine(bounded)
-        append("```")
+        append(fence)
     }
 }
 
@@ -154,6 +158,28 @@ private fun estimateDiffLineVisualWidth(text: CharSequence): Int {
         width += if (text[i] == '\t') 4 else 1
     }
     return width
+}
+
+private fun applyWordDiffHighlight(
+    styled: AnnotatedString,
+    codeStartOffset: Int,
+    spans: List<WordDiffSpan>?,
+    highlightColor: Color,
+): AnnotatedString {
+    if (spans.isNullOrEmpty() || highlightColor == Color.Transparent) return styled
+    if (spans.none { it.changed && it.end > it.start }) return styled
+    val textLen = styled.length
+    return buildAnnotatedString {
+        append(styled)
+        for (span in spans) {
+            if (!span.changed) continue
+            val start = (codeStartOffset + span.start).coerceIn(0, textLen)
+            val end = (codeStartOffset + span.end).coerceIn(0, textLen)
+            if (end > start) {
+                addStyle(SpanStyle(background = highlightColor), start, end)
+            }
+        }
+    }
 }
 
 @Composable
@@ -419,8 +445,40 @@ internal fun GitLazyDiffView(
     val lineNumWidth = remember(rows) {
         maxOf(3, (rows.maxOfOrNull { it.lineNumber ?: 0 } ?: 0).toString().length)
     }
-    val styledCache = remember(rows, filePath, syntax, palette.text, palette.subtext) {
+    val wordDiffs = remember(rows) { computeWordDiffByRowIndex(rows) }
+    val addWordHighlight = syntax.diffAdd.copy(alpha = if (palette.isDark) 0.22f else 0.20f)
+    val delWordHighlight = syntax.diffDel.copy(alpha = if (palette.isDark) 0.24f else 0.20f)
+    val styledCache = remember(rows, filePath, syntax, palette.text, palette.subtext, addWordHighlight, delWordHighlight, wordDiffs) {
         HashMap<Int, AnnotatedString>(minOf(rows.size, 128))
+    }
+    fun styledRow(idx: Int): AnnotatedString = styledCache.getOrPut(idx) {
+        val row = rows[idx]
+        val baseStyled = buildFormattedDiffRowText(
+            row = row,
+            lineNumWidth = lineNumWidth,
+            languageHint = filePath,
+            syntax = syntax,
+            baseTextColor = palette.text,
+            subtextColor = palette.subtext,
+            resolvedLanguage = resolvedLang,
+        )
+        val wordSpans = wordDiffs[idx]
+        val highlightColor = when (row.kind) {
+            DiffRowKind.ADD -> addWordHighlight
+            DiffRowKind.DEL -> delWordHighlight
+            DiffRowKind.CONTEXT, DiffRowKind.HUNK -> Color.Transparent
+        }
+        if (wordSpans != null && highlightColor != Color.Transparent) {
+            val codeContent = diffRowSignAndContent(row).second
+            applyWordDiffHighlight(
+                styled = baseStyled,
+                codeStartOffset = (baseStyled.length - codeContent.length).coerceAtLeast(0),
+                spans = wordSpans,
+                highlightColor = highlightColor,
+            )
+        } else {
+            baseStyled
+        }
     }
     var quoteRange by remember(rows, filePath) { mutableStateOf<Pair<Int, Int>?>(null) }
     var activeHunkIdx by remember(rows, filePath, hunkIndices) { mutableIntStateOf(0) }
@@ -429,7 +487,18 @@ internal fun GitLazyDiffView(
         fontFamily = FontFamily.Monospace,
         lineHeight = 18.sp,
     )
-    val maxLineWidthPx = remember(rows, filePath, syntax, palette.text, palette.subtext, rowTextStyle, textMeasurer) {
+    val maxLineWidthPx = remember(
+        rows,
+        filePath,
+        syntax,
+        palette.text,
+        palette.subtext,
+        addWordHighlight,
+        delWordHighlight,
+        wordDiffs,
+        rowTextStyle,
+        textMeasurer,
+    ) {
         var idx1 = -1
         var idx2 = -1
         var idx3 = -1
@@ -452,17 +521,7 @@ internal fun GitLazyDiffView(
         var best = 0
         for (idx in intArrayOf(idx1, idx2, idx3)) {
             if (idx < 0) continue
-            val styled = styledCache.getOrPut(idx) {
-                buildFormattedDiffRowText(
-                    row = rows[idx],
-                    lineNumWidth = lineNumWidth,
-                    languageHint = filePath,
-                    syntax = syntax,
-                    baseTextColor = palette.text,
-                    subtextColor = palette.subtext,
-                    resolvedLanguage = resolvedLang,
-                )
-            }
+            val styled = styledRow(idx)
             val measured = textMeasurer.measure(
                 text = styled,
                 style = rowTextStyle,
@@ -515,17 +574,7 @@ internal fun GitLazyDiffView(
                         items = rows,
                         key = { idx, _ -> idx },
                     ) { i, row ->
-                        val styled = styledCache.getOrPut(i) {
-                            buildFormattedDiffRowText(
-                                row = row,
-                                lineNumWidth = lineNumWidth,
-                                languageHint = filePath,
-                                syntax = syntax,
-                                baseTextColor = palette.text,
-                                subtextColor = palette.subtext,
-                                resolvedLanguage = resolvedLang,
-                            )
-                        }
+                        val styled = styledRow(i)
                         val isQuoted = quoteRange?.let { i in it.first..it.second } == true
                         val baseBg = when (row.kind) {
                             DiffRowKind.ADD -> palette.diffAddBg
@@ -586,7 +635,7 @@ internal fun GitLazyDiffView(
             FlowRow(
                 Modifier
                     .fillMaxWidth()
-                    .background(modexGlassSurfaceColor(palette.mantle, palette, strong = true))
+                    .background(modexFloatingGlassOverlayColor(palette.mantle, palette))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),

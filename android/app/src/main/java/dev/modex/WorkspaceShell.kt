@@ -776,6 +776,7 @@ internal fun ChatWorkspace(
             git = git,
             onQuoteToComposer = if (ui.currentPane == WorkspacePane.CHAT) ({ quoteToComposer(it) }) else null,
             onDraftCommitWithAgent = if (ui.currentPane == WorkspacePane.CHAT) ({ draftCommitToComposer(it) }) else null,
+            onDraftReview = if (ui.currentPane == WorkspacePane.CHAT) ({ draftReviewToComposer(it) }) else null,
         )
     }
     if (ui.showSavedMessages && selected.isNotBlank()) {

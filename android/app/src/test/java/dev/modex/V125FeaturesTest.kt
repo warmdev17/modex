@@ -2,6 +2,8 @@ package dev.modex
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -297,5 +299,177 @@ class V125FeaturesTest {
         assertTrue(noContext.contains("**Context:** Unavailable"))
         assertTrue(noContext.contains("**Turns:** 1 (2 messages)"))
         assertTrue(noContext.contains("**Diff:** 0 files (+0 -0)"))
+    }
+
+    private fun assertWordDiffPartitionInvariant(line: String, spans: List<WordDiffSpan>) {
+        if (line.isEmpty()) {
+            assertTrue("Expected empty spans for empty line", spans.isEmpty())
+            return
+        }
+        assertTrue("Expected non-empty spans for non-empty line", spans.isNotEmpty())
+        assertEquals(0, spans.first().start)
+        assertEquals(line.length, spans.last().end)
+        for (i in spans.indices) {
+            assertTrue("Span end must exceed start: ${spans[i]}", spans[i].end > spans[i].start)
+            if (i > 0) {
+                assertEquals("Spans must be contiguous", spans[i - 1].end, spans[i].start)
+                assertTrue("Adjacent spans must alternate changed flag", spans[i - 1].changed != spans[i].changed)
+            }
+        }
+        assertEquals(line, spans.joinToString("") { line.substring(it.start, it.end) })
+    }
+
+    @Test
+    fun computeWordDiffHandlesIdenticalEmptySingleMultiUnicodeAndBounds() {
+        assertEquals(600, MAX_WORD_DIFF_LINE_CHARS)
+        assertEquals(220, MAX_WORD_DIFF_TOKENS)
+
+        // Identical and empty pairs.
+        val same = computeWordDiff("same line", "same line")
+        assertNotNull(same)
+        assertWordDiffPartitionInvariant("same line", same!!.left)
+        assertWordDiffPartitionInvariant("same line", same.right)
+        assertEquals(listOf(WordDiffSpan(0, 9, changed = false)), same.left)
+        assertEquals(listOf(WordDiffSpan(0, 9, changed = false)), same.right)
+
+        val emptyToAdded = computeWordDiff("", "added")
+        assertNotNull(emptyToAdded)
+        assertTrue(emptyToAdded!!.left.isEmpty())
+        assertEquals(listOf(WordDiffSpan(0, 5, changed = true)), emptyToAdded.right)
+
+        val removedToEmpty = computeWordDiff("removed", "")
+        assertNotNull(removedToEmpty)
+        assertEquals(listOf(WordDiffSpan(0, 7, changed = true)), removedToEmpty!!.left)
+        assertTrue(removedToEmpty.right.isEmpty())
+
+        val bothEmpty = computeWordDiff("", "")
+        assertNotNull(bothEmpty)
+        assertTrue(bothEmpty!!.left.isEmpty())
+        assertTrue(bothEmpty.right.isEmpty())
+
+        // Single-token change.
+        val oldSingle = "const oldValue = 42;"
+        val newSingle = "const newValue = 42;"
+        val single = computeWordDiff(oldSingle, newSingle)
+        assertNotNull(single)
+        assertWordDiffPartitionInvariant(oldSingle, single!!.left)
+        assertWordDiffPartitionInvariant(newSingle, single.right)
+        assertEquals(listOf("oldValue"), single.left.filter { it.changed }.map { oldSingle.substring(it.start, it.end) })
+        assertEquals(listOf("newValue"), single.right.filter { it.changed }.map { newSingle.substring(it.start, it.end) })
+
+        // Multi-token change with preserved interior token via LCS.
+        val oldMulti = "foo alpha bar beta baz"
+        val newMulti = "foo omega bar delta baz"
+        val multi = computeWordDiff(oldMulti, newMulti)
+        assertNotNull(multi)
+        assertWordDiffPartitionInvariant(oldMulti, multi!!.left)
+        assertWordDiffPartitionInvariant(newMulti, multi.right)
+        assertEquals(listOf("alpha", "beta"), multi.left.filter { it.changed }.map { oldMulti.substring(it.start, it.end) })
+        assertEquals(listOf("omega", "delta"), multi.right.filter { it.changed }.map { newMulti.substring(it.start, it.end) })
+
+        // Unicode / Vietnamese NFC & NFD combining-mark tokens stay intact.
+        val oldVi = "xin chào bạn cũ"
+        val newVi = "xin chào bạn mới"
+        val viPair = computeWordDiff(oldVi, newVi)
+        assertNotNull(viPair)
+        assertWordDiffPartitionInvariant(oldVi, viPair!!.left)
+        assertWordDiffPartitionInvariant(newVi, viPair.right)
+        assertEquals(listOf("cũ"), viPair.left.filter { it.changed }.map { oldVi.substring(it.start, it.end) })
+        assertEquals(listOf("mới"), viPair.right.filter { it.changed }.map { newVi.substring(it.start, it.end) })
+
+        val oldNfd = "a\u0300 giữ"
+        val newNfd = "a\u0301 giữ"
+        val nfdPair = computeWordDiff(oldNfd, newNfd)
+        assertNotNull(nfdPair)
+        assertWordDiffPartitionInvariant(oldNfd, nfdPair!!.left)
+        assertWordDiffPartitionInvariant(newNfd, nfdPair.right)
+        assertEquals(listOf("a\u0300"), nfdPair.left.filter { it.changed }.map { oldNfd.substring(it.start, it.end) })
+        assertEquals(listOf("a\u0301"), nfdPair.right.filter { it.changed }.map { newNfd.substring(it.start, it.end) })
+
+        // Exact 600-char boundary passes; > 600-char minified line falls back gracefully.
+        val exactMaxA = "a".repeat(MAX_WORD_DIFF_LINE_CHARS)
+        val exactMaxB = "b".repeat(MAX_WORD_DIFF_LINE_CHARS)
+        assertNotNull(computeWordDiff(exactMaxA, exactMaxB))
+        assertNull(computeWordDiff(exactMaxA + "x", exactMaxB))
+        assertNull(computeWordDiff(exactMaxA, exactMaxB + "y"))
+
+        // Dense punctuation under 600 chars: 220x220 passes, > 220 token product returns null.
+        val okDenseA = (0 until MAX_WORD_DIFF_TOKENS).joinToString("") { if (it % 2 == 0) "(" else ")" }
+        val okDenseB = (0 until MAX_WORD_DIFF_TOKENS).joinToString("") { if (it % 2 == 0) "[" else "]" }
+        assertNotNull(computeWordDiff(okDenseA, okDenseB))
+
+        val tooDenseA = (0 until MAX_WORD_DIFF_TOKENS + 1).joinToString("") { if (it % 2 == 0) "(" else ")" }
+        val tooDenseB = (0 until MAX_WORD_DIFF_TOKENS + 1).joinToString("") { if (it % 2 == 0) "[" else "]" }
+        assertTrue(tooDenseA.length < MAX_WORD_DIFF_LINE_CHARS)
+        assertNull(computeWordDiff(tooDenseA, tooDenseB))
+    }
+
+    @Test
+    fun computeWordDiffByRowIndexPairsConsecutiveDelAddRunsAndSkipsUnpairedOrOversizedRows() {
+        assertTrue(computeWordDiffByRowIndex(emptyList()).isEmpty())
+
+        val longA = "x".repeat(MAX_WORD_DIFF_LINE_CHARS + 5)
+        val longB = "y".repeat(MAX_WORD_DIFF_LINE_CHARS + 5)
+        val diff = listOf(
+            "@@ -1,8 +1,9 @@",
+            "---oldFlag",
+            "-val count = 1",
+            "+++newFlag",
+            "+val count = 2",
+            "+orphanAdded()",
+            " keep()",
+            "-aloneDel()",
+            " gap()",
+            "+aloneAdd()",
+            "-firstDel = 1",
+            "+firstAdd = 1",
+            "-secondDel = 2",
+            "+secondAdd = 2",
+            "@@ -30,1 +31,1 @@",
+            "-const min = \"$longA\"",
+            "+const min = \"$longB\"",
+        ).joinToString("\n")
+
+        val rows = parseUnifiedDiffRows(diff).third
+        val byIndex = computeWordDiffByRowIndex(rows)
+
+        // First DEL/ADD run: (1,3) and (2,4); row 5 (orphanAdd) stays unpaired.
+        assertNotNull(byIndex[1])
+        assertNotNull(byIndex[3])
+        assertEquals(listOf("--oldFlag"), byIndex[1]!!.filter { it.changed }.map { diffRowSignAndContent(rows[1]).second.substring(it.start, it.end) })
+        assertEquals(listOf("++newFlag"), byIndex[3]!!.filter { it.changed }.map { diffRowSignAndContent(rows[3]).second.substring(it.start, it.end) })
+        assertEquals(listOf("1"), byIndex[2]!!.filter { it.changed }.map { diffRowSignAndContent(rows[2]).second.substring(it.start, it.end) })
+        assertEquals(listOf("2"), byIndex[4]!!.filter { it.changed }.map { diffRowSignAndContent(rows[4]).second.substring(it.start, it.end) })
+        assertNull(byIndex[5])
+
+        // Context line separates row 7 (-aloneDel) and row 9 (+aloneAdd).
+        assertNull(byIndex[7])
+        assertNull(byIndex[9])
+
+        // Adjacent DEL/ADD/DEL/ADD runs flush cleanly into two separate pairs: (10,11) and (12,13).
+        assertEquals(listOf("firstDel"), byIndex[10]!!.filter { it.changed }.map { diffRowSignAndContent(rows[10]).second.substring(it.start, it.end) })
+        assertEquals(listOf("firstAdd"), byIndex[11]!!.filter { it.changed }.map { diffRowSignAndContent(rows[11]).second.substring(it.start, it.end) })
+        assertEquals(listOf("secondDel"), byIndex[12]!!.filter { it.changed }.map { diffRowSignAndContent(rows[12]).second.substring(it.start, it.end) })
+        assertEquals(listOf("secondAdd"), byIndex[13]!!.filter { it.changed }.map { diffRowSignAndContent(rows[13]).second.substring(it.start, it.end) })
+
+        // Oversized minified pair is skipped gracefully.
+        assertNull(byIndex[15])
+        assertNull(byIndex[16])
+
+        // Leading ADD before DEL stays unpaired; HUNK flushes pending DEL.
+        val edgeRows = listOf(
+            DiffRow(1, DiffRowKind.ADD, "+leading"),
+            DiffRow(1, DiffRowKind.DEL, "-val a = 1"),
+            DiffRow(2, DiffRowKind.ADD, "+val a = 2"),
+            DiffRow(2, DiffRowKind.DEL, "-beforeHunk"),
+            DiffRow(null, DiffRowKind.HUNK, "@@ -10,1 +10,1 @@"),
+            DiffRow(10, DiffRowKind.ADD, "+afterHunk"),
+        )
+        val edgeMap = computeWordDiffByRowIndex(edgeRows)
+        assertNull(edgeMap[0])
+        assertNotNull(edgeMap[1])
+        assertNotNull(edgeMap[2])
+        assertNull(edgeMap[3])
+        assertNull(edgeMap[5])
     }
 }

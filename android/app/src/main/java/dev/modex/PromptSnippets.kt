@@ -196,9 +196,19 @@ internal class PromptSnippetStore(context: Context) {
             updatedAtMs = nowMs,
             pinned = existingPinned,
         )
-        val next = sortPromptSnippets(
-            (listOf(item) + snippets.filterNot { it.name == name }).take(MAX_PROMPT_SNIPPETS),
-        )
+        val combined = sortPromptSnippets(listOf(item) + snippets.filterNot { it.name == name })
+        val next = if (combined.size <= MAX_PROMPT_SNIPPETS) {
+            combined
+        } else {
+            // Preserve all pinned snippets first; evict oldest unpinned entries beyond cap.
+            val pinned = combined.filter { it.pinned }
+            val unpinned = combined.filterNot { it.pinned }
+            if (pinned.size >= MAX_PROMPT_SNIPPETS) {
+                pinned.take(MAX_PROMPT_SNIPPETS)
+            } else {
+                pinned + unpinned.take(MAX_PROMPT_SNIPPETS - pinned.size)
+            }
+        }
         persist(next)
         item
     }

@@ -300,7 +300,7 @@ internal fun PromptSnippetsSheet(
                                                 ChatIcon.Pin,
                                                 if (item.pinned) tr("Unpin ${item.name}", "Bỏ ghim ${item.name}")
                                                 else tr("Pin ${item.name}", "Ghim ${item.name}"),
-                                                color = if (item.pinned) palette.accent else palette.subtext.copy(alpha = 0.65f),
+                                                color = if (item.pinned) palette.accent else palette.subtext,
                                                 glyphSize = 16.dp,
                                             )
                                         }
