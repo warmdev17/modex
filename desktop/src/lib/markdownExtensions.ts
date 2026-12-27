@@ -62,7 +62,7 @@ export function parseCalloutBlockquote(blockquoteMarkdown: string): ParsedCallou
 }
 
 function escapeMarkdownCell(raw: string): string {
-  return raw.replace(/\r\n|\r|\n/g, '<br>').replace(/\|/g, '\\|').trim();
+  return raw.replace(/\r\n|\r|\n/g, '<br>').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').trim();
 }
 
 /**

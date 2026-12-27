@@ -73,8 +73,59 @@ const COMPONENTS_META = new WeakMap<Components, MarkdownComponentsMeta>();
 
 interface ExtractedCallout {
   kind: CalloutKind;
-  title: string;
+  title: ReactNode[];
+  titleText: string;
   body: ReactNode[];
+}
+
+const CALLOUT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i;
+
+function isBreakElement(node: ReactNode): boolean {
+  return isValidElement(node) && node.type === 'br';
+}
+
+function extractPlainText(nodes: ReactNode[]): string {
+  let out = '';
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (typeof node === 'string' || typeof node === 'number') {
+      out += String(node);
+    } else if (isValidElement<{ children?: ReactNode }>(node) && node.props.children !== undefined) {
+      out += extractPlainText(Children.toArray(node.props.children));
+    }
+  }
+  return out;
+}
+
+function trimEdgeStringWhitespace(nodes: ReactNode[]): ReactNode[] {
+  const out = [...nodes];
+  while (out.length > 0 && typeof out[0] === 'string') {
+    const trimmed = out[0].replace(/^[ \t]+/, '');
+    if (trimmed.length === 0) {
+      out.shift();
+    } else {
+      out[0] = trimmed;
+      break;
+    }
+  }
+  while (out.length > 0 && typeof out[out.length - 1] === 'string') {
+    const trimmed = (out[out.length - 1] as string).replace(/[ \t\r]+$/, '');
+    if (trimmed.length === 0) {
+      out.pop();
+    } else {
+      out[out.length - 1] = trimmed;
+      break;
+    }
+  }
+  return out;
+}
+
+function highlightDirectStrings(children: ReactNode, query: string, active: boolean): ReactNode {
+  const q = query.trim();
+  if (!q) return children;
+  return Children.map(children, (child) =>
+    typeof child === 'string' ? renderHighlightedText(child, q, active) : child,
+  );
 }
 
 function extractCalloutFromChildren(
@@ -91,24 +142,75 @@ function extractCalloutFromChildren(
   const pChildren = Children.toArray(first.props.children);
   if (pChildren.length === 0 || typeof pChildren[0] !== 'string') return null;
 
-  const parsed = parseCalloutHeader(pChildren[0]);
-  if (!parsed) return null;
+  const match = CALLOUT_PREFIX_RE.exec(pChildren[0]);
+  if (!match) return null;
+  const afterMarker = pChildren[0].slice(match[0].length);
+  const validBoundary =
+    afterMarker.length > 0
+      ? /^[ \t\r\n]/.test(afterMarker)
+      : pChildren.length === 1 || isBreakElement(pChildren[1]);
+  if (!validBoundary) return null;
 
-  const remainingPChildren: ReactNode[] = [];
-  if (parsed.body.length > 0) {
-    remainingPChildren.push(parsed.body);
-  }
+  const markerInfo = parseCalloutHeader(match[0]);
+  if (!markerInfo) return null;
+
+  const rawTitleNodes: ReactNode[] = [];
+  const rawBodyNodes: ReactNode[] = [];
+  let inBody = false;
+
+  const consumeChunk = (chunk: ReactNode) => {
+    if (inBody) {
+      rawBodyNodes.push(chunk);
+      return;
+    }
+    if (typeof chunk === 'string') {
+      const nlIdx = chunk.indexOf('\n');
+      if (nlIdx !== -1) {
+        const before = chunk.slice(0, nlIdx).replace(/\r$/, '');
+        const after = chunk.slice(nlIdx + 1);
+        if (before.length > 0) rawTitleNodes.push(before);
+        if (after.length > 0) rawBodyNodes.push(after);
+        inBody = true;
+      } else if (chunk.length > 0) {
+        rawTitleNodes.push(chunk);
+      }
+      return;
+    }
+    if (isBreakElement(chunk)) {
+      inBody = true;
+      return;
+    }
+    rawTitleNodes.push(chunk);
+  };
+
+  if (afterMarker.length > 0) consumeChunk(afterMarker);
   for (let i = 1; i < pChildren.length; i++) {
-    remainingPChildren.push(pChildren[i]);
+    consumeChunk(pChildren[i]);
   }
-  const hasVisibleParagraphBody = remainingPChildren.some(
+
+  // Strip a single leading newline left right after a `<br />` title break.
+  if (rawBodyNodes.length > 0 && typeof rawBodyNodes[0] === 'string') {
+    const cleaned = rawBodyNodes[0].replace(/^\r?\n/, '');
+    if (cleaned.length > 0) {
+      rawBodyNodes[0] = cleaned;
+    } else {
+      rawBodyNodes.shift();
+    }
+  }
+
+  const trimmedTitleNodes = trimEdgeStringWhitespace(rawTitleNodes);
+  const extractedTitleText = extractPlainText(trimmedTitleNodes).trim();
+  const titleText = extractedTitleText || markerInfo.title;
+  const title: ReactNode[] = extractedTitleText ? trimmedTitleNodes : [markerInfo.title];
+
+  const hasVisibleParagraphBody = rawBodyNodes.some(
     (child) => !(typeof child === 'string' && child.trim() === ''),
   );
 
   const body: ReactNode[] = [];
   if (hasVisibleParagraphBody) {
     body.push(
-      cloneElement(first as ReactElement<{ children?: ReactNode }>, undefined, ...remainingPChildren),
+      cloneElement(first as ReactElement<{ children?: ReactNode }>, undefined, ...rawBodyNodes),
     );
   }
   for (let i = firstIdx + 1; i < nodes.length; i++) {
@@ -117,8 +219,9 @@ function extractCalloutFromChildren(
     body.push(node);
   }
   return {
-    kind: parsed.kind,
-    title: parsed.title,
+    kind: markerInfo.kind,
+    title,
+    titleText,
     body,
   };
 }
@@ -467,11 +570,13 @@ export function useModexMarkdownComponents(
               className="mx-md-callout"
               data-callout={callout.kind}
               role="note"
-              aria-label={callout.title}
+              aria-label={callout.titleText}
             >
               <div className="mx-md-callout-head">
                 <Icon size={15} className="mx-md-callout-icon" aria-hidden="true" />
-                <span className="mx-md-callout-title">{hl(callout.title)}</span>
+                <span className="mx-md-callout-title">
+                  {highlightDirectStrings(callout.title, q, searchActive)}
+                </span>
               </div>
               {callout.body.length > 0 && (
                 <div className="mx-md-callout-body">{callout.body}</div>
@@ -479,7 +584,7 @@ export function useModexMarkdownComponents(
             </aside>
           );
         }
-        return <blockquote>{q ? hl(children) : children}</blockquote>;
+        return <blockquote>{q ? highlightDirectStrings(children, q, searchActive) : children}</blockquote>;
       },
       table({ children }) {
         return (

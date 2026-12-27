@@ -975,11 +975,11 @@ export function GitPanel({
               <Check size={13} />
               <span>{t.gitCommitBtn}</span>
             </button>
-            {status.stagedFiles.length > 0 && commitPromptHandler && (
+            {commitPromptHandler && (
               <button
                 type="button"
                 className="mx-btn mx-btn-sm mx-btn-outlined"
-                disabled={locked}
+                disabled={locked || status.stagedFiles.length === 0}
                 onClick={() => commitPromptHandler(buildAgentCommitPrompt(status.stagedFiles, status.branch))}
               >
                 <Sparkles size={13} />

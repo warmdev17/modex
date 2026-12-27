@@ -266,14 +266,16 @@ describe('v124 Wave 2 wiring', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: EN.bookmarksTitle }));
-    expect(screen.getByRole('menu', { name: EN.bookmarksTitle })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: EN.bookmarksTitle })).toBeTruthy();
+    expect(screen.getByRole('list', { name: EN.bookmarksTitle })).toBeTruthy();
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: EN.bookmarkRemove }));
     expect(onRemoveBookmark).toHaveBeenCalledWith('th-1', 'a1');
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Important insight' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Important insight' }));
     expect(onSelectBookmark).toHaveBeenCalledWith('a1');
-    expect(screen.queryByRole('menu', { name: EN.bookmarksTitle })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: EN.bookmarksTitle })).toBeNull();
   });
 
   it('forwards messages and onAskAgentCommit through InspectorPane with VI localization', async () => {

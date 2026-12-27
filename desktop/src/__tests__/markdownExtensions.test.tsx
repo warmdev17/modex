@@ -92,10 +92,19 @@ describe('markdownExtensions pure helpers', () => {
         [
           ['a', 'x | y'],
           ['b', 'line1\nline2', 'extra'],
+          ['c', 'a \\| b'],
+          ['d', 'dir\\file'],
         ],
       ),
     ).toBe(
-      ['| Name | Expr |  |', '| --- | --- | --- |', '| a | x \\| y |  |', '| b | line1<br>line2 | extra |'].join('\n'),
+      [
+        '| Name | Expr |  |',
+        '| --- | --- | --- |',
+        '| a | x \\| y |  |',
+        '| b | line1<br>line2 | extra |',
+        '| c | a \\\\\\| b |  |',
+        '| d | dir\\\\file |  |',
+      ].join('\n'),
     );
 
     expect(escapeCsvCell('plain')).toBe('plain');
@@ -240,6 +249,66 @@ describe('MarkdownView IDE extensions & modal opacity', () => {
     expect(callout?.querySelectorAll('.mx-md-callout-body p')).toHaveLength(1);
     const mark = callout?.querySelector('mark.mx-search-hl.active');
     expect(mark?.textContent).toBe('needle');
+  });
+
+  it('preserves callouts and titles when searching callout keywords, title words, bold titles, or nested quotes', () => {
+    const onOpenFileLink = vi.fn();
+    for (const [marker, kind, query] of [
+      ['[!NOTE]', 'note', 'note'],
+      ['[!WARNING]', 'warning', 'warning'],
+      ['[!TIP]', 'tip', 'tip'],
+      ['[!IMPORTANT]', 'important', 'important'],
+      ['[!CAUTION]', 'caution', 'caution'],
+    ] as const) {
+      const md = `> ${marker} **Bold** ${query} title\n> Body content here.`;
+      const { container, unmount } = render(
+        <SearchableMarkdown text={md} searchQuery={query} searchActive />,
+      );
+      const callout = container.querySelector(`.mx-md-callout[data-callout="${kind}"]`);
+      expect(callout).not.toBeNull();
+      expect(container.querySelector('blockquote')).toBeNull();
+      const titleEl = callout?.querySelector('.mx-md-callout-title');
+      const bodyEl = callout?.querySelector('.mx-md-callout-body');
+      expect(titleEl?.textContent).toBe(`Bold ${query} title`);
+      expect(titleEl?.querySelector('strong')?.textContent).toBe('Bold');
+      expect(titleEl?.querySelector('mark.mx-search-hl.active')?.textContent?.toLowerCase()).toBe(query);
+      expect(bodyEl?.textContent).toBe('Body content here.');
+      unmount();
+    }
+
+    // Inline code file link + bold text inside title remain interactive when searching
+    const linkedMd = '> [!WARNING] Check **src** `src/app.ts:9` now\n> Details below.';
+    const { container: linkedContainer } = render(
+      <SearchableMarkdown
+        text={linkedMd}
+        searchQuery="src"
+        searchActive
+        onOpenFileLink={onOpenFileLink}
+      />,
+    );
+    const linkedCallout = linkedContainer.querySelector('.mx-md-callout[data-callout="warning"]');
+    expect(linkedCallout).not.toBeNull();
+    expect(linkedCallout?.querySelector('.mx-md-callout-title strong mark')?.textContent).toBe('src');
+    const titleFileLink = linkedCallout?.querySelector('.mx-md-callout-title code.mx-file-link');
+    expect(titleFileLink).not.toBeNull();
+    fireEvent.click(titleFileLink!);
+    expect(onOpenFileLink).toHaveBeenCalledWith(expect.objectContaining({ path: 'src/app.ts', lineStart: 9 }));
+    expect(linkedCallout?.querySelector('.mx-md-callout-body')?.textContent).toBe('Details below.');
+
+    // Hard break after title and nested callout inside a plain blockquote stay intact
+    const nestedMd = [
+      '> Outer quote',
+      '>',
+      '> > [!NOTE] Inner title  ',
+      '> > Inner body.',
+    ].join('\n');
+    const { container: nestedContainer } = render(
+      <SearchableMarkdown text={nestedMd} searchQuery="note" searchActive />,
+    );
+    const innerCallout = nestedContainer.querySelector('.mx-md-callout[data-callout="note"]');
+    expect(innerCallout).not.toBeNull();
+    expect(innerCallout?.querySelector('.mx-md-callout-title')?.textContent).toBe('Inner title');
+    expect(innerCallout?.querySelector('.mx-md-callout-body')?.textContent).toBe('Inner body.');
   });
 
   it('renders nested collapsible <details> safely without raw HTML injection and auto-opens on search match', () => {

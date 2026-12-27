@@ -379,6 +379,24 @@ export function SessionInspector({
           usage={usage}
           title={t.sessionInsightsTitle}
           emptyText={t.sessionInsightsEmpty}
+          labels={{
+            context: t.contextWindow,
+            noWindowData: t.insightsNoWindowData,
+            turns: t.insightsTurns,
+            turnsCount: t.insightsTurnsCount,
+            avg: t.insightsAvg,
+            max: t.insightsMax,
+            tools: t.insightsTools,
+            failed: t.insightsFailed,
+            active: t.insightsActive,
+            diffFiles: t.insightsDiffFiles,
+            fileSingular: t.insightsFileSingular,
+            filePlural: t.insightsFilePlural,
+            turnDurations: t.insightsTurnDurations,
+            noTurnTimings: t.insightsNoTurnTimings,
+            chartAria: t.insightsChartAria,
+            turnBarTitle: t.insightsTurnBarTitle,
+          }}
         />
       )}
 

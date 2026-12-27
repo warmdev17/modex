@@ -5,7 +5,7 @@ import {
   searchAcrossSessions,
   type GlobalSearchHit,
 } from '../lib/globalSearch';
-import { buildHighlightedSnippet, renderHighlightedText } from '../lib/highlightMatches';
+import { renderHighlightedText } from '../lib/highlightMatches';
 import type { ChatMessage, SessionItem } from '../lib/types';
 import type { ModexWSClient } from '../lib/wsClient';
 
@@ -448,7 +448,6 @@ export function GlobalSearchModal({
           ) : (
             mergedHits.map((hit, idx) => {
               const isSelected = idx === selected;
-              const snippetText = buildHighlightedSnippet(hit.snippet, trimmedQuery, 180);
               return (
                 <button
                   key={hit.id}
@@ -518,7 +517,7 @@ export function GlobalSearchModal({
                       {hit.remote ? `${sourceLabel(hit.source)} · ${l.badgeRemote}` : sourceLabel(hit.source)}
                     </span>
                   </div>
-                  {hit.source === 'message' && snippetText && (
+                  {hit.source === 'message' && hit.snippet && (
                     <div
                       style={{
                         fontSize: 12,
@@ -531,7 +530,7 @@ export function GlobalSearchModal({
                         WebkitBoxOrient: 'vertical',
                       }}
                     >
-                      {renderHighlightedText(snippetText, trimmedQuery, isSelected)}
+                      {renderHighlightedText(hit.snippet, trimmedQuery, isSelected)}
                     </div>
                   )}
                 </button>

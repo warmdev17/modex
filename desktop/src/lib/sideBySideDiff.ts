@@ -18,7 +18,7 @@ export interface SideBySideDiffRow {
   sourceIndex?: number;
 }
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 const HEADER_PREFIXES = [
   'diff ',
@@ -64,6 +64,9 @@ export function parseSideBySideDiff(diffText: string, filePath?: string): SideBy
 
   let oldLine = 1;
   let newLine = 1;
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  let hasHunkCounts = false;
   let inHunk = false;
   let dels: PendingDiffLine[] = [];
   let adds: PendingDiffLine[] = [];
@@ -116,53 +119,91 @@ export function parseSideBySideDiff(diffText: string, filePath?: string): SideBy
       const match = HUNK_HEADER_RE.exec(line);
       if (match) {
         oldLine = Number.parseInt(match[1], 10);
-        newLine = Number.parseInt(match[2], 10);
+        oldRemaining = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
+        newLine = Number.parseInt(match[3], 10);
+        newRemaining = match[4] !== undefined ? Number.parseInt(match[4], 10) : 1;
+        hasHunkCounts = true;
+      } else {
+        oldRemaining = 0;
+        newRemaining = 0;
+        hasHunkCounts = false;
       }
       inHunk = true;
       rows.push({ type: 'hunk', raw: line, sourceIndex: i });
       continue;
     }
 
-    if (isHeaderLine(line)) {
-      flushChanges();
-      if (line.startsWith('diff ')) {
-        inHunk = false;
+    if (inHunk) {
+      if (line.startsWith('\\ No newline at end of file')) {
+        flushChanges();
+        rows.push({ type: 'header', raw: line, sourceIndex: i });
+        continue;
       }
+
+      if (line.startsWith('diff --git ') || line.startsWith('Binary files ')) {
+        flushChanges();
+        inHunk = false;
+        hasHunkCounts = false;
+        oldRemaining = 0;
+        newRemaining = 0;
+        rows.push({ type: 'header', raw: line, sourceIndex: i });
+        continue;
+      }
+
+      if (hasHunkCounts && oldRemaining === 0 && newRemaining === 0) {
+        flushChanges();
+        inHunk = false;
+        hasHunkCounts = false;
+      } else {
+        if (line.startsWith('-') && (!hasHunkCounts || oldRemaining > 0)) {
+          dels.push({ text: line.slice(1), idx: i });
+          if (hasHunkCounts) oldRemaining -= 1;
+          continue;
+        }
+
+        if (line.startsWith('+') && (!hasHunkCounts || newRemaining > 0)) {
+          adds.push({ text: line.slice(1), idx: i });
+          if (hasHunkCounts) newRemaining -= 1;
+          continue;
+        }
+
+        if (line.startsWith(' ')) {
+          flushChanges();
+          const code = line.slice(1);
+          const tokens = tokenize(code);
+          rows.push({
+            type: 'context',
+            sourceIndex: i,
+            left: { lineNo: oldLine++, text: code, kind: 'context', tokens, sourceIndex: i },
+            right: { lineNo: newLine++, text: code, kind: 'context', tokens, sourceIndex: i },
+          });
+          if (hasHunkCounts) {
+            if (oldRemaining > 0) oldRemaining -= 1;
+            if (newRemaining > 0) newRemaining -= 1;
+          }
+          continue;
+        }
+
+        if (line === '') {
+          flushChanges();
+          rows.push({
+            type: 'context',
+            sourceIndex: i,
+            left: { lineNo: oldLine++, text: '', kind: 'context', tokens: null, sourceIndex: i },
+            right: { lineNo: newLine++, text: '', kind: 'context', tokens: null, sourceIndex: i },
+          });
+          if (hasHunkCounts) {
+            if (oldRemaining > 0) oldRemaining -= 1;
+            if (newRemaining > 0) newRemaining -= 1;
+          }
+          continue;
+        }
+      }
+    }
+
+    if (!inHunk && isHeaderLine(line)) {
+      flushChanges();
       rows.push({ type: 'header', raw: line, sourceIndex: i });
-      continue;
-    }
-
-    if (inHunk && line.startsWith('-')) {
-      dels.push({ text: line.slice(1), idx: i });
-      continue;
-    }
-
-    if (inHunk && line.startsWith('+')) {
-      adds.push({ text: line.slice(1), idx: i });
-      continue;
-    }
-
-    if (inHunk && line.startsWith(' ')) {
-      flushChanges();
-      const code = line.slice(1);
-      const tokens = tokenize(code);
-      rows.push({
-        type: 'context',
-        sourceIndex: i,
-        left: { lineNo: oldLine++, text: code, kind: 'context', tokens, sourceIndex: i },
-        right: { lineNo: newLine++, text: code, kind: 'context', tokens, sourceIndex: i },
-      });
-      continue;
-    }
-
-    if (inHunk && line === '') {
-      flushChanges();
-      rows.push({
-        type: 'context',
-        sourceIndex: i,
-        left: { lineNo: oldLine++, text: '', kind: 'context', tokens: null, sourceIndex: i },
-        right: { lineNo: newLine++, text: '', kind: 'context', tokens: null, sourceIndex: i },
-      });
       continue;
     }
 

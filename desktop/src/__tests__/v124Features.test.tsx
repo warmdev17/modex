@@ -23,6 +23,7 @@ import {
 } from '../state/bookmarks';
 
 const EN = stringsFor('en');
+const VI = stringsFor('vi');
 
 function makeMockClient(callImpl?: (method: string, params: Record<string, unknown>) => Promise<unknown>) {
   const call = vi.fn(callImpl ?? (async () => ({})));
@@ -100,6 +101,56 @@ describe('sideBySideDiff', () => {
     expect(rows[1].right?.text).toBe('b');
     expect(rows[1].left?.tokens).toBeNull();
   });
+
+  it('classifies ---foo, +++count, and ---- inside active hunks as del/add using hunk counts', () => {
+    const diff = [
+      'diff --git a/src/counter.ts b/src/counter.ts',
+      'index aaa..bbb 100644',
+      '--- a/src/counter.ts',
+      '+++ b/src/counter.ts',
+      '@@ -10,3 +10,3 @@',
+      '---foo',
+      '----',
+      '+++count',
+      '+++bar',
+      ' keep();',
+      '--- a/src/next.ts',
+      '+++ b/src/next.ts',
+    ].join('\n');
+
+    const rows = parseSideBySideDiff(diff, 'src/counter.ts');
+    const changes = rows.filter((r) => r.type === 'change');
+    const headers = rows.filter((r) => r.type === 'header');
+
+    expect(changes).toHaveLength(2);
+    expect(changes[0].left?.kind).toBe('del');
+    expect(changes[0].left?.lineNo).toBe(10);
+    expect(changes[0].left?.text).toBe('--foo');
+    expect(changes[0].right?.kind).toBe('add');
+    expect(changes[0].right?.lineNo).toBe(10);
+    expect(changes[0].right?.text).toBe('++count');
+
+    expect(changes[1].left?.kind).toBe('del');
+    expect(changes[1].left?.lineNo).toBe(11);
+    expect(changes[1].left?.text).toBe('---');
+    expect(changes[1].right?.kind).toBe('add');
+    expect(changes[1].right?.lineNo).toBe(11);
+    expect(changes[1].right?.text).toBe('++bar');
+
+    const lastCtx = rows.find((r) => r.type === 'context');
+    expect(lastCtx?.left?.lineNo).toBe(12);
+    expect(lastCtx?.right?.lineNo).toBe(12);
+
+    // File headers outside the completed hunk stay classified as header rows.
+    expect(headers.map((h) => h.raw)).toEqual([
+      'diff --git a/src/counter.ts b/src/counter.ts',
+      'index aaa..bbb 100644',
+      '--- a/src/counter.ts',
+      '+++ b/src/counter.ts',
+      '--- a/src/next.ts',
+      '+++ b/src/next.ts',
+    ]);
+  });
 });
 
 describe('GitPanel split diff & agent commit', () => {
@@ -174,7 +225,7 @@ describe('GitPanel split diff & agent commit', () => {
     );
   });
 
-  it('hides Draft commit with Agent when nothing is staged and falls back to onQuoteToComposer when staged', async () => {
+  it('keeps Draft commit with Agent mounted and disabled when nothing is staged and falls back to onQuoteToComposer when staged', async () => {
     const client = makeMockClient(async (method) => {
       if (method === 'git/status') {
         return {
@@ -191,18 +242,22 @@ describe('GitPanel split diff & agent commit', () => {
       return {};
     });
 
+    const onQuoteEmpty = vi.fn();
     const { unmount } = render(
       <GitPanel
         t={EN}
         client={client}
         activeThreadId="t-empty"
         workspace="/repo"
-        onQuoteToComposer={vi.fn()}
+        onQuoteToComposer={onQuoteEmpty}
         onToast={vi.fn()}
       />,
     );
     await waitFor(() => expect(screen.getByText('README.md')).toBeTruthy());
-    expect(screen.queryByRole('button', { name: /Draft commit with Agent/i })).toBeNull();
+    const disabledDraftBtn = screen.getByRole('button', { name: /Draft commit with Agent/i }) as HTMLButtonElement;
+    expect(disabledDraftBtn.disabled).toBe(true);
+    fireEvent.click(disabledDraftBtn);
+    expect(onQuoteEmpty).not.toHaveBeenCalled();
     unmount();
 
     const stagedClient = makeMockClient(async (method) => {
@@ -534,6 +589,52 @@ describe('bookmarks store', () => {
       if (original) Object.defineProperty(globalThis, 'localStorage', original);
     }
   });
+
+  it('prevents delimiter collisions in bookmark IDs and snaps truncated snippets on cluster boundaries', () => {
+    toggleBookmark('host-id', {
+      threadId: 'a:b',
+      messageId: 'c',
+      snippet: 'First collision test',
+      createdAt: 100,
+    });
+    toggleBookmark('host-id', {
+      threadId: 'a',
+      messageId: 'b:c',
+      snippet: 'Second collision test',
+      createdAt: 200,
+    });
+    const stored = loadBookmarks('host-id');
+    expect(stored).toHaveLength(2);
+    expect(stored.map((b) => b.id)).toEqual(['1:a:b:c', '3:a:b:c']);
+    expect(isBookmarked('host-id', 'a:b', 'c')).toBe(true);
+    expect(isBookmarked('host-id', 'a', 'b:c')).toBe(true);
+
+    // Surrogate-pair emoji sitting right across cut index 239 must not be split
+    const emojiSnippet = `${'x'.repeat(238)}🚀tail`;
+    toggleBookmark('host-snap', {
+      threadId: 't-emoji',
+      messageId: 'm-emoji',
+      snippet: emojiSnippet,
+      createdAt: 10,
+    });
+    const savedEmoji = listThreadBookmarks('host-snap', 't-emoji')[0].snippet;
+    expect(savedEmoji.endsWith('…')).toBe(true);
+    const lastEmojiCode = savedEmoji.charCodeAt(savedEmoji.length - 2);
+    expect(lastEmojiCode >= 0xd800 && lastEmojiCode <= 0xdbff).toBe(false);
+
+    // Vietnamese NFD combining marks sitting across cut index 239 must not be orphaned/stripped
+    const nfdSnippet = `${'y'.repeat(238)}a\u0302\u0300z`;
+    toggleBookmark('host-snap', {
+      threadId: 't-nfd',
+      messageId: 'm-nfd',
+      snippet: nfdSnippet,
+      createdAt: 20,
+    });
+    const savedNfd = listThreadBookmarks('host-snap', 't-nfd')[0].snippet;
+    expect(savedNfd.endsWith('…')).toBe(true);
+    const beforeEllipsis = savedNfd.slice(0, -1);
+    expect(beforeEllipsis).toBe('y'.repeat(238));
+  });
 });
 
 describe('sessionInsights & SessionInsightsCard', () => {
@@ -610,7 +711,48 @@ describe('sessionInsights & SessionInsightsCard', () => {
     expect(insights.touchedFilesCount).toBe(3);
   });
 
-  it('renders graceful empty state and SVG bar chart in SessionInsightsCard & SessionInspector', () => {
+  it('ignores bullet lists in file tool details without diff headers and counts ---foo/+++bar inside active hunks', () => {
+    const msgs: ChatMessage[] = [
+      {
+        id: 'a-file-notes',
+        role: 'assistant',
+        text: 'Summarized edits',
+        attachments: [],
+        createdAt: 1,
+        tools: [
+          {
+            id: 'bullet-tool',
+            kind: 'file',
+            title: 'docs/notes.md',
+            status: 'completed',
+            detail: ['- removed bullet wording', '+ added bullet wording', '- second bullet'].join('\n'),
+          },
+          {
+            id: 'real-hunk-tool',
+            kind: 'file',
+            title: 'src/math.ts',
+            status: 'completed',
+            detail: [
+              '--- a/src/math.ts',
+              '+++ b/src/math.ts',
+              '@@ -1,2 +1,2 @@',
+              '---oldVal',
+              '+++newVal',
+              ' return ok;',
+              '--- a/src/other.ts',
+              '+++ b/src/other.ts',
+            ].join('\n'),
+          },
+        ],
+      },
+    ];
+    const insights = computeSessionInsights(msgs, null);
+    expect(insights.diffAdded).toBe(1);
+    expect(insights.diffRemoved).toBe(1);
+    expect(insights.touchedFiles.sort()).toEqual(['docs/notes.md', 'src/math.ts', 'src/other.ts']);
+  });
+
+  it('renders graceful empty state and SVG bar chart in SessionInsightsCard & SessionInspector (with VI labels)', () => {
     const { rerender } = render(<SessionInsightsCard messages={[]} usage={null} />);
     expect(screen.getByText(/No turn metrics recorded yet/i)).toBeTruthy();
 
@@ -625,7 +767,7 @@ describe('sessionInsights & SessionInsightsCard', () => {
     act(() => {
       render(
         <SessionInspector
-          t={EN}
+          t={VI}
           client={null}
           activeThreadId="thr-insights"
           activeAgent="codex"
@@ -643,6 +785,12 @@ describe('sessionInsights & SessionInsightsCard', () => {
         />,
       );
     });
-    expect(screen.getAllByText('Session insights').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(VI.sessionInsightsTitle)).toBeTruthy();
+    expect(screen.getByText(VI.insightsTurns)).toBeTruthy();
+    expect(screen.getByText(VI.insightsTools)).toBeTruthy();
+    expect(screen.getByText(VI.insightsDiffFiles)).toBeTruthy();
+    expect(screen.getByText(VI.insightsTurnDurations)).toBeTruthy();
+    expect(screen.getByText(`3 ${VI.insightsFilePlural}`)).toBeTruthy();
+    expect(screen.getByText(`1 ${VI.insightsFailed} · 1 ${VI.insightsActive}`)).toBeTruthy();
   });
 });

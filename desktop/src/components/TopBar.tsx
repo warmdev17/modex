@@ -278,7 +278,7 @@ export function TopBar({
                   : t.bookmarksTitle
               }
               aria-label={t.bookmarksTitle}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={bookmarksOpen}
             >
               <Bookmark size={16} aria-hidden="true" />
@@ -300,7 +300,7 @@ export function TopBar({
             {bookmarksOpen && (
               <div
                 className="mx-popover down right"
-                role="menu"
+                role="dialog"
                 aria-label={t.bookmarksTitle}
                 style={{ width: 310, maxWidth: 'min(310px, calc(100vw - 24px))', padding: 6, gap: 4 }}
               >
@@ -325,15 +325,19 @@ export function TopBar({
                     {t.bookmarksEmpty}
                   </div>
                 ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 280, overflowY: 'auto' }}>
+                  <div
+                    role="list"
+                    aria-label={t.bookmarksTitle}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 280, overflowY: 'auto' }}
+                  >
                     {threadBookmarks.map((bm) => (
                       <div
                         key={bm.id}
+                        role="listitem"
                         style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}
                       >
                         <button
                           type="button"
-                          role="menuitem"
                           className="mx-popover-item"
                           style={{ flex: 1, minWidth: 0, textAlign: 'left', gap: 6, padding: '6px 8px' }}
                           onClick={() => {

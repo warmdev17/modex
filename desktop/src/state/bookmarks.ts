@@ -29,6 +29,42 @@ interface BookmarkStorePayload {
 
 const MAX_SNIPPET_LEN = 240;
 const VALID_ROLES = new Set<ChatMessage['role']>(['user', 'assistant', 'system', 'error']);
+const COMBINING_MARK_RE = /^\p{M}/u;
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function snapSnippetCutEnd(text: string, idx: number): number {
+  let i = Math.max(0, Math.min(text.length, idx));
+  if (i > 0 && i < text.length && isHighSurrogate(text.charCodeAt(i - 1)) && isLowSurrogate(text.charCodeAt(i))) {
+    i -= 1;
+  }
+  if (i > 0 && i < text.length && COMBINING_MARK_RE.test(text.slice(i, i + 2))) {
+    while (i > 0) {
+      const step = i >= 2 && isLowSurrogate(text.charCodeAt(i - 1)) && isHighSurrogate(text.charCodeAt(i - 2)) ? 2 : 1;
+      const ch = text.slice(i - step, i);
+      i -= step;
+      if (!COMBINING_MARK_RE.test(ch)) break;
+    }
+  }
+  if (i === 0 && idx > 0) {
+    let f = Math.min(text.length, idx);
+    if (f > 0 && f < text.length && isHighSurrogate(text.charCodeAt(f - 1)) && isLowSurrogate(text.charCodeAt(f))) {
+      f += 1;
+    }
+    while (f < text.length && COMBINING_MARK_RE.test(text.slice(f, f + 2))) {
+      const step = f + 1 < text.length && isHighSurrogate(text.charCodeAt(f)) && isLowSurrogate(text.charCodeAt(f + 1)) ? 2 : 1;
+      f += step;
+    }
+    return f;
+  }
+  return i;
+}
 
 function getStorage(): Storage | null {
   try {
@@ -49,11 +85,11 @@ function normalizeHostKey(hostKey: string): string {
 function normalizeSnippet(raw: string): string {
   const collapsed = (raw ?? '').replace(/\s+/g, ' ').trim();
   if (collapsed.length <= MAX_SNIPPET_LEN) return collapsed;
-  return `${collapsed.slice(0, MAX_SNIPPET_LEN - 1)}…`;
+  return `${collapsed.slice(0, snapSnippetCutEnd(collapsed, MAX_SNIPPET_LEN - 1))}…`;
 }
 
 function makeBookmarkId(threadId: string, messageId: string): string {
-  return `${threadId}:${messageId}`;
+  return `${threadId.length}:${threadId}:${messageId}`;
 }
 
 function sanitizeEntry(raw: unknown): BookmarkEntry | null {

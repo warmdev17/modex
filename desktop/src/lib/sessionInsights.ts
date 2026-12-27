@@ -29,7 +29,7 @@ export interface SessionInsights {
 
 const DIFF_GIT_RE = /^diff --git a\/.+ b\/(.+)$/;
 const DIFF_PLUS_HEADER_RE = /^\+\+\+ (?:b\/)?(.+)$/;
-const DIFF_HUNK_RE = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/;
+const DIFF_HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 function normalizeDiffPath(raw: string): string {
   const clean = raw.trim().replace(/^"+|"+$/g, '');
@@ -46,28 +46,95 @@ function recordFilePathsFromTitle(title: string, touched: Set<string>): void {
   }
 }
 
-function scanToolDiff(detail: string, isFileTool: boolean, touched: Set<string>): { added: number; removed: number } {
+function scanToolDiff(detail: string, touched: Set<string>): { added: number; removed: number } {
   if (!detail) return { added: 0, removed: 0 };
   const lines = detail.replace(/\r\n/g, '\n').split('\n');
-  let sawDiffMarker = isFileTool;
-  if (!sawDiffMarker) {
-    for (let i = 0; i < lines.length; i += 1) {
-      if (DIFF_GIT_RE.test(lines[i]) || DIFF_HUNK_RE.test(lines[i]) || DIFF_PLUS_HEADER_RE.test(lines[i])) {
-        sawDiffMarker = true;
-        break;
-      }
+  let sawDiffMarker = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (DIFF_GIT_RE.test(lines[i]) || DIFF_HUNK_RE.test(lines[i])) {
+      sawDiffMarker = true;
+      break;
     }
   }
   if (!sawDiffMarker) return { added: 0, removed: 0 };
 
   let added = 0;
   let removed = 0;
+  let inHunk = false;
+  let inDiffGitSection = false;
+  let hasHunkCounts = false;
+  let oldRemaining = 0;
+  let newRemaining = 0;
+
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+
+    const hunkMatch = DIFF_HUNK_RE.exec(line);
+    if (hunkMatch) {
+      oldRemaining = hunkMatch[2] !== undefined ? Number.parseInt(hunkMatch[2], 10) : 1;
+      newRemaining = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1;
+      hasHunkCounts = true;
+      inHunk = true;
+      inDiffGitSection = false;
+      continue;
+    }
+
+    if (inHunk) {
+      if (line.startsWith('\\ No newline at end of file')) {
+        continue;
+      }
+
+      const gitMatch = DIFF_GIT_RE.exec(line);
+      if (gitMatch) {
+        const p = normalizeDiffPath(gitMatch[1]);
+        if (p) touched.add(p);
+        inHunk = false;
+        hasHunkCounts = false;
+        oldRemaining = 0;
+        newRemaining = 0;
+        inDiffGitSection = true;
+        continue;
+      }
+
+      if (line.startsWith('Binary files ')) {
+        inHunk = false;
+        hasHunkCounts = false;
+        oldRemaining = 0;
+        newRemaining = 0;
+        inDiffGitSection = false;
+        continue;
+      }
+
+      if (hasHunkCounts && oldRemaining === 0 && newRemaining === 0) {
+        inHunk = false;
+        hasHunkCounts = false;
+      } else {
+        if (line.startsWith('+') && (!hasHunkCounts || newRemaining > 0)) {
+          added += 1;
+          if (hasHunkCounts) newRemaining -= 1;
+          continue;
+        }
+        if (line.startsWith('-') && (!hasHunkCounts || oldRemaining > 0)) {
+          removed += 1;
+          if (hasHunkCounts) oldRemaining -= 1;
+          continue;
+        }
+        if (line.startsWith(' ') || line === '') {
+          if (hasHunkCounts) {
+            if (oldRemaining > 0) oldRemaining -= 1;
+            if (newRemaining > 0) newRemaining -= 1;
+          }
+          continue;
+        }
+        continue;
+      }
+    }
+
     const gitMatch = DIFF_GIT_RE.exec(line);
     if (gitMatch) {
       const p = normalizeDiffPath(gitMatch[1]);
       if (p) touched.add(p);
+      inDiffGitSection = true;
       continue;
     }
     const plusHeader = DIFF_PLUS_HEADER_RE.exec(line);
@@ -76,13 +143,25 @@ function scanToolDiff(detail: string, isFileTool: boolean, touched: Set<string>)
       if (p) touched.add(p);
       continue;
     }
-    if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@') || line.startsWith('index ')) {
+    if (
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ') ||
+      line === '---' ||
+      line === '+++' ||
+      line.startsWith('index ')
+    ) {
       continue;
     }
-    if (line.startsWith('+')) {
-      added += 1;
-    } else if (line.startsWith('-')) {
-      removed += 1;
+    if (line.startsWith('Binary files ')) {
+      inDiffGitSection = false;
+      continue;
+    }
+    if (inDiffGitSection) {
+      if (line.startsWith('+')) {
+        added += 1;
+      } else if (line.startsWith('-')) {
+        removed += 1;
+      }
     }
   }
   return { added, removed };
@@ -156,7 +235,7 @@ export function computeSessionInsights(messages: ChatMessage[], usage: SessionUs
         recordFilePathsFromTitle(tool.title, touched);
       }
       if (tool.detail && (tool.kind === 'file' || tool.kind === 'tool')) {
-        const diff = scanToolDiff(tool.detail, tool.kind === 'file', touched);
+        const diff = scanToolDiff(tool.detail, touched);
         diffAdded += diff.added;
         diffRemoved += diff.removed;
       }

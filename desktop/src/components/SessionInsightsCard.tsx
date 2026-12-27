@@ -4,11 +4,50 @@ import { computeSessionInsights } from '../lib/sessionInsights';
 import type { ChatMessage, SessionUsage } from '../lib/types';
 import { fmtCompactTokens } from './UsagePopover';
 
+export interface SessionInsightsLabels {
+  context: string;
+  noWindowData: string;
+  turns: string;
+  turnsCount: string;
+  avg: string;
+  max: string;
+  tools: string;
+  failed: string;
+  active: string;
+  diffFiles: string;
+  fileSingular: string;
+  filePlural: string;
+  turnDurations: string;
+  noTurnTimings: string;
+  chartAria: string;
+  turnBarTitle: string;
+}
+
+const DEFAULT_LABELS: SessionInsightsLabels = {
+  context: 'Context',
+  noWindowData: 'No window data',
+  turns: 'Turns',
+  turnsCount: '{count} turns',
+  avg: 'avg {value}',
+  max: 'max {value}',
+  tools: 'Tools',
+  failed: 'failed',
+  active: 'active',
+  diffFiles: 'Diff & files',
+  fileSingular: 'file',
+  filePlural: 'files',
+  turnDurations: 'Turn durations',
+  noTurnTimings: 'No turn timings recorded',
+  chartAria: 'Turn duration bar chart for {count} turns',
+  turnBarTitle: 'Turn {index}: {duration}',
+};
+
 export interface SessionInsightsCardProps {
   messages: ChatMessage[];
   usage: SessionUsage | null;
   title?: string;
   emptyText?: string;
+  labels?: Partial<SessionInsightsLabels>;
 }
 
 const MAX_CHART_BARS = 24;
@@ -28,7 +67,9 @@ export function SessionInsightsCard({
   usage,
   title = 'Session insights',
   emptyText = 'No turn metrics recorded yet.',
+  labels,
 }: SessionInsightsCardProps) {
+  const l = useMemo<SessionInsightsLabels>(() => ({ ...DEFAULT_LABELS, ...labels }), [labels]);
   const insights = useMemo(() => computeSessionInsights(messages, usage), [messages, usage]);
   const hasData = messages.length > 0 || usage !== null;
 
@@ -62,7 +103,7 @@ export function SessionInsightsCard({
         </span>
         {insights.maxTurnDurationMs !== null && (
           <span className="mono tabular" style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>
-            max {fmtDurationMs(insights.maxTurnDurationMs)}
+            {l.max.replace('{value}', fmtDurationMs(insights.maxTurnDurationMs))}
           </span>
         )}
       </div>
@@ -73,7 +114,7 @@ export function SessionInsightsCard({
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
             <div className="mx-subcard" style={{ padding: '7px 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>Context</span>
+              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>{l.context}</span>
               <span className="mono tabular" style={{ fontSize: 14, fontWeight: 700, color: contextColor }}>
                 {insights.contextPercent !== null ? `${insights.contextPercent}%` : '—'}
               </span>
@@ -82,22 +123,22 @@ export function SessionInsightsCard({
                   ? `${fmtCompactTokens(insights.contextTokens)} / ${fmtCompactTokens(insights.contextWindow)}`
                   : insights.totalTokens !== null
                     ? `${fmtCompactTokens(insights.totalTokens)} tok`
-                    : 'No window data'}
+                    : l.noWindowData}
               </span>
             </div>
 
             <div className="mx-subcard" style={{ padding: '7px 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>Turns</span>
+              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>{l.turns}</span>
               <span className="mono tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--mx-text)' }}>
                 {insights.turnCount}
               </span>
               <span className="mono tabular" style={{ fontSize: 10, color: 'var(--mx-subtext)' }}>
-                avg {fmtDurationMs(insights.avgTurnDurationMs)}
+                {l.avg.replace('{value}', fmtDurationMs(insights.avgTurnDurationMs))}
               </span>
             </div>
 
             <div className="mx-subcard" style={{ padding: '7px 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>Tools</span>
+              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>{l.tools}</span>
               <span className="mono tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--mx-text)' }}>
                 <span style={{ color: insights.toolSucceeded > 0 ? 'var(--mx-success)' : 'var(--mx-text)' }}>
                   {insights.toolSucceeded}
@@ -111,19 +152,20 @@ export function SessionInsightsCard({
                   color: insights.toolFailed > 0 ? 'var(--mx-danger)' : 'var(--mx-subtext)',
                 }}
               >
-                {insights.toolFailed} failed{insights.toolOther > 0 ? ` · ${insights.toolOther} active` : ''}
+                {insights.toolFailed} {l.failed}
+                {insights.toolOther > 0 ? ` · ${insights.toolOther} ${l.active}` : ''}
               </span>
             </div>
 
             <div className="mx-subcard" style={{ padding: '7px 8px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>Diff & files</span>
+              <span style={{ fontSize: 10.5, color: 'var(--mx-subtext)' }}>{l.diffFiles}</span>
               <span className="mono tabular" style={{ fontSize: 13.5, fontWeight: 700 }}>
                 <span style={{ color: 'var(--mx-success)' }}>+{insights.diffAdded}</span>
                 <span style={{ color: 'var(--mx-subtext)', fontWeight: 500 }}> / </span>
                 <span style={{ color: 'var(--mx-danger)' }}>-{insights.diffRemoved}</span>
               </span>
               <span className="mono tabular" style={{ fontSize: 10, color: 'var(--mx-subtext)' }}>
-                {insights.touchedFilesCount} {insights.touchedFilesCount === 1 ? 'file' : 'files'}
+                {insights.touchedFilesCount} {insights.touchedFilesCount === 1 ? l.fileSingular : l.filePlural}
               </span>
             </div>
           </div>
@@ -131,15 +173,15 @@ export function SessionInsightsCard({
           {recentDurations.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--mx-subtext)' }}>
-                <span>Turn durations</span>
-                <span className="mono tabular">{recentDurations.length} turns</span>
+                <span>{l.turnDurations}</span>
+                <span className="mono tabular">{l.turnsCount.replace('{count}', String(recentDurations.length))}</span>
               </div>
               <svg
                 viewBox={`0 0 ${chartWidth} ${chartHeight}`}
                 width="100%"
                 height={chartHeight}
                 role="img"
-                aria-label={`Turn duration bar chart for ${recentDurations.length} turns`}
+                aria-label={l.chartAria.replace('{count}', String(recentDurations.length))}
                 style={{ display: 'block', overflow: 'visible' }}
               >
                 <line
@@ -171,14 +213,18 @@ export function SessionInsightsCard({
                       fill="var(--mx-accent)"
                       fillOpacity={0.88}
                     >
-                      <title>{`Turn ${pt.index}: ${fmtDurationMs(pt.durationMs)}`}</title>
+                      <title>
+                        {l.turnBarTitle
+                          .replace('{index}', String(pt.index))
+                          .replace('{duration}', fmtDurationMs(pt.durationMs))}
+                      </title>
                     </rect>
                   );
                 })}
               </svg>
             </div>
           ) : (
-            <div style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>No turn timings recorded</div>
+            <div style={{ fontSize: 11, color: 'var(--mx-subtext)' }}>{l.noTurnTimings}</div>
           )}
         </>
       )}
