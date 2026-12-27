@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,24 @@ internal fun parseApprovalChanges(context: JSONObject): List<TurnFileDiff> {
     }
 }
 
+private val StringMapStateSaver = mapSaver<Map<String, String>>(
+    save = { it },
+    restore = { restored ->
+        buildMap {
+            restored.forEach { (k, v) -> if (v is String) put(k, v) }
+        }
+    },
+)
+
+private val IntMapStateSaver = mapSaver<Map<String, Int>>(
+    save = { it },
+    restore = { restored ->
+        buildMap {
+            restored.forEach { (k, v) -> if (v is Int) put(k, v) }
+        }
+    },
+)
+
 @Composable
 internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabled: Boolean, respond: (JSONObject) -> Unit) {
     val fileMode = decision.optString("method") == "item/fileChange/requestApproval"
@@ -46,10 +65,14 @@ internal fun InlineDecisionCard(decision: JSONObject, responding: Boolean, enabl
     val context = decision.optJSONObject("context") ?: JSONObject()
     val queuedQuestion = decision.optString("decision_id").startsWith("queued:")
     val identity = decision.toString()
-    var answers by rememberSaveable(identity) { mutableStateOf(hashMapOf<String, String>()) }
-    var selections by rememberSaveable(identity) { mutableStateOf(hashMapOf<String, Int>()) }
-    fun select(id: String, index: Int) { selections = HashMap(selections).apply { put(id, index) } }
-    fun answer(id: String, value: String) { answers = HashMap(answers).apply { put(id, value) } }
+    var answers by rememberSaveable(identity, stateSaver = StringMapStateSaver) {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    var selections by rememberSaveable(identity, stateSaver = IntMapStateSaver) {
+        mutableStateOf<Map<String, Int>>(emptyMap())
+    }
+    fun select(id: String, index: Int) { selections = selections + (id to index) }
+    fun answer(id: String, value: String) { answers = answers + (id to value) }
     val offered = context.optJSONArray("availableDecisions")
     fun offered(choice: String): Boolean = offered?.offersDecision(choice) ?: true
 

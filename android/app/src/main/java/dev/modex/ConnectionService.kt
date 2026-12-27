@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.annotation.SuppressLint
 import android.app.*
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
         foregroundThreadId = threadId
     }
 
+    @SuppressLint("ImplicitSamInstance") // Lint false positive: stopService matches Intent by component, not object identity.
     internal fun stopConnectionServiceIfIdle() {
         if (!keepConnectionService(sessions.values.map { it.connected to (it.connecting || it.reconnecting) }))
             stopService(Intent(this, ConnectionService::class.java))

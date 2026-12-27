@@ -3,7 +3,6 @@ package dev.modex
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -483,11 +482,7 @@ private class AndroidAppUpdateHost(private val appContext: Context) : AppUpdateH
         }.getOrDefault(BuildConfig.VERSION_NAME to BuildConfig.VERSION_CODE.toLong())
 
     override fun canRequestPackageInstalls(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            appContext.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
+        appContext.packageManager.canRequestPackageInstalls()
 
     override fun readLastCheckedAtMs(): Long = prefs.getLong("last_checked_at_ms", 0L)
 
@@ -819,7 +814,7 @@ internal class AppUpdateManager internal constructor(
             }
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
             pendingInstallAfterGrant = true
             postState { it.copy(phase = AppUpdatePhase.PERMISSION_REQUIRED, error = "") }
             val permIntent = Intent(

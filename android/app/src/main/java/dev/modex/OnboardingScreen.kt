@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -248,6 +249,11 @@ internal fun orderedOnboardingStarters(selectedKeys: Set<OnboardingGoalKey>): Li
     return ordered.take(3)
 }
 
+private val StringListStateSaver: Saver<List<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toList() },
+)
+
 @Composable
 internal fun OnboardingScreen(
     appPrefs: AppPreferences,
@@ -263,7 +269,9 @@ internal fun OnboardingScreen(
     val context = LocalContext.current
 
     var step by rememberSaveable { mutableIntStateOf(0) }
-    var draftGoals by rememberSaveable { mutableStateOf(ArrayList(sanitizeUserGoals(appPrefs.userGoals))) }
+    var draftGoals by rememberSaveable(stateSaver = StringListStateSaver) {
+        mutableStateOf(sanitizeUserGoals(appPrefs.userGoals))
+    }
     var customGoal by rememberSaveable { mutableStateOf("") }
     var copiedId by remember { mutableStateOf<String?>(null) }
     var savedNoticeSlug by remember { mutableStateOf<String?>(null) }
@@ -370,18 +378,18 @@ internal fun OnboardingScreen(
                                 customGoal = customGoal,
                                 lang = lang,
                                 onTogglePreset = { preset ->
-                                    draftGoals = ArrayList(toggleOnboardingGoal(draftGoals, preset, lang))
+                                    draftGoals = toggleOnboardingGoal(draftGoals, preset, lang)
                                 },
                                 onCustomGoalChange = { customGoal = truncateCodePoints(it, MAX_USER_GOAL_CHARS) },
                                 onAddCustomGoal = {
                                     val next = addCustomOnboardingGoal(draftGoals, customGoal)
                                     if (next.size != draftGoals.size || next != draftGoals) {
-                                        draftGoals = ArrayList(next)
+                                        draftGoals = next
                                         customGoal = ""
                                     }
                                 },
                                 onRemoveGoal = { target ->
-                                    draftGoals = ArrayList(draftGoals.filterNot { it == target })
+                                    draftGoals = draftGoals.filterNot { it == target }
                                 },
                             )
                             1 -> OnboardingLookAndFeelStep(

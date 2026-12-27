@@ -316,7 +316,7 @@ internal fun AttachmentViewer(
         context.startActivity(if (chooser) Intent.createChooser(view, trNow("Open attachment", "Mở tệp đính kèm")) else view)
     }
     fun installApkFile(source: File) {
-        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        val canInstall = context.packageManager.canRequestPackageInstalls()
         when (resolveApkInstallLaunchAction(Build.VERSION.SDK_INT, canInstall)) {
             ApkInstallLaunchAction.OPEN_PERMISSION_SETTINGS -> {
                 pendingApkInstallAfterGrant = true
@@ -356,7 +356,7 @@ internal fun AttachmentViewer(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && pendingApkInstallAfterGrant) {
                 pendingApkInstallAfterGrant = false
-                val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+                val granted = context.packageManager.canRequestPackageInstalls()
                 val source = currentLocal
                 if (granted && source?.isFile == true) {
                     installApkFile(source)

@@ -152,7 +152,9 @@ internal fun ConnectionHome(
     }
     fun requestNotificationPermission() {
         notificationPreferences.edit().putBoolean("requested", true).apply()
-        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     fun openNotificationSettings() {
         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

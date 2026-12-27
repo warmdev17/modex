@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -28,6 +29,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import java.time.Instant
 import org.json.JSONObject
+
+private val StringListStateSaver: Saver<List<String>, ArrayList<String>> = Saver(
+    save = { ArrayList(it) },
+    restore = { it.toList() },
+)
 
 @Stable
 internal class WorkspaceUiState(
@@ -41,7 +47,7 @@ internal class WorkspaceUiState(
     val showSessionSheetState: MutableState<Boolean>,
     val expandSessionStatusOnOpenState: MutableState<Boolean>,
     val sessionDrawerOpenNonceState: MutableState<Int>,
-    val localExpandedProjectsState: MutableState<ArrayList<String>>,
+    val localExpandedProjectsState: MutableState<List<String>>,
     val searchState: MutableState<String>,
     val agentFilterState: MutableState<String>,
     val editingPromptTextState: MutableState<String?>,
@@ -157,7 +163,9 @@ internal fun rememberWorkspaceUiState(
     val showSessionSheetState = remember(host) { mutableStateOf(false) }
     val expandSessionStatusOnOpenState = remember(host) { mutableStateOf(false) }
     val sessionDrawerOpenNonceState = remember(host) { mutableIntStateOf(0) }
-    val localExpandedProjectsState = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val localExpandedProjectsState = rememberSaveable(stateSaver = StringListStateSaver) {
+        mutableStateOf<List<String>>(emptyList())
+    }
     val searchState = rememberSaveable { mutableStateOf("") }
     val agentFilterState = rememberSaveable { mutableStateOf(ALL_AGENTS) }
     val editingPromptTextState = remember(activeDraftThread) { mutableStateOf<String?>(null) }
@@ -474,7 +482,7 @@ internal fun WorkspaceSidebarDrawerOverlay(
             onToggleProject = { path ->
                 val external = sessions.onToggleProjectExpanded
                 if (external != null) external(path)
-                else ui.localExpandedProjects = ArrayList(toggleExpandedProject(ui.localExpandedProjects, path))
+                else ui.localExpandedProjects = toggleExpandedProject(ui.localExpandedProjects, path)
             },
             onSelect = { id ->
                 onDismissFocus()

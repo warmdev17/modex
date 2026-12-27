@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.annotation.SuppressLint
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -393,6 +394,7 @@ internal class AppPreferences(app: Context) {
         store.edit().putString("default_models_json", modelChoicesJson(next).toString()).apply()
     }
 
+    @SuppressLint("ApplySharedPref") // Test-only helper: callers explicitly request synchronous flush before exit/relaunch.
     internal fun restoreForTest(
         themeId: String,
         accentId: String,
