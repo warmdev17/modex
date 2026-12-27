@@ -136,13 +136,20 @@ internal fun buildDraftDiffReviewPrompt(
     }
 }
 
+private fun formatInlineMarkdownCode(value: String): String {
+    val maxRun = Regex("`+").findAll(value).maxOfOrNull { it.value.length } ?: 0
+    val delim = "`".repeat(maxRun + 1)
+    val needsPad = value.startsWith('`') || value.endsWith('`') || (value.startsWith(' ') && value.endsWith(' '))
+    return if (needsPad) "$delim $value $delim" else "$delim$value$delim"
+}
+
 internal fun buildDiffLineCommentDraft(
     path: String,
     lineNumber: Int?,
     kind: DiffRowKind,
     lineText: String,
 ): String {
-    val safePath = path.trim().ifBlank { "file" }
+    val safePath = path.replace("\r", " ").replace("\n", " ").trim().ifBlank { "file" }
     val location = if (lineNumber != null && lineNumber > 0) "$safePath:$lineNumber" else safePath
     val trimmedLine = lineText.removeSuffix("\r")
     val longestFence = Regex("`{3,}").findAll(trimmedLine).maxOfOrNull { it.value.length } ?: 0
@@ -154,7 +161,7 @@ internal fun buildDiffLineCommentDraft(
         DiffRowKind.HUNK -> "hunk"
     }
     return buildString {
-        appendLine("Review `$location` ($kindLabel line):")
+        appendLine("Review ${formatInlineMarkdownCode(location)} ($kindLabel line):")
         appendLine()
         appendLine(fence)
         appendLine(trimmedLine)
@@ -723,7 +730,7 @@ internal fun GitLazyDiffView(
         }
 
         BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
-            val hunkButtonReserve = if (onStageHunk != null) {
+            val hunkButtonReserve = if (onStageHunk != null && hunkIndexByRow.isNotEmpty()) {
                 if (onDiscardHunk != null && !diffStaged) 172.dp else 96.dp
             } else {
                 0.dp

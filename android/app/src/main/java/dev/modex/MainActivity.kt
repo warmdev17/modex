@@ -10,16 +10,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
@@ -153,7 +156,7 @@ class MainActivity : ComponentActivity() {
             app.pendingNotificationTarget = target
         }
         if (consumeShare) {
-            parseShareIntent(intent)?.let { payload ->
+            parseShareIntent(intent, this)?.let { payload ->
                 ModexShareQueue.pendingSharePayload = payload
             }
         }
@@ -217,38 +220,11 @@ internal fun HostWorkspace(
     }
     val pendingShare = ModexShareQueue.pendingSharePayload
     val activeShareThread = vm.selected.ifBlank { vm.offlineViewingThread.ifBlank { vm.reconnectThread } }
-    LaunchedEffect(pendingShare, activeShareThread, vm.connected) {
+    LaunchedEffect(pendingShare) {
         val payload = pendingShare ?: return@LaunchedEffect
-        val hasUris = payload.uris.isNotEmpty()
-        val hasText = payload.text.isNotBlank()
-        if (!hasText && !hasUris) {
+        if (payload.isExpired() || (payload.text.isBlank() && payload.uris.isEmpty())) {
             ModexShareQueue.pendingSharePayload = null
-            return@LaunchedEffect
         }
-        // Keep shared caption and attachments paired until a connected thread can accept uploads.
-        if (hasUris && (!vm.connected || activeShareThread.isBlank())) {
-            return@LaunchedEffect
-        }
-        if (hasText) {
-            val existingDraft = vm.promptDrafts[activeShareThread] ?: PromptDraft()
-            val mergedText = mergeSharedTextIntoDraft(existingDraft.text, payload.text)
-            vm.promptDrafts.update(
-                activeShareThread,
-                PromptDraft(mergedText, referencesInText(mergedText, existingDraft.references)),
-            )
-        }
-        if (hasUris) {
-            vm.attachments.fromPhone(
-                thread = activeShareThread,
-                uris = payload.uris,
-                revision = vm.attachments.generation,
-                resolver = context.contentResolver,
-                appContext = context.applicationContext,
-                sendOriginal = appPrefs?.sendOriginalMedia == true,
-            )
-        }
-        connectionSettings = false
-        ModexShareQueue.pendingSharePayload = null
     }
     var phoneThread by rememberSaveable { mutableStateOf("") }
     var phoneGeneration by rememberSaveable { mutableStateOf(0) }
@@ -823,5 +799,194 @@ internal fun HostWorkspace(
             onToggleHostMcp = vm::toggleHostMcp,
             onToggleHostSkill = vm::toggleHostSkill,
         )
+    }
+    pendingShare?.takeIf { !it.isExpired() && (it.text.isNotBlank() || it.uris.isNotEmpty()) }?.let { payload ->
+        ShareTargetConfirmationSheet(
+            payload = payload,
+            hostName = hostName,
+            connected = vm.connected,
+            activeThread = activeShareThread,
+            threads = vm.threads,
+            titles = vm.titles,
+            onConfirm = { chosenThread, includeUris ->
+                if (chosenThread.isNotBlank() && chosenThread != vm.selected) {
+                    vm.select(chosenThread)
+                }
+                if (payload.text.isNotBlank()) {
+                    val existingDraft = vm.promptDrafts[chosenThread] ?: PromptDraft()
+                    val mergedText = mergeSharedTextIntoDraft(existingDraft.text, payload.text)
+                    vm.promptDrafts.update(
+                        chosenThread,
+                        PromptDraft(mergedText, referencesInText(mergedText, existingDraft.references)),
+                    )
+                }
+                if (includeUris && payload.uris.isNotEmpty() && vm.connected && chosenThread.isNotBlank()) {
+                    vm.attachments.fromPhone(
+                        thread = chosenThread,
+                        uris = payload.uris,
+                        revision = vm.attachments.generation,
+                        resolver = context.contentResolver,
+                        appContext = context.applicationContext,
+                        sendOriginal = appPrefs?.sendOriginalMedia == true,
+                    )
+                }
+                connectionSettings = false
+                ModexShareQueue.pendingSharePayload = null
+            },
+            onDismiss = { ModexShareQueue.pendingSharePayload = null },
+        )
+    }
+}
+
+@Composable
+private fun ShareTargetConfirmationSheet(
+    payload: PendingSharePayload,
+    hostName: String,
+    connected: Boolean,
+    activeThread: String,
+    threads: List<String>,
+    titles: Map<String, String>,
+    onConfirm: (chosenThread: String, includeUris: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalModexPalette.current
+    val hasText = payload.text.isNotBlank()
+    val hasUris = payload.uris.isNotEmpty()
+    val recentThreads = remember(threads, activeThread) {
+        buildList {
+            if (activeThread.isNotBlank()) add(activeThread)
+            threads.forEach { tid ->
+                if (tid.isNotBlank() && tid != activeThread) add(tid)
+            }
+        }.take(6)
+    }
+    var selectedThread by remember(payload.receivedAtMs, activeThread, recentThreads) {
+        mutableStateOf(
+            when {
+                activeThread.isNotBlank() -> activeThread
+                hasUris && recentThreads.isNotEmpty() -> recentThreads.first()
+                else -> ""
+            },
+        )
+    }
+    val canAttachUris = hasUris && connected && selectedThread.isNotBlank()
+    val canConfirmPrimary = if (hasUris) canAttachUris else hasText
+
+    ModexBottomSheet(
+        title = tr("Share to chat", "Chia sẻ vào cuộc trò chuyện"),
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                tr("Host: $hostName", "Máy chủ: $hostName"),
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.subtext,
+            )
+            SheetGroupCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (hasText) {
+                        Text(
+                            payload.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.text,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hasUris) {
+                        Text(
+                            tr(
+                                "${payload.uris.size} attachment(s) ready to upload",
+                                "${payload.uris.size} tệp đính kèm sẵn sàng tải lên",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
+            if (hasUris && (!connected || selectedThread.isBlank())) {
+                Text(
+                    if (!connected) {
+                        tr(
+                            "Connect to this host and pick an existing chat to upload shared files.",
+                            "Hãy kết nối máy chủ này và chọn một cuộc trò chuyện để tải tệp lên.",
+                        )
+                    } else {
+                        tr(
+                            "Select an existing chat below to upload shared files.",
+                            "Hãy chọn một cuộc trò chuyện có sẵn bên dưới để tải tệp lên.",
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                )
+            }
+            SheetGroupCard {
+                Column(Modifier.fillMaxWidth()) {
+                    if (!hasUris) {
+                        SheetActionRow(
+                            title = tr("New chat", "Cuộc trò chuyện mới"),
+                            subtitle = if (selectedThread.isBlank()) tr("Selected", "Đang chọn") else "",
+                            selected = selectedThread.isBlank(),
+                            onClick = { selectedThread = "" },
+                        )
+                    }
+                    recentThreads.forEachIndexed { idx, tid ->
+                        if (idx > 0 || !hasUris) {
+                            HorizontalDivider(thickness = 0.5.dp, color = softHairline(palette))
+                        }
+                        val label = titles[tid]?.takeIf(String::isNotBlank) ?: tid.take(12)
+                        SheetActionRow(
+                            title = label,
+                            subtitle = if (tid == activeThread) tr("Current chat", "Cuộc trò chuyện hiện tại") else "",
+                            selected = selectedThread == tid,
+                            onClick = { selectedThread = tid },
+                        )
+                    }
+                }
+            }
+            if (hasText && hasUris && !canAttachUris) {
+                OutlinedButton(
+                    onClick = { onConfirm(selectedThread, false) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Insert text only", "Chỉ chèn nội dung chữ"))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Cancel", "Hủy"))
+                }
+                Button(
+                    onClick = { onConfirm(selectedThread, hasUris) },
+                    enabled = canConfirmPrimary,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        if (hasUris) {
+                            tr("Attach & insert", "Đính kèm & chèn")
+                        } else {
+                            tr("Insert into draft", "Chèn vào bản nháp")
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }

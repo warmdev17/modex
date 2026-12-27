@@ -626,8 +626,12 @@ internal class GitStateHolder(
                 else -> {
                     actionError = friendly
                     actionSuccess = ""
-                    if ("workspace_busy" in errMsg.lowercase(Locale.ROOT)) {
+                    val isHunkErr = method == "git/stage_hunk" || method == "git/discard_hunk"
+                    if ("workspace_busy" in errMsg.lowercase(Locale.ROOT) || (isHunkErr && !isGitHunkUnsupportedError(errMsg))) {
                         refreshStatus(silent = true)
+                        if (isHunkErr && activeDiff?.path == req!!.path && activeDiff?.staged == req.staged) {
+                            loadFileDiff(req.path, req.staged, preserveContent = true, closeIfEmpty = true)
+                        }
                     }
                 }
             }

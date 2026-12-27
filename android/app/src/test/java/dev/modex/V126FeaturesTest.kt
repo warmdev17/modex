@@ -28,9 +28,28 @@ class V126FeaturesTest {
         assertFalse(isSafeSharedContentUriString("content://"))
         assertFalse(isSafeSharedContentUriString("content:opaque"))
         assertFalse(isSafeSharedContentUriString("content://bad host/file"))
+        assertFalse(isSafeSharedContentUriString("content://user@host/file"))
         assertFalse(isSafeSharedContentUriString("content://host/file\nline"))
         assertFalse(isSafeSharedContentUriString(null))
         assertFalse(isSafeSharedContentUriString("   "))
+
+        assertTrue(isOwnAppContentAuthority("dev.modex.attachments", "dev.modex"))
+        assertTrue(isOwnAppContentAuthority("DEV.MODEX.ATTACHMENTS", "dev.modex"))
+        assertTrue(isOwnAppContentAuthority("dev.modex", "dev.modex"))
+        assertFalse(isOwnAppContentAuthority("com.google.android.apps.photos.contentprovider", "dev.modex"))
+        assertFalse(isOwnAppContentAuthority("dev.modex.other", "dev.modex"))
+        assertEquals(
+            listOf("content://media/external/images/1"),
+            filterSafeSharedUriStringsForPackage(
+                listOf(
+                    "content://dev.modex.attachments/attachment-preview/secret.png",
+                    "content://dev.modex/internal/file",
+                    "content://user@media/external/images/2",
+                    "content://media/external/images/1",
+                ),
+                ownPackageName = "dev.modex",
+            ),
+        )
     }
 
     @Test
@@ -121,6 +140,14 @@ class V126FeaturesTest {
         assertTrue(nestedQuad.contains("`file`"))
         assertTrue(nestedQuad.contains("(context line)"))
         assertTrue(nestedQuad.contains("`````\n ````md\n`````"))
+
+        val backtickPath = buildDiffLineCommentDraft(
+            path = "src/`weird`\nfile.kt",
+            lineNumber = 12,
+            kind = DiffRowKind.ADD,
+            lineText = "+val ok = true",
+        )
+        assertTrue(backtickPath.contains("Review ``src/`weird` file.kt:12`` (added line):"))
     }
 
     @Test
@@ -210,37 +237,47 @@ class V126FeaturesTest {
     }
 
     @Test
-    fun mergeHostSnippetsWithLocalPreservesPinAndOrderAndReflectsHostChanges() {
+    fun mergeHostSnippetsWithLocalPreservesPinOrderLocalOnlyAndLongSlugs() {
+        val longSlug = "s".repeat(64)
         val local = listOf(
-            PromptSnippet(name = "beta", title = "Old Beta", body = "old-beta", pinned = true),
-            PromptSnippet(name = "deleted-remote", title = "Gone", body = "gone", pinned = true),
-            PromptSnippet(name = "gamma", title = "Old Gamma", body = "old-gamma", pinned = false),
-            PromptSnippet(name = "alpha", title = "Old Alpha", body = "old-alpha", pinned = false),
+            PromptSnippet(name = "beta", title = "Old Beta", body = "old-beta", updatedAtMs = 100L, pinned = true),
+            PromptSnippet(name = "local-only", title = "Keep Me", body = "keep-me", updatedAtMs = 200L, pinned = true),
+            PromptSnippet(name = "gamma", title = "Newer Local Gamma", body = "local-gamma", updatedAtMs = 500L, pinned = false),
+            PromptSnippet(name = "alpha", title = "Old Alpha", body = "old-alpha", updatedAtMs = 0L, pinned = false),
         )
         val host = listOf(
-            PromptSnippet(name = "alpha", title = "New Alpha", body = "new-alpha", tags = listOf("a"), description = "desc-a"),
-            PromptSnippet(name = "delta", title = "New Delta", body = "new-delta", tags = listOf("new")),
-            PromptSnippet(name = "beta", title = "New Beta", body = "new-beta", tags = listOf("b"), description = "desc-b"),
-            PromptSnippet(name = "gamma", title = "New Gamma", body = "new-gamma"),
+            PromptSnippet(name = "alpha", title = "New Alpha", body = "new-alpha", tags = listOf("a"), description = "desc-a", updatedAtMs = 150L),
+            PromptSnippet(name = "delta", title = "New Delta", body = "new-delta", tags = listOf("new"), updatedAtMs = 100L),
+            PromptSnippet(name = "beta", title = "New Beta", body = "new-beta", tags = listOf("b"), description = "desc-b", updatedAtMs = 200L),
+            PromptSnippet(name = "gamma", title = "Older Host Gamma", body = "host-gamma", updatedAtMs = 300L),
+            PromptSnippet(name = longSlug, title = "Long", body = "long-slug-body", updatedAtMs = 50L),
         )
 
         val merged = mergeHostSnippetsWithLocal(host, local)
-        assertEquals(listOf("beta", "gamma", "alpha", "delta"), merged.map { it.name })
+        assertEquals(listOf("beta", "local-only", "gamma", "alpha", "delta", longSlug), merged.map { it.name })
         assertTrue(merged[0].pinned)
         assertEquals("New Beta", merged[0].title)
         assertEquals("desc-b", merged[0].description)
         assertEquals("new-beta", merged[0].body)
         assertEquals(listOf("b"), merged[0].tags)
 
-        assertFalse(merged[1].pinned)
-        assertEquals("new-gamma", merged[1].body)
-        assertFalse(merged[2].pinned)
-        assertEquals("new-alpha", merged[2].body)
-        assertEquals("desc-a", merged[2].description)
-        assertFalse(merged[3].pinned)
-        assertEquals("new-delta", merged[3].body)
+        assertTrue(merged[1].pinned)
+        assertEquals("keep-me", merged[1].body)
 
-        assertTrue(mergeHostSnippetsWithLocal(emptyList(), local).isEmpty())
+        // Newer local entry is preserved over older host timestamp.
+        assertFalse(merged[2].pinned)
+        assertEquals("local-gamma", merged[2].body)
+
+        // Older/unset local timestamp adopts host entry.
+        assertFalse(merged[3].pinned)
+        assertEquals("new-alpha", merged[3].body)
+        assertEquals("desc-a", merged[3].description)
+        assertFalse(merged[4].pinned)
+        assertEquals("new-delta", merged[4].body)
+        assertEquals(64, merged[5].name.length)
+
+        // Empty host list must NEVER wipe local snippets.
+        assertEquals(local, mergeHostSnippetsWithLocal(emptyList(), local))
     }
 
     @Test

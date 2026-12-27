@@ -39,6 +39,8 @@ internal fun PromptSnippetsSheet(
     onTogglePin: ((String) -> Unit)? = null,
     onMove: ((name: String, delta: Int) -> Unit)? = null,
     hostSynced: Boolean = false,
+    syncError: String = "",
+    onClearSyncError: (() -> Unit)? = null,
     onRefreshHost: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -97,6 +99,31 @@ internal fun PromptSnippetsSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.subtext,
             )
+
+            if (syncError.isNotBlank()) {
+                SheetGroupCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            syncError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onClearSyncError != null) {
+                            TextButton(
+                                onClick = onClearSyncError,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(tr("Dismiss", "Đóng"), color = palette.subtext)
+                            }
+                        }
+                    }
+                }
+            }
 
             if (editing) {
                 ModexTextField(

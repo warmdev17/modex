@@ -742,6 +742,12 @@ class GlassyPressAndContrastTest {
                             failures += "${spec.id}/${preset.id} enh=$enhanced $kind not sheer alpha=${sheer.alpha}"
                         }
                         val effective = sheer.compositeOver(chromeEffective)
+                        if (!p.isDark && enhanced && kind == "neutral") {
+                            val overBase = sheer.compositeOver(p.base)
+                            if (overBase.luminance() >= p.base.luminance() - 0.01f) {
+                                failures += "${spec.id}/${preset.id} Light+Glassy neutral control lacks darker tonal separation from base"
+                            }
+                        }
                         val textRatio = contrastRatio(p.text, effective)
                         val subRatio = contrastRatio(p.subtext, effective)
                         if (textRatio < 4.5f) {

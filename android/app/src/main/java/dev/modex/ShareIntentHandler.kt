@@ -1,21 +1,30 @@
 package dev.modex
 
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal const val MAX_SHARED_TEXT_CHARS = 32_000
 internal const val MAX_SHARED_URIS = 8
+internal const val MAX_SHARE_PAYLOAD_AGE_MS = 15 * 60 * 1000L
 internal const val ACTION_SEND_WIRE = "android.intent.action.SEND"
 internal const val ACTION_SEND_MULTIPLE_WIRE = "android.intent.action.SEND_MULTIPLE"
 
 internal data class PendingSharePayload(
     val text: String = "",
     val uris: List<Uri> = emptyList(),
-)
+    val receivedAtMs: Long = System.currentTimeMillis(),
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs - receivedAtMs > MAX_SHARE_PAYLOAD_AGE_MS
+}
 
 internal data class ParsedShareStrings(
     val text: String = "",
@@ -33,6 +42,20 @@ internal object ModexShareQueue {
 internal fun isSafeSharedContentUriScheme(scheme: String?): Boolean =
     scheme != null && scheme.equals("content", ignoreCase = true)
 
+internal fun isOwnAppContentAuthority(authority: String?, appPackageName: String): Boolean {
+    val cleanAuth = authority?.trim()?.lowercase().orEmpty()
+    val cleanPkg = appPackageName.trim().lowercase()
+    if (cleanAuth.isEmpty() || cleanPkg.isEmpty()) return false
+    return cleanAuth == cleanPkg || cleanAuth == "$cleanPkg.attachments"
+}
+
+private fun extractAuthorityFromUriString(trimmed: String): String {
+    val schemeEnd = trimmed.indexOf("://")
+    if (schemeEnd <= 0) return ""
+    val afterScheme = trimmed.substring(schemeEnd + 3)
+    return afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+}
+
 internal fun isSafeSharedContentUriString(rawUri: String?): Boolean {
     val trimmed = rawUri?.trim().orEmpty()
     if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
@@ -40,15 +63,47 @@ internal fun isSafeSharedContentUriString(rawUri: String?): Boolean {
     if (schemeEnd <= 0) return false
     val scheme = trimmed.substring(0, schemeEnd)
     if (!isSafeSharedContentUriScheme(scheme)) return false
-    val afterScheme = trimmed.substring(schemeEnd + 3)
-    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
-    return authority.isNotBlank() && authority.none { it.isWhitespace() }
+    val authority = extractAuthorityFromUriString(trimmed)
+    return authority.isNotBlank() &&
+        !authority.contains('@') &&
+        authority.none { it.isWhitespace() }
 }
 
-internal fun isSafeSharedContentUri(uri: Uri?): Boolean =
-    uri != null &&
-        isSafeSharedContentUriScheme(uri.scheme) &&
-        !uri.authority.isNullOrBlank()
+internal fun isSafeSharedContentUri(uri: Uri?): Boolean {
+    if (uri == null || !isSafeSharedContentUriScheme(uri.scheme)) return false
+    if (uri.userInfo != null) return false
+    val authority = uri.authority ?: return false
+    return authority.isNotBlank() &&
+        !authority.contains('@') &&
+        authority.none { it.isWhitespace() || it.isISOControl() }
+}
+
+private fun resolveContentProviderCompat(pm: PackageManager, authority: String): ProviderInfo? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.resolveContentProvider(authority, 0)
+    }
+
+internal fun isSafeExternalSharedUri(uri: Uri?, context: Context, intent: Intent?): Boolean {
+    if (!isSafeSharedContentUri(uri)) return false
+    val validUri = uri ?: return false
+    val authority = validUri.authority.orEmpty()
+    if (isOwnAppContentAuthority(authority, context.packageName)) return false
+    val provider = runCatching { resolveContentProviderCompat(context.packageManager, authority) }.getOrNull()
+    if (provider?.packageName == context.packageName) return false
+    val hasIntentGrant = ((intent?.flags ?: 0) and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+    val hasUriPerm = runCatching {
+        context.checkUriPermission(
+            validUri,
+            Process.myPid(),
+            Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        ) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+    return hasIntentGrant || hasUriPerm
+}
 
 internal fun combineSharedText(
     subject: String?,
@@ -76,6 +131,17 @@ internal fun filterSafeSharedUriStrings(
     .take(maxUris.coerceAtLeast(0))
     .toList()
 
+internal fun filterSafeSharedUriStringsForPackage(
+    rawUris: List<String?>,
+    ownPackageName: String,
+    maxUris: Int = MAX_SHARED_URIS,
+): List<String> = rawUris.asSequence()
+    .mapNotNull { it?.trim()?.takeIf(::isSafeSharedContentUriString) }
+    .filterNot { isOwnAppContentAuthority(extractAuthorityFromUriString(it), ownPackageName) }
+    .distinct()
+    .take(maxUris.coerceAtLeast(0))
+    .toList()
+
 internal fun parseSharePayloadStrings(
     action: String?,
     subject: String?,
@@ -90,7 +156,7 @@ internal fun parseSharePayloadStrings(
     return ParsedShareStrings(text = combinedText, uriStrings = safeUris)
 }
 
-internal fun parseShareIntent(intent: Intent?): PendingSharePayload? {
+internal fun parseShareIntent(intent: Intent?, context: Context): PendingSharePayload? {
     if (intent == null) return null
     val action = intent.action ?: return null
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
@@ -110,7 +176,7 @@ internal fun parseShareIntent(intent: Intent?): PendingSharePayload? {
     }
     val safeUris = rawUris.asSequence()
         .filterNotNull()
-        .filter(::isSafeSharedContentUri)
+        .filter { isSafeExternalSharedUri(it, context, intent) }
         .distinctBy { it.toString() }
         .take(MAX_SHARED_URIS)
         .toList()

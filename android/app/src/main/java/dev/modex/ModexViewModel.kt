@@ -399,8 +399,11 @@ class ModexViewModel(application: Application, internal val storageName: String 
     val gitActionError: String get() = gitState.actionError
     val gitActionSuccess: String get() = gitState.actionSuccess
     val gitCommitSuccessNonce: Int get() = gitState.commitSuccessNonce
+    internal data class SnippetRequest(val method: String, val seq: Long)
     var hostSnippetsSupported by mutableStateOf(true); internal set
-    internal val snippetRequests = mutableMapOf<Long, String>()
+    var hostSnippetsError by mutableStateOf(""); internal set
+    internal var snippetSyncSeq: Long = 0L
+    internal val snippetRequests = mutableMapOf<Long, SnippetRequest>()
     internal val previewTargets: List<PreviewTarget> get() = previewState.targets
     val previewTargetsLoading: Boolean get() = previewState.targetsLoading
     val previewTargetsError: String get() = previewState.targetsError
@@ -721,14 +724,19 @@ class ModexViewModel(application: Application, internal val storageName: String 
     fun discardGitHunk(path: String, hunkIndex: Int) =
         gitState.discardHunk(path, hunkIndex)
     fun discardGitFile(path: String, untracked: Boolean) = gitState.discardFile(path, untracked)
+    fun clearHostSnippetsError() { hostSnippetsError = "" }
     fun refreshHostSnippets() {
         if (!connected || !hostSnippetsSupported) return
+        val seq = snippetSyncSeq
+        hostSnippetsError = ""
         request("snippets/list", JSONObject())?.let { id ->
-            snippetRequests[id] = "snippets/list"
+            snippetRequests[id] = SnippetRequest("snippets/list", seq)
         }
     }
     internal fun upsertHostSnippet(snippet: PromptSnippet) {
         if (!connected || !hostSnippetsSupported) return
+        val seq = ++snippetSyncSeq
+        hostSnippetsError = ""
         val params = JSONObject()
             .put("name", snippet.name)
             .put("body", snippet.body)
@@ -738,29 +746,41 @@ class ModexViewModel(application: Application, internal val storageName: String 
                 if (snippet.tags.isNotEmpty()) put("tags", JSONArray(snippet.tags))
             }
         request("snippets/upsert", params, snippet.name)?.let { id ->
-            snippetRequests[id] = "snippets/upsert"
+            snippetRequests[id] = SnippetRequest("snippets/upsert", seq)
         }
     }
     fun deleteHostSnippet(name: String) {
         val clean = normalizeSnippetName(name)
         if (!connected || !hostSnippetsSupported || clean.isEmpty()) return
+        val seq = ++snippetSyncSeq
+        hostSnippetsError = ""
         request("snippets/delete", JSONObject().put("name", clean), clean)?.let { id ->
-            snippetRequests[id] = "snippets/delete"
+            snippetRequests[id] = SnippetRequest("snippets/delete", seq)
         }
     }
     internal fun applyHostSnippetResponse(id: Long, method: String, frame: JSONObject) {
-        snippetRequests.remove(id)
-        if (!connected || method !in SNIPPET_RPC_METHODS) return
+        val tracked = snippetRequests.remove(id) ?: return
+        if (!connected || tracked.method != method || method !in SNIPPET_RPC_METHODS) return
         val errObj = frame.optJSONObject("error")
         if (frame.has("error") || errObj != null) {
             val errMsg = errObj?.optString("message").orEmpty()
             if (isHostSnippetsUnsupportedError(errMsg)) {
                 hostSnippetsSupported = false
+                hostSnippetsError = ""
+            } else {
+                val fallback = errMsg.ifBlank { "unknown error" }
+                hostSnippetsError = trNow(
+                    "Host snippet sync failed: $fallback",
+                    "Đồng bộ mẫu prompt với host thất bại: $fallback",
+                    ModexI18n.current(),
+                )
             }
             return
         }
+        if (tracked.seq != snippetSyncSeq) return
         val result = frame.optJSONObject("result") ?: return
         if (result.optJSONArray("snippets") == null) return
+        hostSnippetsError = ""
         val hostItems = parseHostSnippetsResponse(result)
         val store = (getApplication<Application>() as? ModexApplication)?.promptSnippets ?: return
         store.replaceAll(mergeHostSnippetsWithLocal(hostItems, store.snippets))

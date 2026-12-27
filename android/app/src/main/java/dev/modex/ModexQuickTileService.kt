@@ -14,23 +14,25 @@ class ModexQuickTileService : TileService() {
         val app = application as? ModexApplication
         val sessionEntries = app?.sessions?.entries.orEmpty()
         val connectedEntry = sessionEntries.firstOrNull { it.value.connected }
-        val anyRunning = sessionEntries.any { it.value.runningThreads.isNotEmpty() || it.value.busy }
+        val anyRunning = sessionEntries.any { it.value.connected && (it.value.runningThreads.isNotEmpty() || it.value.busy) }
         val anyConnected = connectedEntry != null
+        val lang = ModexI18n.current()
 
         tile.state = if (anyConnected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Modex"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
-                anyRunning -> "Running"
+                anyRunning -> trNow("Running", "Đang chạy", lang)
                 connectedEntry != null -> {
                     val (profileId, vm) = connectedEntry
                     val conn = vm.savedConnection
+                    val connectedLabel = trNow("Connected", "Đã kết nối", lang)
                     app?.connections
                         ?.hostDisplayName(profileId, conn?.relayHostId.orEmpty(), conn?.host.orEmpty())
-                        ?.ifBlank { "Connected" }
-                        ?: "Connected"
+                        ?.ifBlank { connectedLabel }
+                        ?: connectedLabel
                 }
-                else -> "Open"
+                else -> trNow("Open", "Mở", lang)
             }
         }
         tile.updateTile()

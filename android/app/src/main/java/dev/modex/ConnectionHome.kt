@@ -1034,6 +1034,48 @@ internal fun ConnectionHome(
         onDismiss = app.notifier::dismissInAppBanner,
         modifier = Modifier.align(Alignment.TopCenter),
     )
+    val homePendingShare = ModexShareQueue.pendingSharePayload
+    LaunchedEffect(homePendingShare) {
+        if (homePendingShare != null && (homePendingShare.isExpired() || (homePendingShare.text.isBlank() && homePendingShare.uris.isEmpty()))) {
+            ModexShareQueue.pendingSharePayload = null
+        }
+    }
+    if (!create && profile == null && homePendingShare != null && !homePendingShare.isExpired()) {
+        val palette = LocalModexPalette.current
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = modexFloatingGlassOverlayColor(palette.mantle, palette),
+            border = androidx.compose.foundation.BorderStroke(0.5.dp, softHairline(palette)),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    tr(
+                        "Shared item ready — open a host to choose a chat",
+                        "Có nội dung chia sẻ — mở máy chủ để chọn cuộc trò chuyện",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.text,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = { ModexShareQueue.pendingSharePayload = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(tr("Discard", "Bỏ"), color = palette.danger)
+                }
+            }
+        }
+    }
     }
     issue?.let { (host, message) ->
         ConnectionIssueDialog(

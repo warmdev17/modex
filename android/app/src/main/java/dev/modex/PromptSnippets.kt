@@ -10,8 +10,8 @@ import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal const val MAX_PROMPT_SNIPPETS = 64
-internal const val MAX_SNIPPET_BODY_CHARS = 8_000
+internal const val MAX_PROMPT_SNIPPETS = 200
+internal const val MAX_SNIPPET_BODY_CHARS = 32_000
 internal const val MAX_SNIPPET_DESCRIPTION_CHARS = 200
 
 internal data class PromptSnippet(
@@ -82,7 +82,7 @@ internal fun normalizeSnippetName(raw: String): String {
         .replace(Regex("[^a-z0-9._-]"), "")
         .replace(Regex("-+"), "-")
         .trim('.', '-', '_')
-    return cleaned.take(48).trimEnd('.', '-', '_')
+    return cleaned.take(64).trimEnd('.', '-', '_')
 }
 
 internal fun normalizeSnippetTags(raw: String): List<String> {
@@ -176,7 +176,7 @@ internal fun mergeHostSnippetsWithLocal(
     hostSnippets: List<PromptSnippet>,
     localSnippets: List<PromptSnippet>,
 ): List<PromptSnippet> {
-    if (hostSnippets.isEmpty()) return emptyList()
+    if (hostSnippets.isEmpty()) return capPromptSnippets(sortPromptSnippets(localSnippets))
     val hostByName = LinkedHashMap<String, PromptSnippet>(hostSnippets.size)
     for (item in hostSnippets) {
         val key = normalizeSnippetName(item.name)
@@ -188,8 +188,14 @@ internal fun mergeHostSnippetsWithLocal(
     for (local in localSnippets) {
         val key = normalizeSnippetName(local.name)
         if (key.isEmpty() || !emitted.add(key)) continue
-        val hostItem = hostByName.remove(key) ?: continue
-        merged += hostItem.copy(pinned = local.pinned)
+        val hostItem = hostByName.remove(key)
+        if (hostItem == null) {
+            merged += local
+        } else if (hostItem.updatedAtMs >= local.updatedAtMs || local.updatedAtMs == 0L) {
+            merged += hostItem.copy(pinned = local.pinned)
+        } else {
+            merged += local
+        }
     }
     for (remaining in hostByName.values) {
         if (emitted.add(remaining.name)) {

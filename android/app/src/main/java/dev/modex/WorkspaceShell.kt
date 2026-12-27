@@ -1740,12 +1740,13 @@ private fun WorkspaceMainScaffold(
         }
         }
         if (snippetsSheetOpen && snippetStore != null) {
-            val hostVm = activeHostVm
-            val canSyncHostSnippets = connected && hostVm?.hostSnippetsSupported == true
+            val syncVm = if (connected && activeHostVm?.hostSnippetsSupported == true) activeHostVm else null
             PromptSnippetsSheet(
                 snippets = snippetStore.snippets,
-                hostSynced = canSyncHostSnippets,
-                onRefreshHost = if (canSyncHostSnippets && hostVm != null) ({ hostVm.refreshHostSnippets() }) else null,
+                hostSynced = syncVm != null,
+                syncError = syncVm?.hostSnippetsError.orEmpty(),
+                onClearSyncError = syncVm?.let { vm -> { vm.clearHostSnippetsError() } },
+                onRefreshHost = syncVm?.let { vm -> { vm.refreshHostSnippets() } },
                 onInsert = { item ->
                     val expanded = expandPromptSnippet(
                         body = item.body,
@@ -1758,15 +1759,13 @@ private fun WorkspaceMainScaffold(
                 },
                 onSave = { name, title, body, tags ->
                     snippetStore.upsert(name, title, body, tags).onSuccess { saved ->
-                        if (connected && hostVm?.hostSnippetsSupported == true) {
-                            hostVm.upsertHostSnippet(saved)
-                        }
+                        syncVm?.upsertHostSnippet(saved)
                     }
                 },
                 onDelete = { name ->
                     val deleted = snippetStore.delete(name)
-                    if (deleted && connected && hostVm?.hostSnippetsSupported == true) {
-                        hostVm.deleteHostSnippet(name)
+                    if (deleted) {
+                        syncVm?.deleteHostSnippet(name)
                     }
                 },
                 onTogglePin = { name -> snippetStore.togglePin(name) },

@@ -456,9 +456,9 @@ internal fun modexGlassInnerControlColor(
     }
     return when {
         !enhancedEffects && palette.isDark -> lerp(palette.surface, Color.White, 0.14f).copy(alpha = 0.34f)
-        !enhancedEffects -> lerp(palette.base, Color.White, 0.55f).copy(alpha = 0.70f)
+        !enhancedEffects -> lerp(palette.surface, palette.text, 0.05f).copy(alpha = 0.56f)
         palette.isDark -> lerp(palette.surface, Color.White, 0.20f).copy(alpha = 0.22f)
-        else -> lerp(palette.base, Color.White, 0.72f).copy(alpha = 0.50f)
+        else -> lerp(palette.surface, palette.text, 0.06f).copy(alpha = 0.46f)
     }
 }
 

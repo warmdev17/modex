@@ -600,6 +600,8 @@ internal fun ModexViewModel.sleepForBackgroundIdleImpl() {
     agentsDiscovered = false
     projectCreateRequests.clear()
     snippetRequests.clear()
+    snippetSyncSeq++
+    hostSnippetsError = ""
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
@@ -660,7 +662,7 @@ internal fun ModexViewModel.forgetImpl() {
     resetCatalogueCacheImpl(clearVisible = true)
     chatAgents = listOf(ChatAgent(CODEX_AGENT, "Codex", true))
     journal = JournalState(); config = null; savedConnection = null; pending.clear(); handledPlans = emptySet(); planSending = false; sessions.reset(); decisions = emptyList(); answeringDecisionIds = emptySet(); threads = emptyList()
-    snippetRequests.clear(); hostSnippetsSupported = true
+    snippetRequests.clear(); snippetSyncSeq++; hostSnippetsSupported = true; hostSnippetsError = ""
 }
 
 internal fun ModexViewModel.importKeyImpl(bytes: ByteArray) {
@@ -687,7 +689,9 @@ internal fun ModexViewModel.clearJournalStateImpl(replacement: JournalState = Jo
     projectsListGeneration++
     projectListRequests.clear()
     snippetRequests.clear()
+    snippetSyncSeq++
     hostSnippetsSupported = true
+    hostSnippetsError = ""
     antigravityTitleEventRequests.clear()
     queuedAnswerRequests.clear()
     sentAttachmentPaths.clear(); steeringDrafts.clear()
@@ -724,7 +728,9 @@ internal fun ModexViewModel.configureImpl(value: Connection): Boolean {
         attachments.clear(); projects = emptyList(); projectMembership = emptyMap(); threadAgents = emptyMap(); defaultProjectsDir = ""; lastProjectParent = ""; expandedProjects = emptyList(); pinnedThreads = emptyList(); unreadThreads = emptySet(); recentVisitedThreads = emptyList(); projectCreateError = ""; createdProjectEvent = null; projectCreateRequests.clear()
         orchestratorState.resetState()
         snippetRequests.clear()
+        snippetSyncSeq++
         hostSnippetsSupported = true
+        hostSnippetsError = ""
         hostOps.resetHostReloadState()
         hostOps.resetHostStorageState()
         hostOps.resetHostUpdateState()
@@ -872,7 +878,9 @@ internal fun ModexViewModel.connectInternalImpl(value: Connection, fromAutoRecon
                             agentsLoading = false
                             agentsDiscovered = false
                             snippetRequests.clear()
+                            snippetSyncSeq++
                             hostSnippetsSupported = true
+                            hostSnippetsError = ""
                             // Prioritize project and session lists ahead of slower readiness probes.
                             refreshThreads()
                             if (capabilities.orchestratorRuns) orchestratorState.refreshRuns()
@@ -1054,7 +1062,9 @@ internal fun ModexViewModel.disconnectImpl() {
     val current = transport; transport = null; connected = false; usingRelay = false; connecting = false; projectCreating = false; agentsLoading = false; agentsDiscovered = false
     orchestratorState.resetState()
     snippetRequests.clear()
+    snippetSyncSeq++
     hostSnippetsSupported = true
+    hostSnippetsError = ""
     hostOps.resetHostReloadState()
     hostOps.resetHostStorageState()
     hostOps.resetHostUpdateState()
