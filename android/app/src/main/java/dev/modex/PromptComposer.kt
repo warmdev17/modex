@@ -819,13 +819,24 @@ internal fun PromptComposer(
             }
         }
 
-        // Measured docked bottom area: transparent in GLASSY so scrolled messages glide beneath the
-        // floating pill; opaque base slab in BASIC so no text peeks through rounded corners/gutters.
+        // Measured docked bottom area: progressive Liquid Glass blur curtain in GLASSY when native
+        // backdrop blur is active; opaque base slab in BASIC so no text peeks through rounded corners.
+        val liquidGlassActive = uiStyle == ModexUiStyle.GLASSY && LocalLiquidGlassBackdrop.current?.active == true
         Column(
             Modifier
                 .fillMaxWidth()
                 .onSizeChanged { onDockedHeightChanged?.invoke(it.height) }
-                .then(if (uiStyle == ModexUiStyle.BASIC) Modifier.background(palette.base) else Modifier)
+                .then(
+                    when {
+                        uiStyle == ModexUiStyle.BASIC -> Modifier.background(palette.base)
+                        liquidGlassActive -> Modifier.modexLiquidGlassEdgeCurtain(
+                            fromTop = false,
+                            blurRadius = 18.dp,
+                            subtle = true,
+                        )
+                        else -> Modifier
+                    },
+                )
                 .padding(bottom = if (compactLandscape) 4.dp else 10.dp),
         ) {
             dockedBannerSlot?.invoke()
@@ -878,8 +889,19 @@ internal fun PromptComposer(
         // 2-state pill composer with ONE persistent BasicTextField (never unmounted on expand)
         // and a single compact circular right action button (Send / Stop / Voice).
         val composerShape = remember(expanded) { RoundedCornerShape(if (expanded) 18.dp else 26.dp) }
+        val composerCornerRadius = if (expanded) 18.dp else 26.dp
         val isPlanMode = mode.equals("plan", ignoreCase = true)
         val composerBg = modexGlassComposerColor(isPlanMode = isPlanMode, expanded = expanded, palette = palette)
+        val composerLensTint = if (liquidGlassActive) {
+            modexLiquidGlassLensTintColor(
+                palette = palette,
+                role = LiquidGlassRole.COMPOSER,
+                isPlanMode = isPlanMode,
+                expanded = expanded,
+            )
+        } else {
+            Color.Transparent
+        }
         val composerBorder = when {
             isPlanMode && fieldFocused -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.78f))
             isPlanMode -> BorderStroke(1.dp, palette.planAccent.copy(alpha = 0.62f))
@@ -889,14 +911,33 @@ internal fun PromptComposer(
         val inputContainerDesc = tr("Message input container", "Khung nhập tin nhắn")
         Surface(
             shape = composerShape,
-            color = composerBg,
-            border = composerBorder,
-            modifier = Modifier.fillMaxWidth().blockSidebarSwipe().semantics { contentDescription = inputContainerDesc },
+            color = if (liquidGlassActive) Color.Transparent else composerBg,
+            border = if (liquidGlassActive && !isPlanMode && !fieldFocused) null else composerBorder,
+            modifier = Modifier
+                .fillMaxWidth()
+                .blockSidebarSwipe()
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier.modexLiquidGlassLens(
+                            shape = composerShape,
+                            cornerRadius = composerCornerRadius,
+                            tintColor = composerLensTint,
+                            fallbackBase = palette.base,
+                            blurRadius = if (expanded) 20.dp else 18.dp,
+                            refractStrength = 12.dp,
+                            bevelWidth = 14.dp,
+                            rimIntensity = 1.0f,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics { contentDescription = inputContainerDesc },
         ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .modexGlassSheen(composerShape, palette, strong = false)
+                    .then(if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(composerShape, palette, strong = false))
                     .padding(
                         start = 6.dp,
                         end = 6.dp,

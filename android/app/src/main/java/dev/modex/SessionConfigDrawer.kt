@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -279,10 +280,12 @@ internal fun SessionConfigDrawer(
     }
     BackHandler(enabled = backEnabled) { onDismiss() }
     val glassyDrawer = LocalModexUiStyle.current == ModexUiStyle.GLASSY
+    val drawerBackdrop = rememberLiquidGlassBackdropState()
+    val liquidGlassActive = glassyDrawer && drawerBackdrop.active
     Box(
         Modifier
             .fillMaxSize()
-            .modexAmbientGlassBackdrop()
+            .then(if (!liquidGlassActive) Modifier.modexAmbientGlassBackdrop() else Modifier)
             .semantics { contentDescription = sessionMenuDesc },
     ) {
         Surface(
@@ -294,7 +297,21 @@ internal fun SessionConfigDrawer(
             val density = LocalDensity.current
             var topBarHeightPx by remember { mutableIntStateOf(0) }
             val topClearance = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else 56.dp
+            CompositionLocalProvider(LocalLiquidGlassBackdrop provides drawerBackdrop) {
             Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (liquidGlassActive) {
+                                Modifier
+                                    .modexAmbientGlassBackdrop()
+                                    .liquidGlassBackdropSource(drawerBackdrop)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
                 Column(
                     Modifier.fillMaxSize()
                         .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
@@ -804,6 +821,7 @@ internal fun SessionConfigDrawer(
                         SessionInsightsCard(insights = sessionInsights)
                     }
                 }
+                }
                 ModexGlassTopBar(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -831,6 +849,7 @@ internal fun SessionConfigDrawer(
                         }
                     }
                 }
+            }
             }
         }
     }

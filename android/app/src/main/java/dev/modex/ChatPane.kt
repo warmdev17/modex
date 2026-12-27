@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -250,9 +251,16 @@ internal fun ChatPane(
     onMessageScrollHandled: ((Boolean) -> Unit)? = null,
     topClearance: Dp = 0.dp,
     composerBottomClearance: Dp = 0.dp,
+    backdropSessionKey: String = "",
+    backdropIsPlanMode: Boolean = false,
+    backdropIsWorking: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
+    val backdrop = LocalLiquidGlassBackdrop.current
+    val liquidGlassActive = backdrop?.active == true
+    val showTranscriptOverlaysNow = !(historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) &&
+        !(!promptJump.active && displayItems.isEmpty() && selectedDecisions.isEmpty() && !hasOlderHistory)
     val overlayBottomClearance = if (checkpointSlot == null) composerBottomClearance else 0.dp
     val density = LocalDensity.current
     val showScrollThresholdPx = remember(density) { with(density) { 120.dp.roundToPx() } }
@@ -518,7 +526,30 @@ internal fun ChatPane(
             }
     }
 
-    Column(modifier) {
+    Box(modifier) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier
+                            .modexAmbientGlassBackdrop(
+                                sessionKey = backdropSessionKey,
+                                isPlanMode = backdropIsPlanMode,
+                                isWorking = backdropIsWorking,
+                            )
+                            .liquidGlassBackdropSource(backdrop)
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                .modexSymmetricCutoutHorizontalPadding(),
+        ) {
         if (historyLoading && displayItems.isEmpty() && selectedDecisions.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(top = topClearance, bottom = overlayBottomClearance).observeQuickTap(onDismissFocus)) {
                 SkeletonBubbleList()
@@ -877,6 +908,22 @@ internal fun ChatPane(
                     }
                 }
             }
+        }
+        checkpointSlot?.let { slot ->
+            Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
+                slot()
+            }
+        }
+        }
+        }
+        // Floating overlays sit OUTSIDE liquidGlassBackdropSource so lens invalidations never dirty the source.
+        if (showTranscriptOverlaysNow) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+                    .modexSymmetricCutoutHorizontalPadding(),
+            ) {
             ScrollToLatestButtonPill(
                 visible = showScrollToLatest,
                 modifier = Modifier
@@ -937,6 +984,11 @@ internal fun ChatPane(
                     val prevBaseBg = palette.surface
                     val prevRestBg = modexFloatingGlassOverlayColor(prevBaseBg, palette)
                     val prevContainerBg = if (prevPressed && canTap) pressedContainerColor(prevRestBg, palette) else prevRestBg
+                    val prevLensTint = if (liquidGlassActive) {
+                        modexLiquidGlassLensTintColor(palette, LiquidGlassRole.FLOATING_PILL, pressed = prevPressed && canTap)
+                    } else {
+                        Color.Transparent
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -968,16 +1020,34 @@ internal fun ChatPane(
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
-                            color = prevContainerBg,
+                            color = if (liquidGlassActive) Color.Transparent else prevContainerBg,
                             contentColor = palette.text,
                             shape = CircleShape,
                             shadowElevation = 0.dp,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 40.dp)
+                                .then(
+                                    if (liquidGlassActive) {
+                                        Modifier.modexLiquidGlassLens(
+                                            shape = CircleShape,
+                                            cornerRadius = 20.dp,
+                                            tintColor = prevLensTint,
+                                            fallbackBase = palette.base,
+                                            blurRadius = 16.dp,
+                                            refractStrength = 11.dp,
+                                            bevelWidth = 12.dp,
+                                            rimIntensity = 0.95f,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .modexGlassSheen(CircleShape, palette, strong = true)
+                                    .then(if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(CircleShape, palette, strong = true))
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -993,10 +1063,6 @@ internal fun ChatPane(
                     }
                 }
             }
-        }
-        checkpointSlot?.let { slot ->
-            Box(Modifier.fillMaxWidth().padding(bottom = composerBottomClearance)) {
-                slot()
             }
         }
     }

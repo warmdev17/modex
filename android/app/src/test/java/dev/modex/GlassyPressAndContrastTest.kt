@@ -1256,4 +1256,141 @@ class GlassyPressAndContrastTest {
             topBarBody.contains("if (showDivider && !glassy)"),
         )
     }
+
+    @Test
+    fun liquidGlassLensTintsMaintainWcagContrastAndApiGatesAcross19x9Themes() {
+        assertFalse(supportsNativeBackdropBlur(30))
+        assertTrue(supportsNativeBackdropBlur(31))
+        assertFalse(supportsLiquidGlassShader(32))
+        assertTrue(supportsLiquidGlassShader(33))
+
+        // Verify AGSL safety: required uniforms declared and no reversed smoothstep(hi, lo, x) numeric literals.
+        for (uniform in listOf(
+            "uniform shader content;",
+            "uniform float2 size;",
+            "uniform float2 pad;",
+            "uniform float2 totalSize;",
+            "uniform float cornerRadius;",
+            "uniform float bevelWidth;",
+            "uniform float refractStrength;",
+            "uniform float chromaticSpread;",
+            "uniform float4 tintColor;",
+            "uniform float isDark;",
+            "uniform float rimIntensity;",
+        )) {
+            assertTrue("LIQUID_GLASS_LENS_AGSL missing $uniform", LIQUID_GLASS_LENS_AGSL.contains(uniform))
+        }
+        val smoothstepLiterals = Regex("""smoothstep\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,""")
+        for (m in smoothstepLiterals.findAll(LIQUID_GLASS_LENS_AGSL)) {
+            val lo = m.groupValues[1].toFloat()
+            val hi = m.groupValues[2].toFloat()
+            assertTrue("Reversed smoothstep($lo, $hi, ...) found in LIQUID_GLASS_LENS_AGSL", lo < hi)
+        }
+
+        // Verify two realistic optical layers across all 19 themes x 9 accents + 4 custom hexes:
+        // (1) over ambientBackdropPeakColor (full AA >= 4.5 for text & subtext),
+        // (2) over blurred scrolled prose (lerp(peak, text, 0.14) for lenses, 0.20 for SHEET).
+        val customHexes = listOf("#FF4D8D", "#00E5FF", "#A855F7", "#1E3A8A")
+        val accentIds = ACCENT_PRESETS.map { it.id } + customHexes
+        val failures = mutableListOf<String>()
+        for (spec in MODEX_THEMES) {
+            for (accentId in accentIds) {
+                val (p, s) = resolveThemeAndSyntax(spec.id, accentId)
+                val peak = ambientBackdropPeakColor(p.base, p, s, enhancedEffects = true, intensity = ModexBackdropIntensity.VIVID)
+                val edgeBarPeak = modexGlassEdgeBarPeakColor(p, ModexUiStyle.GLASSY, enhancedEffects = true)
+                val headerUnder = edgeBarPeak.compositeOver(peak)
+                val scrolledLens = lerp(peak, p.text, 0.14f)
+                val scrolledSheet = lerp(peak, p.text, 0.20f)
+
+                for (isPlan in listOf(false, true)) {
+                    for (expanded in listOf(false, true)) {
+                        val tint = modexLiquidGlassLensTintColor(
+                            palette = p,
+                            role = LiquidGlassRole.COMPOSER,
+                            isPlanMode = isPlan,
+                            expanded = expanded,
+                        )
+                        val peakComp = tint.compositeOver(peak)
+                        val peakTextCr = contrastRatio(p.text, peakComp)
+                        val peakSubCr = contrastRatio(p.subtext, peakComp)
+                        if (peakTextCr < 4.5f) failures += "${spec.id}/$accentId COMPOSER(peak) plan=$isPlan exp=$expanded text=%.2f".format(peakTextCr)
+                        if (peakSubCr < 4.5f) failures += "${spec.id}/$accentId COMPOSER(peak) plan=$isPlan exp=$expanded subtext=%.2f".format(peakSubCr)
+
+                        val scrollComp = tint.compositeOver(scrolledLens)
+                        val scrollTextCr = contrastRatio(p.text, scrollComp)
+                        val scrollSubCr = contrastRatio(p.subtext, scrollComp)
+                        if (scrollTextCr < 4.5f) failures += "${spec.id}/$accentId COMPOSER(scroll) plan=$isPlan exp=$expanded text=%.2f".format(scrollTextCr)
+                        if (scrollSubCr < 3.8f) failures += "${spec.id}/$accentId COMPOSER(scroll) plan=$isPlan exp=$expanded subtext=%.2f".format(scrollSubCr)
+                    }
+                }
+
+                val pillTint = modexLiquidGlassLensTintColor(palette = p, role = LiquidGlassRole.FLOATING_PILL)
+                val pillPeakComp = pillTint.compositeOver(peak)
+                val pillPeakText = contrastRatio(p.text, pillPeakComp)
+                val pillPeakSub = contrastRatio(p.subtext, pillPeakComp)
+                if (pillPeakText < 4.5f) failures += "${spec.id}/$accentId FLOATING_PILL(peak) text=%.2f".format(pillPeakText)
+                if (pillPeakSub < 4.5f) failures += "${spec.id}/$accentId FLOATING_PILL(peak) subtext=%.2f".format(pillPeakSub)
+                val pillScrollComp = pillTint.compositeOver(scrolledLens)
+                val pillScrollText = contrastRatio(p.text, pillScrollComp)
+                val pillScrollSub = contrastRatio(p.subtext, pillScrollComp)
+                if (pillScrollText < 4.5f) failures += "${spec.id}/$accentId FLOATING_PILL(scroll) text=%.2f".format(pillScrollText)
+                if (pillScrollSub < 3.8f) failures += "${spec.id}/$accentId FLOATING_PILL(scroll) subtext=%.2f".format(pillScrollSub)
+
+                val headerTint = modexLiquidGlassLensTintColor(palette = p, role = LiquidGlassRole.HEADER_CIRCLE)
+                val headerPeakComp = headerTint.compositeOver(headerUnder)
+                val headerPeakText = contrastRatio(p.text, headerPeakComp)
+                val headerPeakSub = contrastRatio(p.subtext, headerPeakComp)
+                if (headerPeakText < 4.5f) failures += "${spec.id}/$accentId HEADER_CIRCLE(peak) text=%.2f".format(headerPeakText)
+                if (headerPeakSub < 4.5f) failures += "${spec.id}/$accentId HEADER_CIRCLE(peak) subtext=%.2f".format(headerPeakSub)
+                val headerScrollComp = headerTint.compositeOver(scrolledLens)
+                val headerScrollText = contrastRatio(p.text, headerScrollComp)
+                val headerScrollSub = contrastRatio(p.subtext, headerScrollComp)
+                if (headerScrollText < 4.5f) failures += "${spec.id}/$accentId HEADER_CIRCLE(scroll) text=%.2f".format(headerScrollText)
+                if (headerScrollSub < 3.0f) failures += "${spec.id}/$accentId HEADER_CIRCLE(scroll) subtext=%.2f".format(headerScrollSub)
+
+                if (!p.isDark) {
+                    val overBase = headerTint.compositeOver(p.base)
+                    if (overBase.luminance() >= p.base.luminance() - 0.01f) {
+                        failures += "${spec.id}/$accentId Light HEADER_CIRCLE lacks darker separation from base"
+                    }
+                }
+
+                val sheetTint = modexSheetLiquidGlassColor(p)
+                val sheetComp = sheetTint.compositeOver(scrolledSheet)
+                val sheetTextCr = contrastRatio(p.text, sheetComp)
+                val sheetSubCr = contrastRatio(p.subtext, sheetComp)
+                if (sheetTextCr < 4.5f) failures += "${spec.id}/$accentId SHEET text=%.2f".format(sheetTextCr)
+                if (sheetSubCr < 4.5f) failures += "${spec.id}/$accentId SHEET subtext=%.2f".format(sheetSubCr)
+            }
+        }
+        assertTrue("Liquid Glass contrast failures:\n" + failures.joinToString("\n"), failures.isEmpty())
+
+        // Structural guards ensuring Liquid Glass is wired across all target screens and chrome.
+        val srcCandidates = listOf(
+            java.io.File("src/main/java/dev/modex"),
+            java.io.File("app/src/main/java/dev/modex"),
+            java.io.File("android/app/src/main/java/dev/modex"),
+        )
+        val srcDir = srcCandidates.firstOrNull { it.isDirectory }
+            ?: error("Could not locate android main sources from cwd=${java.io.File(".").absolutePath}")
+
+        assertTrue(java.io.File(srcDir, "WorkspaceShell.kt").readText().contains("LocalLiquidGlassBackdrop provides chatBackdrop"))
+        assertTrue(java.io.File(srcDir, "ChatPane.kt").readText().contains(".liquidGlassBackdropSource(backdrop)"))
+        assertTrue(java.io.File(srcDir, "ChatPane.kt").readText().contains(".modexLiquidGlassLens("))
+        assertTrue(java.io.File(srcDir, "PromptComposer.kt").readText().contains(".modexLiquidGlassEdgeCurtain("))
+        assertTrue(java.io.File(srcDir, "PromptComposer.kt").readText().contains(".modexLiquidGlassLens("))
+        assertTrue(java.io.File(srcDir, "TranscriptScrollControls.kt").readText().contains(".modexLiquidGlassLens("))
+        assertTrue(java.io.File(srcDir, "ModexSheets.kt").readText().contains(".modexLiquidGlassLens("))
+        val sessionsText = java.io.File(srcDir, "SessionsScreen.kt").readText()
+        assertTrue(sessionsText.contains(".liquidGlassBackdropSource(sessionsBackdrop)"))
+        assertTrue(sessionsText.contains(".modexLiquidGlassEdgeCurtain("))
+        assertTrue(sessionsText.contains(".modexLiquidGlassLens("))
+        assertTrue(java.io.File(srcDir, "SessionConfigDrawer.kt").readText().contains(".liquidGlassBackdropSource(drawerBackdrop)"))
+        assertTrue(java.io.File(srcDir, "ModexTheme.kt").readText().contains(".modexLiquidGlassEdgeCurtain(fromTop = true)"))
+        val sheetsText = java.io.File(srcDir, "ModexSheets.kt").readText()
+        assertTrue(sheetsText.contains("rememberCrossWindowBlurEnabled()"))
+        assertTrue(sheetsText.contains("modexSheetLiquidGlassColor(palette)"))
+        assertTrue(sheetsText.contains("blurBehindRadius ="))
+        assertTrue(java.io.File(srcDir, "TurnActivitySheet.kt").readText().contains(".modexScrollEdgeFeather("))
+    }
 }

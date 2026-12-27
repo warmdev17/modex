@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -81,12 +82,18 @@ internal fun ScrollToLatestButtonPill(
         modifier = modifier,
     ) {
         val palette = LocalModexPalette.current
+        val liquidGlassActive = LocalLiquidGlassBackdrop.current?.active == true
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectModexPressedAsState()
         val scrollDesc = tr("Scroll to latest", "Cuộn xuống mới nhất")
         val baseBg = palette.surface
         val restBg = modexFloatingGlassOverlayColor(baseBg, palette)
         val containerBg = if (pressed) pressedContainerColor(restBg, palette) else restBg
+        val lensTint = if (liquidGlassActive) {
+            modexLiquidGlassLensTintColor(palette, LiquidGlassRole.FLOATING_PILL, pressed = pressed)
+        } else {
+            Color.Transparent
+        }
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -101,12 +108,29 @@ internal fun ScrollToLatestButtonPill(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                color = containerBg,
+                color = if (liquidGlassActive) Color.Transparent else containerBg,
                 shape = CircleShape,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier
+                    .size(38.dp)
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier.modexLiquidGlassLens(
+                                shape = CircleShape,
+                                cornerRadius = 19.dp,
+                                tintColor = lensTint,
+                                fallbackBase = palette.base,
+                                blurRadius = 14.dp,
+                                refractStrength = 10.dp,
+                                bevelWidth = 10.dp,
+                                rimIntensity = 0.95f,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 Box(
-                    modifier = Modifier.modexGlassSheen(CircleShape, palette, strong = true),
+                    modifier = if (liquidGlassActive) Modifier else Modifier.modexGlassSheen(CircleShape, palette, strong = true),
                     contentAlignment = Alignment.Center,
                 ) {
                     ChatGlyph(ChatIcon.Down, null, color = palette.text, glyphSize = 18.dp)

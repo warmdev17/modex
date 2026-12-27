@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -185,8 +186,10 @@ private tailrec fun findDialogWindow(view: View?): Window? {
 internal fun SyncDialogSystemBars(
     palette: ModexPalette = LocalModexPalette.current,
     clearDimBehind: Boolean = false,
+    blurBehindRadius: Dp = 0.dp,
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
     val lightBars = shouldUseLightSystemBars(palette)
     SideEffect {
         val window = findDialogWindow(view) ?: return@SideEffect
@@ -207,6 +210,23 @@ internal fun SyncDialogSystemBars(
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val blurPx = with(density) { blurBehindRadius.roundToPx() }.coerceIn(0, 150)
+            val lp = window.attributes
+            if (blurPx > 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (lp.blurBehindRadius != blurPx) {
+                    lp.blurBehindRadius = blurPx
+                    window.attributes = lp
+                }
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                if (lp.blurBehindRadius != 0) {
+                    lp.blurBehindRadius = 0
+                    window.attributes = lp
+                }
+            }
         }
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBars
@@ -414,7 +434,12 @@ internal fun Modifier.modexChromeEdgeFade(
     if (topClearance <= 0.dp && bottomClearance <= 0.dp) return this
     val palette = LocalModexPalette.current
     val enhancedEffects = LocalModexEnhancedEffects.current
-    val peek = chromeEdgeFadePeekAlphas(palette = palette, enhancedEffects = enhancedEffects)
+    val liveBlur = LocalLiquidGlassBackdrop.current?.active == true
+    val peek = if (liveBlur) {
+        ChromeEdgeFadePeekAlphas(innerPeekAlpha = 0.92f, outerEdgeAlpha = 0.25f)
+    } else {
+        chromeEdgeFadePeekAlphas(palette = palette, enhancedEffects = enhancedEffects)
+    }
     return this
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithContent {
@@ -1346,6 +1371,7 @@ internal fun ModexGlassTopBar(
     val uiStyle = LocalModexUiStyle.current
     val enhanced = LocalModexEnhancedEffects.current
     val glassy = uiStyle == ModexUiStyle.GLASSY
+    val liveBlur = glassy && LocalLiquidGlassBackdrop.current?.active == true
     Surface(
         color = if (glassy) Color.Transparent else palette.base,
         contentColor = palette.text,
@@ -1357,10 +1383,10 @@ internal fun ModexGlassTopBar(
             Modifier
                 .fillMaxWidth()
                 .let {
-                    if (glassy) {
-                        it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
-                    } else {
-                        it
+                    when {
+                        liveBlur -> it.modexLiquidGlassEdgeCurtain(fromTop = true)
+                        glassy -> it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = true))
+                        else -> it
                     }
                 },
         ) {

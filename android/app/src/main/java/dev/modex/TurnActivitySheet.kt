@@ -163,7 +163,10 @@ internal fun TurnActivitySheet(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxWidth().heightIn(max = maxListHeight),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeight)
+                    .modexScrollEdgeFeather(topFade = 14.dp, bottomFade = 14.dp),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 10.dp),
             ) {
                 itemsIndexed(bundle.steps, key = { _, step -> step.key }) { idx, step ->

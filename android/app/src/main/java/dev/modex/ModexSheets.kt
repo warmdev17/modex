@@ -30,7 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -212,10 +214,16 @@ internal fun ModexHeaderCircleButton(
     showActivityDot: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
+    val liquidGlassActive = LocalLiquidGlassBackdrop.current?.active == true
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectModexPressedAsState(enabled)
     val baseFill = modexGlassInnerControlColor(palette.surface, palette)
     val buttonFill = if (pressed && enabled) pressedContainerColor(baseFill, palette) else baseFill
+    val lensTint = if (liquidGlassActive) {
+        modexLiquidGlassLensTintColor(palette, LiquidGlassRole.HEADER_CIRCLE, pressed = pressed && enabled)
+    } else {
+        Color.Transparent
+    }
     val iconColor = if (enabled) (tint ?: palette.text) else palette.subtext.copy(alpha = 0.5f)
     Box(
         modifier
@@ -235,9 +243,25 @@ internal fun ModexHeaderCircleButton(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(buttonFill, CircleShape)
-                    .modexGlassSheen(CircleShape, palette, strong = false),
+                    .let { base ->
+                        if (liquidGlassActive) {
+                            base.modexLiquidGlassLens(
+                                shape = CircleShape,
+                                cornerRadius = circleSize / 2,
+                                tintColor = lensTint,
+                                fallbackBase = palette.base,
+                                blurRadius = 14.dp,
+                                refractStrength = 9.dp,
+                                bevelWidth = 10.dp,
+                                rimIntensity = 0.90f,
+                            )
+                        } else {
+                            base
+                                .clip(CircleShape)
+                                .background(buttonFill, CircleShape)
+                                .modexGlassSheen(CircleShape, palette, strong = false)
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 ChatGlyph(
@@ -615,11 +639,42 @@ internal fun ModexBottomSheet(
 ) {
     val palette = LocalModexPalette.current
     val uiStyle = LocalModexUiStyle.current
+    val enhanced = LocalModexEnhancedEffects.current
+    val crossWindowBlur = rememberCrossWindowBlurEnabled()
+    val sheetLiquidGlass = uiStyle == ModexUiStyle.GLASSY && enhanced && crossWindowBlur
     val topCornerRadius = 22.dp
     val sheetShape = RoundedCornerShape(topStart = topCornerRadius, topEnd = topCornerRadius)
-    val sheetContainerColor = modexFloatingGlassOverlayColor(palette.base, palette)
+    val fallbackSheetColor = modexFloatingGlassOverlayColor(palette.base, palette)
+    val sheetContainerColor = if (sheetLiquidGlass) modexSheetLiquidGlassColor(palette) else fallbackSheetColor
     val sheetGlassBorder = if (uiStyle == ModexUiStyle.GLASSY) modexGlassBorder(palette) else null
-    val sheetRimModifier = if (sheetGlassBorder != null) {
+    val sheetRimBrush = if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (palette.isDark) 0.34f else 0.88f),
+            0.35f to Color.White.copy(alpha = if (palette.isDark) 0.14f else 0.52f),
+            1f to palette.hairline.copy(alpha = 0.30f),
+        )
+    } else {
+        sheetGlassBorder?.brush
+    }
+    val sheetGlowModifier = if (uiStyle == ModexUiStyle.GLASSY && enhanced) {
+        val glowColor = palette.accent.copy(alpha = if (palette.isDark) 0.08f else 0.05f)
+        Modifier.drawWithContent {
+            val radius = maxOf(size.width, size.height) * 0.72f
+            if (radius > 0f) {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowColor, Color.Transparent),
+                        center = Offset(size.width * 0.88f, 0f),
+                        radius = radius,
+                    ),
+                )
+            }
+            drawContent()
+        }
+    } else {
+        Modifier
+    }
+    val sheetRimModifier = if (sheetGlassBorder != null && sheetRimBrush != null) {
         Modifier.drawWithContent {
             drawContent()
             val strokePx = sheetGlassBorder.width.toPx()
@@ -650,7 +705,7 @@ internal fun ModexBottomSheet(
                 )
                 lineTo(right, size.height)
             }
-            drawPath(path = path, brush = sheetGlassBorder.brush, style = Stroke(width = strokePx))
+            drawPath(path = path, brush = sheetRimBrush, style = Stroke(width = strokePx))
         }
     } else {
         Modifier
@@ -664,22 +719,33 @@ internal fun ModexBottomSheet(
         sheetState = sheetState,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = dismissible),
         containerColor = sheetContainerColor,
-        scrimColor = Color.Black.copy(alpha = if (palette.isDark) 0.58f else 0.34f),
+        scrimColor = Color.Black.copy(
+            alpha = if (sheetLiquidGlass) {
+                if (palette.isDark) 0.38f else 0.22f
+            } else {
+                if (palette.isDark) 0.58f else 0.34f
+            },
+        ),
         contentColor = palette.text,
         tonalElevation = 0.dp,
         shape = sheetShape,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         dragHandle = null,
     ) {
-        SyncDialogSystemBars(palette, clearDimBehind = false)
+        SyncDialogSystemBars(
+            palette = palette,
+            clearDimBehind = false,
+            blurBehindRadius = if (sheetLiquidGlass) 32.dp else 0.dp,
+        )
         Column(
             Modifier
                 .fillMaxWidth()
+                .then(sheetGlowModifier)
                 .modexGlassSheen(
                     shape = sheetShape,
                     palette = palette,
                     uiStyle = uiStyle,
-                    enhancedEffects = LocalModexEnhancedEffects.current,
+                    enhancedEffects = enhanced,
                     strong = true,
                 )
                 .then(sheetRimModifier),

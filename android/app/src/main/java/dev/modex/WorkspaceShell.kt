@@ -590,14 +590,22 @@ internal fun ChatWorkspace(
         usesSessionOptions -> agyModesSupported && agyMode?.current.equals("plan", ignoreCase = true)
         else -> runtime.sessionStatus?.mode.equals("plan", ignoreCase = true)
     }
+    val palette = LocalModexPalette.current
+    val chatBackdrop = rememberLiquidGlassBackdropState()
 
     CompositionLocalProvider(LocalSidebarSwipeGuard provides swipeGuard) {
         Box(
             Modifier.fillMaxSize()
-                .modexAmbientGlassBackdrop(
-                    sessionKey = selected,
-                    isPlanMode = activeIsPlanMode,
-                    isWorking = chat.busy,
+                .then(
+                    if (ui.currentPane == WorkspacePane.CHAT && chatBackdrop.active) {
+                        Modifier.background(palette.base)
+                    } else {
+                        Modifier.modexAmbientGlassBackdrop(
+                            sessionKey = selected,
+                            isPlanMode = activeIsPlanMode,
+                            isWorking = chat.busy,
+                        )
+                    },
                 )
                 .onSizeChanged { containerWidthPx = it.width.toFloat() }
                 .pointerInput(Unit) {
@@ -757,6 +765,8 @@ internal fun ChatWorkspace(
                 emptyChatAgentsLoading = emptyChatAgentsLoading,
                 emptyChatAgentsRefreshing = emptyChatAgentsRefreshing,
                 composerModelLoading = composerModelLoading,
+                chatBackdrop = chatBackdrop,
+                activeIsPlanMode = activeIsPlanMode,
                 activeHostVm = activeHostVm,
                 bookmarkedIds = bookmarkedIds,
                 onToggleBookmark = { entry ->
@@ -1127,6 +1137,8 @@ private fun WorkspaceMainScaffold(
     emptyChatAgentsLoading: Boolean = false,
     emptyChatAgentsRefreshing: Boolean = false,
     composerModelLoading: Boolean = false,
+    chatBackdrop: LiquidGlassBackdropState? = null,
+    activeIsPlanMode: Boolean = false,
     activeHostVm: ModexViewModel? = null,
     bookmarkedIds: Set<String> = emptySet(),
     onToggleBookmark: ((ChatEntry) -> Unit)? = null,
@@ -1424,12 +1436,13 @@ private fun WorkspaceMainScaffold(
         val composerBottomClearance = if (composerHeightPx > 0) with(composerDensity) { composerHeightPx.toDp() } else 68.dp
         val uiStyle = LocalModexUiStyle.current
 
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides chatBackdrop) {
         Box(Modifier.fillMaxSize()) {
         ChatPane(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
-                .modexSymmetricCutoutHorizontalPadding(),
+            modifier = Modifier.fillMaxSize(),
+            backdropSessionKey = selected,
+            backdropIsPlanMode = activeIsPlanMode,
+            backdropIsWorking = chat.busy,
             selected = selected, activeDraftThread = activeDraftThread, connected = connected,
             canSwitch = canOperateSession, historyLoading = chat.historyLoading,
             olderHistoryLoading = chat.olderHistoryLoading, hasOlderHistory = chatHasOlderHistory,
@@ -1831,6 +1844,7 @@ private fun WorkspaceMainScaffold(
                     activeRefs,
                 )
             }
+        }
         }
         }
         if (snippetsSheetOpen && snippetStore != null) {

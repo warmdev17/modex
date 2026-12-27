@@ -163,12 +163,15 @@ internal fun SessionsScreen(
     val sessionsScreenDesc = tr("Sessions screen", "Màn hình phiên trò chuyện")
     val hostFallback = tr("Host", "Máy chủ")
 
+    val sessionsBackdrop = rememberLiquidGlassBackdropState()
+    val liquidGlassActive = glassy && sessionsBackdrop.active
+
     Surface(
         color = if (glassy) Color.Transparent else palette.base,
         contentColor = palette.text,
         modifier = Modifier
             .fillMaxSize()
-            .modexAmbientGlassBackdrop()
+            .then(if (!liquidGlassActive) Modifier.modexAmbientGlassBackdrop() else Modifier)
             .let { base ->
                 if (glassy) {
                     val topEdge = if (enhanced) {
@@ -200,7 +203,21 @@ internal fun SessionsScreen(
         var bottomDockHeightPx by remember { mutableIntStateOf(0) }
         val topClearance = if (topOverlayHeightPx > 0) with(density) { topOverlayHeightPx.toDp() } else 56.dp
         val bottomClearance = if (bottomDockHeightPx > 0) with(density) { bottomDockHeightPx.toDp() } else 128.dp
+        CompositionLocalProvider(LocalLiquidGlassBackdrop provides sessionsBackdrop) {
         Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier
+                                .modexAmbientGlassBackdrop()
+                                .liquidGlassBackdropSource(sessionsBackdrop)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
             LazyColumn(
                 Modifier
                     .fillMaxSize()
@@ -464,6 +481,7 @@ internal fun SessionsScreen(
                     }
                 }
             }
+            }
 
             // Layer 2: Full-bleed frosted glass top bar + status strip overlay
             Column(
@@ -542,6 +560,11 @@ internal fun SessionsScreen(
                         val refreshPressed by refreshInteraction.collectModexPressedAsState(refreshEnabled)
                         val refreshBaseFill = modexGlassInnerControlColor(palette.surface, palette)
                         val refreshFill = if (refreshPressed && refreshEnabled) pressedContainerColor(refreshBaseFill, palette) else refreshBaseFill
+                        val refreshLensTint = if (liquidGlassActive) {
+                            modexLiquidGlassLensTintColor(palette, LiquidGlassRole.HEADER_CIRCLE, pressed = refreshPressed && refreshEnabled)
+                        } else {
+                            Color.Transparent
+                        }
                         val refreshDesc = tr("Refresh", "Làm mới")
                         Box(
                             Modifier
@@ -560,9 +583,25 @@ internal fun SessionsScreen(
                             Box(
                                 Modifier
                                     .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(refreshFill, CircleShape)
-                                    .modexGlassSheen(CircleShape, palette, strong = false),
+                                    .let { base ->
+                                        if (liquidGlassActive) {
+                                            base.modexLiquidGlassLens(
+                                                shape = CircleShape,
+                                                cornerRadius = 18.dp,
+                                                tintColor = refreshLensTint,
+                                                fallbackBase = palette.base,
+                                                blurRadius = 14.dp,
+                                                refractStrength = 9.dp,
+                                                bevelWidth = 10.dp,
+                                                rimIntensity = 0.90f,
+                                            )
+                                        } else {
+                                            base
+                                                .clip(CircleShape)
+                                                .background(refreshFill, CircleShape)
+                                                .modexGlassSheen(CircleShape, palette, strong = false)
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (threadListLoading) {
@@ -617,8 +656,11 @@ internal fun SessionsScreen(
                     Modifier
                         .fillMaxWidth()
                         .let {
-                            if (glassy) it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
-                            else it
+                            when {
+                                liquidGlassActive -> it.modexLiquidGlassEdgeCurtain(fromTop = false)
+                                glassy -> it.background(modexGlassEdgeBarBrush(palette, uiStyle, enhanced, fromTop = false))
+                                else -> it
+                            }
                         },
                 ) {
                     if (glassy && enhanced) {
@@ -1012,6 +1054,7 @@ internal fun SessionsScreen(
                     }
                 }
             }
+        }
         }
     }
     if (confirmDisconnect && onDisconnect != null) {

@@ -501,6 +501,126 @@ internal fun Instrumentation.themeAndExperienceSmoke(args: Bundle = Bundle()) {
         SystemClock.sleep(250)
         saveShot("chat-short-dark")
 
+        // 3a2. Scrolled portrait Liquid Glass captures (Dark Mocha + Light Latte) with live blur + AGSL lens over rich text.
+        if (captureShots) {
+            val liquidGlassPrompt = ChatEntry(
+                "lg-u1",
+                "You",
+                "Design real iPhone Liquid Glass with Gaussian blur, curved bevel refraction, and specular rim",
+                turnId = "lg-t1",
+            )
+            val liquidGlassBody = buildString {
+                appendLine("### Optical pipeline verified")
+                appendLine()
+                appendLine("- **Backdrop capture:** records the full-bleed aurora and scrolled transcript outside the floating chrome siblings.")
+                appendLine("- **Gaussian blur:** feeds `RenderEffect.createBlurEffect` with padded edges so text softens smoothly instead of looking like clear cellophane.")
+                appendLine("- **AGSL lens refraction:** samples `LIQUID_GLASS_LENS_AGSL` along a rounded-box SDF bevel with subtle chromatic dispersion and directional Fresnel highlights.")
+                appendLine("- **Contrast guard:** checked across all `19x9` themes plus custom hex accents (`#89B4FA`, `#F5C2E7`, `#A6E3A1`, `#FAB387`).")
+                appendLine()
+                for (i in 1..18) {
+                    appendLine("**Section $i:** Scrolled markdown prose with `LiquidGlass.kt`, **bold headers**, and [clickable docs](https://modex.io.vn) gliding directly behind the top bar, previous prompt pill, scroll button, and composer capsule.")
+                    appendLine()
+                }
+                appendLine("Bottom anchor line ready for scroll verification.")
+            }
+            val liquidGlassReply = ChatEntry("lg-a1", "Assistant", liquidGlassBody, turnId = "lg-t1")
+            for ((shotName, themeId) in listOf(
+                "chat-liquid-glass-dark" to "catppuccin-mocha",
+                "chat-liquid-glass-light" to "catppuccin-latte",
+            )) {
+                stage = shotName
+                val threadId = "t-$shotName"
+                val lgPrompt = liquidGlassPrompt.copy(id = "$shotName-u1", turnId = "$shotName-t1")
+                val lgReply = liquidGlassReply.copy(id = "$shotName-a1", turnId = "$shotName-t1")
+                runOnMainSync {
+                    app.appPrefs.updateUiStyle(UI_STYLE_GLASSY)
+                    app.appPrefs.updateEnhancedEffects(true)
+                    val (lgPal, lgSyn) = resolveThemeAndSyntax(themeId, "theme")
+                    activity.setContent {
+                        val resolvedLang = resolveAppLanguage(app.appPrefs.language)
+                        CompositionLocalProvider(LocalAppLanguage provides resolvedLang) {
+                            ModexTheme(palette = lgPal, syntax = lgSyn, uiStyle = ModexUiStyle.GLASSY, enhancedEffects = true) {
+                                Surface(Modifier.fillMaxSize(), color = lgPal.base, contentColor = lgPal.text) {
+                                    androidx.compose.runtime.key(shotName) {
+                                        ChatWorkspace(
+                                            host = "modex",
+                                            connected = true,
+                                            connecting = false,
+                                            selected = threadId,
+                                            threads = listOf(threadId),
+                                            titles = mapOf(threadId to "Modex work"),
+                                            messages = listOf(lgPrompt, lgReply),
+                                            busy = false,
+                                            historyLoading = false,
+                                            hasMore = false,
+                                            error = "",
+                                            sessionModel = "gpt-5.4",
+                                            decisions = emptyList(),
+                                            answeringDecisionIds = emptySet(),
+                                            onSelect = {},
+                                            onRefresh = {},
+                                            onMore = {},
+                                            onCreate = { _, _, _ -> },
+                                            onSend = { _, _, _, _ -> false },
+                                            onAnswer = { _, _ -> },
+                                            onConnection = {},
+                                            onDisconnect = {},
+                                            onPlanAction = { _, _ -> },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                waitNode("$shotName bottom anchor") {
+                    it.text?.toString()?.contains("Bottom anchor line") == true
+                }
+                val scrollable = findInTree { it.isScrollable } ?: error("No scrollable transcript in $shotName")
+                repeat(2) {
+                    scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                    SystemClock.sleep(160)
+                }
+                // Extra touch-drag down in reverseLayout so gesture reducer reveals Previous prompt pill too.
+                val rect = android.graphics.Rect().also { scrollable.getBoundsInScreen(it) }
+                val cx = rect.centerX().toFloat()
+                val yStart = rect.top + rect.height() * 0.35f
+                val yEnd = rect.top + rect.height() * 0.65f
+                val downTime = SystemClock.uptimeMillis()
+                uiAutomation.injectInputEvent(
+                    android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, cx, yStart, 0),
+                    true,
+                )
+                for (step in 1..6) {
+                    val t = downTime + step * 16L
+                    val y = yStart + (yEnd - yStart) * (step / 6f)
+                    uiAutomation.injectInputEvent(
+                        android.view.MotionEvent.obtain(downTime, t, android.view.MotionEvent.ACTION_MOVE, cx, y, 0),
+                        true,
+                    )
+                }
+                uiAutomation.injectInputEvent(
+                    android.view.MotionEvent.obtain(downTime, downTime + 112L, android.view.MotionEvent.ACTION_UP, cx, yEnd, 0),
+                    true,
+                )
+                SystemClock.sleep(450)
+                saveShot(shotName)
+            }
+            // Restore Light theme for the rest of ThemeAndExperienceSmoke assertions.
+            runOnMainSync {
+                app.appPrefs.restoreForTest(
+                    themeId = "github-light",
+                    accentId = "pink",
+                    showHeaderUsage = false,
+                    themeMode = ThemeMode.LIGHT,
+                    darkThemeId = "oled-black",
+                    lightThemeId = "github-light",
+                    commitSync = true,
+                    onboardingCompleted = true,
+                )
+            }
+        }
+
         // 3b. Live ChatWorkspace fixture under Light + Pink: clean header + grouped activity + TurnActivitySheet + compact diff + safety gates
         stage = "chat-fixture-setup"
         val you = ChatEntry("u1", "You", "Check status cleanly", turnId = "t1")
