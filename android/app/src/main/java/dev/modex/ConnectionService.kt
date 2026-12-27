@@ -23,6 +23,7 @@ class ModexApplication : Application(), ViewModelStoreOwner {
     internal val sessions = java.util.concurrent.ConcurrentHashMap<String, ModexViewModel>()
     internal val appPrefs by lazy { AppPreferences(this) }
     internal val promptSnippets by lazy { PromptSnippetStore(this) }
+    internal val messageBookmarks by lazy { MessageBookmarkStore(this) }
     internal val connections by lazy { ConnectionManager(this) }
     internal val cloudAccount by lazy { CloudAccountManager(this) }
     internal val appUpdater by lazy { AppUpdateManager(this) }

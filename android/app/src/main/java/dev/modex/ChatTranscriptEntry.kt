@@ -33,6 +33,8 @@ internal fun ChatTranscriptEntry(
     onPreviewGallery: ((Attachment, List<Attachment>) -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onForkFromHere: (() -> Unit)? = null,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
     workspace: String = "",
     onOpenFile: ((String) -> Unit)? = null,
     onOpenLocalPreviewUrl: ((PreviewLoopbackLink) -> Unit)? = null,
@@ -41,7 +43,14 @@ internal fun ChatTranscriptEntry(
     suppressWorkTimer: Boolean = false,
 ) {
     val palette = LocalModexPalette.current
-    MessageActions(entry.text, onEdit, onForkFromHere) {
+    MessageActions(
+        text = entry.text,
+        onEdit = onEdit,
+        onForkFromHere = onForkFromHere,
+        isBookmarked = isBookmarked,
+        onToggleBookmark = onToggleBookmark,
+    ) {
+        val bookmarkDesc = tr("Saved message", "Tin nhắn đã lưu")
         when (entry.role) {
             "You" -> Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -92,55 +101,99 @@ internal fun ChatTranscriptEntry(
                         }
                     }
                 }
-                if (showWork && !suppressWorkTimer && entry.status != "inProgress" && entry.status.isNotBlank()) {
-                    val canOpenActivity = turnTarget != null && onOpenTurnActivity != null
-                    if (canOpenActivity) {
-                        val target = turnTarget!!
-                        val interaction = remember { MutableInteractionSource() }
-                        val pressed by interaction.collectModexPressedAsState()
-                        val openLabel = tr("Open turn activity", "Mở hoạt động lượt chạy")
-                        Box(
-                            Modifier
-                                .padding(top = 4.dp)
-                                .heightIn(min = 32.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = openLabel,
-                                    onClick = { onOpenTurnActivity?.invoke(target) },
-                                )
-                                .padding(horizontal = 2.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            WorkTimer(entry)
+                val showUserTimer = showWork && !suppressWorkTimer && entry.status != "inProgress" && entry.status.isNotBlank()
+                if (showUserTimer || isBookmarked) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (showUserTimer) {
+                            val canOpenActivity = turnTarget != null && onOpenTurnActivity != null
+                            if (canOpenActivity) {
+                                val target = turnTarget!!
+                                val interaction = remember { MutableInteractionSource() }
+                                val pressed by interaction.collectModexPressedAsState()
+                                val openLabel = tr("Open turn activity", "Mở hoạt động lượt chạy")
+                                Box(
+                                    Modifier
+                                        .heightIn(min = 32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (pressed) palette.surface.copy(alpha = 0.55f) else Color.Transparent)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClickLabel = openLabel,
+                                            onClick = { onOpenTurnActivity?.invoke(target) },
+                                        )
+                                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    WorkTimer(entry)
+                                }
+                            } else {
+                                Box(Modifier.padding(top = 2.dp, start = 2.dp)) {
+                                    WorkTimer(entry)
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
                         }
-                    } else {
-                        Box(Modifier.padding(top = 6.dp, start = 2.dp)) {
-                            WorkTimer(entry)
+                        if (isBookmarked) {
+                            Box(Modifier.padding(end = 4.dp)) {
+                                BookmarkStarGlyph(
+                                    filled = true,
+                                    color = palette.warning,
+                                    glyphSize = 13.dp,
+                                    description = bookmarkDesc,
+                                )
+                            }
                         }
                     }
                 }
             }
-            "command", "web", "file_change" -> CommandCard(
-                entry = entry,
-                onOpenTurnActivity = turnTarget?.let { target ->
-                    onOpenTurnActivity?.let { open -> { open(target) } }
-                },
-            )
+            "command", "web", "file_change" -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (isBookmarked) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        BookmarkStarGlyph(
+                            filled = true,
+                            color = palette.warning,
+                            glyphSize = 13.dp,
+                            description = bookmarkDesc,
+                        )
+                    }
+                }
+                CommandCard(
+                    entry = entry,
+                    onOpenTurnActivity = turnTarget?.let { target ->
+                        onOpenTurnActivity?.let { open -> { open(target) } }
+                    },
+                )
+            }
             else -> {
                 val isStreaming = entry.status == "inProgress" && (entry.role == "Codex" || entry.role == "plan")
                 val displayText = rememberPacedStreamingText("${entry.turnId}:${entry.id}", entry.text, isStreaming)
-                MarkdownMessage(
-                    text = displayText,
-                    selectable = false,
-                    workspace = workspace,
-                    onOpenFile = onOpenFile,
-                    onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
-                    isStreaming = isStreaming,
-                )
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (isBookmarked) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            BookmarkStarGlyph(
+                                filled = true,
+                                color = palette.warning,
+                                glyphSize = 13.dp,
+                                description = bookmarkDesc,
+                            )
+                        }
+                    }
+                    MarkdownMessage(
+                        text = displayText,
+                        selectable = false,
+                        workspace = workspace,
+                        onOpenFile = onOpenFile,
+                        onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,
+                        isStreaming = isStreaming,
+                    )
+                }
             }
         }
     }

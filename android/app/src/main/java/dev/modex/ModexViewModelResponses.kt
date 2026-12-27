@@ -1,5 +1,6 @@
 package dev.modex
 
+import android.app.Application
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONException
@@ -480,6 +481,7 @@ private fun ModexViewModel.applyResponseSuccess(
             }
             if (operation.first == "threads/delete") {
                 historyCache.remove(target); sessions.remove(target)
+                (getApplication<Application>() as? ModexApplication)?.messageBookmarks?.pruneThread(storageName, target)
                 clearFollowUpFor(target)
                 promptDrafts.update(target, PromptDraft())
                 decisions = decisions.filterNot { it.optString("thread_id") == target }

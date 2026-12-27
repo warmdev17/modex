@@ -100,6 +100,7 @@ internal fun SessionsScreen(
     onHome: (() -> Unit)?,
     onConnection: () -> Unit,
     onAppSettings: (() -> Unit)? = null,
+    onOpenGlobalSearch: (() -> Unit)? = null,
     onClose: () -> Unit,
     backEnabled: Boolean = true,
     connecting: Boolean = false,
@@ -774,6 +775,17 @@ internal fun SessionsScreen(
                                 description = tr("Mark all read", "Đánh dấu đã đọc hết"),
                                 tint = palette.accent,
                                 onClick = onMarkAllRead,
+                                buttonSize = 48.dp,
+                                circleSize = 36.dp,
+                                glyphSize = 18.dp,
+                            )
+                        }
+                        if (onOpenGlobalSearch != null) {
+                            ModexHeaderCircleButton(
+                                icon = ChatIcon.Search,
+                                description = tr("Search all conversations", "Tìm trong mọi cuộc trò chuyện"),
+                                tint = palette.subtext,
+                                onClick = onOpenGlobalSearch,
                                 buttonSize = 48.dp,
                                 circleSize = 36.dp,
                                 glyphSize = 18.dp,

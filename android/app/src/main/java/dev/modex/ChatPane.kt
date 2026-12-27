@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -208,6 +209,11 @@ internal fun ChatPane(
     searchQuery: String = "",
     searchMatchKeys: Set<String> = emptySet(),
     searchScrollGeneration: Int = 0,
+    bookmarkedIds: Set<String> = emptySet(),
+    onToggleBookmark: ((ChatEntry) -> Unit)? = null,
+    highlightedMessageId: String = "",
+    messageScrollGeneration: Int = 0,
+    onMessageScrollHandled: ((Boolean) -> Unit)? = null,
     topClearance: Dp = 0.dp,
     composerBottomClearance: Dp = 0.dp,
 ) {
@@ -284,6 +290,7 @@ internal fun ChatPane(
             autoScrolling = false
         }
     }
+    var activeBookmarkHighlightKey by remember(activeDraftThread) { mutableStateOf("") }
     LaunchedEffect(activeDraftThread, searchScrollGeneration) {
         val target = activeSearchMatch ?: return@LaunchedEffect
         if (searchScrollGeneration <= 0 || displayItems.isEmpty()) return@LaunchedEffect
@@ -294,6 +301,32 @@ internal fun ChatPane(
             scroll.animateScrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, target.displayIndex))
         } finally {
             autoScrolling = false
+        }
+    }
+    LaunchedEffect(activeDraftThread, messageScrollGeneration, displayItems.size) {
+        if (messageScrollGeneration <= 0 || highlightedMessageId.isBlank() || displayItems.isEmpty() || historyLoading) return@LaunchedEffect
+        val targetIdx = displayItems.indexOfFirst { item ->
+            item is TranscriptDisplayItem.Entry &&
+                (item.entry.id == highlightedMessageId || item.entry.nativeMessageId == highlightedMessageId)
+        }
+        if (targetIdx < 0) {
+            onMessageScrollHandled?.invoke(false)
+            return@LaunchedEffect
+        }
+        val targetKey = displayItems[targetIdx].key
+        scrollState = scrollState.copy(followLatest = false, allowAutoLoadEarlier = false, showPreviousPrompt = false)
+        openAtLatest = false
+        activeBookmarkHighlightKey = targetKey
+        autoScrolling = true
+        try {
+            scroll.animateScrollToItem(resolveReversedDisplayIndex(displayItems.size, footerItemCount, targetIdx))
+        } finally {
+            autoScrolling = false
+        }
+        onMessageScrollHandled?.invoke(true)
+        delay(2_000L)
+        if (activeBookmarkHighlightKey == targetKey) {
+            activeBookmarkHighlightKey = ""
         }
     }
     LaunchedEffect(selected, connected, hasOlderHistory, historyLoading, olderHistoryLoading, promptJump.loading, error, displayItems.size) {
@@ -565,6 +598,7 @@ internal fun ChatPane(
                 ) { item ->
                     val isActiveSearch = activeSearchMatch != null && activeSearchMatch.key == item.key
                     val isAnySearchMatch = isActiveSearch || (searchQuery.isNotBlank() && item.key in searchMatchKeys)
+                    val isBookmarkHighlight = activeBookmarkHighlightKey.isNotEmpty() && activeBookmarkHighlightKey == item.key
                     val rowModifier = if (isActiveSearch) {
                         val shape = RoundedCornerShape(14.dp)
                         Modifier
@@ -572,6 +606,14 @@ internal fun ChatPane(
                             .clip(shape)
                             .background(palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.10f))
                             .border(0.5.dp, palette.accent.copy(alpha = 0.45f), shape)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else if (isBookmarkHighlight) {
+                        val shape = RoundedCornerShape(14.dp)
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(palette.warning.copy(alpha = if (palette.isDark) 0.14f else 0.12f))
+                            .border(0.5.dp, palette.warning.copy(alpha = 0.55f), shape)
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     } else if (isAnySearchMatch) {
                         val shape = RoundedCornerShape(14.dp)
@@ -600,6 +642,7 @@ internal fun ChatPane(
                             ) {
                                 { onForkFromMessage(entry.nativeMessageId) }
                             } else null
+                            val bookmarkMsgId = entry.id.ifBlank { entry.nativeMessageId }
                             ChatTranscriptEntry(
                                 entry = entry,
                                 showWork = true,
@@ -608,6 +651,10 @@ internal fun ChatPane(
                                 onPreviewGallery = onPreviewGallery,
                                 onEdit = if (entry.role == "You") ({ onEditPrompt(entry.text) }) else null,
                                 onForkFromHere = forkAction,
+                                isBookmarked = bookmarkMsgId.isNotBlank() && bookmarkMsgId in bookmarkedIds,
+                                onToggleBookmark = if (onToggleBookmark != null && bookmarkMsgId.isNotBlank()) {
+                                    { onToggleBookmark(entry) }
+                                } else null,
                                 workspace = activeWorkspace,
                                 onOpenFile = onOpenFile,
                                 onOpenLocalPreviewUrl = onOpenLocalPreviewUrl,

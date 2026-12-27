@@ -64,6 +64,7 @@ internal class WorkspaceUiState(
     val showGoalState: MutableState<Boolean>,
     val showCheckpointsState: MutableState<Boolean>,
     val showGitState: MutableState<Boolean>,
+    val showSavedMessagesState: MutableState<Boolean>,
     val previewingCheckpointIdState: MutableState<String>,
     val showAgentsOrchestratorState: MutableState<Boolean>,
     val agentsOrchestratorInitialTabState: MutableState<Int>,
@@ -109,6 +110,7 @@ internal class WorkspaceUiState(
     var showGoal by showGoalState
     var showCheckpoints by showCheckpointsState
     var showGit by showGitState
+    var showSavedMessages by showSavedMessagesState
     var previewingCheckpointId by previewingCheckpointIdState
     var showAgentsOrchestrator by showAgentsOrchestratorState
     var agentsOrchestratorInitialTab by agentsOrchestratorInitialTabState
@@ -177,6 +179,7 @@ internal fun rememberWorkspaceUiState(
     val showGoalState = remember(host, selected) { mutableStateOf(false) }
     val showCheckpointsState = remember(host) { mutableStateOf(false) }
     val showGitState = remember(host) { mutableStateOf(false) }
+    val showSavedMessagesState = remember(host) { mutableStateOf(false) }
     val previewingCheckpointIdState = remember(host) { mutableStateOf("") }
     val showAgentsOrchestratorState = remember(host) { mutableStateOf(false) }
     val agentsOrchestratorInitialTabState = remember(host) { mutableIntStateOf(0) }
@@ -234,6 +237,7 @@ internal fun rememberWorkspaceUiState(
             showGoalState = showGoalState,
             showCheckpointsState = showCheckpointsState,
             showGitState = showGitState,
+            showSavedMessagesState = showSavedMessagesState,
             previewingCheckpointIdState = previewingCheckpointIdState,
             showAgentsOrchestratorState = showAgentsOrchestratorState,
             agentsOrchestratorInitialTabState = agentsOrchestratorInitialTabState,
@@ -402,14 +406,19 @@ internal fun WorkspaceSidebarDrawerOverlay(
     onDismissFocus: () -> Unit,
     onOpenNewChat: (String, String) -> Unit,
     onSessionAction: (String, String) -> Unit,
+    activeHostVm: ModexViewModel? = null,
+    onOpenSearchHit: ((GlobalSearchHit) -> Unit)? = null,
 ) {
     val currentDraggingSidebar by rememberUpdatedState(draggingSidebar)
     val currentSidebarProgress by rememberUpdatedState(sidebarProgressValue)
     val sidebarAnimating by remember {
         derivedStateOf { currentDraggingSidebar() || currentSidebarProgress() > 0.001f }
     }
+    var globalSearchOpen by remember(connection.host) { mutableStateOf(false) }
+    var globalSearchQuery by remember(connection.host) { mutableStateOf("") }
     val sidebarRendered = ui.sessionsOpen || sidebarAnimating
-    if (!sidebarRendered) return
+    if (!sidebarRendered && !globalSearchOpen) return
+    if (sidebarRendered) {
     Box(
         Modifier.fillMaxSize()
             .drawBehind {
@@ -483,13 +492,17 @@ internal fun WorkspaceSidebarDrawerOverlay(
             onHome = connection.onHome,
             onConnection = connection.onConnection,
             onAppSettings = connection.onAppSettings,
+            onOpenGlobalSearch = {
+                onDismissFocus()
+                globalSearchOpen = true
+            },
             connecting = connection.connecting,
             onDisconnect = connection.onDisconnect,
             onClose = {
                 onDismissFocus()
                 ui.sessionsOpen = false
             },
-            backEnabled = ui.sessionsOpen,
+            backEnabled = ui.sessionsOpen && !globalSearchOpen,
             orchestratorRuns = orchestratorWorkspace.runs,
             activeOrchestratorRunId = orchestratorWorkspace.activeRunId,
             viewingOrchestratorPane = ui.currentPane == WorkspacePane.ORCHESTRATOR,
@@ -501,6 +514,61 @@ internal fun WorkspaceSidebarDrawerOverlay(
                 orchestratorWorkspace.onOpenRun(runId)
             },
             onDeleteOrchestratorRun = orchestratorWorkspace.onDeleteRun,
+        )
+    }
+    }
+    if (globalSearchOpen) {
+        val searchThreads = remember(sessions.threads, sessions.titles, sessions.projectMembership, sessions.selected) {
+            val base = sessions.threads.map { tid ->
+                GlobalSearchThread(
+                    id = tid,
+                    title = sessions.titles[tid].orEmpty(),
+                    projectId = sessions.projectMembership[tid].orEmpty(),
+                )
+            }
+            if (sessions.selected.isNotBlank() && base.none { it.id == sessions.selected }) {
+                listOf(
+                    GlobalSearchThread(
+                        id = sessions.selected,
+                        title = sessions.titles[sessions.selected].orEmpty(),
+                        projectId = sessions.projectMembership[sessions.selected].orEmpty(),
+                    ),
+                ) + base
+            } else {
+                base
+            }
+        }
+        val messagesByThread = remember(activeHostVm, sessions.selected, chat.messages) {
+            val cached = activeHostVm?.historyCache?.pages()
+                ?.associate { (tid, page) -> tid to page.entries }
+                .orEmpty()
+            if (sessions.selected.isNotBlank() && chat.messages.isNotEmpty()) {
+                cached + (sessions.selected to chat.messages)
+            } else {
+                cached
+            }
+        }
+        val projectNameById = remember(sessions.registeredProjects) {
+            sessions.registeredProjects.associate { it.id to it.name }
+        }
+        GlobalSearchSheet(
+            query = globalSearchQuery,
+            onQueryChange = { globalSearchQuery = it },
+            threads = searchThreads,
+            messagesByThread = messagesByThread,
+            projectNameById = projectNameById,
+            onOpenHit = { hit ->
+                globalSearchOpen = false
+                onDismissFocus()
+                ui.currentPane = WorkspacePane.CHAT
+                ui.sessionsOpen = false
+                if (onOpenSearchHit != null) {
+                    onOpenSearchHit(hit)
+                } else if (hit.threadId != sessions.selected) {
+                    sessions.onSelect(hit.threadId)
+                }
+            },
+            onDismiss = { globalSearchOpen = false },
         )
     }
 }
@@ -535,6 +603,8 @@ internal fun WorkspaceSessionDrawerOverlay(
     onDismissFocus: () -> Unit,
     onOpenModel: () -> Unit,
     defaultEffort: (String) -> String,
+    savedMessagesCount: Int = 0,
+    onOpenSavedMessages: (() -> Unit)? = null,
 ) {
     val currentDraggingSessionDrawer by rememberUpdatedState(draggingSessionDrawer)
     val currentSessionDrawerProgress by rememberUpdatedState(sessionDrawerProgressValue)
@@ -547,6 +617,17 @@ internal fun WorkspaceSessionDrawerOverlay(
     val context = LocalContext.current
     val hasExportableTranscript = remember(chat.messages, sessions.selected) {
         sessions.selected.isNotBlank() && hasExportableTranscriptEntries(chat.messages)
+    }
+    val sessionInsights = remember(chat.messages, runtime.sessionStatus, sessions.selected, appLang) {
+        if (sessions.selected.isNotBlank()) {
+            computeSessionInsights(
+                messages = chat.messages,
+                sessionStatus = runtime.sessionStatus,
+                turnActivities = extractTurnActivities(chat.messages, appLang),
+            )
+        } else {
+            null
+        }
     }
     val transcriptTitle = sessions.titles[sessions.selected].orEmpty().ifBlank { sessions.selected }
     val defaultModelShortLabel = tr("Default", "Mặc định")
@@ -670,6 +751,9 @@ internal fun WorkspaceSessionDrawerOverlay(
                     saveTranscriptMarkdownToDownloads(context, buildTranscriptFilename(transcriptTitle, nowIso), content)
                 }
             } else null,
+            savedMessagesCount = savedMessagesCount,
+            onOpenSavedMessages = onOpenSavedMessages,
+            sessionInsights = sessionInsights,
             onOpenHandoffOrchestrator = {
                 onDismissFocus()
                 if (activeRunForThread != null) {
@@ -828,6 +912,7 @@ internal fun WorkspaceGitOverlay(
     selectedDecisions: List<JSONObject>,
     git: WorkspaceGitBindings,
     onQuoteToComposer: ((String) -> Unit)? = null,
+    onDraftCommitWithAgent: ((List<String>) -> Unit)? = null,
 ) {
     val activeOrchForSheet = orchestratorWorkspace.runs.firstOrNull { it.id == orchestratorWorkspace.activeRunId }
         ?: orchestratorWorkspace.runs.firstOrNull()
@@ -853,6 +938,14 @@ internal fun WorkspaceGitOverlay(
             sessionBusy = gitBusyHere,
             hasPendingDecision = gitPendingHere,
             git = git,
+            onDraftCommitWithAgent = if (!inOrchSheetScope && onDraftCommitWithAgent != null) {
+                { stagedPaths ->
+                    ui.showGit = false
+                    git.onClearActiveDiff()
+                    git.onClearFeedback()
+                    onDraftCommitWithAgent(stagedPaths)
+                }
+            } else null,
             onDismiss = {
                 ui.showGit = false
                 git.onClearActiveDiff()
